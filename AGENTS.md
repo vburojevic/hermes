@@ -32,13 +32,16 @@ without a real Hermes or a paid model.
 xcodegen generate                                   # after adding or removing files, or editing project.yml
 (cd Packages/HermesKit && swift test)               # the unit tests, no simulator needed
 xcodebuild -project Hermes.xcodeproj -scheme Hermes -configuration Debug \
-  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData build
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData -jobs 5 build
 xcodebuild -project Hermes.xcodeproj -scheme Hermes -configuration Debug \
-  -destination 'platform=macOS' -derivedDataPath build/DerivedData-mac build
+  -destination 'platform=macOS' -derivedDataPath build/DerivedData-mac -jobs 5 build
 (cd Relay && npm ci && npm test)                    # relay tests (vitest)
-xcodebuild -project Hermes.xcodeproj -scheme HermesUITests \
+xcodebuild -project Hermes.xcodeproj -scheme HermesUITests -jobs 5 -parallel-testing-enabled NO \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test   # UI tests, with the mock running
 ```
+
+Builds share the Mac with other work, so they use at most half its cores (`-jobs 5` on a 10-core
+Mac) and UI tests run one at a time.
 
 A change is done when the iPhone and Mac builds succeed with **zero warnings in our code**, `swift
 test` passes, and the change has been seen working against the mocks. Add tests in

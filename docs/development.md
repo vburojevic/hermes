@@ -22,9 +22,9 @@ Pick the **Hermes** scheme and an iPhone or iPad simulator, or My Mac. From the 
 
 ```sh
 xcodebuild -project Hermes.xcodeproj -scheme Hermes -configuration Debug \
-  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData build
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData -jobs 5 build
 xcodebuild -project Hermes.xcodeproj -scheme Hermes -configuration Debug \
-  -destination 'platform=macOS' -derivedDataPath build/DerivedData-mac build
+  -destination 'platform=macOS' -derivedDataPath build/DerivedData-mac -jobs 5 build
 ```
 
 Simulator builds need no signing set up. Build Release for the simulator with signing on, as it is
@@ -82,7 +82,8 @@ start `python3 -I Tools/mock-hermes/backend.py --port 19119 --gateway-port 18642
 pulling), then
 
 ```sh
-xcodebuild -project Hermes.xcodeproj -scheme HermesUITests -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test
+xcodebuild -project Hermes.xcodeproj -scheme HermesUITests -jobs 5 -parallel-testing-enabled NO \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test
 # a mock elsewhere: add HERMES_MOCK_GATEWAY=http://127.0.0.1:28642 HERMES_MOCK_BACKEND=http://127.0.0.1:29119
 # Voice tests with a slow audio engine, as on a busy Mac: add HERMES_ENGINE_START_DELAY=12
 ```
@@ -716,8 +717,12 @@ an unknown command and `status` says 1.5.0. On a simulator, enrol Face ID with `
 a check with `notifyutil -p com.apple.BiometricKit_Sim.pearl.match`.
 
 UI tests (`HermesUITests`, `UITests/`) run against the mock: start it first, then
-`xcodebuild test -scheme HermesUITests -destination 'platform=iOS Simulator,name=…'`
-(other ports: `HERMES_MOCK_GATEWAY=… HERMES_MOCK_BACKEND=…`).
+
+```sh
+xcodebuild test -scheme HermesUITests -jobs 5 -parallel-testing-enabled NO \
+  -destination 'platform=iOS Simulator,name=…'
+# other ports: add HERMES_MOCK_GATEWAY=… HERMES_MOCK_BACKEND=…
+```
 
 With `--gateway-port 18642` the backend also has projects (`Tools/mock-hermes/projects.py`): the
 design's Hermes App, Homelab, Blog, Hermes Agent fork and dotfiles, an archived Portfolio written
