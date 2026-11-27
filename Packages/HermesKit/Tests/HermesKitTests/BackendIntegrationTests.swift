@@ -343,3 +343,72 @@ struct BackendSignInIntegrationTests {
         #expect(await client.credential == nil)
     }
 }
+
+/// An Automatic link against a mock whose session token changes under it
+/// (`/api/mock/rotate-token`, `docs/setup.md` §4.1). The rotation is the whole mock's, so these run
+/// only against a mock of their own, given as `HERMES_MOCK_BACKEND_ROTATION`, and one at a time.
+@Suite("Mock backend token rotation", .serialized,
+       .enabled(if: ProcessInfo.processInfo.environment["HERMES_MOCK_BACKEND_ROTATION"] != nil))
+struct BackendRotationIntegrationTests {
+    private var baseURL: URL { URL(string: ProcessInfo.processInfo.environment["HERMES_MOCK_BACKEND_ROTATION"]!)! }
+
+    private func rotate(_ body: [String: Any]) async throws {
+        var request = URLRequest(url: baseURL.appending(path: "api/mock/rotate-token"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (_, response) = try await URLSession.shared.data(for: request)
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
+    }
+
+    /// A client signed in with the page's token as it stands now.
+    private func signedIn(rereads: Bool) async throws -> BackendClient {
+        let reader = BackendClient(baseURL: baseURL, credential: nil)
+        let token = try await reader.discoverSessionToken()
+        return BackendClient(baseURL: baseURL, credential: .sessionToken(token), rereadsSessionToken: rereads)
+    }
+
+    @Test func aRestartedBackendsNewTokenIsReadAgain() async throws {
+        let client = try await signedIn(rereads: true)
+        let before = await client.credential
+        try await rotate([:])
+
+        _ = try await client.recentSessions(profile: nil)
+        #expect(await client.isRefused == false)
+        #expect(await client.credential != before)
+    }
+
+    @Test func aPassingRefusalWithTheSameTokenGetsThrough() async throws {
+        let client = try await signedIn(rereads: true)
+        let before = await client.credential
+        try await rotate(["blips": 1])
+
+        _ = try await client.recentSessions(profile: nil)
+        #expect(await client.isRefused == false)
+        #expect(await client.credential == before)
+    }
+
+    @Test func aRealRefusalStopsAfterOneRetry() async throws {
+        let client = try await signedIn(rereads: true)
+        try await rotate(["refuse": true])
+
+        await #expect(throws: BackendClient.Failure.signInRequired) {
+            _ = try await client.recentSessions(profile: nil)
+        }
+        #expect(await client.isRefused)
+        try await rotate(["refuse": false])
+    }
+
+    /// A pasted token isn't the page's to change: a new one on the backend is a refusal.
+    @Test func aPastedTokenIsNotReadAgain() async throws {
+        let client = try await signedIn(rereads: false)
+        let before = await client.credential
+        try await rotate([:])
+
+        await #expect(throws: BackendClient.Failure.signInRequired) {
+            _ = try await client.recentSessions(profile: nil)
+        }
+        #expect(await client.isRefused)
+        #expect(await client.credential == before)
+    }
+}

@@ -148,6 +148,9 @@ CURRENT = threading.local()  # .peer: the socket whose request a METHODS handler
 CLIENTS = set()    # connected WebSocket peers
 DROP = {"settle": 0, "refuse_until": 0.0}  # /api/mock/drop-sockets: resumes answered 4009, sockets refused
 HISTORY_DOWN = {"until": 0.0, "status": 502}  # /api/mock/history-down: stored chats' messages refused meanwhile
+# /api/mock/rotate-token: signed-in calls the session token alone no longer gets through.
+# `blips` refuses that many more with the right token; `refuse` refuses every token from now on.
+ROTATION = {"blips": 0, "refuse": False, "log": False}
 TICKETS = {}       # ws ticket -> expiry
 SESSIONS_AUTH = {} # access cookie -> username
 STATUS_EXTRA = {}  # fields setup.py adds to /api/status (gateway_running, fts_rebuild)
@@ -161,6 +164,22 @@ CONFIG = {"token": secrets.token_urlsafe(24), "password": None, "username": "adm
 # --webapp-gateway: the gateway's Webapp sign-in (docs/development.md). Its cookies end in
 # `_<gateway>` and a login needs the `hermes_webapp_signin` binding too.
 WEBAPP = {"gateway": None, "token": secrets.token_urlsafe(24), "sent": None}
+
+
+def rotate_token(body):
+    """`POST /api/mock/rotate-token`: a backend that restarted with a new session token (`{}`,
+    or `{"token": "..."}` for a chosen one), a passing hiccup that refuses the next `blips`
+    signed-in calls even with the right token, or one that refuses every token (`{"refuse": true}`,
+    `false` to stop). The answer never carries the token."""
+    with LOCK:
+        if "blips" not in body and "refuse" not in body:
+            CONFIG["token"] = str(body.get("token") or secrets.token_urlsafe(24))
+        if "blips" in body:
+            ROTATION["blips"] = max(0, int(body["blips"]))
+        if "refuse" in body:
+            ROTATION["refuse"] = bool(body["refuse"])
+        ROTATION["log"] = True
+        return {"ok": True, "blips": ROTATION["blips"], "refuse": ROTATION["refuse"]}
 
 
 def ws_max_bytes():
@@ -2800,7 +2819,14 @@ class Handler(BaseHTTPRequestHandler):
                 expiry = TICKETS.pop(ticket, None) if ticket else None
             return expiry is not None and expiry > time.time()
         token = self.headers.get("X-Hermes-Session-Token") or (query or {}).get("token", [None])[0]
-        return token == CONFIG["token"]
+        with LOCK:
+            refused = ROTATION["refuse"] or (token == CONFIG["token"] and ROTATION["blips"] > 0)
+            if refused and not ROTATION["refuse"]:
+                ROTATION["blips"] -= 1
+        if ROTATION["log"] and (refused or token != CONFIG["token"]):
+            # The path only, never the token: enough to count what a refusal costs.
+            print("[backend] refused a signed-in call:", self.command, urlparse(self.path).path, flush=True)
+        return not refused and token == CONFIG["token"]
 
     def do_HEAD(self):
         # Hermes's file routes answer HEAD as GET without the body (`/api/files/stream`,
@@ -2857,6 +2883,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return self.wfile.write(data)
         if url.path == "/":
+            if ROTATION["log"]:
+                print("[backend] start page read", flush=True)
             gated = CONFIG["password"] or CONFIG.get("auth_providers")
             html = INDEX.format(token=json.dumps("" if gated else CONFIG["token"])).encode()
             self.send_response(200)
@@ -3025,6 +3053,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True, "until": STALL["until"]})
         if url.path == "/api/mock/starve":
             return self.send_json(200, STARVE.configure(body))
+        if url.path == "/api/mock/rotate-token":
+            return self.send_json(200, rotate_token(body))
         wait_out_stall()
         if url.path.startswith("/mock-provider/") and "MOCK_PROVIDER" in globals():
             # audio.py: the speech provider client-direct voice-config points at, so voice

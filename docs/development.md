@@ -408,6 +408,13 @@ checks included (`health: "prompt"` keeps those quick), until the process gets a
 of CPU every `gap` seconds (5–30 by default), when everything waiting goes out at once. It is what
 Hermes did at load 500 on 2026-10-19, and how the app tells busy from offline
 ([connecting-and-voice.md](connecting-and-voice.md) §8); `{"seconds": 0}` ends it.
+`POST /api/mock/rotate-token` on the backend mock changes the session token in place, as a
+`hermes serve` restart does: the start page carries the new one and the old one gets 401
+(`{"token": "..."}` picks it). `{"blips": n}` refuses the next n signed-in calls that carry the
+right token, a passing hiccup, and `{"refuse": true}` refuses every token from then on, a
+backend that never takes the sign-in (`false` lifts it). Once the route is used, the mock logs
+each start page read and each refused call by path, never the token, so a refusal's cost can be
+counted ([setup.md](setup.md) §4.1).
 `--token-flush SECONDS` on either mock holds each chat-list read (`GET /api/sessions`) that long
 while any run is under way, as Hermes does while it writes a running reply's token counts
 (`flush_for_read`, up to 5 s): the person's own turns then slow the chat list, which must never
