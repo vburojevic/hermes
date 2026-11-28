@@ -836,6 +836,19 @@ final class BotWorkspace: Identifiable {
         navigation.dismiss()
     }
 
+    /// Bumped when a link asks for the chat list: a window whose sidebar is put away (an iPad in
+    /// portrait, a narrow Mac window, one the person hid) brings it out.
+    private(set) var chatListRequests = 0
+
+    /// The chat list, for a link to a chat the app doesn't know (`docs/notifications.md` §4): on
+    /// iPhone the list comes back over what was open, which stays selected under it; on iPad and
+    /// Mac the sidebar comes out beside it.
+    func showChatList() {
+        sidebarMode = .chats
+        navigation.dismiss()
+        chatListRequests += 1
+    }
+
     /// Opens a chat that may not be in the loaded history page (a project's chats come from the
     /// tree, which reaches further back).
     /// - Parameter projectID: the project home it was opened from, so Back returns to it.
