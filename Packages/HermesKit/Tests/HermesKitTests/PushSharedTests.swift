@@ -75,11 +75,34 @@ struct PushSharedTests {
     }
 
     @Test func leavingWithoutAStopKeepsNoMark() {
-        // The Mac's Stop Notifications: its next check finds the gateway as before.
+        // Leaving a gateway's list alone (as `forget` does before it clears the stop) keeps no mark.
         let shared = shared()
         shared.leavePush(appID: home)
         #expect(!shared.isPushStopped(appID: home))
         #expect(shared.gatewayCheck(appID: home, hasToken: true, canNotify: true) == .register)
+    }
+
+    @Test func theMacsStopHoldsUntilSetUp() {
+        // The Mac never joins a push list: its check only asks, until the person stops the gateway.
+        let shared = shared()
+        #expect(shared.gatewayCheck(appID: home) == .status)
+
+        shared.stopPush(appID: home)
+        #expect(shared.gatewayCheck(appID: home) == .stopped)
+        // After a relaunch too, and the other gateway keeps asking.
+        let relaunched = PushShared(suiteName: suite)
+        #expect(relaunched.gatewayCheck(appID: home) == .stopped)
+        #expect(relaunched.gatewayCheck(appID: office) == .status)
+
+        relaunched.resumePush(appID: home)
+        #expect(PushShared(suiteName: suite).gatewayCheck(appID: home) == .status)
+    }
+
+    @Test func removingAStoppedGatewayOnTheMacForgetsItsStop() {
+        let shared = shared()
+        shared.stopPush(appID: home)
+        shared.forget(appID: home)
+        #expect(PushShared(suiteName: suite).gatewayCheck(appID: home) == .status)
     }
 
     @Test func withoutAPushAddressOrPermissionTheCheckOnlyAsks() {

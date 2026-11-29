@@ -29,8 +29,8 @@ final class PushCenter {
         /// The plugin answered, but this iPhone isn't on its list: no permission, or no push
         /// address from Apple yet (`docs/setup.md` §4.13). Why, in words.
         case notRegistered(String)
-        /// The person stopped notifications from this gateway on this iPhone: it stays off the
-        /// gateway's list until Set Up (`docs/setup.md` §4.13).
+        /// The person stopped notifications from this gateway on this device: it stays off the
+        /// gateway's list, and on the Mac its requests off the Dock, until Set Up (`docs/setup.md` §4.13).
         case stopped
         /// The gateway has no `/app-push` command: Set Up Push.
         case notInstalled
@@ -394,18 +394,23 @@ final class PushCenter {
     /// Registers this device with a gateway's plugin (iPhone), or checks the plugin is there (Mac).
     func check(_ workspace: BotWorkspace) async {
         let id = workspace.id
-        #if os(iOS)
         // One rule for every path that checks (the page, the hourly refresh, a new push address, the
-        // gateway coming back): a gateway the person stopped never gets this device back on its own.
+        // gateway coming back, a read on the Mac): a gateway the person stopped never gets this device
+        // back on its own.
+        #if os(iOS)
         let rule = shared.gatewayCheck(appID: id, hasToken: deviceToken != nil, canNotify: canNotify)
+        #else
+        let rule = shared.gatewayCheck(appID: id)
+        #endif
         if rule == .stopped {
             gatewayStates[id] = .stopped
             registeredAt[id] = .now
             failedChecks[id] = nil
+            #if os(iOS)
             await keepOff(workspace)
+            #endif
             return
         }
-        #endif
         guard let roster = workspace.roster else {
             gatewayStates[id] = .needsBackend
             return
@@ -465,6 +470,7 @@ final class PushCenter {
             }
             #else
             let status = try await client.status(deviceID: shared.deviceID)
+            if stoppedMeanwhile(id) { return }
             // Its open requests count in the Dock badge, as on the iPhone: they're kept by installation.
             if let installation = status.installationID {
                 shared.remember(installationID: installation, appID: id, name: workspace.bot.name)
@@ -490,15 +496,11 @@ final class PushCenter {
     /// Stop Notifications while a check waited on the gateway: the row stays stopped, whatever the
     /// check found. The check reads the stop once, before it starts.
     private func stoppedMeanwhile(_ id: UUID) -> Bool {
-        #if os(iOS)
         guard shared.isPushStopped(appID: id) else { return false }
         gatewayStates[id] = .stopped
         registeredAt[id] = .now
         failedChecks[id] = nil
         return true
-        #else
-        return false
-        #endif
     }
 
     /// Whether the app names this gateway's never-marked chats to the service extension, which then
@@ -536,7 +538,8 @@ final class PushCenter {
 
     #if os(iOS)
     /// A stop made while the gateway was away never reached it: when the plugin still lists this
-    /// device, it hears the `unregister` again.
+    /// device, it hears the `unregister` again. The Mac needs none: it never registers, so no plugin
+    /// lists it.
     private func keepOff(_ workspace: BotWorkspace) async {
         guard let roster = workspace.roster, roster.state.isOnline else { return }
         let client = AppPushClient { try await roster.request($0, $1, timeout: .seconds(20)) }
@@ -582,23 +585,14 @@ final class PushCenter {
         if removed {
             shared.forget(appID: workspace.id)
         } else {
-            #if os(iOS)
+            // The stop holds on every device until Set Up (`docs/notifications.md` §1.2).
             shared.stopPush(appID: workspace.id)
-            #else
-            // The Mac keeps no stop: its next check finds the gateway, as before
-            // (`docs/notifications.md` §1.2).
-            shared.leavePush(appID: workspace.id)
-            #endif
         }
         forgetReads(of: workspace.id)
         pluginVersions[workspace.id] = nil
         savePluginVersions()
-        #if os(iOS)
         // A stopped gateway keeps its row, stopped, with Set Up to come back.
         gatewayStates[workspace.id] = removed ? nil : .stopped
-        #else
-        gatewayStates[workspace.id] = nil
-        #endif
         registerCategories()
         #if os(macOS)
         // The Dock takes the new count in the same turn when a gateway is removed or stops

@@ -115,17 +115,20 @@ chat, and an older Hermes gets the command without a session, as before. `/app-w
   two gateways each tell theirs; scenes on the same gateway share its open chat (`VisibleChats`,
   `WindowGateways.visibleGateways`). A scene in the background shows nothing.
 - Removing a gateway from the app, or Stop Notifications on its detail page, sends `unregister`.
-  On iPhone and iPad a stop sticks (`PushShared.stopPush`, kept in the App Group by gateway):
-  every check after it (the page's, the hourly one, a new push address, the gateway coming back, a
-  relaunch) asks `gatewayCheck`, which answers `stopped`, so this device never registers there on
-  its own again, and a plugin that still lists it (the stop was made while the gateway was away)
-  hears `unregister` again. Set Up… on the gateway's row clears the stop (`resumePush`) and the
-  Set Up Push sheet registers again. A check reads the stop before it asks the gateway and again
+  On every device a stop sticks (`PushShared.stopPush`, kept by gateway in the App Group, on the
+  Mac in the app's own defaults): every check after it (the page's, the hourly one, a new push
+  address, the gateway coming back, a relaunch, and on the Mac a read or the Dock's) asks
+  `gatewayCheck`, which answers `stopped`, so this device never registers there on its own again,
+  and a plugin that still lists it (the stop was made while the gateway was away) hears
+  `unregister` again. The Mac is on no list, so for it the stop means its checks ask the gateway
+  nothing: the row stays stopped and the gateway's requests stay off the Dock (§1.6, §2 Badge).
+  Set Up… on the gateway's row clears the stop (`resumePush`) and the Set Up Push sheet registers
+  again (on the Mac, checks again). A check reads the stop before it asks the gateway and again
   once the gateway answers: a stop made meanwhile wins (what the check registered hears
   `unregister`, and the row stays stopped), and Set Up made meanwhile keeps the device on. Removing
-  the gateway forgets the stop, so added again it registers like any new one. The Mac keeps no
-  stop (`leavePush`): its next check finds the gateway again. Before, the page's own check
-  registered the device again at once.
+  the gateway forgets the stop, so added again it registers like any new one. Before, the page's
+  own check registered the device again at once, and the Mac kept no stop: its next check, at most
+  30 s later, showed the gateway on and counted its requests on the Dock again.
 - Reading a chat, a Bot or a group chat in the app (opening it, or Mark as Read) sends `read` to
   that gateway, at most once a second with everything read meanwhile (§2, Reading). Until the
   plugin has them the reads wait on the device (`PushReadQueue`, kept across launches), in front or
@@ -219,6 +222,11 @@ straight back through the chat. The Mac checks that the plugin is there (`status
 register, so the relay never pushes to it. It remembers the gateway's installation from that answer
 and asks `status` again every 30 s for the open requests, which its Dock badge counts as the
 iPhone's icon does (§2 Badge). A click opens where a push's tap does, by the same rules (§3).
+
+After Stop Notifications the Mac keeps the stop until Set Up… (§1.2): the gateway's row shows "You
+stopped notifications from this gateway." with Set Up…, its checks and reads ask the plugin
+nothing, its open requests stay off the Dock, and its chats post no notifications on the Mac
+either. Its unread chats still count on the Dock, like any gateway's.
 
 Not built yet: notifications on the Mac while its app is closed (the plugin already understands a
 `running` presence with the chats the Mac notifies about itself, `live`).
@@ -383,11 +391,12 @@ Rules:
   runs. A request that went stale in the moments before the app left, which it hadn't heard of yet,
   can still come back with that plugin's next badge push. Counts kept for a gateway the app no
   longer has go (`keepUnread`). Removing a gateway sets the badge at once without its requests and
-  chats (`PushShared.forget`), and Stop Notifications without its requests (`stopPush`, on the Mac
-  `leavePush`): its chats still count, like any gateway's. On iPhone and iPad its requests stay
-  off until Set Up…: a stopped gateway's checks and reads record none (§1.2). Before, it stayed
-  until the app next counted (the Dock's 30 s check, the iPhone's next activation or push), and
-  Stop Notifications dropped its chats too until its next count. A removed gateway's own
+  chats (`PushShared.forget`), and Stop Notifications without its requests (`stopPush`): its chats
+  still count, like any gateway's. On every device its requests stay off until Set Up…: a stopped
+  gateway's checks and reads record none (§1.2), and the badge leaves out any count it still holds
+  for a stopped gateway. Before, it stayed until the app next counted (the Dock's 30 s check, the
+  iPhone's next activation or push), and Stop Notifications dropped its chats too until its next
+  count; on the Mac, with no stop, the next check put its requests back. A removed gateway's own
   `UnreadStore.update()` still ran for a moment, first as its last turn finished, and recorded its
   chats again, so the app takes no counts for a gateway removed while it runs. Removing the last
   gateway once set 0, then its count again a second later, and it stayed: with no gateway left
@@ -592,8 +601,8 @@ Rules:
   - App Icon Badge (Dock Badge on the Mac): a menu, Unread Chats or Needs You, with a footer that
     says what each counts.
   - Gateways: each gateway's state ("Push on", "Needs the Hermes app plugin…" with Set Up…, "Needs
-    Bot Mode…" with Set Up…, "You stopped notifications from this gateway." with Set Up… on iPhone
-    and iPad after Stop Notifications (§1.2), Offline, or the error, with Check Again). A plugin
+    Bot Mode…" with Set Up…, "You stopped notifications from this gateway." with Set Up… after
+    Stop Notifications, on the Mac too (§1.2), Offline, or the error, with Check Again). A plugin
     that answers while this iPhone isn't on its list (`status.registered` false: no permission, or
     no push address from Apple, `didFailToRegisterForRemoteNotifications`) says why instead of "Push
     on". On the Mac, a gateway without the plugin says the Mac is notified while Hermes is open and
