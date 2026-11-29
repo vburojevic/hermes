@@ -93,6 +93,28 @@ seen starts its own turn ([chat.md](chat.md) §4c).
   sleeps and a note says the chat was resting; the next message resumes it.
 - **The hello screen** (`BotHelloView`) shows before the first message: the face, the role and
   suggestion chips, including the Bot's routines.
+- **The title** (`BotChatTitle`, `botToolbar`) is the face, the name and one line under it. The
+  first state that applies wins (`BotHeaderStatus`):
+
+  | State | The line | Its colour | The face |
+  |---|---|---|---|
+  | Waiting for an approval | "Waiting for your approval" | `warning` | Idle |
+  | A question or another request | "Has a question" | `warning` | Idle |
+  | A secret, sudo or `vault.*` request | "Needs a key" | `warning` | Idle |
+  | Working in this chat | The handle | `text-tertiary` | Thinking or working |
+  | Active in the last 90 s | "Active now" | `success` | Idle |
+  | Working in the background | "Working in the background" | `text-tertiary` | Working |
+  | Idle | The handle | `text-tertiary` | Idle |
+
+  The needs-you words are the Bot row's, the Live Activity's and the notification's
+  (`LiveActivity.waitingLine`), and only they are orange. The title reads only what the turn waits
+  for, never its steps or streamed words. It never says "Thinking…" or a step. A stopped turn and
+  an unreachable gateway have no state of their own: the title shows what it would without them.
+  The words keep a least width (134 to 158 pt on iPad, 128 to 184 pt on the Mac), so the face and
+  the name stay put as the line changes, and both lines truncate in the tail. VoiceOver reads one
+  element, the name and the line ("Research Buddy, Has a question"), with the hint "Edit this Bot",
+  and the Mac's help tag shows both whole. On iPhone and iPad the title keeps its size at the
+  accessibility text sizes, and a long press shows it in the Large Content Viewer.
 
 ### 1.2 The roster, the grid and unread
 
@@ -313,6 +335,11 @@ Rescan (`skills.reload`).
   /api/mock/room-say` with `{"room": "launch-crew", "text": "Status check", "reply": "…"}`
   (with `X-Hermes-Session-Token`, as in [development.md](development.md)): the last member's words
   in the second round are `reply`, so each post leaves a newest message of its own to look for.
+- A Bot Chat's title says "Waiting for your approval", "Has a question" or "Needs a key" in orange,
+  with the face idle, while the turn waits for the person, and the handle while the Bot works. It
+  goes back to the handle, "Active now" or "Working in the background" once the person answers.
+  The face and the name don't move as the line changes, on iPhone, iPad and Mac. Mock: "approve",
+  "clarify open", "sudo" and "slow" in a Bot Chat.
 - Use on a skill puts it in the tray of the last chat, or of a new chat.
 - Opening Skills a second time asks the gateway for nothing and shows the list at once; the first
   time it shows placeholder rows until the list arrives.

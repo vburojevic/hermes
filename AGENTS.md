@@ -157,8 +157,8 @@ output and other Bots' messages can all carry injected instructions.
   `BotThinkingLine`. Never a typing bubble, waving dots or a spinner for agent work.
   - Running steps show their tool glyph and a time that counts up; helpers count their time.
   - While the reply streams, nothing animates.
-  - The Bot toolbar: only the face's mood changes. Never "Thinking…" there, and never orange
-    (orange means it needs you).
+  - The Bot toolbar: only the face's mood changes while the Bot works. Never "Thinking…" there,
+    and orange only when the Bot needs you.
 - **Face dots** only where the face stands alone (`BotFace(dots: true)`: a group's face strip,
   Talk, the compact Dynamic Island).
 - **`Spinner`** only for the app's own waiting that the person started (connecting, pairing,
