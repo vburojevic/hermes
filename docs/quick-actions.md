@@ -72,6 +72,33 @@ the design's component names, used in code comments.
 - When a request is settled, the card leaves and a one-line receipt is added to the transcript
   (`ReceiptRow`). Receipts are the app's own; Hermes doesn't store them. No secret, password or
   code ever goes into a receipt.
+- A question (`clarify`, or a `setup_choose` choice) settles into the design's `settledQuestion`
+  (`SettledQuestionView`, built from `SettledQuestion` in HermesKit) instead of a receipt. It
+  sits in the reply of the turn that asked, where the question was:
+  - "Hermes asked" (or the Bot's name), or "… asked 3 questions", then each question as Hermes
+    asked it, with invisible characters shown (`VisibleText`).
+  - Under "You answered", the person's answer in their own bubble at the trailing edge. A pick
+    has a check mark. Words typed under Other, or in the composer, show as typed. A skipped
+    question reads "You skipped this".
+  - When the wait ended without an answer, one line says why. "Hermes stopped waiting · no
+    answer after 5 min", "Cancelled · you stopped this reply", "Answered on another device" or
+    "Not answered". An answer that got there too late shows dashed under "Not sent", with
+    "… stopped waiting before your answer got there".
+  - The answer stays put after the turn, a reload, a relaunch and loading earlier messages, and
+    on other devices. Hermes stores the `clarify` call and its result (`tools/clarify_tool.py`
+    `_result`: `{responses: [{question, choices_offered, status, user_response}], outcome}`),
+    and the chat rebuilds the item from them. Older Hermes stored one `user_response`; that
+    reads too. The `clarify` step stays in the reply's steps.
+  - The item made the moment the person answers is the app's own. It joins its turn's reply
+    by the message it follows, never by position, so loading earlier messages doesn't move it.
+    It gives way to the stored item once the chat reads that back (the same call, or the same
+    questions in order), so it shows once.
+  - VoiceOver reads it as one element, from the design's captions: "Hermes asked: Which
+    environment? You picked Staging." Copy puts each question and its answer on the
+    clipboard, one per line. It is a long press on iPhone and iPad. On the Mac it is a button
+    on hover, ⌘C when the item has focus (with the design's focus ring) and a right click.
+  - Secrets, sudo passwords and the vault prompts never make this item. They keep their
+    receipt, which has no value in it.
 - Hermes can withdraw a request (`request.cancel` with `id`, `method`, `reason`). Only the card or
   waiting approval with that id is removed, with a receipt for the reason:
 
@@ -129,6 +156,12 @@ Skipping or cancelling a value request (secret, sudo, vault) answers with an emp
 ("Skipped · …"). In a `clarify` card Skip moves past a question, answering it `null`; skipping
 every question sends them all as `null`. Skipping a choice sends `{picked: null}`. Skipping a
 connection answers each of its targets `skipped`.
+
+What a question was answered with goes into its `settledQuestion` (§1). The answer is read from
+what the app sent until the chat reads back the stored result. Hermes stores the text as
+`user_response`, and the app reads a text that matches one of `choices_offered` as a pick and
+anything else as the person's words, item by item for a multi-select's list. A `null` is
+stored as `skipped`.
 
 Requests without a card:
 
@@ -353,6 +386,14 @@ yes such as "yes", "go ahead", "run it"), "allow in this chat", or "deny" (any n
   while the command runs, and "approve timeout" with "Hermes stopped waiting · no answer in time";
   "approve elsewhere legacy" (an older gateway, which says nothing) leaves it up until the reply
   moves on.
+- Every answer stays next to its question (§1): in a Bot Chat, "clarify dose" answered with a
+  pick and again with Other, "clarify open" answered from the composer, and "clarify pair". In a
+  Hermes chat over the API server, "clarify", "clarify multi" and "clarify open". After the turn,
+  a relaunch, and an answer from another device while Hermes is still saving the turn, it shows
+  once, with the answer under "You answered" (`RequestCardUITests`); after loading earlier
+  messages too (`theAnswerKeepsItsTurnAfterOlderPagesLoad`). A second device that opens the chat
+  reads the same stored answer, as a relaunch does. Nothing from a secret, sudo or vault
+  request shows.
 - No card is wider than the screen: "clarify pair", answered with its long first pick, shows
   "Question 2 of 2" whole on the smallest iPhone, an iPad and the Mac (`RequestCardUITests`).
 - On the Mac, a double click on the question of "clarify multi" or on the "Recursive delete" risk

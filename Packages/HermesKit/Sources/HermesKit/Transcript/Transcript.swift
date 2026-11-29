@@ -112,6 +112,10 @@ public struct Notice: Identifiable, Hashable, Sendable {
     public var work: [FinishedWork] = []
     /// When it was stored.
     public var timestamp: Date?
+    /// The question a receipt settled (`docs/quick-actions.md` §1): drawn as the settled item, not
+    /// as a line, until the stored item takes its place. Only questions carry one: a secret,
+    /// password or login receipt never does.
+    public var question: SettledQuestion?
 
     public init(id: String, kind: String, text: String) {
         self.id = id
@@ -156,6 +160,9 @@ public struct AssistantTurn: Identifiable, Hashable, Sendable {
     public var review: String?
     /// The Bot ended the turn with a silence marker (`[SILENT]`, Bot Chats): it chose not to reply.
     public var keptQuiet = false
+    /// The questions Hermes asked in this turn with what the person answered, in order
+    /// (`settledQuestion`, `docs/quick-actions.md` §1).
+    public var questions: [SettledQuestion] = []
 
     public init(id: String, steps: [AssistantStep] = [], answer: String = "", state: State = .complete, startedAt: Date? = nil, finishedAt: Date? = nil) {
         self.id = id
@@ -276,7 +283,7 @@ public struct AssistantTurn: Identifiable, Hashable, Sendable {
     /// reply isn't stored yet.
     public var endedEmpty: Bool {
         state == .complete && answer.isEmpty && steps.isEmpty && plan.isEmpty && audio.isEmpty
-            && warning == nil && steers.isEmpty
+            && warning == nil && steers.isEmpty && questions.isEmpty
     }
 
     /// Everything a reader would copy: the answer, or the narration if there is no answer.
@@ -471,7 +478,9 @@ public enum TranscriptBuilder {
             turn = current
         }
 
-        func closeTurn() {
+        /// - Parameter isLast: the chat's last turn, which may still be running: a question in it
+        ///   without a result is still waiting, not unanswered.
+        func closeTurn(isLast: Bool = false) {
             flushText(asAnswer: true)
             if var current = turn, current.answer.isEmpty, !current.keptQuiet, let line = replyLine,
                case .narration(_, let text) = current.steps[line] {
@@ -480,6 +489,10 @@ public enum TranscriptBuilder {
                 turn = current
             }
             replyLine = nil
+            if !isLast, var current = turn {
+                current.questions += unansweredQuestions(in: current)
+                turn = current
+            }
             if var current = turn, !(hidesSilence && current.answer.isEmpty && current.steps.isEmpty) {
                 current.relateRewrites()
                 items.append(.assistant(current))
@@ -648,6 +661,13 @@ public enum TranscriptBuilder {
                         tool.duration = end.timeIntervalSince(start)
                     }
                     current.steps[match] = .tool(tool)
+                    // The person's answer stays next to the question (`docs/quick-actions.md` §1).
+                    if tool.name == "clarify", let question = SettledQuestion.stored(
+                        stepID: tool.id, callID: tool.callID, arguments: tool.arguments,
+                        result: output, askedAt: tool.startedAt, settledAt: message.timestamp
+                    ) {
+                        current.questions.append(question)
+                    }
                 } else {
                     current.steps.append(.tool(ToolActivity(
                         id: ToolActivity.stableID(callID: message.toolCallID, fallback: rowID, in: current.steps),
@@ -662,8 +682,19 @@ public enum TranscriptBuilder {
                 continue // system rows
             }
         }
-        closeTurn()
+        closeTurn(isLast: true)
         return foldingFinishedWork(linkingFinishedProcesses(hidesSilence ? withoutRoutineEchoes(items) : items))
+    }
+
+    /// A clarify call the turn ended without a result for: Hermes never heard back on it. A turn
+    /// still running is still waiting, and its card shows the question instead.
+    static func unansweredQuestions(in turn: AssistantTurn) -> [SettledQuestion] {
+        guard !turn.isWorking else { return [] }
+        return turn.steps.compactMap { step in
+            guard case .tool(let tool) = step, tool.name == "clarify", tool.result == nil,
+                  !turn.questions.contains(where: { $0.id == "q:\(tool.id)" }) else { return nil }
+            return SettledQuestion.stored(stepID: tool.id, callID: tool.callID, arguments: tool.arguments, result: nil, askedAt: tool.startedAt, settledAt: nil)
+        }
     }
 
     /// Each finished process gets what its notice doesn't carry from the step that started it

@@ -116,10 +116,12 @@ struct BackendIntegrationTests {
         #expect(live.turn.steps.contains { if case .tool(let tool) = $0 { tool.status == .succeeded && tool.callID != nil } else { false } })
     }
 
+    /// The chat is a Bot's (the writer's profile), so the backend runs the turn and asks for the
+    /// approval itself.
     @Test func approvalsAreServerRequests() async throws {
         let (_, socket) = try await connect()
         defer { Task { await socket.close() } }
-        let created = try await socket.request("session.create", ["profile": .string("default"), "title": .string("scratch")])
+        let created = try await socket.request("session.create", ["profile": .string("writer"), "title": .string("scratch")])
         let runtime = try #require(created["session_id"]?.stringValue)
         let messages = await socket.messages()
         _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "please approve the cleanup", queued: false), on: socket)
@@ -140,6 +142,44 @@ struct BackendIntegrationTests {
             if !answer.isEmpty { break }
         }
         #expect(answer.contains("approved: `once`"))
+    }
+
+    /// The person's answer to a Bot's question is stored with it, as Hermes stores the clarify call
+    /// and its result, so it reads back next to the question after a reload
+    /// (`docs/quick-actions.md` §1): a pick, then words written instead of one. The chat is a Bot's
+    /// (the writer's profile), so the backend stores it and reads it back.
+    @Test func answersToQuestionsAreStoredWithThem() async throws {
+        let (client, socket) = try await connect()
+        defer { Task { await socket.close() } }
+        let created = try await socket.request("session.create", ["profile": .string("writer"), "title": .string("questions")])
+        let runtime = try #require(created["session_id"]?.stringValue)
+        let stored = try #require(created["stored_session_id"]?.stringValue)
+
+        func ask(_ text: String, answer: JSONValue) async throws {
+            let messages = await socket.messages()
+            _ = try await submit(PromptSubmitContract(sessionID: runtime, text: text, queued: false), on: socket)
+            for await message in messages {
+                switch message {
+                case .frame(.request(let request)) where request.method == "clarify":
+                    await socket.respond(to: request.id, result: answer)
+                case .frame(.event(let event)) where event.sessionID == runtime && event.type == "message.complete":
+                    return
+                default:
+                    continue
+                }
+            }
+        }
+        try await ask("clarify dose", answer: .object(["answers": .object(["dose": .string("2 with dinner")])]))
+        try await ask("clarify open", answer: .object(["answers": .object(["skip": .string("Sports, unless it's the final")])]))
+
+        let transcript = try await client.transcript(storedSessionID: stored, profile: "writer")
+        let questions = TranscriptBuilder.build(transcript.messages).flatMap { item -> [SettledQuestion] in
+            if case .assistant(let turn) = item { turn.questions } else { [] }
+        }
+        #expect(questions.map(\.outcome) == [.answered, .answered])
+        #expect(questions.first?.parts.first?.answer == .given(picks: ["2 with dinner"], words: nil))
+        #expect(questions.first?.parts.first?.choices == ["1 with breakfast", "1 with dinner", "2 with dinner"])
+        #expect(questions.last?.parts.first?.answer == .given(picks: [], words: "Sports, unless it's the final"))
     }
 
     @Test func routinesRoundTrip() async throws {

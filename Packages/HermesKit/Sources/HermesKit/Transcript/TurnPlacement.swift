@@ -13,7 +13,9 @@ public enum TurnPlacement {
     ///
     /// The turn on screen takes the stored copy's place. A finished one is whole already; one
     /// that ended without hearing how (failed, stopped, lost) keeps the stored copy's steps when
-    /// those went further than what it heard.
+    /// those went further than what it heard. Either way it keeps the questions the stored copy
+    /// carried, stored or answered here (`QuestionPlacement`), so an answer stays under its
+    /// question while Hermes is still saving the turn.
     public static func place(_ shown: [TranscriptItem], userRowID: Int?, after: Int?,
                              in built: [TranscriptItem], messages: [SessionMessage]) -> [TranscriptItem] {
         guard let askID = askRowID(userRowID: userRowID, after: after, in: messages),
@@ -23,14 +25,28 @@ public enum TurnPlacement {
         let end = built[(ask + 1)...].firstIndex(where: isPersonsMessage) ?? built.endIndex
         let copies = built[(ask + 1)..<end].indices.filter { if case .assistant = built[$0] { true } else { false } }
         var placed = built
+        let questions = copies.flatMap { index -> [SettledQuestion] in
+            if case .assistant(let stored) = built[index] { stored.questions } else { [] }
+        }
         for case .assistant(var turn) in shown {
             if let first = copies.first, case .assistant(let stored) = built[first] {
                 turn = keeping(turn, over: stored)
             }
+            let own = Set(turn.questions.map(\.id))
+            turn.questions += questions.filter { !own.contains($0.id) }
             for index in copies.reversed() { placed.remove(at: index) }
             placed.insert(.assistant(turn), at: copies.first ?? end)
         }
         return placed
+    }
+
+    /// The item the answers made during the turn stay after once it is over (`QuestionPlacement`):
+    /// the turn's own message, found by the same ids as the turn. Never the newest message from
+    /// the person: while Hermes is still saving the turn that is an older one, maybe with the same
+    /// questions, whose stored answer would take this turn's in. Nil while nothing of the turn is
+    /// stored: its answers stay with it on screen until it is.
+    public static func answersAnchor(userRowID: Int?, after: Int?, in messages: [SessionMessage]) -> String? {
+        askRowID(userRowID: userRowID, after: after, in: messages).map { "m\($0)" }
     }
 
     /// The stored row of the message the turn answers.

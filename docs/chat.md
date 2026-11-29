@@ -180,6 +180,15 @@ stored after the newest row from before the turn. Never by words, and never by b
   again every 5 s until the reply's row is there; then the stored rows take over in place
   (`TurnPlacement`). The stored part is never drawn as a second turn still working elsewhere: that
   showed one turn twice, "Thinking… · 4m 19s" over its own narration above "Worked for 3m 57s".
+  The turn on screen keeps the questions of the part it stands in for, as Hermes stored them or as
+  answered here (`docs/quick-actions.md` §1): an answer made here or on another device stays
+  under its question while Hermes is still saving the turn, and gives way only to the stored item
+  for the same question in that turn. Taking the stored part's place once dropped both, so the
+  answer vanished at the first read until the reply's row came. While nothing of the turn is
+  stored, its answers stay after it on screen; once its message is, they go after that message,
+  found by the turn's ids (`TurnPlacement.answersAnchor`), never after the newest stored message
+  from the person. That one is an older turn then, maybe with the same questions, and its stored
+  answer once took this turn's in, so the newest turn showed none.
 - A live header never outlives its run, and a reply the app stopped hearing recovers by itself.
   The turn can end unheard in normal use: Hermes reaps a session 20 s after its last socket left
   (`ws_orphan_reap_grace_s`), so a phone away while its reply ended re-attaches to a new runtime
@@ -378,6 +387,7 @@ instead (§4d). The mock's holds are in `docs/development.md`.
 | `skill_manage` with `action: create` that succeeded | "Learned a new skill: …" after the reply; tap opens it | `memoryNote` with the sparkles glyph ([learned.md](learned.md)) |
 | `memory` tool | One line after the reply: remembered, updated, forgot, or waiting for review; tap for the entry | `memoryNote`, `Memory.memoryNoteUpdated` / `Forgot` / `Waiting` ([memory.md](memory.md)) |
 | An approval titled "Save to memory?" (Ask Before Saving on) | Docked card with Don't Save, Save, Save All in This Chat | `Memory.memorySaveAsk` ([memory.md](memory.md)) |
+| A `clarify` call and its result | The question with the person's answer, in the reply where it was asked: "Hermes asked", each question, the answer under "You answered", or why there is none. It is rebuilt from the stored call and result, so it stays after a reload, a relaunch and on other devices. The step stays in the reply's steps too. A call with no result yet is asked on the card; once its turn is over, it reads "Not answered" ([quick-actions.md](quick-actions.md) §1) | `settledQuestion`, `SettledQuestionView` |
 | `subagent.*` events, `delegate_task` | The team card: one live row per helper; it folds to a summary after the turn and keeps working after it (background delegation) | `Subagents.teamCard`, `teamSummary` ([helpers.md](helpers.md)) |
 | A `terminal` call with `background: true`, `message_agent`; `agent.terminal.output`, `status.update {kind: "process"}`, `terminal.close` | The process as a step in place of its call: its name, live state, command and latest line; the composer's chip and the Inspector's Terminal ([background-processes.md](background-processes.md)) | `processStep`, `ProcessStepLine`; `processChip` |
 
@@ -483,7 +493,7 @@ that opens to them, and consecutive subagents share one row.
 | `reasoning.available` | The reasoning step |
 | `subagent.start`, `subagent.complete` | A "Delegated to subagents" row on the rail |
 | `approval.request`, `approval.settled` | The approval card, and its end: `approval.settled` takes down the card for its `prompt_id` only, with a line when it was answered on another device or timed out (`approval.responded` on older gateways). Answered with `POST /v1/runs/{id}/approval`, naming the prompt and the run's `execution_generation` ([quick-actions.md](quick-actions.md) §3) |
-| `clarify.request`, `clarify.settled` | The question card a socket chat's `clarify` gets, and its end; answered with `POST /v1/runs/{id}/clarify`. A gateway that lists the question only in the run's status (`pending_controls`) is read while the events are quiet ([quick-actions.md](quick-actions.md) §3) |
+| `clarify.request`, `clarify.settled` | The question card a socket chat's `clarify` gets, and its end; answered with `POST /v1/runs/{id}/clarify`. A gateway that lists the question only in the run's status (`pending_controls`) is read while the events are quiet ([quick-actions.md](quick-actions.md) §3). Once answered, the question and the answer stay in the reply as the stored `clarify` call and result show them, the same as in a socket chat ([quick-actions.md](quick-actions.md) §1) |
 | `run.completed` (`output`, `usage`), `run.failed`, `run.cancelled`, `run.interrupted` | The finished, failed, stopped or interrupted turn |
 | `replay.truncated` | The transcript is reloaded when the turn ends |
 | `run.steered` | Ignored: the steer shows as the person's message |

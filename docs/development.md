@@ -334,17 +334,21 @@ re-attach's `session.events.since` answers `truncated` (`docs/chat.md` §2), "es
 Markdown reply for about ten seconds, "widgets" is a coding turn of about 25 s: two files, a failing
 check, a third file and a passing one, with `inline_diff`s as Hermes renders them, and a steer sent
 during the check is read after it, "late reply" ends its turn saying nothing and stores the reply 12 s
-later, "upgrade" is the ARGUS turn from `docs/chat.md` §2 (one turn, one place): narration, three
-commands, the reply and a `review.summary` 2 s after the turn, "many edits" is a coding turn of
-about 15 s for the Changes row (`Tools/mock-hermes/edits.py`, `docs/chat.md` §2): a 100-line
-script created (its `inline_diff` shortened at 80 lines, as Hermes does) and patched four times, a
-helper patched twice, a patch that fails to match, a new note, an old script deleted with a V4A
-patch, two checks between (`-HERMES_SHOW_CHANGES <s>` opens the open chat's latest changes that
-long after launch, as tapping its row does), "page risks" reads three pages with what Hermes's scanner reports for each: a zero-width space
-only, a right-to-left override, instructions; "page risks with a digest" also delivers Research
-Buddy's Daily digest while the second page is read, "overnight" plays a night of a Bot working on its
-own, as Hermes stores it: a message to Ada and two background checks, then over about 12 s a failed
-test run's and a fetch's completion notices, a follow-up with two commands and `[SILENT]`, Ada's reply
+later, "held save" (with any other word, such as "clarify pair held save") runs that turn as usual
+but holds back every row of it, as Hermes does when a turn's save hits a busy database: the turn
+ends on time, `message.complete` has no `persisted_turn` and reads have none of the turn, until all
+its rows land together 10 s later, "upgrade" is the ARGUS turn from `docs/chat.md` §2 (one turn,
+one place): narration, three commands, the reply and a `review.summary` 2 s after the turn, "many
+edits" is a coding turn of about 15 s for the Changes row (`Tools/mock-hermes/edits.py`,
+`docs/chat.md` §2): a 100-line script created (its `inline_diff` shortened at 80 lines, as Hermes
+does) and patched four times, a helper patched twice, a patch that fails to match, a new note, an
+old script deleted with a V4A patch, two checks between (`-HERMES_SHOW_CHANGES <s>` opens the open
+chat's latest changes that long after launch, as tapping its row does), "page risks" reads three
+pages with what Hermes's scanner reports for each: a zero-width space only, a right-to-left
+override, instructions; "page risks with a digest" also delivers Research Buddy's Daily digest
+while the second page is read, "overnight" plays a night of a Bot working on its own, as Hermes
+stores it: a message to Ada and two background checks, then over about 12 s a failed test run's and
+a fetch's completion notices, a follow-up with two commands and `[SILENT]`, Ada's reply
 carried back by the delivery's notice, a batch of helpers' results with one timed out, and Ada's
 machine-style brief; `docs/chat.md` §2a), "bot messages" sends five messages to other Bots in
 both shapes Hermes has (`Tools/mock-hermes/processes.py`): `message_agent` to Ada, replied about 3 s
@@ -685,10 +689,15 @@ line, in a sentence, `www.`, a Markdown link, `localhost`, one in code) to check
 does after a photo of a supplement box; "clarify open" in a Bot Chat asks one in words; "clarify
 twice" asks two at once (parallel tool calls). Each runs as a clarify step ("Asking a question"),
 as in Hermes, and "… later" (a Bot Chat) asks 4 s after the message, so it arrives while you type
-the next one (the dock, `docs/quick-actions.md` §1).
+the next one (the dock, `docs/quick-actions.md` §1). The backend stores each clarify as Hermes
+does: the assistant's `clarify` call with the questions the model asked (choices without
+"(Recommended)"), then the tool result in the shape of `tools/clarify_tool.py` `_result`. That is
+one response per question with `status` answered, skipped (sent as null or empty) or unanswered,
+and the `outcome`: submitted, `timed_out`, or cancelled when the reply was stopped. So a reload
+or a relaunch reads the answers back next to their questions.
 "clarify pair" (a Bot Chat or a Hermes chat) asks two questions in one card, the first with a long
-pick; `-HERMES_CLARIFY_STEP 2` opens such a card at its second question with the first answered
-by its first pick, so its one-line summary shows without a click (the Mac).
+pick, also as a clarify step; `-HERMES_CLARIFY_STEP 2` opens such a card at its second question
+with the first answered by its first pick, so its one-line summary shows without a click (the Mac).
 
 Bot Mode's numbers ([inbox.md](inbox.md) §5, [bots-groups-skills.md](bots-groups-skills.md) §2):
 `backend.py --group-counts` adds two group chats to Launch crew. Ada and Ops are in all three.

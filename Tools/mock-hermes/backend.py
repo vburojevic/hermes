@@ -266,10 +266,22 @@ def add_session(profile, title, *, hidden=False, source="tui", started=None, sid
     return sid
 
 
+# "held save": a chat whose database is busy for a turn (stored id -> the rows waiting). Hermes'
+# flush writes a turn's rows in one transaction (`agent/session_persistence.py`
+# `_db_flush_write`); one that fails leaves them unwritten for the next flush, so reads meanwhile
+# have none of the turn and `message.complete` has no `persisted_turn` (no committed rows,
+# `agent/persisted_turn_receipt.py`). The next flush writes them all at once, ids then.
+HELD_SAVES = {}
+HELD_SAVE_SECONDS = 10
+
+
 def add_message(sid, role, content, ts=None, touch=True, **extra):
     with LOCK:
         session = STORED[sid]
         ts = ts or time.time()
+        if sid in HELD_SAVES:
+            HELD_SAVES[sid].append((role, content, ts, touch, extra))
+            return None
         row = {"id": sum(len(s["messages"]) for s in STORED.values()) + 1, "session_id": sid, "role": role,
                "content": content, "tool_call_id": None, "tool_calls": None, "tool_name": None, "timestamp": ts,
                "token_count": None, "finish_reason": None, "reasoning": None, "reasoning_content": None,
@@ -996,6 +1008,13 @@ def bot_title(profile):
     return "Hermes" if PROFILES[profile]["is_default"] else profile.replace("-", " ").title()
 
 
+def write_held_save(stored):
+    """The flush after a busy database: every row the turn held back, in one write, each with its own time."""
+    with LOCK:
+        for role, content, ts, touch, extra in HELD_SAVES.pop(stored, []):
+            add_message(stored, role, content, ts, touch, **extra)
+
+
 def ensure_row(sid):
     """Bot Chats are lazy: the stored row appears on the first prompt."""
     runtime = RUNTIME[sid]
@@ -1024,6 +1043,8 @@ def persisted_turn(rows, final_row):
 
 def finish(sid, stored, text, status="complete", error=None):
     if RUNTIME[sid].get("dead"):
+        with LOCK:
+            HELD_SAVES.pop(stored, None)  # nor what a busy database held back
         raise SystemExit  # the gateway restarted under the turn (/api/mock/restart-gateway): it stores nothing more
     final_row = None
     if text:
@@ -1042,10 +1063,13 @@ def finish(sid, stored, text, status="complete", error=None):
     if error:
         payload["error"] = error
     with LOCK:
-        receipt = persisted_turn(list(STORED[stored]["messages"]), final_row) if stored in STORED else None
+        held = stored in HELD_SAVES
+        receipt = persisted_turn(list(STORED[stored]["messages"]), final_row) if stored in STORED and not held else None
     if receipt:
         payload["persisted_turn"] = receipt
     emit(sid, "message.complete", payload)
+    if held:
+        threading.Timer(HELD_SAVE_SECONDS, write_held_save, args=(stored,)).start()
     with LOCK:
         RUNTIME[sid]["running"] = False
         RUNTIME[sid]["inflight"] = None
@@ -1256,13 +1280,56 @@ CLARIFY_DOSE = {"qid": "dose", "question": "Omega-3 1000 mg: how many capsules a
                 "choices": ["1 with breakfast (Recommended)", "1 with dinner", "2 with dinner"]}
 
 
-def clarify_step(sid, params, timeout=300):
-    """Hermes's clarify tool: a running step ("Asking a question") while its card waits."""
+RECOMMENDED = "(Recommended)"
+
+
+def strip_recommended(text):
+    """hermes-agent tools/clarify_tool.py strip_recommended: the label is presentation only."""
+    text = str(text).strip()
+    return text[:-len(RECOMMENDED)].strip() if text.casefold().endswith(RECOMMENDED.casefold()) else text
+
+
+def clarify_result(params, reply, interrupted=False):
+    """The clarify tool's stored result, as hermes-agent tools/clarify_tool.py `_result` and
+    `_response_status` write it: one response per question in order, each answered, skipped (sent
+    as null or empty) or unanswered (left out), and how the wait ended."""
+    answers = (reply or {}).get("answers") or {}
+    responses = []
+    for question in params["questions"]:
+        qid, multi = question.get("qid", ""), bool(question.get("multi_select"))
+        raw = answers.get(qid)
+        cleaned = None
+        if raw not in (None, ""):
+            if multi:
+                cleaned = [strip_recommended(item) for item in (raw if isinstance(raw, list) else [raw]) if str(item).strip()]
+            else:
+                cleaned = strip_recommended(raw)
+        status = "answered" if cleaned else ("skipped" if qid in answers else "unanswered")
+        offered = [strip_recommended(c) for c in question.get("choices") or []] or None
+        responses.append({"question": question["question"], "choices_offered": offered, "status": status,
+                          "user_response": cleaned or None})
+    outcome = "submitted" if reply is not None else ("cancelled" if interrupted else "timed_out")
+    return json.dumps({"responses": responses, "outcome": outcome}, ensure_ascii=False)
+
+
+def clarify_step(sid, stored, params, timeout=300, add=None):
+    """Hermes's clarify tool: a running step ("Asking a question") while its card waits, stored
+    as the call and its result like any tool, so the answer stays next to the question after a
+    reload (docs/quick-actions.md §1). `add` writes to the store that holds `stored`: Bot Chats
+    keep their rows in the gateway mock's store, not in this one."""
+    add = add or add_message
     call = f"call_{uuid.uuid4().hex[:8]}"
-    emit(sid, "tool.start", {"tool_id": call, "name": "clarify", "context": params["questions"][0]["question"][:80], "args": params})
+    # What the model called: the questions without the mock's qids or the label the UI adds.
+    args = {"questions": [{key: ([strip_recommended(c) for c in value] if key == "choices" else value)
+                           for key, value in q.items() if key != "qid"} for q in params["questions"]]}
+    add(stored, "assistant", "", tool_calls=[{"id": call, "type": "function", "function": {"name": "clarify", "arguments": json.dumps(args, ensure_ascii=False)}}],
+                finish_reason="tool_calls")
+    emit(sid, "tool.start", {"tool_id": call, "name": "clarify", "context": params["questions"][0]["question"][:80], "args": args})
     result = server_request(sid, "clarify", params, timeout=timeout)
-    emit(sid, "tool.complete", {"tool_id": call, "name": "clarify", "args": params, "duration_s": 0,
-                                "result": json.dumps(result or {}), "summary": None})
+    stored_result = clarify_result(params, result, interrupted=RUNTIME[sid]["interrupt"])
+    add(stored, "tool", stored_result, tool_call_id=call, tool_name="clarify")
+    emit(sid, "tool.complete", {"tool_id": call, "name": "clarify", "args": args, "duration_s": 0,
+                                "result": stored_result, "summary": None})
     return result
 
 
@@ -1271,6 +1338,9 @@ def run_turn(sid, text):
     stored = ensure_row(sid)
     profile = runtime["profile"]
     me = bot_title(profile)
+    if "held save" in text.split("\n\n[@mentions resolved", 1)[0].lower():
+        with LOCK:
+            HELD_SAVES.setdefault(stored, [])
     begin_turn(sid, stored, text, add_message)
     time.sleep(0.3)
     lower = text.lower()
@@ -1309,7 +1379,7 @@ def run_turn(sid, text):
         emit(sid, "message.interim", {"text": f"I'm {bot_title(profile)}. I can turn records into agendas and summaries, plan "
                                               "events and keep the paperwork straight. Two questions before I connect "
                                               "your accounts.", "already_streamed": False})
-        result = server_request(sid, "clarify", {"questions": CLARIFY_PAIR})
+        result = clarify_step(sid, stored, {"questions": CLARIFY_PAIR})
         if runtime["interrupt"]:
             return finish(sid, stored, "", status="interrupted")
         answer = f"Set up with: {json.dumps((result or {}).get('answers'), ensure_ascii=False)}."
@@ -1330,7 +1400,7 @@ def run_turn(sid, text):
         results = [None] * len(asks)
 
         def one(index):
-            results[index] = clarify_step(sid, asks[index])
+            results[index] = clarify_step(sid, stored, asks[index])
         threads = [threading.Thread(target=one, args=(i,)) for i in range(len(asks))]
         for t in threads:
             t.start()
