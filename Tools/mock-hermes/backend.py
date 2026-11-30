@@ -11,6 +11,7 @@ turns instead of a model, so no provider credentials or spend are needed.
 
 Scripted Bot Chat behaviour by message content:
   contains "approve"  -> asks for approval (a server->client JSON-RPC request) first
+  "approve" + "clarify" -> an approval in front of a question, both waiting at once, each answered by its id
   contains "disk"     -> surveys Docker disk usage, then asks to prune it
   contains "fail"     -> the turn fails
   contains "slow"     -> a long multi-tool turn (good for testing stop and reconnect); with "compact",
@@ -148,6 +149,9 @@ CURRENT = threading.local()  # .peer: the socket whose request a METHODS handler
 CLIENTS = set()    # connected WebSocket peers
 DROP = {"settle": 0, "refuse_until": 0.0}  # /api/mock/drop-sockets: resumes answered 4009, sockets refused
 HISTORY_DOWN = {"until": 0.0, "status": 502}  # /api/mock/history-down: stored chats' messages refused meanwhile
+# /api/mock/rotate-token: signed-in calls the session token alone no longer gets through.
+# `blips` refuses that many more with the right token; `refuse` refuses every token from now on.
+ROTATION = {"blips": 0, "refuse": False, "log": False}
 TICKETS = {}       # ws ticket -> expiry
 SESSIONS_AUTH = {} # access cookie -> username
 STATUS_EXTRA = {}  # fields setup.py adds to /api/status (gateway_running, fts_rebuild)
@@ -161,6 +165,22 @@ CONFIG = {"token": secrets.token_urlsafe(24), "password": None, "username": "adm
 # --webapp-gateway: the gateway's Webapp sign-in (docs/development.md). Its cookies end in
 # `_<gateway>` and a login needs the `hermes_webapp_signin` binding too.
 WEBAPP = {"gateway": None, "token": secrets.token_urlsafe(24), "sent": None}
+
+
+def rotate_token(body):
+    """`POST /api/mock/rotate-token`: a backend that restarted with a new session token (`{}`,
+    or `{"token": "..."}` for a chosen one), a passing hiccup that refuses the next `blips`
+    signed-in calls even with the right token, or one that refuses every token (`{"refuse": true}`,
+    `false` to stop). The answer never carries the token."""
+    with LOCK:
+        if "blips" not in body and "refuse" not in body:
+            CONFIG["token"] = str(body.get("token") or secrets.token_urlsafe(24))
+        if "blips" in body:
+            ROTATION["blips"] = max(0, int(body["blips"]))
+        if "refuse" in body:
+            ROTATION["refuse"] = bool(body["refuse"])
+        ROTATION["log"] = True
+        return {"ok": True, "blips": ROTATION["blips"], "refuse": ROTATION["refuse"]}
 
 
 def ws_max_bytes():
@@ -247,10 +267,22 @@ def add_session(profile, title, *, hidden=False, source="tui", started=None, sid
     return sid
 
 
+# "held save": a chat whose database is busy for a turn (stored id -> the rows waiting). Hermes'
+# flush writes a turn's rows in one transaction (`agent/session_persistence.py`
+# `_db_flush_write`); one that fails leaves them unwritten for the next flush, so reads meanwhile
+# have none of the turn and `message.complete` has no `persisted_turn` (no committed rows,
+# `agent/persisted_turn_receipt.py`). The next flush writes them all at once, ids then.
+HELD_SAVES = {}
+HELD_SAVE_SECONDS = 10
+
+
 def add_message(sid, role, content, ts=None, touch=True, **extra):
     with LOCK:
         session = STORED[sid]
         ts = ts or time.time()
+        if sid in HELD_SAVES:
+            HELD_SAVES[sid].append((role, content, ts, touch, extra))
+            return None
         row = {"id": sum(len(s["messages"]) for s in STORED.values()) + 1, "session_id": sid, "role": role,
                "content": content, "tool_call_id": None, "tool_calls": None, "tool_name": None, "timestamp": ts,
                "token_count": None, "finish_reason": None, "reasoning": None, "reasoning_content": None,
@@ -977,6 +1009,13 @@ def bot_title(profile):
     return "Hermes" if PROFILES[profile]["is_default"] else profile.replace("-", " ").title()
 
 
+def write_held_save(stored):
+    """The flush after a busy database: every row the turn held back, in one write, each with its own time."""
+    with LOCK:
+        for role, content, ts, touch, extra in HELD_SAVES.pop(stored, []):
+            add_message(stored, role, content, ts, touch, **extra)
+
+
 def ensure_row(sid):
     """Bot Chats are lazy: the stored row appears on the first prompt."""
     runtime = RUNTIME[sid]
@@ -1005,6 +1044,8 @@ def persisted_turn(rows, final_row):
 
 def finish(sid, stored, text, status="complete", error=None):
     if RUNTIME[sid].get("dead"):
+        with LOCK:
+            HELD_SAVES.pop(stored, None)  # nor what a busy database held back
         raise SystemExit  # the gateway restarted under the turn (/api/mock/restart-gateway): it stores nothing more
     final_row = None
     if text:
@@ -1023,10 +1064,13 @@ def finish(sid, stored, text, status="complete", error=None):
     if error:
         payload["error"] = error
     with LOCK:
-        receipt = persisted_turn(list(STORED[stored]["messages"]), final_row) if stored in STORED else None
+        held = stored in HELD_SAVES
+        receipt = persisted_turn(list(STORED[stored]["messages"]), final_row) if stored in STORED and not held else None
     if receipt:
         payload["persisted_turn"] = receipt
     emit(sid, "message.complete", payload)
+    if held:
+        threading.Timer(HELD_SAVE_SECONDS, write_held_save, args=(stored,)).start()
     with LOCK:
         RUNTIME[sid]["running"] = False
         RUNTIME[sid]["inflight"] = None
@@ -1237,14 +1281,98 @@ CLARIFY_DOSE = {"qid": "dose", "question": "Omega-3 1000 mg: how many capsules a
                 "choices": ["1 with breakfast (Recommended)", "1 with dinner", "2 with dinner"]}
 
 
-def clarify_step(sid, params, timeout=300):
-    """Hermes's clarify tool: a running step ("Asking a question") while its card waits."""
+RECOMMENDED = "(Recommended)"
+
+
+def strip_recommended(text):
+    """hermes-agent tools/clarify_tool.py strip_recommended: the label is presentation only."""
+    text = str(text).strip()
+    return text[:-len(RECOMMENDED)].strip() if text.casefold().endswith(RECOMMENDED.casefold()) else text
+
+
+def clarify_result(params, reply, interrupted=False):
+    """The clarify tool's stored result, as hermes-agent tools/clarify_tool.py `_result` and
+    `_response_status` write it: one response per question in order, each answered, skipped (sent
+    as null or empty) or unanswered (left out), and how the wait ended."""
+    answers = (reply or {}).get("answers") or {}
+    responses = []
+    for question in params["questions"]:
+        qid, multi = question.get("qid", ""), bool(question.get("multi_select"))
+        raw = answers.get(qid)
+        cleaned = None
+        if raw not in (None, ""):
+            if multi:
+                cleaned = [strip_recommended(item) for item in (raw if isinstance(raw, list) else [raw]) if str(item).strip()]
+            else:
+                cleaned = strip_recommended(raw)
+        status = "answered" if cleaned else ("skipped" if qid in answers else "unanswered")
+        offered = [strip_recommended(c) for c in question.get("choices") or []] or None
+        responses.append({"question": question["question"], "choices_offered": offered, "status": status,
+                          "user_response": cleaned or None})
+    outcome = "submitted" if reply is not None else ("cancelled" if interrupted else "timed_out")
+    return json.dumps({"responses": responses, "outcome": outcome}, ensure_ascii=False)
+
+
+def clarify_step(sid, stored, params, timeout=300, add=None):
+    """Hermes's clarify tool: a running step ("Asking a question") while its card waits, stored
+    as the call and its result like any tool, so the answer stays next to the question after a
+    reload (docs/quick-actions.md §1). `add` writes to the store that holds `stored`: Bot Chats
+    keep their rows in the gateway mock's store, not in this one."""
+    add = add or add_message
     call = f"call_{uuid.uuid4().hex[:8]}"
-    emit(sid, "tool.start", {"tool_id": call, "name": "clarify", "context": params["questions"][0]["question"][:80], "args": params})
+    # What the model called: the questions without the mock's qids or the label the UI adds.
+    args = {"questions": [{key: ([strip_recommended(c) for c in value] if key == "choices" else value)
+                           for key, value in q.items() if key != "qid"} for q in params["questions"]]}
+    add(stored, "assistant", "", tool_calls=[{"id": call, "type": "function", "function": {"name": "clarify", "arguments": json.dumps(args, ensure_ascii=False)}}],
+                finish_reason="tool_calls")
+    emit(sid, "tool.start", {"tool_id": call, "name": "clarify", "context": params["questions"][0]["question"][:80], "args": args})
     result = server_request(sid, "clarify", params, timeout=timeout)
-    emit(sid, "tool.complete", {"tool_id": call, "name": "clarify", "args": params, "duration_s": 0,
-                                "result": json.dumps(result or {}), "summary": None})
+    stored_result = clarify_result(params, result, interrupted=RUNTIME[sid]["interrupt"])
+    add(stored, "tool", stored_result, tool_call_id=call, tool_name="clarify")
+    emit(sid, "tool.complete", {"tool_id": call, "name": "clarify", "args": args, "duration_s": 0,
+                                "result": stored_result, "summary": None})
     return result
+
+
+def gated_clarify(sid, stored):
+    """An approval in front of a question: the model calls a command and the clarify tool at once
+    (parallel tool calls), so both server requests wait, the approval first, each answered by its
+    own id. The turn goes on once both are answered (docs/quick-actions.md §7)."""
+    runtime = RUNTIME[sid]
+    emit(sid, "message.interim", {"text": "I'll clean the build folder, and I need one answer before I deploy.",
+                                  "already_streamed": False})
+    command = "rm -rf ./build && make release"
+    params = {"questions": [{"qid": "where", "question": "Where should I deploy the build?",
+                             "choices": ["Staging (Recommended)", "Production"]}]}
+    results = {}
+
+    def approve():
+        results["approval"] = server_request(sid, "approval", {
+            "request_id": f"ap_{uuid.uuid4().hex[:6]}", "command": command,
+            "description": "Recursive delete", "choices": ["once", "session", "always", "deny"]})
+
+    def ask():
+        results["clarify"] = clarify_step(sid, stored, params)
+    threads = [threading.Thread(target=approve), threading.Thread(target=ask)]
+    for t in threads:
+        t.start()
+        time.sleep(0.15)
+    for t in threads:
+        t.join()
+    if runtime["interrupt"]:
+        return finish(sid, stored, "", status="interrupted")
+    choice = (results.get("approval") or {}).get("choice", "deny")
+    if choice == "deny":
+        built = "I left the build folder alone"
+    else:
+        tool(sid, stored, "terminal", {"command": command},
+             json.dumps({"output": "Release build succeeded in 41.2s", "exit_code": 0}), 1.6, command)
+        built = "The release build **succeeded in 41.2 s**"
+    said = ((results.get("clarify") or {}).get("answers") or {}).get("where")
+    said = strip_recommended(said) if isinstance(said, str) and said.strip() else None
+    answer = f"{built}. Deploying to **{said}** now." if said else f"{built}. No answer on where, so I'll hold the deploy."
+    stream(sid, answer)
+    return finish(sid, stored, answer)
 
 
 def run_turn(sid, text):
@@ -1252,6 +1380,9 @@ def run_turn(sid, text):
     stored = ensure_row(sid)
     profile = runtime["profile"]
     me = bot_title(profile)
+    if "held save" in text.split("\n\n[@mentions resolved", 1)[0].lower():
+        with LOCK:
+            HELD_SAVES.setdefault(stored, [])
     begin_turn(sid, stored, text, add_message)
     time.sleep(0.3)
     lower = text.lower()
@@ -1284,13 +1415,16 @@ def run_turn(sid, text):
         time.sleep(0.4)
         return finish(sid, stored, "", status="error", error="The model provider returned 529: overloaded. Try again in a moment.")
 
+    if "approve" in visible.lower() and "clarify" in visible.lower():
+        return gated_clarify(sid, stored)
+
     if "clarify pair" in visible.lower():
         # A reply, then two questions in one card, the first answered at length (Bot Chats and
         # Hermes chats both).
         emit(sid, "message.interim", {"text": f"I'm {bot_title(profile)}. I can turn records into agendas and summaries, plan "
                                               "events and keep the paperwork straight. Two questions before I connect "
                                               "your accounts.", "already_streamed": False})
-        result = server_request(sid, "clarify", {"questions": CLARIFY_PAIR})
+        result = clarify_step(sid, stored, {"questions": CLARIFY_PAIR})
         if runtime["interrupt"]:
             return finish(sid, stored, "", status="interrupted")
         answer = f"Set up with: {json.dumps((result or {}).get('answers'), ensure_ascii=False)}."
@@ -1311,7 +1445,7 @@ def run_turn(sid, text):
         results = [None] * len(asks)
 
         def one(index):
-            results[index] = clarify_step(sid, asks[index])
+            results[index] = clarify_step(sid, stored, asks[index])
         threads = [threading.Thread(target=one, args=(i,)) for i in range(len(asks))]
         for t in threads:
             t.start()
@@ -2800,7 +2934,14 @@ class Handler(BaseHTTPRequestHandler):
                 expiry = TICKETS.pop(ticket, None) if ticket else None
             return expiry is not None and expiry > time.time()
         token = self.headers.get("X-Hermes-Session-Token") or (query or {}).get("token", [None])[0]
-        return token == CONFIG["token"]
+        with LOCK:
+            refused = ROTATION["refuse"] or (token == CONFIG["token"] and ROTATION["blips"] > 0)
+            if refused and not ROTATION["refuse"]:
+                ROTATION["blips"] -= 1
+        if ROTATION["log"] and (refused or token != CONFIG["token"]):
+            # The path only, never the token: enough to count what a refusal costs.
+            print("[backend] refused a signed-in call:", self.command, urlparse(self.path).path, flush=True)
+        return not refused and token == CONFIG["token"]
 
     def do_HEAD(self):
         # Hermes's file routes answer HEAD as GET without the body (`/api/files/stream`,
@@ -2857,6 +2998,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return self.wfile.write(data)
         if url.path == "/":
+            if ROTATION["log"]:
+                print("[backend] start page read", flush=True)
             gated = CONFIG["password"] or CONFIG.get("auth_providers")
             html = INDEX.format(token=json.dumps("" if gated else CONFIG["token"])).encode()
             self.send_response(200)
@@ -3025,6 +3168,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True, "until": STALL["until"]})
         if url.path == "/api/mock/starve":
             return self.send_json(200, STARVE.configure(body))
+        if url.path == "/api/mock/rotate-token":
+            return self.send_json(200, rotate_token(body))
         wait_out_stall()
         if url.path.startswith("/mock-provider/") and "MOCK_PROVIDER" in globals():
             # audio.py: the speech provider client-direct voice-config points at, so voice

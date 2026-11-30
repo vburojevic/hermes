@@ -42,16 +42,54 @@ private struct ClarifyCard: View {
     let questions: [HermesRequest.Question]
     let conversation: ConversationModel
 
-    @State private var step = 0
-    @State private var answers: [String: String] = [:]
-    @State private var picked: [String: Set<String>] = [:]
     @State private var other = ""
     @State private var editingOther = false
     @State private var freeText = ""
 
-    private var question: HermesRequest.Question { questions[min(step, questions.count - 1)] }
-    private var isSteps: Bool { questions.count > 1 }
-    private var isLast: Bool { step >= questions.count - 1 }
+    /// The step on show and the answers so far, kept by the chat so Send in the composer answers
+    /// the step this card shows (`composerAnswerStep`, `docs/quick-actions.md` §1).
+    private var state: ClarifySteps {
+        get {
+            if let kept = conversation.clarifySteps[request.id], kept.questions == questions { return kept }
+            return ClarifySteps(questions: questions)
+        }
+        nonmutating set { conversation.clarifySteps[request.id] = newValue }
+    }
+
+    private var step: Int {
+        get { state.step }
+        nonmutating set {
+            // A step taken here clears the composer's "Answer saved."
+            var moved = state
+            moved.step = newValue
+            moved.savedFromComposer = false
+            state = moved
+        }
+    }
+
+    private var answers: [String: String] {
+        get { state.answers }
+        nonmutating set { state.answers = newValue }
+    }
+
+    private var picked: [String: Set<String>] {
+        get { state.picked }
+        nonmutating set { state.picked = newValue }
+    }
+
+    private var question: HermesRequest.Question { state.question }
+    private var isSteps: Bool { state.isSteps }
+    private var isLast: Bool { state.isLast }
+
+    /// Words in the composer answer this question when sent, so the card shows no pick of its own
+    /// until they're sent or cleared.
+    private var composerAnswers: Bool {
+        guard conversation.hasDraftText else { return false }
+        switch conversation.composerRoute {
+        case .answer(let id), .answerStep(_, _, let id): return id == question.id
+        case .none, .message, .command: return false
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -71,9 +109,11 @@ private struct ClarifyCard: View {
                             Button {
                                 step = questions.firstIndex(of: item.0) ?? 0
                             } label: {
-                                TagLabel(title: "\(Self.short(item.0.question)): \(item.1)", symbol: "checkmark")
+                                TagLabel(title: "\(ClarifySteps.short(item.0.question)): \(item.1)", symbol: "checkmark")
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(String(localized: "Answered, \(ClarifySteps.short(item.0.question)): \(item.1)"))
+                            .accessibilityHint("Changes this answer")
                         }
                     }
                 }
@@ -97,7 +137,9 @@ private struct ClarifyCard: View {
                             label: parts.label,
                             detail: parts.detail,
                             style: question.multiSelect ? .check : .radio,
-                            isSelected: question.multiSelect ? picked[question.id, default: []].contains(choice) : answers[question.id] == choice
+                            isSelected: question.multiSelect
+                                ? picked[question.id, default: []].contains(choice)
+                                : answers[question.id] == choice && !composerAnswers
                         ) {
                             choose(choice)
                         }
@@ -224,30 +266,11 @@ private struct ClarifyCard: View {
 
     private func skipQuestion() {
         answers[question.id] = nil
-        if isLast { send(skippingCurrent: true) } else { step += 1 }
+        if isLast { send() } else { step += 1 }
     }
 
-    private func send(skippingCurrent: Bool = false) {
-        var result: [String: JSONValue] = [:]
-        for question in questions {
-            let chosen = question.choices.filter { picked[question.id, default: []].contains($0) }
-            if question.multiSelect, answers[question.id] != nil, !chosen.isEmpty {
-                // Hermes reads a multi-select answer as a list; a string is one typed answer.
-                result[question.id] = .array(chosen.map(JSONValue.string))
-            } else {
-                result[question.id] = answers[question.id].map(JSONValue.string) ?? .null
-            }
-        }
-        let given = questions.compactMap { answers[$0.id].map { RequestDock.choiceParts($0).label } }
-        let receipt = given.isEmpty
-            ? String(localized: "Skipped · \(Self.short(questions[0].question))")
-            : String(localized: "Answered · \(given.joined(separator: " · "))")
-        conversation.answer(request, with: .object(["answers": .object(result)]), receipt: receipt)
-    }
-
-    static func short(_ question: String) -> String {
-        let words = question.split(separator: " ")
-        return words.count <= 4 ? question : words.prefix(4).joined(separator: " ") + "…"
+    private func send() {
+        conversation.answerSteps(request, state)
     }
 }
 

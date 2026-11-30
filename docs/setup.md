@@ -179,6 +179,17 @@ have been fixed since), or when the person asks again (Check Again in Settings �
 reconnect). Before, a refused sign-in was asked again every few seconds for as long as the app
 ran.
 
+An Automatic link reads its session token from the backend's start page, and Hermes mints a new
+one each time `hermes serve` starts, so one 401 to a signed-in call isn't a refusal yet.
+`BackendClient` (made with `rereadsSessionToken` for Automatic links) reads the page once more,
+lifts its stop even when the page carries the same token, and asks that call once again. Calls
+refused while the page is being read wait for that one read and share it, and a 401 that comes
+after it, before any signed-in call has succeeded with the token it found, reads nothing more.
+Only a second 401, or a page without a token, counts as refused: the backend hears about two
+requests and one page read, and then nothing, as above. Token and password links stop at the
+first 401. Before, one passing 401 on an Automatic link stopped every call, and the chat showed
+"The backend refused Bot Mode's sign-in…" while the backend was fine.
+
 Where the stop shows, as drawn:
 
 - Settings → Setup: Bot Mode's row, Not set up with "Sign-in refused, so Bot Mode stopped

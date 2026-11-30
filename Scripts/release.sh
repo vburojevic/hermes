@@ -28,6 +28,8 @@ set -euo pipefail
 umask 022
 export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 ASC_BYPASS_KEYCHAIN=1
 cd "$(dirname "$0")/.."
+# Builds share the Mac with other work, so they use at most half its cores.
+JOBS=$(( $(sysctl -n hw.ncpu) / 2 )); [ "$JOBS" -ge 1 ] || JOBS=1
 
 IOS=1 MAC=1 DRY_RUN=0
 BUILD_NUMBER="$(date -u +%y%m%d%H%M)"
@@ -170,7 +172,7 @@ if [ "$CI_RELEASE" = 1 ]; then
   XCB+=(xcodebuild)
 fi
 command -v xcodegen >/dev/null && xcodegen generate --quiet
-(cd Packages/HermesKit && swift test 2>&1 | grep -E "Test run with" | tail -1)
+(cd Packages/HermesKit && swift test --jobs "$JOBS" 2>&1 | grep -E "Test run with" | tail -1)
 
 # --- Signing keychain (escrowed identities, temporary) ---------------------------------------
 WORK="$(umask 077; mktemp -d -t hermes-release)"
@@ -327,7 +329,7 @@ archive() { # <iOS|macOS>
   local style=()
   [ "$1" = macOS ] && style=(CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=$DEVID_SHA")
   "${XCB[@]}" archive -project Hermes.xcodeproj -scheme Hermes -configuration Release \
-    -destination "generic/platform=$1" -archivePath "$OUT/Hermes-$1.xcarchive" -derivedDataPath "$RELEASE_DERIVED_DATA" \
+    -destination "generic/platform=$1" -archivePath "$OUT/Hermes-$1.xcarchive" -derivedDataPath "$RELEASE_DERIVED_DATA" -jobs "$JOBS" \
     -allowProvisioningUpdates "${AUTH[@]}" DEVELOPMENT_TEAM="$TEAM_ID" ${style[@]+"${style[@]}"} \
     CURRENT_PROJECT_VERSION="$BUILD_NUMBER" > "$OUT/archive-$1.log" 2>&1 \
     || { grep -m 20 -E "error:" "$OUT/archive-$1.log" || true; exit 1; }

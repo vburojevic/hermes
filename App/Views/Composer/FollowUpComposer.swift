@@ -493,8 +493,10 @@ private struct OrderBadge: View {
 struct ComposerStrip: View {
     let symbol: String
     let text: String
-    let closeLabel: LocalizedStringKey
-    let onClose: () -> Void
+    var closeLabel: LocalizedStringKey = ""
+    /// No ✕ where the strip only says where Send goes (`composerNotAnswer`): it leaves when the
+    /// draft or the request changes.
+    var onClose: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 8) {
@@ -505,16 +507,23 @@ struct ComposerStrip: View {
             Text(text)
                 .font(.footnote)
                 .foregroundStyle(Theme.secondaryText)
-                .lineLimit(1)
+                // Where Send goes is read whole, so it wraps at large text sizes; a quote or an
+                // edit stays one line.
+                .lineLimit(onClose == nil ? nil : 1)
+                // The field below takes the height it wants first; without this the strip is
+                // squeezed back to one truncated line.
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: onClose) {
-                Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(Theme.tertiaryText)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
+            if let onClose {
+                Button(action: onClose) {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Theme.tertiaryText)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(closeLabel)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(closeLabel)
         }
         .padding(.horizontal, 6)
     }

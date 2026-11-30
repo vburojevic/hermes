@@ -67,7 +67,10 @@ struct RequestDockTests {
     @Test func listsFormsAndOtherRequestsAreNotAnsweredInWords() {
         let multi = clarify([.init(id: "notes", question: "Which changes?", choices: ["A", "B"], multiSelect: true)])
         #expect(RequestDock.typedAnswer("A", to: multi) == nil)
-        #expect(RequestDock.typedAnswer("A", to: clarify([dose, .init(id: "b", question: "B?")])) == nil)
+        // A card of several questions takes the step on show, not one answer for all of them.
+        let pair = clarify([dose, .init(id: "b", question: "B?")])
+        #expect(RequestDock.typedAnswer("A", to: pair) == nil)
+        #expect(ComposerRoute.decide(shown: .request(pair), draft: .init()) == .answerStep(number: 1, of: 2, questionID: "dose"))
         // A password never comes from the composer.
         let sudo = HermesRequest(id: "srq-3", method: "sudo", kind: .sudo(command: "sudo true"))
         #expect(RequestDock.typedAnswer("hunter2", to: sudo) == nil)

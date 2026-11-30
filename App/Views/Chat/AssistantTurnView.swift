@@ -25,6 +25,8 @@ struct AssistantTurnView: View, Equatable {
     /// It answers a voice message: it opens with the Bot's voice (`docs/voice.md` §2). The
     /// latest such reply may play by itself.
     var answersVoice: SpokenReply = .none
+    /// Who asks its questions: "Hermes", or the Bot (`SettledQuestionView`).
+    var asker = "Hermes"
 
     enum SpokenReply: Equatable {
         case none, earlier, latest
@@ -39,6 +41,7 @@ struct AssistantTurnView: View, Equatable {
             && lhs.rowKey == rhs.rowKey && lhs.pendingSteers == rhs.pendingSteers
             && lhs.extraTeamIDs == rhs.extraTeamIDs && lhs.onBranch == rhs.onBranch
             && lhs.memoryContext == rhs.memoryContext && lhs.answersVoice == rhs.answersVoice
+            && lhs.asker == rhs.asker
     }
 
     @Environment(\.helperStore) private var helperStore
@@ -150,6 +153,11 @@ struct AssistantTurnView: View, Equatable {
                         ToolAttachments(tool: tool)
                     }
                 }
+            }
+            // Questions Hermes asked on the way, each with the person's answer beside it
+            // (`docs/quick-actions.md` §1), before what it went on to say.
+            ForEach(turn.questions) { question in
+                SettledQuestionView(question: question, asker: asker)
             }
             // Audio the Bot sent plays before its words (`listenStrip`, `docs/voice.md` §2).
             ForEach(turn.audio) { audio in
