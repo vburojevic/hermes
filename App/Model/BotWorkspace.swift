@@ -351,6 +351,15 @@ final class BotWorkspace: Identifiable {
         return model
     }
 
+    @ObservationIgnored private var botCardModels: [String: BotCardsModel] = [:]
+    /// A Bot's Board cards for its Bot Chat (`docs/bots-groups-skills.md` §1.4), one per Bot.
+    func botCards(for profile: String) -> BotCardsModel {
+        if let model = botCardModels[profile] { return model }
+        let model = BotCardsModel(workspace: self, profile: profile)
+        botCardModels[profile] = model
+        return model
+    }
+
     /// The project on screen: its home, its Board, or a chat in it (⇧⌘B opens its Board).
     var currentProjectID: String? {
         switch selection {
@@ -1794,6 +1803,7 @@ final class BotWorkspace: Identifiable {
         widgets.tearDown()
         setupCenter?.tearDown()
         titleRefreshTasks.values.forEach { $0.cancel() }
+        botCardModels.values.forEach { $0.tearDown() }
         // Last, after the chats' `cancelAll` recounts that may have started it again.
         busyClearing?.cancel()
         busyClearing = nil
