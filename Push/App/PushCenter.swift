@@ -915,6 +915,34 @@ final class PushCenter {
         }
     }
 
+    /// Opens the chat a Live Activity's tap names (`ChatLink`, `docs/notifications.md` §4), once
+    /// the Bots and the chat list are in, as for a notice. Only a chat the app knows opens; any
+    /// other lands on the chat list. It only shows the chat: nothing is sent, answered or fetched
+    /// for it, and no draft changes.
+    func show(_ link: ChatLink, in workspace: BotWorkspace) {
+        let loading = { workspace.roster.map { !$0.hasLiveList } == true || !workspace.hasFetchedSessions }
+        guard loading() else { return open(link, in: workspace) }
+        Task { [weak self] in
+            for _ in 0..<20 where loading() {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            self?.open(link, in: workspace)
+        }
+    }
+
+    private func open(_ link: ChatLink, in workspace: BotWorkspace) {
+        switch routing(in: workspace).knownChat(link.session) {
+        case .bot(let profile)?:
+            workspace.sidebarMode = .bots
+            workspace.selection = .bot(profile)
+        case .chat(let key)?:
+            workspace.sidebarMode = .chats
+            workspace.selection = .session(key)
+        default:
+            workspace.showChatList()
+        }
+    }
+
     private func go(to destination: NoticeDestination?, _ notice: PushNotice, in workspace: BotWorkspace) {
         switch destination {
         case .card(let card, let board, let projectID)?:

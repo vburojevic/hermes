@@ -111,6 +111,86 @@ enum BoardCopy {
         }
     }
 
+    // MARK: A Bot's cards
+
+    /// A group's words in the line of counts (`docs/bots-groups-skills.md` §1.4): "2 need you",
+    /// "1 running", "1 in review".
+    static func line(_ group: BotTaskStrip.Group, count: Int) -> String {
+        switch group {
+        case .needsYou: count == 1 ? String(localized: "1 needs you") : String(localized: "\(count) need you")
+        case .running: String(localized: "\(count) running")
+        case .review: String(localized: "\(count) in review")
+        case .ready: String(localized: "\(count) ready")
+        case .waiting: String(localized: "\(count) waiting")
+        case .done: String(localized: "\(count) done")
+        }
+    }
+
+    /// A group's header in the open list.
+    static func name(_ group: BotTaskStrip.Group) -> String {
+        switch group {
+        case .needsYou: String(localized: "Needs you")
+        case .running: String(localized: "Running")
+        case .review: String(localized: "In review")
+        case .ready: String(localized: "Ready")
+        case .waiting: String(localized: "Waiting")
+        case .done: String(localized: "Done")
+        }
+    }
+
+    /// The line read whole, every group, also when it folds: "Cards, 2 running, 1 ready".
+    static func spokenLine(_ strip: BotTaskStrip) -> String {
+        let groups = strip.sections.map { line($0.group, count: $0.count) }
+        return ([String(localized: "Cards")] + groups).joined(separator: ", ")
+    }
+
+    /// A card's state in the open list: the Board's badge where it has one, else the column's
+    /// own words ("Ready", "To Do", "Triage", "2 of 5 done").
+    static func badge(for item: BotTaskStrip.Card, now: Date) -> (title: String, symbol: String?, style: TagLabel.Style) {
+        switch item.state {
+        case .review:
+            return (String(localized: "In review"), nil, .neutral)
+        case .parent(let done, let total):
+            return (String(localized: "\(done) of \(total) done"), nil, .neutral)
+        case .idle:
+            return (BoardColumn(key: item.card.column, label: "").title, nil, .neutral)
+        default:
+            guard let badge = badge(for: item.state, checks: nil, now: now) else {
+                return (BoardColumn(key: item.card.column, label: "").title, nil, .neutral)
+            }
+            return (badge.title, badge.symbol, badge.style)
+        }
+    }
+
+    /// A card's state for VoiceOver ("Running for 6 minutes", "Ready").
+    static func spoken(_ item: BotTaskStrip.Card, now: Date) -> String {
+        switch item.state {
+        case .done(let at):
+            guard let at else { return String(localized: "Done") }
+            let seconds = now.timeIntervalSince(at)
+            if seconds < 60 { return String(localized: "Done just now") }
+            if seconds < 3600 {
+                let minutes = Int(seconds / 60)
+                return minutes == 1 ? String(localized: "Done 1 minute ago") : String(localized: "Done \(minutes) minutes ago")
+            }
+            let hours = Int(seconds / 3600)
+            return hours == 1 ? String(localized: "Done 1 hour ago") : String(localized: "Done \(hours) hours ago")
+        case .stale(let since):
+            let minutes = max(1, Int(now.timeIntervalSince(since) / 60))
+            return String(localized: "No word for \(minutes) minutes")
+        case .running, .parent:
+            return spoken(item.state, checks: nil, now: now) ?? badge(for: item, now: now).title
+        default:
+            return badge(for: item, now: now).title
+        }
+    }
+
+    static func showAll(_ count: Int) -> String { String(localized: "Show All \(count) Cards") }
+
+    static var loadFailed: String { String(localized: "Couldn't load cards") }
+
+    static func loadFailed(board: String) -> String { String(localized: "Couldn't load cards from \(board)") }
+
     // MARK: Refusals
 
     static func message(for error: any Error) -> String {
