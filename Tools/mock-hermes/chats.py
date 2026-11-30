@@ -9,6 +9,7 @@ its sessions, writing turns into its store. Bot Chats keep backend.py's own scri
 Scripted chat behaviour by message content (gateway-protocol events):
   contains "approve"  -> asks to run a command (an `approval` server request; "approve script":
                          a long heredoc, taller than the card's command box)
+  contains "approve" and "clarify" -> an approval and a question wait at once, the approval first
   contains "fail"     -> the turn fails (recoverable)
   contains "key expired" / "signed out" -> the provider refused its key / sign-in (error_surface)
   contains "slow"     -> a long multi-tool turn (stop, reconnect)
@@ -534,9 +535,49 @@ def clarify(sid, stored, params, timeout=300):
     return B["clarify_step"](sid, stored, params, timeout=timeout, add=G.add_message)
 
 
+def gated_clarify_turn(sid, stored):
+    """An approval in front of a question, as in Bot Chats (backend.py `gated_clarify`): both server
+    requests wait at once, the approval first, each answered by its own id."""
+    command = "rm -rf ./build && make release"
+    stream(sid, "I'll clean the build folder, and I need one answer before I deploy.")
+    results = {}
+
+    def approve():
+        results["approval"] = B["server_request"](sid, "approval", {
+            "request_id": uuid.uuid4().hex, "command": command, "description": "Recursive delete",
+            "pattern_key": "rm_rf", "pattern_keys": ["rm_rf"], "tool_name": "terminal",
+            "allow_session": True, "allow_permanent": True})
+
+    def question():
+        results["clarify"] = clarify(sid, stored, {"questions": [{"qid": "where", "question": "Where should I deploy the build?",
+                                                                 "choices": ["Staging (Recommended)", "Production"]}]})
+    threads = [threading.Thread(target=approve), threading.Thread(target=question)]
+    for t in threads:
+        t.start()
+        time.sleep(0.15)
+    for t in threads:
+        t.join()
+    if interrupted(sid):
+        return finish(sid, stored, "", status="interrupted")
+    if (results.get("approval") or {}).get("choice", "deny") == "deny":
+        built = "I left the build folder alone"
+    else:
+        tool(sid, stored, "terminal", {"command": command}, 1.6, context=command,
+             result=json.dumps({"output": "Release build succeeded in 41.2s", "exit_code": 0}))
+        built = "The release build **succeeded in 41.2 s**"
+    said = ((results.get("clarify") or {}).get("answers") or {}).get("where")
+    said = said.replace(" (Recommended)", "") if isinstance(said, str) and said.strip() else None
+    answer = f"{built}. Deploying to **{said}** now." if said else f"{built}. No answer on where, so I'll hold the deploy."
+    stream(sid, answer)
+    return finish(sid, stored, answer)
+
+
 def run_request_turn(sid, stored, lower):
     """Scripted turns that stop to ask for something. Returns True when one ran."""
     ask = B["server_request"]
+    if "approve" in lower and "clarify" in lower:
+        gated_clarify_turn(sid, stored)
+        return True
     if "batch" in lower:
         commands = ["docker system prune -af", "rm -rf ~/Library/Caches/hermes", "git clean -fdx"]
         results = [None] * len(commands)

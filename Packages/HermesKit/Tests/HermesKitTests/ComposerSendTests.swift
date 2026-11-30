@@ -53,6 +53,23 @@ struct ComposerSendTests {
         #expect(ComposerSend.decide(.init(hasContent: true, isWorking: true, isStopping: true)) == .queue)
     }
 
+    /// A question holds the turn and reads no steer, so words that answer the one on show go
+    /// to it by id, whatever the turn flags say (`docs/chat.md` §4b).
+    @Test func wordsThatAnswerTheQuestionOnShowGoToIt() {
+        for state in Self.everyState {
+            var answering = state
+            answering.answersRequest = true
+            #expect(ComposerSend.decide(answering) == .answer, "\(answering)")
+            // A note to a helper still goes to the helper.
+            answering.steersHelper = true
+            #expect(ComposerSend.decide(answering) == .steerHelper)
+            // Nothing typed answers nothing.
+            answering.steersHelper = false
+            answering.hasContent = false
+            #expect(ComposerSend.decide(answering) != .answer)
+        }
+    }
+
     @Test func anEmptyFieldSendsTheFirstQueuedOnceNothingHoldsTheChat() {
         #expect(ComposerSend.decide(.init(hasContent: false, hasQueued: true)) == .sendQueued)
         #expect(ComposerSend.decide(.init(hasContent: false, hasQueued: true, isTurnOpen: true)) == nil)

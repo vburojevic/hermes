@@ -1015,6 +1015,7 @@ out with a message waiting in Up Next, and the queue never sent either.
 | A turn holds the chat and can't take a note: open on the gateway with nothing streaming (started elsewhere, or its end missed), finishing, or stopping | **Queue**: the message goes to Up Next and sends when the turn ends (after Stop too: a Send pressed since Stop lets the queue go on) | the chip, locked on Send Next; "Send, Send Next" |
 | The field is empty, nothing runs, Up Next has messages | sends the first one | Send |
 | Writing to a helper (`helperSteer`) | the note goes to that helper (`subagent.steer`) | the strip "To helper 2 · …" with its close button |
+| Hermes asks a question, or an approval or a secret waits | answers the question on show by its id, or sends a message with the reason it doesn't answer (`ComposerRoute`, [quick-actions.md](quick-actions.md) §1) | "Answer <name>" or "Answer question 2 of 3"; otherwise a strip such as "Sends as a message · answer on the card" or "Sends next · the approval comes first", from the first character |
 
 - **A helper target clears itself.** The composer writes to a helper only while that helper can
   read a note (running, and taking notes). Once it finishes, the strip goes and the composer
@@ -1113,6 +1114,11 @@ message is always in one of these states:
   else holds or Hermes's chat limit (`waitsForChat`, `chatHolder`, §4d). Up Next's header always
   says what it waits for, and a row the person didn't put there says why
   ([follow-ups.md](follow-ups.md) §4).
+- **Sent while Hermes asks**: a question holds the turn until it's answered and reads no steer,
+  so a message that doesn't answer it (several picks, a picture, a quote, a secret or sudo ask, an
+  approval in front) goes as the mode chip says and its bubble reads "Sent as a message · Hermes
+  reads it after you answer" (`followUpBubbleAfterAnswer`). Words that answer go by the
+  question's id instead and settle into the question's own item ([quick-actions.md](quick-actions.md) §1).
 - **Steered in**: a steer goes only into the running turn. When that turn can't take it (it ended,
   its agent was still being built, it waits on an approval, the chat never came back while it
   waited) it goes first in Up Next as the next message instead, its row noting why

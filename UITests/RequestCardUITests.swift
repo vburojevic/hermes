@@ -86,6 +86,66 @@ final class RequestCardUITests: XCTestCase {
         XCTAssertTrue(window.contains(frame), "the answers are \(frame), the window \(window)")
     }
 
+    /// The composer answers each step of the card in landscape, the iPad's other orientation
+    /// (`docs/quick-actions.md` §1 and §7): Send reads "Send answer", saves step 1 and moves the card
+    /// to step 2, and the last step sends both answers. Screenshots to look at.
+    @MainActor
+    func testTheComposerAnswersEachStepInLandscape() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "landscape is checked on iPad")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let app = try await launch(["-HERMES_OPEN", "bot:researcher", "-HERMES_SEND_HERE", "clarify pair", "-HERMES_SEND_HERE_AFTER", "4"])
+        XCTAssertTrue(element(app, "label BEGINSWITH 'Question 1 of 2'").waitForExistence(timeout: 60), "no clarify card")
+        let window = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(window.width, window.height, "the window isn't in landscape (\(window))")
+
+        try type(app, "Somewhere near the river")
+        let send = app.buttons["Send answer"]
+        XCTAssertTrue(send.waitForExistence(timeout: 5), "Send doesn't answer the step")
+        keep("composer-answer-landscape-step-1")
+        send.tap()
+        XCTAssertTrue(element(app, "label BEGINSWITH 'Question 2 of 2'").waitForExistence(timeout: 10), "the composer didn't save step 1")
+        // A wide window keeps the whole card up while typing (`RequestDock.docks`), so the saved
+        // step shows on the card itself rather than as the dock's "Answer saved.".
+        let saved = element(app, "label BEGINSWITH 'Answered, ' AND label ENDSWITH ': Somewhere near the river'")
+        XCTAssertTrue(saved.waitForExistence(timeout: 5), "the card doesn't keep step 1's answer")
+        try await Task.sleep(for: .seconds(1))
+        keep("composer-answer-landscape-step-2")
+        // Under the keyboard the card scrolls in the room above the composer: its foot stays in the window.
+        let card = app.descendants(matching: .any)["requestCard"]
+        XCTAssertTrue(card.frame.maxY <= window.maxY + 0.5 && window.intersects(card.frame), "the card is \(card.frame), the window \(window)")
+
+        try type(app, "Under 150")
+        XCTAssertTrue(send.waitForExistence(timeout: 5), "Send doesn't answer the last step")
+        send.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["requestCard"].waitForNonExistence(timeout: 10), "the card stayed")
+        try expectOneItemInTheNewestTurn(app, holding: { $0.contains("Somewhere near the river") && $0.contains("Under 150") },
+                                         timeout: 20, "after the composer answered")
+        keep("composer-answer-landscape-answered")
+    }
+
+    /// A secret is answered only on its card (`docs/quick-actions.md` §7): in landscape, words in the
+    /// composer show the strip that says they go as a message, read as two sentences, inside the
+    /// window, and Send doesn't answer.
+    @MainActor
+    func testASecretAskSaysTheWordsGoAsAMessageInLandscape() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "landscape is checked on iPad")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        // Secrets are asked in a Hermes chat over the backend socket.
+        let app = try await launch(["-HERMES_SEND", "secret please"])
+        XCTAssertTrue(app.descendants(matching: .any)["requestCard"].waitForExistence(timeout: 60), "no secret card")
+        let strip = element(app, "label == 'Sends as a message. Answer on the card.'")
+        XCTAssertFalse(strip.exists, "the strip shows before anything is typed")
+        try type(app, "Which key is this?")
+        XCTAssertTrue(strip.waitForExistence(timeout: 5), "no strip saying the words go as a message")
+        let window = app.windows.firstMatch.frame.insetBy(dx: -0.5, dy: -0.5)
+        XCTAssertGreaterThan(window.width, window.height, "the window isn't in landscape (\(window))")
+        XCTAssertTrue(window.contains(strip.frame), "the strip is \(strip.frame), the window \(window)")
+        XCTAssertFalse(app.buttons["Send answer"].exists, "Send would answer a secret from the composer")
+        keep("composer-secret-landscape")
+    }
+
     /// Answered on another device (`docs/quick-actions.md` §1): Hermes tells no one else, so this
     /// device finds out as the chat moves on and takes the card down. "Answered on another device"
     /// takes its place, then gives way to the answer Hermes stored: one answer, never two.
@@ -135,6 +195,24 @@ final class RequestCardUITests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// Types `text` into the composer.
+    @MainActor
+    private func type(_ app: XCUIApplication, _ text: String) throws {
+        let composer = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 5), "no composer")
+        composer.tap()
+        composer.typeText(text)
+    }
+
+    /// A screenshot kept with the result.
+    @MainActor
+    private func keep(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
 
     /// `POST /api/mock/answer-elsewhere`: another device answers the newest open `method`.
     private func answerElsewhere(_ method: String) async throws {

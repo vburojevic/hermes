@@ -108,3 +108,251 @@ public enum WaitingItem: Sendable, Hashable, Identifiable {
         return items.first.map { ($0, 0) }
     }
 }
+
+/// Where a card of several questions is (`clarifySteps`): the step on show, and the answers so
+/// far. The card and the composer share it, so Send in the composer answers the step the card
+/// shows and the card moves on with it (`composerAnswerStep`, `docs/quick-actions.md` §1).
+public struct ClarifySteps: Sendable, Equatable {
+    public let questions: [HermesRequest.Question]
+    public var step = 0
+    /// One answer per question: a pick, a list of picks joined, or the person's own words.
+    public var answers: [String: String] = [:]
+    /// The picks of a question that takes several, before they're confirmed.
+    public var picked: [String: Set<String>] = [:]
+    /// The step moved on from the composer's words: the dock starts "Answer saved." until the
+    /// person types again (`needsYouDockStepSaved`).
+    public var savedFromComposer = false
+
+    public init(questions: [HermesRequest.Question]) {
+        self.questions = questions
+    }
+
+    public var question: HermesRequest.Question { questions[min(step, questions.count - 1)] }
+    public var isSteps: Bool { questions.count > 1 }
+    public var isLast: Bool { step >= questions.count - 1 }
+
+    /// Saves `answer` for the question on show and moves to the next one. `true` when that was
+    /// the last question, so everything goes now.
+    public mutating func record(_ answer: String) -> Bool {
+        answers[question.id] = answer
+        return advance()
+    }
+
+    /// Moves on with the answer the question has, or sends on the last one. The composer marks
+    /// `savedFromComposer` after it; a step taken on the card clears it.
+    public mutating func advance() -> Bool {
+        savedFromComposer = false
+        if isLast { return true }
+        step += 1
+        return false
+    }
+
+    /// Leaves the question on show unanswered. `true` when that was the last one.
+    public mutating func skip() -> Bool {
+        answers[question.id] = nil
+        return advance()
+    }
+
+    /// What the card sends: `{answers: {qid: …}}`, a list for several picks, `null` for a
+    /// question left unanswered.
+    public var result: JSONValue {
+        var result: [String: JSONValue] = [:]
+        for question in questions {
+            let chosen = question.choices.filter { picked[question.id, default: []].contains($0) }
+            if question.multiSelect, answers[question.id] != nil, !chosen.isEmpty {
+                // Hermes reads a multi-select answer as a list; a string is one typed answer.
+                result[question.id] = .array(chosen.map(JSONValue.string))
+            } else {
+                result[question.id] = answers[question.id].map(JSONValue.string) ?? .null
+            }
+        }
+        return .object(["answers": .object(result)])
+    }
+
+    /// The answers given, as their labels, in order: the receipt's words.
+    public var given: [String] {
+        questions.compactMap { answers[$0.id].map { RequestDock.choiceParts($0).label } }
+    }
+
+    /// A question cut to its first four words, for tags and receipts.
+    public static func short(_ question: String) -> String {
+        let words = question.split(separator: " ")
+        return words.count <= 4 ? question : words.prefix(4).joined(separator: " ") + "…"
+    }
+}
+
+/// Where Send takes the composer's words while something waits on the person
+/// (`docs/quick-actions.md` §1 and §7): the answer to the question on show, by its id, or a
+/// message (a steer or the next message, as the mode chip says) with the reason it doesn't
+/// answer. A steer is read only after a step, and a question holds the turn until it's
+/// answered, so a message sent as if it were the answer would look swallowed; the composer says
+/// which way it goes before Send.
+public enum ComposerRoute: Sendable, Equatable {
+    /// Nothing waits that the words could answer: send, steer or queue as ever.
+    case none
+    /// Send answers the one question on show (`composerAnswerTyped`).
+    case answer(questionID: String)
+    /// Send saves the step on show of a card of several questions, 1-based; the last sends them all.
+    case answerStep(number: Int, of: Int, questionID: String)
+    /// Send sends a message, and the request still waits (`composerNotAnswer`).
+    case message(NotAnswer)
+    /// Send runs a /command, and the request still waits (`composerNotAnswerCommand`).
+    case command
+
+    /// Why the words don't answer.
+    public enum NotAnswer: Sendable, Equatable {
+        /// The request takes no typed answer: several picks, a pick with no words, a password,
+        /// a key or a code. It's answered on its card.
+        case onCard
+        /// An approval is on show: Hermes takes nothing else until it's answered.
+        case approvalFirst
+        /// The draft replies to a passage; an answer is words only.
+        case quote
+        /// The draft carries a picture or a file; an answer is words only.
+        case attachment
+    }
+
+    /// What's in the composer, as far as the route cares.
+    public struct Draft: Sendable, Equatable {
+        public var hasAttachments: Bool
+        public var hasQuote: Bool
+        /// A /command: chosen from the menu, or typed with a leading "/".
+        public var isCommand: Bool
+
+        public init(hasAttachments: Bool = false, hasQuote: Bool = false, isCommand: Bool = false) {
+            self.hasAttachments = hasAttachments
+            self.hasQuote = hasQuote
+            self.isCommand = isCommand
+        }
+    }
+
+    /// The route for the item on show (`WaitingItem.shown`) and its card's steps, if it has
+    /// several questions.
+    public static func decide(shown: WaitingItem?, steps: ClarifySteps? = nil, draft: Draft) -> ComposerRoute {
+        guard let shown else { return .none }
+        let request: HermesRequest
+        switch shown {
+        case .approval:
+            // A command runs as it always does; anything else waits behind the approval.
+            return draft.isCommand ? .none : .message(.approvalFirst)
+        case .request(let waiting):
+            request = waiting
+        }
+        if draft.isCommand { return .command }
+        guard case .clarify(let questions) = request.kind, !questions.isEmpty else { return .message(.onCard) }
+        // The step the card shows; a card not drawn yet shows its first.
+        let at = steps.map { $0.questions == questions ? $0.step : 0 } ?? 0
+        let index = min(max(at, 0), questions.count - 1)
+        let question = questions[index]
+        if question.multiSelect { return .message(.onCard) }
+        if draft.hasAttachments { return .message(.attachment) }
+        if draft.hasQuote { return .message(.quote) }
+        if questions.count == 1 { return .answer(questionID: question.id) }
+        return .answerStep(number: index + 1, of: questions.count, questionID: question.id)
+    }
+
+    /// Send answers the request on show.
+    public var answers: Bool {
+        switch self {
+        case .answer, .answerStep: true
+        case .none, .message, .command: false
+        }
+    }
+
+    /// The mode chip reads Send Next unless the person picks another: Hermes takes nothing
+    /// before the approval, and holds pictures and files for its next turn.
+    public var sendsNext: Bool {
+        self == .message(.approvalFirst) || self == .message(.attachment)
+    }
+
+    /// The answer `text` gives the one question on show, the shape the card sends. `nil` when
+    /// the route doesn't answer one question, or nothing was typed.
+    public func answer(_ text: String) -> JSONValue? {
+        let said = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !said.isEmpty, case .answer(let id) = self else { return nil }
+        return .object(["answers": .object([id: .string(said)])])
+    }
+}
+
+extension ComposerRoute {
+    /// What the composer's strip says while Send won't answer (`composerNotAnswer` and its
+    /// Approval, Quote, Attachment and Command forms). The app words it for the mode chip.
+    public enum Strip: Sendable, Equatable {
+        /// "… · answer on the card": the request takes no typed answer.
+        case onCard
+        /// "Sends next · the approval comes first".
+        case approvalFirst
+        /// "… · answers are words only": a quote, a picture or a file is in the draft.
+        case wordsOnly
+        /// "Runs as a command · the question still waits".
+        case command
+    }
+
+    /// The strip for this route, or `nil` where Send answers or nothing waits. A request
+    /// answered on its card, or an approval, shows it from the first character typed; a quote, an
+    /// attachment or a "/" shows it as soon as it's in the draft. With an approval on show it
+    /// shows only under Send Next: another mode's menu says what that mode does.
+    public func strip(hasDraftText: Bool, sendNextPicked: Bool) -> Strip? {
+        switch self {
+        case .message(.onCard): hasDraftText ? .onCard : nil
+        case .message(.approvalFirst): hasDraftText && sendNextPicked ? .approvalFirst : nil
+        case .message(.quote), .message(.attachment): .wordsOnly
+        case .command: .command
+        case .none, .answer, .answerStep: nil
+        }
+    }
+}
+
+extension RequestDock {
+    /// The line under a request in the dock (`needsYouDock` and its forms, `docs/quick-actions.md`
+    /// §1): how it's answered from here, and what Send does with a draft that can't answer it.
+    public enum Hint: Sendable, Equatable {
+        /// `needsYouDockWords`: a picture, a file, a quote or a command sends without answering.
+        case wordsOnly
+        /// `needsYouDockStep` and `needsYouDockStepSaved`: one step of a card of several
+        /// questions, 1-based, and how that step is answered.
+        case step(number: Int, of: Int, saved: Bool, how: Answered)
+        /// `needsYouDockPicks`: several picks, answered on the card; words go as a message.
+        case picks
+        /// The request takes no words (a password, a key, a code, a connection).
+        case openToAnswer
+        /// Chips answer it, or words typed below.
+        case orTypeOwn
+        /// Its choices are on the card, or words typed below.
+        case pickOrType
+        /// Words typed below answer it.
+        case type
+
+        /// How one question is answered.
+        public enum Answered: Sendable, Equatable {
+            case picks, pickOrType, type
+        }
+    }
+
+    /// The hint for `request`, given the card's steps (when it has several questions), where Send
+    /// takes the draft now, whether something was just sent past it and the draft has no words
+    /// since, whether the draft has words, and whether chips answer it.
+    public static func hint(
+        for request: HermesRequest, steps: ClarifySteps?, route: ComposerRoute,
+        sentPast: Bool, hasDraftText: Bool, hasChips: Bool
+    ) -> Hint {
+        // The question words answer, whatever the draft holds now.
+        if ComposerRoute.decide(shown: .request(request), steps: steps, draft: .init()).answers {
+            switch route {
+            case .message(.quote), .message(.attachment), .command: return .wordsOnly
+            case .answer, .answerStep:
+                // What was just sent past it, until the draft is words alone.
+                if sentPast, !hasDraftText { return .wordsOnly }
+            case .none, .message: break
+            }
+        }
+        if let steps {
+            let how: Hint.Answered = steps.question.multiSelect ? .picks : steps.question.choices.isEmpty ? .type : .pickOrType
+            return .step(number: steps.step + 1, of: steps.questions.count, saved: steps.savedFromComposer && !hasDraftText, how: how)
+        }
+        if case .clarify(let questions) = request.kind, questions.count == 1, questions[0].multiSelect { return .picks }
+        guard let question = typedQuestion(for: request) else { return .openToAnswer }
+        if hasChips { return .orTypeOwn }
+        return question.choices.isEmpty ? .type : .pickOrType
+    }
+}

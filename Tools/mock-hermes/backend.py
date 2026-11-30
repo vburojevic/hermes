@@ -11,6 +11,7 @@ turns instead of a model, so no provider credentials or spend are needed.
 
 Scripted Bot Chat behaviour by message content:
   contains "approve"  -> asks for approval (a server->client JSON-RPC request) first
+  "approve" + "clarify" -> an approval in front of a question, both waiting at once, each answered by its id
   contains "disk"     -> surveys Docker disk usage, then asks to prune it
   contains "fail"     -> the turn fails
   contains "slow"     -> a long multi-tool turn (good for testing stop and reconnect); with "compact",
@@ -1333,6 +1334,47 @@ def clarify_step(sid, stored, params, timeout=300, add=None):
     return result
 
 
+def gated_clarify(sid, stored):
+    """An approval in front of a question: the model calls a command and the clarify tool at once
+    (parallel tool calls), so both server requests wait, the approval first, each answered by its
+    own id. The turn goes on once both are answered (docs/quick-actions.md §7)."""
+    runtime = RUNTIME[sid]
+    emit(sid, "message.interim", {"text": "I'll clean the build folder, and I need one answer before I deploy.",
+                                  "already_streamed": False})
+    command = "rm -rf ./build && make release"
+    params = {"questions": [{"qid": "where", "question": "Where should I deploy the build?",
+                             "choices": ["Staging (Recommended)", "Production"]}]}
+    results = {}
+
+    def approve():
+        results["approval"] = server_request(sid, "approval", {
+            "request_id": f"ap_{uuid.uuid4().hex[:6]}", "command": command,
+            "description": "Recursive delete", "choices": ["once", "session", "always", "deny"]})
+
+    def ask():
+        results["clarify"] = clarify_step(sid, stored, params)
+    threads = [threading.Thread(target=approve), threading.Thread(target=ask)]
+    for t in threads:
+        t.start()
+        time.sleep(0.15)
+    for t in threads:
+        t.join()
+    if runtime["interrupt"]:
+        return finish(sid, stored, "", status="interrupted")
+    choice = (results.get("approval") or {}).get("choice", "deny")
+    if choice == "deny":
+        built = "I left the build folder alone"
+    else:
+        tool(sid, stored, "terminal", {"command": command},
+             json.dumps({"output": "Release build succeeded in 41.2s", "exit_code": 0}), 1.6, command)
+        built = "The release build **succeeded in 41.2 s**"
+    said = ((results.get("clarify") or {}).get("answers") or {}).get("where")
+    said = strip_recommended(said) if isinstance(said, str) and said.strip() else None
+    answer = f"{built}. Deploying to **{said}** now." if said else f"{built}. No answer on where, so I'll hold the deploy."
+    stream(sid, answer)
+    return finish(sid, stored, answer)
+
+
 def run_turn(sid, text):
     runtime = RUNTIME[sid]
     stored = ensure_row(sid)
@@ -1372,6 +1414,9 @@ def run_turn(sid, text):
         stream(sid, "Let me try that")
         time.sleep(0.4)
         return finish(sid, stored, "", status="error", error="The model provider returned 529: overloaded. Try again in a moment.")
+
+    if "approve" in visible.lower() and "clarify" in visible.lower():
+        return gated_clarify(sid, stored)
 
     if "clarify pair" in visible.lower():
         # A reply, then two questions in one card, the first answered at length (Bot Chats and

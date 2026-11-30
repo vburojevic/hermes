@@ -472,11 +472,21 @@ final class ConversationModel: Identifiable {
     private(set) var requests: [HermesRequest] = [] {
         didSet {
             if requests.isEmpty != oldValue.isEmpty { workspace?.activity.conversationChanged() }
+            // A card's steps go with it.
+            if clarifySteps.keys.contains(where: { id in !requests.contains { $0.id == id } }) {
+                clarifySteps = clarifySteps.filter { id, _ in requests.contains { $0.id == id } }
+            }
             #if HERMES_PUSH
             PushCenter.shared.conversation(self, requests: requests, old: oldValue)
             #endif
         }
     }
+    /// Where each card of several questions is (step, answers, picks), by request id: the card
+    /// and the composer answer the same step (`composerAnswerStep`, `docs/quick-actions.md` §7).
+    var clarifySteps: [String: ClarifySteps] = [:]
+    /// The question a picture, a file, a quote or a command was last sent past, by id
+    /// (`needsYouDockWords` stays until the draft is words alone).
+    var sentWithoutAnswering: String?
     /// Approvals behind the one on the card (several commands at once).
     private(set) var waitingApprovals: [ApprovalRequest] = []
     /// The waiting item the person stepped to in the dock (`WaitingItem.id`); the first when it's gone.
@@ -509,6 +519,9 @@ final class ConversationModel: Identifiable {
         if editingQueued != nil { return isWorking ? followUpPick ?? .sendNext : .sendNext }
         // A turn that can't take a note: what's typed waits for it in Up Next.
         if canQueue { return .sendNext }
+        // An approval in front, or a picture or a file while Hermes asks: it goes next unless
+        // another mode is picked (`composerNotAnswer`).
+        if followUpPick == nil, composerRoute.sendsNext { return .sendNext }
         let mode = followUpPick ?? FollowUpMode.preferredDefault
         return availableFollowUpModes.contains(mode) ? mode : .steer
     }
@@ -522,7 +535,7 @@ final class ConversationModel: Identifiable {
         return ComposerSend.decide(ComposerSend.State(
             hasContent: hasContent, hasQueued: !queue.isEmpty && editingQueued == nil, isWorking: isWorking,
             isStopping: isStopping, isFinishing: isFinishing, isTurnOpen: isBotTurnOpen,
-            steersHelper: canSteerHelper, isReachable: isReachable
+            steersHelper: canSteerHelper, isReachable: isReachable, answersRequest: composerRoute.answers && hasDraftText
         ))
     }
 
@@ -535,6 +548,11 @@ final class ConversationModel: Identifiable {
     /// stopping): Send puts it in Up Next, and it goes when the turn ends.
     var canQueue: Bool {
         sendAction == .queue && draftCommand == nil
+    }
+
+    /// What's typed answers the question on show, by its id (`composerRoute`).
+    var canAnswer: Bool {
+        sendAction == .answer && draftCommand == nil
     }
 
     /// With the field empty and nothing running, Send sends the first queued message.
@@ -2137,14 +2155,18 @@ final class ConversationModel: Identifiable {
                 return
             }
         }
+        // A picture, a file, a quote or a command that goes without answering: once it has gone,
+        // the dock keeps saying why the question still waits (`needsYouDockWords`).
+        let passing = passingRequest
         if let command = draftCommand {
             let argument = draft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard canSendCommand else { return }
             draftCommand = nil
             runCommand(command, argument: argument.isEmpty ? nil : argument)
+            sentPast(passing)
             return
         }
-        if editing == nil, editingQueued == nil, sendTypedAnswer() { return }
+        if sendComposerAnswer() { return }
         if let editing, !isWorking {
             let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
@@ -2155,6 +2177,7 @@ final class ConversationModel: Identifiable {
         }
         if editingQueued != nil || canSendFollowUp {
             sendFollowUp()
+            sentPast(passing)
             return
         }
         if canSendQueued, let first = queue.first {
@@ -2177,6 +2200,7 @@ final class ConversationModel: Identifiable {
         // A command runs; it isn't sent to the model as text.
         if parts.skills.isEmpty, parts.references.isEmpty, attachments.isEmpty, files.isEmpty, let command = SlashCommands.parse(parts.body) {
             runCommand(command.name, argument: command.argument)
+            sentPast(passing)
             return
         }
         addTypedReferences(to: &parts)
@@ -2196,10 +2220,28 @@ final class ConversationModel: Identifiable {
                 queue.append(QueuedFollowUp(text: parts.body, parts: parts.hasStructure ? parts : nil, skills: parts.skills,
                                             images: images, files: documents))
             }
+            sentPast(passing)
             return
         }
         start(text: parts.body, images: images, files: documents, skills: parts.skills, parts: parts)
+        sentPast(passing)
         ChatSounds.play(.sent)
+    }
+
+    /// The request on show that Send is about to pass without answering it: the draft carries a
+    /// picture, a file, a quote or a command.
+    private var passingRequest: String? {
+        switch composerRoute {
+        case .message(.quote), .message(.attachment), .command:
+            if case .request(let request)? = WaitingItem.shown(waitingItems, selected: shownWaitingID)?.item { return request.id }
+            return nil
+        case .none, .answer, .answerStep, .message: return nil
+        }
+    }
+
+    /// Records that the draft went past `request` (`passingRequest`), once it has gone.
+    private func sentPast(_ request: String?) {
+        if let request { sentWithoutAnswering = request }
     }
 
     /// Hermes refused the message because another of its processes holds the chat (a Bot answering
@@ -2985,6 +3027,7 @@ final class ConversationModel: Identifiable {
     /// default). Editing a queued message, Send puts it back in its place.
     func sendFollowUp(_ mode: FollowUpMode? = nil) {
         guard editingQueued != nil || canSendFollowUp else { return }
+        let route = composerRoute
         var parts = draftParts
         addTypedReferences(to: &parts)
         let images = attachments
@@ -3018,6 +3061,12 @@ final class ConversationModel: Identifiable {
             // Picked another mode while editing: it goes now, that way, instead.
         }
         switch picked {
+        case .sendNext where route == .message(.approvalFirst):
+            // Hermes takes nothing before the approval: first in Up Next, and its row says why.
+            var held = item
+            held.note = .sendsNextInstead(.waitsOnApproval)
+            let before = queue.prefix { $0.note?.sendsNext == true }.count
+            animateRows { queue.insert(held, at: before) }
         case .sendNext:
             queue.append(item)
         case .steer, .redirect:
@@ -3025,7 +3074,9 @@ final class ConversationModel: Identifiable {
                 // Hermes can only steer with text: anything else waits for the next turn.
                 holdForNextTurn(item)
             } else if picked == .steer {
-                steer(item.text)
+                // While a question waits, Hermes reads it only after the answer
+                // (`followUpBubbleAfterAnswer`).
+                steer(item.text, whileQuestionWaits: route != .none && route != .message(.approvalFirst))
             } else {
                 redirect(item.text)
             }
@@ -3039,8 +3090,8 @@ final class ConversationModel: Identifiable {
     /// Steer: Hermes reads the note after the step it's on and keeps going (`session.steer`). It
     /// only ever goes into the running turn; when that turn can't take it, it goes as the next
     /// message instead, in Up Next (`SteerOutcome`, `docs/chat.md` §4c).
-    private func steer(_ text: String) {
-        let record = addSteer(text)
+    private func steer(_ text: String, whileQuestionWaits: Bool = false) {
+        let record = addSteer(text, whileQuestionWaits: whileQuestionWaits)
         if turnUsesGateway, gatewayRoster != nil {
             Task { [weak self] in
                 // Mid re-attach (the socket dropped): the note goes once the chat is attached again.
@@ -3121,9 +3172,9 @@ final class ConversationModel: Identifiable {
     }
 
     @discardableResult
-    private func addSteer(_ text: String, wasRedirect: Bool = false, answerLost: Bool = false) -> String {
+    private func addSteer(_ text: String, wasRedirect: Bool = false, answerLost: Bool = false, whileQuestionWaits: Bool = false) -> String {
         let record = FollowUpRecord(text: text, state: isWorking ? .steerWaiting : .steerMissed, turnID: live?.turn.id,
-                                    wasRedirect: wasRedirect, answerLost: answerLost)
+                                    wasRedirect: wasRedirect, answerLost: answerLost, whileQuestionWaits: whileQuestionWaits)
         animateRows { followUps.append(record) }
         return record.id
     }
@@ -6124,24 +6175,72 @@ extension ConversationModel {
         return requests.first
     }
 
-    /// The question a message from the composer answers, by its id (`docs/quick-actions.md` §1):
-    /// the request on show when it takes words.
-    var typedAnswerRequest: HermesRequest? {
-        guard case .request(let request)? = WaitingItem.shown(waitingItems, selected: shownWaitingID)?.item,
-              RequestDock.typedQuestion(for: request) != nil else { return nil }
-        return request
+    /// Where Send takes the composer's words while something waits on the person
+    /// (`ComposerRoute`, `docs/quick-actions.md` §1 and §7): the answer to the question on show,
+    /// or a message, and why.
+    var composerRoute: ComposerRoute {
+        // Editing a sent or queued message is never an answer.
+        guard editing == nil, editingQueued == nil else { return .none }
+        let shown = WaitingItem.shown(waitingItems, selected: shownWaitingID)?.item
+        var steps: ClarifySteps?
+        if case .request(let request)? = shown { steps = clarifySteps[request.id] }
+        return ComposerRoute.decide(shown: shown, steps: steps, draft: ComposerRoute.Draft(
+            hasAttachments: !attachments.isEmpty || !files.isEmpty,
+            hasQuote: !replyingTo.isEmpty,
+            isCommand: draftCommand != nil || draft.trimmingCharacters(in: .whitespaces).hasPrefix("/")
+        ))
     }
 
-    /// Sends what's in the composer as the answer to `typedAnswerRequest`, the way the card's own
-    /// field does. Pictures, files, commands and replies to a passage go as messages instead.
-    private func sendTypedAnswer() -> Bool {
-        guard let request = typedAnswerRequest, attachments.isEmpty, files.isEmpty, replyingTo.isEmpty,
-              !draft.trimmingCharacters(in: .whitespaces).hasPrefix("/"),
-              let result = RequestDock.typedAnswer(draft, to: request) else { return false }
+    /// The strip that says where the draft goes when Send won't answer the question on show
+    /// (`composerNotAnswer`); HermesKit decides when it shows (`ComposerRoute.strip`).
+    var composerNotAnswerStrip: ComposerNotAnswerStrip? {
+        composerRoute.strip(hasDraftText: hasDraftText, sendNextPicked: followUpMode == .sendNext)
+            .map { ComposerNotAnswerStrip($0, mode: followUpMode) }
+    }
+
+    /// The card's steps for `request`, as the card and the composer share them.
+    func steps(for request: HermesRequest) -> ClarifySteps? {
+        guard case .clarify(let questions) = request.kind, questions.count > 1 else { return nil }
+        if let steps = clarifySteps[request.id], steps.questions == questions { return steps }
+        return ClarifySteps(questions: questions)
+    }
+
+    /// Sends what's in the composer as the answer to the question on show, by its id, the way the
+    /// card's own field does; on a card of several questions it saves the step on show, and the
+    /// last sends them all. Both transports answer through `answer(_:with:receipt:)`.
+    private func sendComposerAnswer() -> Bool {
+        let route = composerRoute
+        guard route.answers, case .request(let request)? = WaitingItem.shown(waitingItems, selected: shownWaitingID)?.item else { return false }
         let said = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        draft = ""
-        answer(request, with: result, receipt: String(localized: "Answered · \(said)"))
+        guard !said.isEmpty else { return false }
+        switch route {
+        case .answer:
+            guard let result = route.answer(said) else { return false }
+            draft = ""
+            answer(request, with: result, receipt: String(localized: "Answered · \(said)"))
+        case .answerStep(let number, let count, _):
+            guard var steps = steps(for: request) else { return false }
+            draft = ""
+            if steps.record(said) {
+                answerSteps(request, steps)
+            } else {
+                steps.savedFromComposer = true
+                clarifySteps[request.id] = steps
+                AccessibilityNotification.Announcement(String(localized: "Answer saved. Question \(number + 1) of \(count).")).post()
+            }
+        case .none, .message, .command:
+            return false
+        }
         return true
+    }
+
+    /// Sends every answer of a card of several questions, from the card or the composer.
+    func answerSteps(_ request: HermesRequest, _ steps: ClarifySteps) {
+        let given = steps.given
+        let receipt = given.isEmpty
+            ? String(localized: "Skipped · \(ClarifySteps.short(steps.questions[0].question))")
+            : String(localized: "Answered · \(given.joined(separator: " · "))")
+        answer(request, with: steps.result, receipt: receipt)
     }
 
     /// Who's asking, for card headers: "Hermes", or the Bot.
@@ -6171,10 +6270,7 @@ extension ConversationModel {
         }
         moveCards { requests.removeAll { $0.id == request.id } }
         connectionStates[request.id] = nil
-        let carriesSecret = switch request.kind {
-        case .secret, .sudo, .vaultUnlock, .vaultSaveLogin, .vaultCode: true
-        case .clarify, .choose, .connection: false
-        }
+        let carriesSecret = request.kind.carriesSecret
         // A password or code's receipt waits until it went. A question's answer stays next to it
         // (`SettledQuestion`); a secret's never does.
         if let receipt, !carriesSecret { addReceipt(receipt, symbol: symbol, question: SettledQuestion.local(request: request, result: result)) }

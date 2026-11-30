@@ -54,12 +54,33 @@ the design's component names, used in code comments.
     short enough for a chip; a pick's detail after " — " stays on the card). A tap answers with that
     pick, by the request's id, as Send on the card would. At the largest text sizes the chips stay
     on the card. Several questions or several picks open the card.
-  - Hermes takes words for any single question that isn't multi-select (the "Other" row under the
-    picks, or an open question). While such a question is on show, docked or not, the dock says
-    "Or type your own answer below." (or "Type your answer below and send it."), the composer
-    (`composerAnswer`) reads "Answer <name>", has no send mode and no Think, and Send answers that question by its id
-    (`{answers: {qid: text}}`, receipt "Answered · …"). Pictures, files, a `/command` or a reply to
-    a passage go as messages instead.
+  - Where Send takes the composer's words while something waits is decided in one place,
+    `ComposerRoute` in HermesKit, for the item on show (approvals first), on both transports: a Bot
+    Chat answers over the socket (`sendAnswer`), a Hermes chat over `/v1/runs` (`answerRunQuestion`).
+    A blocking question reads no steer, so words that don't answer it never go as if they did: the
+    composer says where they go before Send (`composerNotAnswer`, a strip above the field that
+    shows from the first character and that VoiceOver reads before the field).
+
+| What is on show | Send | The composer says | The dock says |
+|---|---|---|---|
+| One question that takes words (`composerAnswer`) | answers it by its id, `{answers: {qid: text}}`, receipt "Answered · …" | "Answer <name>"; no send mode, no Think | "Or type your own answer below." (picks) or "Type your answer below and send it." |
+| A step of several questions (`composerAnswerStep`) | saves the step on show and the card moves on; Send on the last step sends all the answers and settles the card | "Answer question 2 of 3", Send reads "Send answer" | "Question 2 of 3. Open it to pick one, or type your answer below." (`needsYouDockStep`); after a saved step it starts "Answer saved." (`needsYouDockStepSaved`) |
+| A question of several picks, or a step that takes several | a message (steer or next, as the mode chip says); the question still waits | "Sends as a message · answer on the card" (first half follows the mode) | "Open it to pick. What you type below sends as a message." (`needsYouDockPicks`) |
+| An approval | the next message: the chip reads Send Next unless the person picks another | "Sends next · the approval comes first" | the approval's own line |
+| A picture or a file in the draft | the next message | "Sends next · answers are words only" | "Type your answer below in words. A picture, a file, a quote or a command sends without answering." (`needsYouDockWords`) |
+| A reply to a passage (a quote) | a message | "Sends as a message · answers are words only" | the same line as a picture |
+| A `/command` | runs as ever; the question still waits | "Runs as a command · the question still waits" | the same line as a picture |
+| A secret, sudo password, vault unlock, login or code | a message, as the mode chip says; the ask is answered only on its card | "Sends as a message · answer on the card" | "Open it to answer." |
+| Nothing waiting | as ever | nothing | no dock |
+
+  - A message sent while a question waits shows under its bubble "Sent as a message · Hermes
+    reads it after you answer" (`followUpBubbleAfterAnswer`); it never stands in for the answer.
+  - The value typed into a secret, sudo, vault or code card's own field is answered by its id and
+    never shown again: not in a message, a receipt, a settled item, the follow-up bubble, a log
+    or an accessibility label (`HermesRequest.Kind.carriesSecret`).
+  - The composer and the card share the steps of a card of several questions
+    (`ClarifySteps`), so the step the card shows is the step Send answers, and the answers so far
+    survive the card stepping aside for the dock.
   - An approval offers Deny and Allow (Don't Save and Save for a memory save) beside the command,
     only for a short command shown whole (`VisibleText.fitsAtAGlance`, 44 characters, one line),
     never for a flagged command or a card fill: those say "Open it to answer." Other requests say
@@ -394,6 +415,16 @@ yes such as "yes", "go ahead", "run it"), "allow in this chat", or "deny" (any n
   messages too (`theAnswerKeepsItsTurnAfterOlderPagesLoad`). A second device that opens the chat
   reads the same stored answer, as a relaunch does. Nothing from a secret, sudo or vault
   request shows.
+- Where the composer's words go (§1, `ComposerAnswerRoutingTests`), in a Bot Chat and in a Hermes
+  chat over the API server alike: "clarify pair" answered from the composer saves question 1,
+  the card moves to "Question 2 of 2" and Send there settles the card with both answers;
+  "clarify multi" (or a step with several picks) sends the words as a message under "Sends as a
+  message · answer on the card"; a picture, a quote and a `/command` each say their strip and
+  leave the question waiting; "approve clarify" puts the approval first, the chip reads Send
+  Next and the words wait behind it with "Sends next · the approval comes first"; a secret or
+  sudo ask sends the words as a message under its strip from the first character, and the value
+  typed on the card shows nowhere. Each message that didn't answer reads "Sent as a message ·
+  Hermes reads it after you answer" under its bubble.
 - No card is wider than the screen: "clarify pair", answered with its long first pick, shows
   "Question 2 of 2" whole on the smallest iPhone, an iPad and the Mac (`RequestCardUITests`).
 - On the Mac, a double click on the question of "clarify multi" or on the "Recursive delete" risk

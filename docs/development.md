@@ -262,6 +262,10 @@ picks, "clarify open" none, "clarify elsewhere" is answered on another device af
 events that long after its stream opens, as a stream that attached late: with `--late-events 8`,
 "clarify timeout" reaches the app 8 s after Hermes asked and still ends with "Hermes stopped
 waiting · no answer in time".
+"approve clarify" puts an approval in front of a question: the command and the clarify tool at
+once, both prompts in the run's `pending_controls` (the approval first), each answered by its own
+`request_id`, and the reply goes on once both are answered. While the approval is on show, the
+composer's words send next ("Sends next · the approval comes first", `docs/quick-actions.md` §7).
 
 Onboarding (`Tools/mock-hermes/onboarding.py`): `setup.status`, `model.options`,
 `model.save_key` and `free_tier.provision`. `--no-model` starts the backend with no model
@@ -698,6 +702,9 @@ or a relaunch reads the answers back next to their questions.
 "clarify pair" (a Bot Chat or a Hermes chat) asks two questions in one card, the first with a long
 pick, also as a clarify step; `-HERMES_CLARIFY_STEP 2` opens such a card at its second question
 with the first answered by its first pick, so its one-line summary shows without a click (the Mac).
+"approve clarify" in a Bot Chat or a Hermes chat on the socket asks for approval and a question at
+once (parallel tool calls), two server requests answered by their own ids, the approval listed
+first, as over `/v1/runs`.
 
 Bot Mode's numbers ([inbox.md](inbox.md) §5, [bots-groups-skills.md](bots-groups-skills.md) §2):
 `backend.py --group-counts` adds two group chats to Launch crew. Ada and Ops are in all three.
