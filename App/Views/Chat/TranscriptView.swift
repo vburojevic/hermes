@@ -1700,6 +1700,11 @@ struct TranscriptView: View {
             }
         case .notice(let notice) where notice.kind == "background":
             BackgroundCard(prompt: conversation.backgroundResults[notice.id]?.prompt ?? "", answer: conversation.backgroundResults[notice.id]?.answer ?? notice.text)
+        case .notice(let notice) where notice.question != nil:
+            // A settled question no reply holds (its turn kept no words): it stands on its own.
+            if let question = notice.question {
+                SettledQuestionView(question: question, asker: conversation.askerName)
+            }
         case .notice(let notice) where notice.kind.hasPrefix("receipt:"):
             ReceiptRow(notice: notice, conversation: conversation)
         case .notice(let notice) where notice.kind == Notice.compactionKind:
@@ -1801,7 +1806,8 @@ struct TranscriptView: View {
                 extraTeamIDs: extraTeamIDs,
                 memoryContext: memoryContext,
                 rowKey: rowKey,
-                answersVoice: answersVoice
+                answersVoice: answersVoice,
+                asker: conversation.askerName
             )
             .equatable()
         }

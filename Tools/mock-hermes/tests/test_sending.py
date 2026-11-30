@@ -2,8 +2,9 @@
 §4c): what `prompt.submit` answers, every 4090 reason with Hermes's words, the gateway owner's
 queue and its forwarded prompts, the chat limit, a slow or lost answer, photos staged for a refused
 prompt, steer accepted and refused, Stop emptying the queue, Stop while a card waits (the turn ends
-interrupted, nothing stored after it), the API server's run FIFO, Idempotency-Key and steer, and the
-push plugin's open requests, which end with their wait however it ends (a restart included).
+interrupted, nothing stored after it), a turn whose save Hermes held back, the API server's run
+FIFO, Idempotency-Key and steer, and the push plugin's open requests, which end with their wait
+however it ends (a restart included).
 
 Starts its own backend and gateway on free ports, stdlib only:
     python3 -I -m unittest discover -s Tools/mock-hermes/tests
@@ -323,10 +324,41 @@ class Sending(MockCase):
         self.assertEqual([r["role"] for r in rows], ["user"])
 
     def test_stop_while_a_question_waits_ends_the_turn_interrupted_with_no_reply(self):
+        # The question's call and its interrupted result are stored, so the question stays in the
+        # chat after a reload (`clarify_step`, docs/quick-actions.md §1); no reply follows them.
         for create in ({}, {"title": "Bot Chat"}):
             with self.subTest(**create):
                 rows = self.stop_while_a_card_waits("clarify pair", "clarify", **create)
-                self.assertEqual([r["role"] for r in rows], ["user"])
+                self.assertEqual([r["role"] for r in rows], ["user", "assistant", "tool"])
+                self.assertIn('"outcome": "cancelled"', rows[2]["content"])
+
+    def test_a_held_save_ends_the_turn_before_any_of_it_is_stored_then_writes_it_whole(self):
+        ws, sid, stored = self.open_chat(title="Bot Chat")
+        self.assertTrue(self.rpc(ws, "client.capabilities", {"server_requests": True})["result"]["server_requests"])
+        text = "clarify pair held save"
+        self.submit(ws, sid, text)
+        self.until_request(ws, "clarify")
+        status, _ = self.call("POST", "/api/mock/answer-elsewhere", {"method": "clarify"})
+        self.assertEqual(status, 200)
+        complete = self.until_event(ws, "message.complete")
+        self.assertEqual(complete["status"], "complete")
+        self.assertNotIn("persisted_turn", complete)  # no row of the turn is committed
+
+        def rows():
+            status, body = self.call("GET", f"/api/sessions/{stored}/messages")
+            self.assertEqual(status, 200)
+            return body["messages"]
+        self.assertFalse(any(r["role"] == "user" and r["content"] == text for r in rows()))
+        time.sleep(11)  # backend.py HELD_SAVE_SECONDS, then the write
+        whole = rows()
+        start = max(i for i, r in enumerate(whole) if r["role"] == "user" and r["content"] == text)
+        turn = whole[start:]
+        self.assertEqual([r["role"] for r in turn], ["user", "assistant", "tool", "assistant"])
+        self.assertEqual(turn[1]["tool_calls"][0]["function"]["name"], "clarify")
+        self.assertEqual([r["id"] for r in turn], sorted(r["id"] for r in turn))
+        # The next turn in the chat is stored as it goes again.
+        self.submit(ws, sid, "hello")
+        self.assertIn("persisted_turn", self.until_event(ws, "message.complete"))
 
     def stored_rows(self, stored):
         status, body = self.call("GET", f"/api/sessions/{stored}/messages", port=self.gateway)

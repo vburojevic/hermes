@@ -178,10 +178,16 @@ final class ConversationModel: Identifiable {
         }
     }
     /// Command cards and notes made here: the server doesn't keep them, so they're put back
-    /// after the item they followed whenever the transcript reloads.
-    @ObservationIgnored private var localItems: [(anchor: LocalAnchor, item: TranscriptItem)] = []
+    /// after the item they followed (by its id, which stays when older pages load) whenever the
+    /// transcript reloads. An answered question goes into its turn's reply instead
+    /// (`QuestionPlacement`), until the stored one takes its place.
+    @ObservationIgnored private var localItems: [(after: String?, item: TranscriptItem)] = []
     /// Receipts from the running turn: shown between its message and its reply.
     private var turnReceipts: [TranscriptItem] = []
+    /// Receipts from a turn held on screen (`heldOver`) before Hermes stored its message: they
+    /// stay after that turn, and go after its message once that is stored, by the turn's ids
+    /// (`TurnPlacement.answersAnchor`). The newest stored message can be an older turn's then.
+    @ObservationIgnored private var heldReceipts: [TranscriptItem] = []
     /// The stored rows behind `items` (the newest pages; see `hasEarlierMessages`).
     @ObservationIgnored private var rawMessages: [SessionMessage] = []
     /// Older messages exist on the gateway beyond `rawMessages`; scrolling up fetches them
@@ -318,12 +324,6 @@ final class ConversationModel: Identifiable {
         for id in pending.keys { inspector.processOutput(id) }
     }
 
-    private enum LocalAnchor {
-        /// After this item (or at the end).
-        case after(String?)
-        /// After the n-th message from the person: a receipt from that turn.
-        case afterUser(Int)
-    }
     /// What the running turn sends besides its text: skills, or the model-facing message a
     /// command produced.
     @ObservationIgnored private var turnSkills: [String] = []
@@ -472,11 +472,21 @@ final class ConversationModel: Identifiable {
     private(set) var requests: [HermesRequest] = [] {
         didSet {
             if requests.isEmpty != oldValue.isEmpty { workspace?.activity.conversationChanged() }
+            // A card's steps go with it.
+            if clarifySteps.keys.contains(where: { id in !requests.contains { $0.id == id } }) {
+                clarifySteps = clarifySteps.filter { id, _ in requests.contains { $0.id == id } }
+            }
             #if HERMES_PUSH
             PushCenter.shared.conversation(self, requests: requests, old: oldValue)
             #endif
         }
     }
+    /// Where each card of several questions is (step, answers, picks), by request id: the card
+    /// and the composer answer the same step (`composerAnswerStep`, `docs/quick-actions.md` §7).
+    var clarifySteps: [String: ClarifySteps] = [:]
+    /// The question a picture, a file, a quote or a command was last sent past, by id
+    /// (`needsYouDockWords` stays until the draft is words alone).
+    var sentWithoutAnswering: String?
     /// Approvals behind the one on the card (several commands at once).
     private(set) var waitingApprovals: [ApprovalRequest] = []
     /// The waiting item the person stepped to in the dock (`WaitingItem.id`); the first when it's gone.
@@ -509,6 +519,9 @@ final class ConversationModel: Identifiable {
         if editingQueued != nil { return isWorking ? followUpPick ?? .sendNext : .sendNext }
         // A turn that can't take a note: what's typed waits for it in Up Next.
         if canQueue { return .sendNext }
+        // An approval in front, or a picture or a file while Hermes asks: it goes next unless
+        // another mode is picked (`composerNotAnswer`).
+        if followUpPick == nil, composerRoute.sendsNext { return .sendNext }
         let mode = followUpPick ?? FollowUpMode.preferredDefault
         return availableFollowUpModes.contains(mode) ? mode : .steer
     }
@@ -522,7 +535,7 @@ final class ConversationModel: Identifiable {
         return ComposerSend.decide(ComposerSend.State(
             hasContent: hasContent, hasQueued: !queue.isEmpty && editingQueued == nil, isWorking: isWorking,
             isStopping: isStopping, isFinishing: isFinishing, isTurnOpen: isBotTurnOpen,
-            steersHelper: canSteerHelper, isReachable: isReachable
+            steersHelper: canSteerHelper, isReachable: isReachable, answersRequest: composerRoute.answers && hasDraftText
         ))
     }
 
@@ -535,6 +548,11 @@ final class ConversationModel: Identifiable {
     /// stopping): Send puts it in Up Next, and it goes when the turn ends.
     var canQueue: Bool {
         sendAction == .queue && draftCommand == nil
+    }
+
+    /// What's typed answers the question on show, by its id (`composerRoute`).
+    var canAnswer: Bool {
+        sendAction == .answer && draftCommand == nil
     }
 
     /// With the field empty and nothing running, Send sends the first queued message.
@@ -1078,10 +1096,10 @@ final class ConversationModel: Identifiable {
     var rows: [TranscriptItem] {
         var rows = items
         if let pendingUser { rows.append(.user(pendingUser)) }
-        rows += turnReceipts
+        rows += shownTurnReceipts
         // A live notice of finished work joins the line just before it, as the stored chat folds it.
         rows = TranscriptBuilder.appending(redirectedParts, to: rows)
-        if let liveRow { rows.append(.assistant(liveRow)) }
+        if let liveTurn { rows.append(.assistant(liveTurn)) }
         return rows
     }
 
@@ -1091,11 +1109,23 @@ final class ConversationModel: Identifiable {
     var listRows: [TranscriptItem] {
         var rows = items
         if let pendingUser { rows.append(.user(pendingUser)) }
-        rows += turnReceipts
+        rows += shownTurnReceipts
         // A live notice of finished work joins the line just before it, as the stored chat folds it.
         rows = TranscriptBuilder.appending(redirectedParts, to: rows)
         if let liveOutline { rows.append(.assistant(liveOutline)) }
         return rows
+    }
+
+    /// The running turn's receipts as rows: an answered question shows in the reply instead
+    /// (`liveTurn`), while there is one to show it in.
+    private var shownTurnReceipts: [TranscriptItem] {
+        guard liveRow != nil else { return turnReceipts }
+        return turnReceipts.filter { if case .notice(let notice) = $0 { notice.question == nil } else { true } }
+    }
+
+    /// The questions the person answered in the running turn, for its reply.
+    private var turnQuestions: [SettledQuestion] {
+        turnReceipts.compactMap { if case .notice(let notice) = $0 { notice.question } else { nil } }
     }
 
     /// The chat had messages when it was opened (not started here): its first message gets a
@@ -1459,11 +1489,18 @@ final class ConversationModel: Identifiable {
         if runsElsewhere != midTurn { runsElsewhere = midTurn }
         resolveImages(in: built)
         restoreParts(in: &built)
+        let lastUserID = built.last { if case .user = $0 { true } else { false } }?.id
         if !turnReceipts.isEmpty, live?.isFinished ?? true {
-            // The turn is over: its receipts stay after its message.
-            let userCount = built.filter { if case .user = $0 { true } else { false } }.count
-            localItems += turnReceipts.map { (.afterUser(userCount), $0) }
+            // The turn is over: its receipts stay after its message, by the message's id, which
+            // stays the same when older pages load.
+            localItems += turnReceipts.map { (lastUserID, $0) }
             turnReceipts = []
+        }
+        if let stored = heldOver, !heldReceipts.isEmpty,
+           let anchor = TurnPlacement.answersAnchor(userRowID: stored.persisted?.userRowID, after: stored.after, in: messages)
+            ?? (held == nil ? lastUserID : nil) {
+            localItems += heldReceipts.map { (anchor, $0) }
+            heldReceipts = []
         }
         var merged = mergeLocalItems(into: built)
         if let held {
@@ -1472,7 +1509,7 @@ final class ConversationModel: Identifiable {
             // while Hermes hasn't stored it either.
             merged = TurnPlacement.place(held.shown, userRowID: held.persisted?.userRowID, after: held.after, in: merged, messages: messages)
         }
-        items = merged
+        items = merged + heldReceipts
         applyOverlays()
         if let stored = heldOver, held == nil {
             heldOver = nil
@@ -1901,28 +1938,19 @@ final class ConversationModel: Identifiable {
         for (stored, live) in matches where rowAliases[stored] == nil { rowAliases[stored] = live }
     }
 
-    /// Puts command cards and notes back after the items they followed.
+    /// Puts command cards and notes back after the items they followed, and answered questions
+    /// into their turn's reply (`QuestionPlacement`).
     private func mergeLocalItems(into built: [TranscriptItem]) -> [TranscriptItem] {
         guard !localItems.isEmpty else { return built }
         var merged = built
         let ids = Set(built.map(\.id))
+        var questions: [(after: String?, notice: Notice)] = []
         for (anchor, item) in localItems where !ids.contains(item.id) {
-            var anchorIndex: Int?
-            switch anchor {
-            case .after(let id):
-                anchorIndex = id.flatMap { id in merged.firstIndex { $0.id == id } }
-            case .afterUser(let count):
-                var seen = 0
-                for (index, row) in merged.enumerated() {
-                    guard case .user = row else { continue }
-                    seen += 1
-                    if seen == count {
-                        anchorIndex = index
-                        break
-                    }
-                }
+            if case .notice(let notice) = item, notice.question != nil {
+                questions.append((anchor, notice))
+                continue
             }
-            if let index = anchorIndex {
+            if let index = anchor.flatMap({ id in merged.firstIndex { $0.id == id } }) {
                 var insertAt = index + 1
                 // Keep several local items after the same anchor in the order they were made.
                 while insertAt < merged.count, localItems.contains(where: { $0.item.id == merged[insertAt].id }) { insertAt += 1 }
@@ -1931,12 +1959,16 @@ final class ConversationModel: Identifiable {
                 merged.append(item)
             }
         }
-        return merged
+        return QuestionPlacement.place(questions, in: merged)
     }
 
     private func appendLocal(_ item: TranscriptItem) {
-        localItems.append((.after(items.last?.id), item))
-        items.append(item)
+        localItems.append((items.last?.id, item))
+        if case .notice(let notice) = item, notice.question != nil {
+            items = QuestionPlacement.place([(items.last?.id, notice)], in: items)
+        } else {
+            items.append(item)
+        }
     }
 
     private func updateCommand(_ id: String, _ change: (inout CommandEntry) -> Void) {
@@ -2123,14 +2155,18 @@ final class ConversationModel: Identifiable {
                 return
             }
         }
+        // A picture, a file, a quote or a command that goes without answering: once it has gone,
+        // the dock keeps saying why the question still waits (`needsYouDockWords`).
+        let passing = passingRequest
         if let command = draftCommand {
             let argument = draft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard canSendCommand else { return }
             draftCommand = nil
             runCommand(command, argument: argument.isEmpty ? nil : argument)
+            sentPast(passing)
             return
         }
-        if editing == nil, editingQueued == nil, sendTypedAnswer() { return }
+        if sendComposerAnswer() { return }
         if let editing, !isWorking {
             let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
@@ -2141,6 +2177,7 @@ final class ConversationModel: Identifiable {
         }
         if editingQueued != nil || canSendFollowUp {
             sendFollowUp()
+            sentPast(passing)
             return
         }
         if canSendQueued, let first = queue.first {
@@ -2163,6 +2200,7 @@ final class ConversationModel: Identifiable {
         // A command runs; it isn't sent to the model as text.
         if parts.skills.isEmpty, parts.references.isEmpty, attachments.isEmpty, files.isEmpty, let command = SlashCommands.parse(parts.body) {
             runCommand(command.name, argument: command.argument)
+            sentPast(passing)
             return
         }
         addTypedReferences(to: &parts)
@@ -2182,10 +2220,28 @@ final class ConversationModel: Identifiable {
                 queue.append(QueuedFollowUp(text: parts.body, parts: parts.hasStructure ? parts : nil, skills: parts.skills,
                                             images: images, files: documents))
             }
+            sentPast(passing)
             return
         }
         start(text: parts.body, images: images, files: documents, skills: parts.skills, parts: parts)
+        sentPast(passing)
         ChatSounds.play(.sent)
+    }
+
+    /// The request on show that Send is about to pass without answering it: the draft carries a
+    /// picture, a file, a quote or a command.
+    private var passingRequest: String? {
+        switch composerRoute {
+        case .message(.quote), .message(.attachment), .command:
+            if case .request(let request)? = WaitingItem.shown(waitingItems, selected: shownWaitingID)?.item { return request.id }
+            return nil
+        case .none, .answer, .answerStep, .message: return nil
+        }
+    }
+
+    /// Records that the draft went past `request` (`passingRequest`), once it has gone.
+    private func sentPast(_ request: String?) {
+        if let request { sentWithoutAnswering = request }
     }
 
     /// Hermes refused the message because another of its processes holds the chat (a Bot answering
@@ -2925,7 +2981,13 @@ final class ConversationModel: Identifiable {
     }
 
     /// The reply being written right now, if a turn is running or just finished.
-    var liveTurn: AssistantTurn? { liveRow }
+    var liveTurn: AssistantTurn? {
+        guard var row = liveRow else { return nil }
+        // What the person answered here stays next to the question while the reply runs.
+        let answered = turnQuestions
+        if !answered.isEmpty { row.questions += answered }
+        return row
+    }
 
     /// What the turn whose row folds by `key` did to files (`docs/chat.md` §1): the running one's
     /// from its mirror, a stored one's from its steps. Once stored, the stored copy wins: it has
@@ -2965,6 +3027,7 @@ final class ConversationModel: Identifiable {
     /// default). Editing a queued message, Send puts it back in its place.
     func sendFollowUp(_ mode: FollowUpMode? = nil) {
         guard editingQueued != nil || canSendFollowUp else { return }
+        let route = composerRoute
         var parts = draftParts
         addTypedReferences(to: &parts)
         let images = attachments
@@ -2998,6 +3061,12 @@ final class ConversationModel: Identifiable {
             // Picked another mode while editing: it goes now, that way, instead.
         }
         switch picked {
+        case .sendNext where route == .message(.approvalFirst):
+            // Hermes takes nothing before the approval: first in Up Next, and its row says why.
+            var held = item
+            held.note = .sendsNextInstead(.waitsOnApproval)
+            let before = queue.prefix { $0.note?.sendsNext == true }.count
+            animateRows { queue.insert(held, at: before) }
         case .sendNext:
             queue.append(item)
         case .steer, .redirect:
@@ -3005,7 +3074,9 @@ final class ConversationModel: Identifiable {
                 // Hermes can only steer with text: anything else waits for the next turn.
                 holdForNextTurn(item)
             } else if picked == .steer {
-                steer(item.text)
+                // While a question waits, Hermes reads it only after the answer
+                // (`followUpBubbleAfterAnswer`).
+                steer(item.text, whileQuestionWaits: route != .none && route != .message(.approvalFirst))
             } else {
                 redirect(item.text)
             }
@@ -3019,8 +3090,8 @@ final class ConversationModel: Identifiable {
     /// Steer: Hermes reads the note after the step it's on and keeps going (`session.steer`). It
     /// only ever goes into the running turn; when that turn can't take it, it goes as the next
     /// message instead, in Up Next (`SteerOutcome`, `docs/chat.md` §4c).
-    private func steer(_ text: String) {
-        let record = addSteer(text)
+    private func steer(_ text: String, whileQuestionWaits: Bool = false) {
+        let record = addSteer(text, whileQuestionWaits: whileQuestionWaits)
         if turnUsesGateway, gatewayRoster != nil {
             Task { [weak self] in
                 // Mid re-attach (the socket dropped): the note goes once the chat is attached again.
@@ -3101,9 +3172,9 @@ final class ConversationModel: Identifiable {
     }
 
     @discardableResult
-    private func addSteer(_ text: String, wasRedirect: Bool = false, answerLost: Bool = false) -> String {
+    private func addSteer(_ text: String, wasRedirect: Bool = false, answerLost: Bool = false, whileQuestionWaits: Bool = false) -> String {
         let record = FollowUpRecord(text: text, state: isWorking ? .steerWaiting : .steerMissed, turnID: live?.turn.id,
-                                    wasRedirect: wasRedirect, answerLost: answerLost)
+                                    wasRedirect: wasRedirect, answerLost: answerLost, whileQuestionWaits: whileQuestionWaits)
         animateRows { followUps.append(record) }
         return record.id
     }
@@ -4333,6 +4404,7 @@ final class ConversationModel: Identifiable {
         let stoppedByUser = wasStopping || finished.turn.state == .stopped
         let waitsForReply = !stoppedByUser && finished.turn.endedEmpty
         heldOver = nil // a turn before this one that never got its stored rows: too late to match
+        heldReceipts = [] // its answers go with it
         settlesLostTurn = false // a Reload asked for that turn, never for this one
         storedReplyWait?.cancel()
         // What was on screen, in order, to hand its identities to the stored rows.
@@ -4430,7 +4502,9 @@ final class ConversationModel: Identifiable {
                 if case .failed = finished.turn.state, !failureIsRetryable { uncertain = true }
                 heldOver = HeldTurn(shown: held, after: newestBefore, before: rowsBefore, persisted: finished.persisted,
                                      endUnheard: uncertain, cutOff: finished.cutOff)
-                items = TurnPlacement.place(held, userRowID: finished.persisted?.userRowID, after: newestBefore, in: items, messages: rawMessages)
+                heldReceipts = turnReceipts
+                turnReceipts = []
+                items = TurnPlacement.place(held, userRowID: finished.persisted?.userRowID, after: newestBefore, in: items, messages: rawMessages) + heldReceipts
                 needsReconcile = true
             }
             pendingUser = nil
@@ -4869,14 +4943,15 @@ final class ConversationModel: Identifiable {
     /// answer when it can: asked again for up to four minutes (Hermes waits five for an approval).
     /// A repeat that lands after the first finds nothing waiting, which may be its own first
     /// answer, so only the first says so. `failed` runs once the error is on the banner.
+    /// `question` is the request a question's answer goes to: its item says it wasn't sent.
     private func sendRunAnswer(_ answer: RunPromptAnswer, runID: String, client: HermesClient, about summary: String,
-                               failed: @escaping @MainActor () -> Void) {
+                               question: String? = nil, failed: @escaping @MainActor () -> Void) {
         Task {
             let began = Date.now
             for attempt in 0... {
                 do {
                     let outcome = try await client.answer(answer, runID: runID)
-                    if outcome == .notPending, attempt == 0 {
+                    if outcome == .notPending, attempt == 0, !(question.map { markNotSent($0, .stoppedWaiting) } ?? false) {
                         // Answered on another device, timed out, or the turn ended.
                         addReceipt(String(localized: "Hermes stopped waiting before your answer got there · \(summary)"), symbol: "clock")
                     }
@@ -4897,9 +4972,9 @@ final class ConversationModel: Identifiable {
     private func answerRunQuestion(_ request: HermesRequest, with result: JSONValue, receipt: String?, symbol: String) {
         guard let client = workspace?.client, let asked = runQuestions.answer(request.id) else { return }
         moveCards { requests.removeAll { $0.id == request.id } }
-        if let receipt { addReceipt(receipt, symbol: symbol) }
+        if let receipt { addReceipt(receipt, symbol: symbol, question: SettledQuestion.local(request: request, result: result)) }
         let answer = RunPromptAnswer.clarify(request, result: result, generation: asked.generation)
-        sendRunAnswer(answer, runID: asked.runID, client: client, about: Self.title(of: request)) { [weak self] in
+        sendRunAnswer(answer, runID: asked.runID, client: client, about: Self.title(of: request), question: request.id) { [weak self] in
             guard let self, self.live?.runID == asked.runID, self.isWorking, let card = self.runQuestions.unanswer(request.id) else { return }
             self.receive(card)
         }
@@ -6100,24 +6175,72 @@ extension ConversationModel {
         return requests.first
     }
 
-    /// The question a message from the composer answers, by its id (`docs/quick-actions.md` §1):
-    /// the request on show when it takes words.
-    var typedAnswerRequest: HermesRequest? {
-        guard case .request(let request)? = WaitingItem.shown(waitingItems, selected: shownWaitingID)?.item,
-              RequestDock.typedQuestion(for: request) != nil else { return nil }
-        return request
+    /// Where Send takes the composer's words while something waits on the person
+    /// (`ComposerRoute`, `docs/quick-actions.md` §1 and §7): the answer to the question on show,
+    /// or a message, and why.
+    var composerRoute: ComposerRoute {
+        // Editing a sent or queued message is never an answer.
+        guard editing == nil, editingQueued == nil else { return .none }
+        let shown = WaitingItem.shown(waitingItems, selected: shownWaitingID)?.item
+        var steps: ClarifySteps?
+        if case .request(let request)? = shown { steps = clarifySteps[request.id] }
+        return ComposerRoute.decide(shown: shown, steps: steps, draft: ComposerRoute.Draft(
+            hasAttachments: !attachments.isEmpty || !files.isEmpty,
+            hasQuote: !replyingTo.isEmpty,
+            isCommand: draftCommand != nil || draft.trimmingCharacters(in: .whitespaces).hasPrefix("/")
+        ))
     }
 
-    /// Sends what's in the composer as the answer to `typedAnswerRequest`, the way the card's own
-    /// field does. Pictures, files, commands and replies to a passage go as messages instead.
-    private func sendTypedAnswer() -> Bool {
-        guard let request = typedAnswerRequest, attachments.isEmpty, files.isEmpty, replyingTo.isEmpty,
-              !draft.trimmingCharacters(in: .whitespaces).hasPrefix("/"),
-              let result = RequestDock.typedAnswer(draft, to: request) else { return false }
+    /// The strip that says where the draft goes when Send won't answer the question on show
+    /// (`composerNotAnswer`); HermesKit decides when it shows (`ComposerRoute.strip`).
+    var composerNotAnswerStrip: ComposerNotAnswerStrip? {
+        composerRoute.strip(hasDraftText: hasDraftText, sendNextPicked: followUpMode == .sendNext)
+            .map { ComposerNotAnswerStrip($0, mode: followUpMode) }
+    }
+
+    /// The card's steps for `request`, as the card and the composer share them.
+    func steps(for request: HermesRequest) -> ClarifySteps? {
+        guard case .clarify(let questions) = request.kind, questions.count > 1 else { return nil }
+        if let steps = clarifySteps[request.id], steps.questions == questions { return steps }
+        return ClarifySteps(questions: questions)
+    }
+
+    /// Sends what's in the composer as the answer to the question on show, by its id, the way the
+    /// card's own field does; on a card of several questions it saves the step on show, and the
+    /// last sends them all. Both transports answer through `answer(_:with:receipt:)`.
+    private func sendComposerAnswer() -> Bool {
+        let route = composerRoute
+        guard route.answers, case .request(let request)? = WaitingItem.shown(waitingItems, selected: shownWaitingID)?.item else { return false }
         let said = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        draft = ""
-        answer(request, with: result, receipt: String(localized: "Answered · \(said)"))
+        guard !said.isEmpty else { return false }
+        switch route {
+        case .answer:
+            guard let result = route.answer(said) else { return false }
+            draft = ""
+            answer(request, with: result, receipt: String(localized: "Answered · \(said)"))
+        case .answerStep(let number, let count, _):
+            guard var steps = steps(for: request) else { return false }
+            draft = ""
+            if steps.record(said) {
+                answerSteps(request, steps)
+            } else {
+                steps.savedFromComposer = true
+                clarifySteps[request.id] = steps
+                AccessibilityNotification.Announcement(String(localized: "Answer saved. Question \(number + 1) of \(count).")).post()
+            }
+        case .none, .message, .command:
+            return false
+        }
         return true
+    }
+
+    /// Sends every answer of a card of several questions, from the card or the composer.
+    func answerSteps(_ request: HermesRequest, _ steps: ClarifySteps) {
+        let given = steps.given
+        let receipt = given.isEmpty
+            ? String(localized: "Skipped · \(ClarifySteps.short(steps.questions[0].question))")
+            : String(localized: "Answered · \(given.joined(separator: " · "))")
+        answer(request, with: steps.result, receipt: receipt)
     }
 
     /// Who's asking, for card headers: "Hermes", or the Bot.
@@ -6147,12 +6270,10 @@ extension ConversationModel {
         }
         moveCards { requests.removeAll { $0.id == request.id } }
         connectionStates[request.id] = nil
-        let carriesSecret = switch request.kind {
-        case .secret, .sudo, .vaultUnlock, .vaultSaveLogin, .vaultCode: true
-        case .clarify, .choose, .connection: false
-        }
-        // A password or code's receipt waits until it went.
-        if let receipt, !carriesSecret { addReceipt(receipt, symbol: symbol) }
+        let carriesSecret = request.kind.carriesSecret
+        // A password or code's receipt waits until it went. A question's answer stays next to it
+        // (`SettledQuestion`); a secret's never does.
+        if let receipt, !carriesSecret { addReceipt(receipt, symbol: symbol, question: SettledQuestion.local(request: request, result: result)) }
         switch request.kind {
         case .clarify, .choose:
             // Kept until Hermes has it, like an approval (`AnswerLedger`).
@@ -6246,6 +6367,10 @@ extension ConversationModel {
         answers.forget(id)
         let receipt = Self.withdrawalReceipt(reason)
         var matched = false
+        // A question keeps its place in the chat, with how the wait ended.
+        let question = requests.first { $0.id == id }.flatMap { request in
+            Self.withdrawalOutcome(reason, request: request).flatMap { SettledQuestion.withdrawn(request: request, outcome: $0) }
+        }
         if requests.contains(where: { $0.id == id }) {
             moveCards { requests.removeAll { $0.id == id } }
             connectionStates[id] = nil
@@ -6259,7 +6384,17 @@ extension ConversationModel {
             matched = true
             DispatchQueue.main.async { [weak self] in self?.showNextApproval() }
         }
-        if matched, let receipt { addReceipt(receipt.text, symbol: receipt.symbol) }
+        if matched, let receipt { addReceipt(receipt.text, symbol: receipt.symbol, question: question) }
+    }
+
+    /// How a question's wait ended, by `request.cancel`'s reason, as its item says it.
+    private static func withdrawalOutcome(_ reason: String?, request: HermesRequest) -> SettledQuestion.Outcome? {
+        switch reason {
+        case "timeout": .timedOut(after: request.deadline.map { $0.timeIntervalSince(request.receivedAt) })
+        case "resolved": .elsewhere
+        case "interrupted": .interrupted
+        default: nil
+        }
     }
 
     /// The line a card leaves when Hermes stops waiting on it, by `request.cancel`'s reason
@@ -6365,16 +6500,63 @@ extension ConversationModel {
         }
     }
 
-    private func addReceipt(_ text: String, symbol: String) {
-        addReceipt(Notice(id: "receipt-\(UUID().uuidString)", kind: "receipt:\(symbol)", text: text))
+    /// `question` is the question the receipt settled: it shows as the settled item, in the reply
+    /// of its turn, rather than as a line.
+    private func addReceipt(_ text: String, symbol: String, question: SettledQuestion? = nil) {
+        var notice = Notice(id: "receipt-\(UUID().uuidString)", kind: "receipt:\(symbol)", text: text)
+        notice.question = question
+        addReceipt(notice)
     }
 
     private func addReceipt(_ notice: Notice) {
-        if live.map({ !$0.isFinished }) ?? false {
+        // A question answered after the reply finished, before the chat reloaded, still belongs
+        // to that turn: the reload files it after the turn's message.
+        if live.map({ !$0.isFinished }) ?? false || (notice.question != nil && live != nil) {
             turnReceipts.append(.notice(notice))
         } else {
             appendLocal(.notice(notice))
         }
+    }
+
+    /// The answer to question `requestID` never reached Hermes: its item says so in place
+    /// (`notSent`), rather than with a second line. False when no item of this chat shows it.
+    @discardableResult
+    private func markNotSent(_ requestID: String, _ reason: SettledQuestion.NotSentReason) -> Bool {
+        func markedQuestion(_ question: SettledQuestion) -> SettledQuestion? {
+            guard question.requestID == requestID else { return nil }
+            var question = question
+            question.outcome = .notSent(reason)
+            return question
+        }
+        func markedItem(_ item: TranscriptItem) -> TranscriptItem? {
+            switch item {
+            case .notice(var notice):
+                guard let question = notice.question.flatMap(markedQuestion) else { return nil }
+                notice.question = question
+                return .notice(notice)
+            case .assistant(var turn):
+                guard let index = turn.questions.firstIndex(where: { $0.requestID == requestID }),
+                      let question = markedQuestion(turn.questions[index]) else { return nil }
+                turn.questions[index] = question
+                return .assistant(turn)
+            default:
+                return nil
+            }
+        }
+        var found = false
+        for (index, item) in turnReceipts.enumerated() {
+            if let item = markedItem(item) { turnReceipts[index] = item; found = true }
+        }
+        for (index, item) in heldReceipts.enumerated() {
+            if let item = markedItem(item) { heldReceipts[index] = item; found = true }
+        }
+        for (index, local) in localItems.enumerated() {
+            if let item = markedItem(local.item) { localItems[index].item = item; found = true }
+        }
+        for (index, item) in items.enumerated() {
+            if let item = markedItem(item) { items[index] = item }
+        }
+        return found
     }
 
     private func addApprovalReceipt(for approval: ApprovalRequest, choice: ApprovalChoice, count: Int = 1) {
@@ -6819,7 +7001,9 @@ extension ConversationModel {
             // Hermes drops an answer to a request it no longer waits on without a word.
             guard await stillWaitsOn(id) else {
                 answers.forget(id)
-                addReceipt(String(localized: "Not sent · already answered on another device"), symbol: "info.circle")
+                if !markNotSent(id, .answeredElsewhere) {
+                    addReceipt(String(localized: "Not sent · already answered on another device"), symbol: "info.circle")
+                }
                 return
             }
             let sent = await roster.respond(to: id, result: result)
@@ -6840,7 +7024,7 @@ extension ConversationModel {
                 answers.finishSending(entry.id, sent: sent)
             }
         }
-        for entry in settled.expired {
+        for entry in settled.expired where !markNotSent(entry.id, .stoppedWaiting) {
             addReceipt(String(localized: "Hermes stopped waiting before your answer got there · \(entry.summary)"), symbol: "clock")
         }
     }

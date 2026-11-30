@@ -342,6 +342,11 @@ an iPad scene in the background) stops until one does.
   failing into "Couldn't tell whether Hermes got this message". A chat whose load Hermes was too
   slow for keeps what it shows, turns nothing red ("The Hermes backend answered 502."), and asks
   again after 5, 10, 15… up to 60 s (`ConversationModel.retriesQuietly`).
+- **A new token, not a refusal.** Hermes mints the session token each time its backend starts
+  (`hermes_cli/web_server_session_token.py`), so an Automatic link's token can go stale under an
+  open chat. A signed-in call that gets 401 there reads the start page again, once for all the
+  calls refused meanwhile, and asks once more; only a second 401 stops Bot Mode (`docs/setup.md`
+  §4.1). The chat keeps what it shows and never reads as a refused sign-in for that one 401.
 - Why the dashboard freezes: it runs every Bot's agent turns in its own process, so they share
   its event loop's lock. Hermes can run them in a child process instead
   (`dashboard.turn_isolation: true` in `config.yaml`; group-room turns are refused then). Telegram

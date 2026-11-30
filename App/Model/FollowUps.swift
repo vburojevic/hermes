@@ -115,20 +115,26 @@ struct FollowUpRecord: Identifiable, Equatable {
     /// A redirect whose answer was lost: if Hermes took it, the stored chat has it as a message of
     /// its own rather than a steer.
     var answerLost = false
+    /// Sent while Hermes asked a question the words didn't answer: Hermes reads it only once the
+    /// question is answered (`followUpBubbleAfterAnswer`, `docs/quick-actions.md` §7).
+    var whileQuestionWaits = false
 
-    init(text: String, state: State, turnID: String?, wasRedirect: Bool = false, answerLost: Bool = false) {
+    init(text: String, state: State, turnID: String?, wasRedirect: Bool = false, answerLost: Bool = false, whileQuestionWaits: Bool = false) {
         id = "followup-\(UUID().uuidString)"
         self.text = text
         self.state = state
         self.turnID = turnID
         self.wasRedirect = wasRedirect
         self.answerLost = answerLost
+        self.whileQuestionWaits = whileQuestionWaits
     }
 
     /// The bubble's caption (`followUpBubble*`).
     var caption: FollowUpBubbleCaption? {
         let mode: FollowUpMode = wasRedirect ? .redirect : .steer
         switch state {
+        case .steerWaiting where whileQuestionWaits:
+            return FollowUpBubbleCaption(symbol: "arrow.turn.up.right", text: String(localized: "Sent as a message · Hermes reads it after you answer"))
         case .steerWaiting:
             return FollowUpBubbleCaption(symbol: mode.symbol, text: String(localized: "\(mode.title) · Hermes reads it after this step"))
         case .steerCarriedOver:
@@ -143,6 +149,59 @@ struct FollowUpRecord: Identifiable, Equatable {
     /// Dashed while a steer is still unread.
     var isPending: Bool {
         state == .steerWaiting || state == .steerCarriedOver
+    }
+}
+
+/// The composer's strip while Hermes asks and Send won't answer (`composerNotAnswer` and its
+/// Approval, Quote, Attachment and Command forms): where the words go, and why. HermesKit
+/// decides which strip shows (`ComposerRoute.strip`); this words it for the mode chip, one
+/// string per state so each reads whole in every language.
+struct ComposerNotAnswerStrip: Equatable {
+    let symbol: String
+    let text: String
+    /// What VoiceOver reads before the field: the same words as sentences.
+    let spoken: String
+
+    init(_ strip: ComposerRoute.Strip, mode: FollowUpMode) {
+        symbol = strip == .command ? "terminal" : "arrow.turn.up.right"
+        switch (strip, mode) {
+        case (.command, _):
+            text = String(localized: "Runs as a command · the question still waits")
+            spoken = String(localized: "Runs as a command. The question still waits.")
+        case (.approvalFirst, _):
+            text = String(localized: "Sends next · the approval comes first")
+            spoken = String(localized: "Sends next. The approval comes first.")
+        case (.onCard, .steer):
+            text = String(localized: "Sends as a message · answer on the card")
+            spoken = String(localized: "Sends as a message. Answer on the card.")
+        case (.onCard, .redirect):
+            text = String(localized: "Redirects Hermes · answer on the card")
+            spoken = String(localized: "Redirects Hermes. Answer on the card.")
+        case (.onCard, .sendNext):
+            text = String(localized: "Sends next · answer on the card")
+            spoken = String(localized: "Sends next. Answer on the card.")
+        case (.onCard, .askAside):
+            text = String(localized: "Asks on the side · answer on the card")
+            spoken = String(localized: "Asks on the side. Answer on the card.")
+        case (.onCard, .background):
+            text = String(localized: "Runs in the background · answer on the card")
+            spoken = String(localized: "Runs in the background. Answer on the card.")
+        case (.wordsOnly, .steer):
+            text = String(localized: "Sends as a message · answers are words only")
+            spoken = String(localized: "Sends as a message. Answers are words only.")
+        case (.wordsOnly, .redirect):
+            text = String(localized: "Redirects Hermes · answers are words only")
+            spoken = String(localized: "Redirects Hermes. Answers are words only.")
+        case (.wordsOnly, .sendNext):
+            text = String(localized: "Sends next · answers are words only")
+            spoken = String(localized: "Sends next. Answers are words only.")
+        case (.wordsOnly, .askAside):
+            text = String(localized: "Asks on the side · answers are words only")
+            spoken = String(localized: "Asks on the side. Answers are words only.")
+        case (.wordsOnly, .background):
+            text = String(localized: "Runs in the background · answers are words only")
+            spoken = String(localized: "Runs in the background. Answers are words only.")
+        }
     }
 }
 
