@@ -77,15 +77,22 @@ def load_starve():
 STARVE = load_starve()
 
 
+IMAGE_TURNS_LOCK = threading.Lock()
+
+
 def load_image_turns():
     """image_turns.py, the user row Hermes stores for a turn with photos, one copy per process."""
-    module = sys.modules.get("mock_image_turns")
-    if module is None:
-        spec = importlib.util.spec_from_file_location("mock_image_turns", pathlib.Path(__file__).resolve().parent / "image_turns.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["mock_image_turns"] = module
-        spec.loader.exec_module(module)
-    return module
+    # Two turns can start together, each on its own thread. Registering the module before it has run
+    # handed the second one a half-loaded module, so it loads under a lock and is registered only
+    # once it has run; setdefault keeps one copy when the gateway mock in this process got there first.
+    with IMAGE_TURNS_LOCK:
+        module = sys.modules.get("mock_image_turns")
+        if module is None:
+            spec = importlib.util.spec_from_file_location("mock_image_turns", pathlib.Path(__file__).resolve().parent / "image_turns.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            module = sys.modules.setdefault("mock_image_turns", module)
+        return module
 HOUR = 3600
 DAY = 86400
 
