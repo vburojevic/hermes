@@ -285,8 +285,7 @@ final class LiveActivity {
 
     /// An attached chat's line: what it waits for, else the tool, the helpers, the words.
     static func line(for conversation: ConversationModel) -> ActivityLine? {
-        if conversation.pendingApproval != nil { return .waiting(.approval) }
-        if let request = conversation.requests.first { return .waiting(needs(request)) }
+        if let waiting = waitingLine(for: conversation) { return waiting }
         if !conversation.isWorking {
             return conversation.turnError.map { .failed($0.message) }
         }
@@ -305,6 +304,15 @@ final class LiveActivity {
         let words = live.pendingText.isEmpty ? live.turn.answer : live.pendingText
         if !words.isEmpty { return .writing(ActivityLine.writingTail(words)) }
         return .thinking
+    }
+
+    /// What an attached chat waits for from the person: an approval, then its oldest request. The
+    /// head of `line(for:)`, read alone by the Bot Chat's title, which mustn't redraw with each
+    /// streamed word (`docs/chat.md` §4a).
+    static func waitingLine(for conversation: ConversationModel) -> ActivityLine? {
+        if conversation.pendingApproval != nil { return .waiting(.approval) }
+        if let request = conversation.requests.first { return .waiting(needs(request)) }
+        return nil
     }
 
     /// "Running swift test": a command says what it runs, other tools what they do.

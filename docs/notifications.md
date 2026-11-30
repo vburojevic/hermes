@@ -576,6 +576,16 @@ Rules:
 - A needs-you update alerts once (a kind-only alert with sound), so the Island expands by itself.
 - Answering anywhere moves the activity back to working ("Continuing"); the turn ending ends it, from
   the app and from the plugin.
+- **Tapping it** (the Lock Screen view, the Island's compact or expanded view, anywhere but Deny
+  and Allow Once) opens its chat: the widget links to
+  `<scheme>://chat?gateway=<gateway id>&session=<session id>` (`ChatLink`, `hermesapp`, or
+  `hermesapp-dev` in Debug builds), and the app reads it beside the Board link. A Bot's own chat
+  opens as its Bot Chat, any other chat the list holds opens in Chats, switching the window to that
+  gateway first. The link only shows a chat: it never sends, answers, approves or starts anything,
+  and the app ignores whatever else it carries. An unknown gateway, or a chat the gateway's Bots
+  and chat list don't hold (once both have loaded), lands on the chat list and changes nothing
+  else: on iPhone the list comes back over what was open, and on iPad and Mac a sidebar put away
+  comes out beside it.
 - Toggle: Settings → Notifications → Live Activity.
 
 ## 5. Asking for permission and settings
@@ -693,6 +703,11 @@ Rules:
   light the screen.
 - A turn over 15 s shows a Live Activity that moves to needs-you for an approval and ends with the
   result.
+- Tapping the Live Activity (Lock Screen and Island) opens its chat, a Bot's as its Bot Chat; with
+  the app on another gateway it switches to the activity's. `xcrun simctl openurl` with the chat
+  link does the same against the mock, and the mock logs no message, answer or run from it. A link
+  to an unknown gateway or chat lands on the chat list and changes nothing else; on an iPad in
+  portrait the sidebar comes out.
 - Light, dark and Increase Contrast match the design.
 
 ## 8. Setup

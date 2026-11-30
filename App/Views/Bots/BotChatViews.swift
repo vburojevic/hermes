@@ -1,9 +1,11 @@
 import HermesKit
 import SwiftUI
 
-/// The Bot Chat's title: face, name and handle. While the Bot works only the face changes (eyes up
-/// while it thinks, a glance while it works): the chat's live line says what it's doing, and the
-/// subtitle never says "Thinking…" or turns orange (`docs/chat.md` §4a).
+/// The Bot Chat's title: face, name and a line under it (`docs/bots-groups-skills.md` §1.1). While
+/// the Bot works only the face changes (eyes up while it thinks, a glance while it works): the
+/// chat's live line says what it's doing, and the title keeps the handle. When the turn waits for
+/// the person, the line says so in orange, in the chat list's words, and the face goes still
+/// (`docs/chat.md` §4a).
 struct BotChatTitle: View {
     let roster: BotRoster
     let botName: String
@@ -15,10 +17,15 @@ struct BotChatTitle: View {
     private var bot: BotProfile? { roster.bot(named: botName) }
 
     /// What the Bot is doing (`docs/bot-faces.md` §5.1): thinking and working with the turn, a happy
-    /// squint when a reply lands, listening while the person types or dictates, asleep offline.
-    private var mood: BotMood {
+    /// squint when a reply lands, listening while the person types or dictates, asleep offline. Idle
+    /// while it needs the person: the turn has stopped until they answer. Working while the title
+    /// says it works in the background, as its face on the grid does.
+    private func mood(for status: BotHeaderStatus) -> BotMood {
         if isDelighted, !conversation.isWorking { return .happy }
-        return conversation.faceMood(isOnline: roster.isConnected)
+        if case .needsYou = status, roster.isConnected { return .idle }
+        let mood = conversation.faceMood(isOnline: roster.isConnected)
+        if case .background = status, roster.isConnected, mood == .idle || mood == .sleeping { return .working }
+        return mood
     }
 
     /// This chat's turn runs, here or in Hermes's one-shot process answering another Bot.
@@ -26,36 +33,78 @@ struct BotChatTitle: View {
         conversation.isWorking || conversation.runsElsewhere || roster.runningElsewhere[botName] != nil
     }
 
-    private func subtitle(for bot: BotProfile?) -> String {
-        let handle = "@\(bot?.mentionTag ?? botName)"
-        if chatWorks { return handle }
-        if roster.isActive(botName) { return String(localized: "Active now") }
-        if roster.isBusy(botName) { return String(localized: "Working in the background") }
-        return handle
+    /// Only what the turn waits for is read from it, never its steps or words: the Mac rebuilds the
+    /// toolbar item each time the title changes.
+    private var status: BotHeaderStatus {
+        BotHeaderStatus(
+            line: LiveActivity.waitingLine(for: conversation),
+            chatWorks: chatWorks,
+            isActive: roster.isActive(botName),
+            isBusy: roster.isBusy(botName)
+        )
     }
+
+    private func subtitle(for status: BotHeaderStatus, bot: BotProfile?) -> String {
+        switch status {
+        case .handle: "@\(bot?.mentionTag ?? botName)"
+        case .activeNow: String(localized: "Active now")
+        case .background: String(localized: "Working in the background")
+        case .needsYou(let need): ActivityLine.waiting(need).text
+        }
+    }
+
+    private func color(for tone: BotHeaderStatus.Tone) -> Color {
+        switch tone {
+        case .quiet: Theme.tertiaryText
+        case .success: Theme.success
+        case .needsYou: Theme.warning
+        }
+    }
+
+    #if os(macOS)
+    private var nameFont: Font { .body.weight(.semibold) }
+    private var lineFont: Font { .subheadline }
+    /// The words keep a least width so the face and the name stay put when the line changes.
+    private var wordsWidth: ClosedRange<CGFloat>? { 128...184 }
+    private var trailingPadding: CGFloat { 12 }
+    #else
+    private var nameFont: Font { .subheadline.weight(.semibold) }
+    private var lineFont: Font { .caption }
+    private var wordsWidth: ClosedRange<CGFloat>? {
+        UIDevice.current.userInterfaceIdiom == .pad ? 134...158 : nil
+    }
+    /// An iPhone's toolbar draws no capsule around the title and leaves it little room: the words
+    /// take the end, so "Waiting for your approval" fits whole at the default size.
+    private var trailingPadding: CGFloat {
+        UIDevice.current.userInterfaceIdiom == .pad ? 12 : 0
+    }
+    #endif
 
     var body: some View {
         let bot = self.bot
-        let subtitle = subtitle(for: bot)
-        let highlighted = !chatWorks && roster.isActive(botName)
+        let status = self.status
+        let name = bot?.title ?? botName
+        let subtitle = subtitle(for: status, bot: bot)
         Button {
             roster.editingBot = botName
         } label: {
             HStack(spacing: 9) {
                 if let bot {
-                    BotFace(appearance: roster.appearance(for: bot), size: 32, mood: mood, boopable: true)
+                    BotFace(appearance: roster.appearance(for: bot), size: 32, mood: mood(for: status), boopable: true)
                 }
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(bot?.title ?? botName)
-                        .font(.subheadline.weight(.semibold))
+                    Text(name)
+                        .font(nameFont)
                         .foregroundStyle(Theme.primaryText)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     // A little ticker: the new status rolls up as the old one leaves.
                     ZStack(alignment: .leading) {
                         Text(subtitle)
-                            .font(.caption2)
-                            .foregroundStyle(highlighted ? Theme.success : Theme.secondaryText)
+                            .font(lineFont)
+                            .foregroundStyle(color(for: status.tone))
                             .lineLimit(1)
+                            .truncationMode(.tail)
                             .id(subtitle)
                             .transition(reduceMotion ? .opacity : .asymmetric(
                                 insertion: .offset(y: 9).combined(with: .opacity),
@@ -64,16 +113,31 @@ struct BotChatTitle: View {
                     }
                     .clipped()
                 }
+                .frame(minWidth: wordsWidth?.lowerBound, maxWidth: wordsWidth?.upperBound, alignment: .leading)
             }
             // The face sits as far from the capsule's end as from its top; the text gets room to breathe.
             .padding(.leading, 9)
-            .padding(.trailing, 12)
+            .padding(.trailing, trailingPadding)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text("\(bot?.title ?? botName), \(subtitle)"))
+        // The toolbar keeps its size at the accessibility sizes; a long press shows it larger.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .accessibilityShowsLargeContentViewer {
+            Label {
+                Text("\(name)\n\(subtitle)")
+            } icon: {
+                if let bot {
+                    BotFace(appearance: roster.appearance(for: bot), size: 32, mood: mood(for: status))
+                }
+            }
+        }
+        .accessibilityLabel(Text("\(name), \(subtitle)"))
         .accessibilityIdentifier("botChatTitle")
         .accessibilityHint("Edit this Bot")
+        #if os(macOS)
+        .help("\(name)\n\(subtitle)")
+        #endif
         .hermesTip(BotFaceTip())
         .task {
             WelcomeProgress.shared.mark(.meetBots)
