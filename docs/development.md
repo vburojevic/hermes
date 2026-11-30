@@ -1012,7 +1012,9 @@ does once its alert is confirmed, without the alert; it removes only a gateway a
 localhost or ::1 and logs a refusal for any other, so a drive can't remove a real gateway from the
 shared Hermes Dev preferences. `stopnotifications gateway <name>` does what Stop Notifications on
 that gateway's notification page does once confirmed, and `setup gateway <name>` what Set Up… on its
-row does (it clears the stop and checks again), for the same local gateways only. `push` logs each
+row does (it clears the stop and checks again), for the same local gateways only. `checkagain
+gateway <name>` does what Check Again on such a row does and returns at once, so the `push` steps
+after it show the row checking, then its answer; it acts on local gateways only. `push` logs each
 gateway's notification state, whether its stop is kept, the badge's count and the Dock's label, and
 `look light|dark|system` sets the app's appearance for that run without touching the Appearance
 setting, so one run can show a page both ways. Each step (`App/Support/MacDebugDriver.swift`) logs

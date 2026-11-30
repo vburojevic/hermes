@@ -618,6 +618,15 @@ Rules:
     on". On the Mac, a gateway without the plugin says the Mac is notified while Hermes is open and
     the plugin reaches iPhone and iPad (§1.6). A gateway with push on opens its detail page: status,
     the relay's gateway id, Send a Test Notification, and Stop Notifications from it.
+  - Check Again on an Offline row asks that gateway's Bot Mode connection to reconnect now,
+    skipping its backoff, then checks once the connection is back or 8 s have passed
+    (`PushShared.CheckAgain`). Meanwhile the row says Checking… and a spinner takes the button's
+    place after half a second, so the row keeps its size. A gateway still down goes back to
+    Offline. Leaving the page ends the wait. It never lifts a Bot Mode stop: a refused sign-in is
+    its own row, "Needs Bot Mode, which needs you to sign in again.", with Edit Sign-In… (Bot
+    Mode's own fix), never Check Again. A gateway whose Bot Mode reached the wrong server stays
+    Offline, and its Check Again only checks; Bot Mode's own row says why. Failed and Not
+    registered check again at once.
   - The Settings row sums it up: "Approvals, replies, tasks · 2 of 3 gateways".
 - **Not asked yet** (`notificationsNotDetermined`): a card at the top with Turn On Notifications
   (ink) and the footer "Hermes asks when it first needs you. You can also turn notifications on
@@ -633,8 +642,13 @@ Rules:
   stay in place, dimmed.
 - **Largest text** (`settingsNotificationsAX5`): titles wrap, pickers put their value under the
   title, gateway rows wrap with the chevron trailing, and the link and Set Up… wrap rather than
-  truncate. The frames are in `screens/iphone/notifications.elyx`, the states in
-  `screens/iphone/voice-settings-states.elyx`.
+  truncate. On iPhone and iPad a gateway row with a capsule (Check Again, Set Up…, Edit Sign-In…)
+  wraps: the avatar, then the words, then the capsule under them at the leading edge. After Check
+  Again the spinner stands at the leading edge of the capsule's kept place (the trailing edge in
+  the one-line row), and the row keeps its height (`settingsNotificationsOfflineAX5`,
+  `settingsNotificationsCheckingAX5`, `settingsNotificationsSignInAX5`). The Mac pane keeps its
+  buttons trailing at every size. The frames are in `screens/iphone/notifications.elyx`, the
+  states in `screens/iphone/voice-settings-states.elyx`.
 - The system's "Hermes Notification Settings" link opens Settings → Notifications in the app.
 - **Set Up Push** (`pushSetup`, which is push's review `pluginReviewPush`, [plugins.md](plugins.md)
   §2.1): shown for a gateway without the plugin (`plugins.manage list` has no `hermes-app-push`, or

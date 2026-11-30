@@ -145,6 +145,60 @@ public final class PushShared: @unchecked Sendable {
         isPushStopped(appID: appID) ? .stopped : .status
     }
 
+    /// What Check Again on a gateway's push row does (`docs/notifications.md` §5).
+    public enum CheckAgain: Sendable, Equatable {
+        /// Checks now, as the row always did: the gateway answers, or the row isn't Offline.
+        case recheck
+        /// Asks the gateway's connection to reconnect now, skipping its backoff, waits for it
+        /// (`CheckAgain.wait`), then checks. Waiting for the app's own reconnect took most of a minute.
+        case reconnectFirst
+        /// Bot Mode stopped trying (a refused sign-in, an address that isn't its backend): nothing
+        /// is asked of the connection, so the stop stays Bot Mode's to fix, and the check says why.
+        case leaveStop
+
+        /// The row the person tapped.
+        public enum Row: Sendable { case offline, failed, notRegistered }
+
+        /// The gateway's Bot Mode connection when they tapped.
+        public enum Link: Sendable {
+            case online
+            /// Down, or on its way back: a reconnect may bring it.
+            case down
+            /// Bot Mode stopped trying until the person signs in or changes its address.
+            case stopped
+        }
+
+        public static func decide(row: Row, link: Link) -> CheckAgain {
+            if link == .stopped { return .leaveStop }
+            // Failed and Not registered had an answering gateway: checking again is all they need.
+            guard row == .offline, link == .down else { return .recheck }
+            return .reconnectFirst
+        }
+
+        /// How long Check Again waits for the reconnect before checking anyway. A gateway that answers
+        /// connects within a second or two; one still down after this reads Offline again.
+        public static let wait: Duration = .seconds(8)
+
+        /// One look while Check Again waits for the reconnect.
+        public enum Step: Sendable, Equatable {
+            /// Not yet: look again shortly.
+            case wait
+            /// Check now: the connection is back, Bot Mode stopped, or the wait is over.
+            case check
+            /// A newer tap, leaving the page or removing the gateway took over: do nothing more.
+            case giveUp
+        }
+
+        /// - Parameters:
+        ///   - generation: the tap this wait belongs to; `current`, the gateway's latest one.
+        public static func step(generation: Int, current: Int, link: Link, waited: Duration,
+                                limit: Duration = wait) -> Step {
+            guard generation == current else { return .giveUp }
+            if link != .down || waited >= limit { return .check }
+            return .wait
+        }
+    }
+
     /// Gateways this device left with Stop Notifications, by app id. Kept on disk, so a relaunch, a
     /// new push address or the hourly check never puts the device back on their lists; only Set Up
     /// does (`resumePush`).

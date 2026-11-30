@@ -224,6 +224,15 @@ final class SetupCenter {
                 fix: .linkBotMode,
                 docs: GatewaySetup.Docs.botMode
             )
+        case .needsSignIn?:
+            // Bot Mode refused its sign-in: its own fix, never Check Again (`docs/notifications.md` §5).
+            return SetupStatus(
+                id: Self.notificationsID, state: .notSetUp, title: title,
+                detail: String(localized: "Needs Bot Mode, which needs you to sign in again."),
+                fallback: String(localized: "Hermes reaches you while the app is open."),
+                fix: SetupFix(title: String(localized: "Edit Sign-In…"), action: .signIn),
+                docs: GatewaySetup.Docs.botMode
+            )
         case .notRegistered(let reason)?:
             return SetupStatus(
                 id: Self.notificationsID, state: .notSetUp, title: title,

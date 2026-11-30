@@ -111,3 +111,47 @@ struct PushSharedTests {
         #expect(shared.gatewayCheck(appID: home, hasToken: true, canNotify: false) == .status)
     }
 }
+
+/// Check Again on a gateway's push row (`docs/notifications.md` §5): an Offline row asks its
+/// connection to come back now, never past a Bot Mode stop.
+@Suite("Push Check Again")
+struct PushCheckAgainTests {
+    typealias CheckAgain = PushShared.CheckAgain
+
+    @Test func offlineAsksTheConnectionToReconnectFirst() {
+        #expect(CheckAgain.decide(row: .offline, link: .down) == .reconnectFirst)
+        // Back already, by the time of the tap: nothing to wait for.
+        #expect(CheckAgain.decide(row: .offline, link: .online) == .recheck)
+    }
+
+    @Test func aBotModeStopIsLeftAlone() {
+        // A refused sign-in or the gateway's address: Bot Mode's to fix, so nothing is asked of it.
+        #expect(CheckAgain.decide(row: .offline, link: .stopped) == .leaveStop)
+        #expect(CheckAgain.decide(row: .failed, link: .stopped) == .leaveStop)
+        #expect(CheckAgain.decide(row: .notRegistered, link: .stopped) == .leaveStop)
+    }
+
+    @Test func failedAndNotRegisteredCheckAgainAtOnce() {
+        #expect(CheckAgain.decide(row: .failed, link: .online) == .recheck)
+        #expect(CheckAgain.decide(row: .notRegistered, link: .online) == .recheck)
+        // Their gateway went away since: they still only check, which reads Offline.
+        #expect(CheckAgain.decide(row: .failed, link: .down) == .recheck)
+        #expect(CheckAgain.decide(row: .notRegistered, link: .down) == .recheck)
+    }
+
+    @Test func theWaitChecksOnceTheConnectionIsBackOrTheWaitEnds() {
+        #expect(CheckAgain.step(generation: 1, current: 1, link: .down, waited: .seconds(1)) == .wait)
+        #expect(CheckAgain.step(generation: 1, current: 1, link: .online, waited: .seconds(1)) == .check)
+        // Still down when the wait ends: the check reads Offline again.
+        #expect(CheckAgain.step(generation: 1, current: 1, link: .down, waited: CheckAgain.wait) == .check)
+        // A sign-in refused on the way back: the check shows the stop.
+        #expect(CheckAgain.step(generation: 1, current: 1, link: .stopped, waited: .zero) == .check)
+        #expect(CheckAgain.wait >= .seconds(5) && CheckAgain.wait <= .seconds(10))
+    }
+
+    @Test func aStaleGenerationGivesUp() {
+        // A second tap, leaving the page or removing the gateway moved the generation on.
+        #expect(CheckAgain.step(generation: 1, current: 2, link: .online, waited: .seconds(1)) == .giveUp)
+        #expect(CheckAgain.step(generation: 1, current: 2, link: .down, waited: .seconds(20)) == .giveUp)
+    }
+}
