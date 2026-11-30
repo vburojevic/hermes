@@ -851,6 +851,10 @@ def install(backend_globals, gateway_module=None, relay_mode="simctl", gateway_n
         raise backend_globals["RPCError"](4018, f"not a quick/plugin/bundle/skill command: {params.get('name')}")
 
     def approval_respond(params):
+        # The session authority (0.23.3 and newer) answers its own `approval.respond`, which takes
+        # exactly session_id, execution_generation, prompt_id and choice (backend.py `authority_respond`).
+        if backend_globals["CONFIG"].get("session_authority") or "prompt_id" in params:
+            return backend_globals["method_approval_respond"](params)
         request_id = params.get("request_id") or ""
         choice = params.get("choice") or "deny"
         with backend_globals["LOCK"]:
