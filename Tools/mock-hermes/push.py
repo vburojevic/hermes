@@ -98,6 +98,8 @@ def command(arg: str) -> str:
     try:
         args = json.loads(raw) if raw.strip() else {}
         handler = COMMANDS.get(name)
+        # Every command, so a check can show which device asked what and when.
+        log(f"/app-push {name} from {str(args.get('device_id') or '-')[:8]}")
         if handler is None:
             raise ValueError(f"unknown command: {name}")
         return json.dumps(handler(args))

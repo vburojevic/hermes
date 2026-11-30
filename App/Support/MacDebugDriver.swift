@@ -34,9 +34,12 @@ import HermesPush
 /// <name>` removes a gateway as Remove in Settings → Gateways does once confirmed, without the
 /// alert; only a gateway on this Mac (127.0.0.1, localhost or ::1), so a run can't remove a real
 /// one. `stopnotifications gateway <name>` does what Stop Notifications on that gateway's
-/// notification page does once confirmed, for a gateway on this Mac only. Each step logs
-/// `HERMES_MAC_DRIVE` with its result and the Settings window's title, which is the page it shows,
-/// to `-HERMES_MAC_DRIVE_LOG <file>` too when it's given.
+/// notification page does once confirmed, `setup gateway <name>` what Set Up… on its row does, and
+/// `checkagain gateway <name>` what Check Again on its row does, for a gateway on this Mac only;
+/// `push` logs each gateway's notification state, the badge's count and the Dock's label. `look
+/// light|dark|system` sets the app's appearance for the run, without touching the Appearance
+/// setting. Each step logs `HERMES_MAC_DRIVE` with its result and the Settings window's title,
+/// which is the page it shows, to `-HERMES_MAC_DRIVE_LOG <file>` too when it's given.
 ///
 /// The freeze scenarios (docs/development.md, Hangs) mark each step in the hang log
 /// (`-HERMES_HANG_LOG`): `mark <text>`; `mode chats|bots` (the sidebar's list); `scroll sidebar
@@ -152,12 +155,32 @@ enum MacDebugDriver {
                 result = remove(argument, in: app)
             case "stopnotifications":
                 result = stopNotifications(argument, in: app)
+            case "setup":
+                result = await setUp(argument, in: app)
+            case "checkagain":
+                result = checkAgain(argument, in: app)
+            case "push":
+                result = pushState(in: app)
+            case "look":
+                result = look(argument)
             default:
                 result = "unknown step"
             }
             log("\(step) → \(result) · window: \(settingsWindow?.title ?? "none")")
         }
         log("done")
+    }
+
+    /// `look light|dark|system`: the app's appearance for this run only, as the system's would set
+    /// it, so one run can show a page both ways. It writes nothing to the Appearance setting.
+    private static func look(_ name: String) -> String {
+        switch name {
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        case "system": NSApp.appearance = nil
+        default: return "look needs light, dark or system"
+        }
+        return "now \(name)"
     }
 
     /// `badge needsYou|unreadChats`: what the Dock Badge picker's choice sets.
@@ -239,6 +262,56 @@ enum MacDebugDriver {
         guard let workspace = app.workspaces[bot.id] else { return "no workspace" }
         PushCenter.shared.stopNotifications(from: workspace)
         return "stopped"
+        #else
+        return "no push in this build"
+        #endif
+    }
+
+    /// `setup gateway <name>`: what Set Up… on that gateway's notification row does once its sheet
+    /// opens (it clears a stop and checks again), without the sheet. For a gateway on this Mac only.
+    private static func setUp(_ argument: String, in app: AppModel) async -> String {
+        #if HERMES_PUSH
+        guard argument.hasPrefix("gateway ") else { return "setup needs gateway <name>" }
+        let name = String(argument.dropFirst("gateway ".count))
+        guard let bot = app.bots.first(where: { $0.name == name }) else { return "no gateway named that" }
+        guard let host = bot.baseURL.host(), ["127.0.0.1", "localhost", "::1"].contains(host) else {
+            return "refused: not a gateway on this Mac"
+        }
+        PushCenter.shared.resumeNotifications(bot.id)
+        await PushCenter.shared.recheck(bot.id)
+        return "checked again"
+        #else
+        return "no push in this build"
+        #endif
+    }
+
+    /// `checkagain gateway <name>`: what Check Again on that gateway's notification row does. It
+    /// returns at once; `push` steps after it show the row's states. For a gateway on this Mac only.
+    private static func checkAgain(_ argument: String, in app: AppModel) -> String {
+        #if HERMES_PUSH
+        guard argument.hasPrefix("gateway ") else { return "checkagain needs gateway <name>" }
+        let name = String(argument.dropFirst("gateway ".count))
+        guard let bot = app.bots.first(where: { $0.name == name }) else { return "no gateway named that" }
+        guard let host = bot.baseURL.host(), ["127.0.0.1", "localhost", "::1"].contains(host) else {
+            return "refused: not a gateway on this Mac"
+        }
+        PushCenter.shared.checkAgain(bot.id)
+        return "asked"
+        #else
+        return "no push in this build"
+        #endif
+    }
+
+    /// `push`: each gateway's notification row state, whether it's stopped, the badge's count and
+    /// what the Dock shows, so a run can read them without a screenshot.
+    private static func pushState(in app: AppModel) -> String {
+        #if HERMES_PUSH
+        let center = PushCenter.shared
+        let rows = app.bots.map { bot in
+            let state = center.gatewayStates[bot.id].map { "\($0)" } ?? "none"
+            return "\(bot.name): \(state)\(center.shared.isPushStopped(appID: bot.id) ? " (stop kept)" : "")"
+        }
+        return "\(rows.joined(separator: ", ")) · badge \(center.shared.badge) · Dock \"\(NSApp.dockTile.badgeLabel ?? "")\""
         #else
         return "no push in this build"
         #endif

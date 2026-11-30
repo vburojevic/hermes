@@ -412,6 +412,30 @@ struct BadgeTests {
         #expect(shared.badge == 3)
     }
 
+    /// A stopped gateway's requests stay off the badge until Set Up, whichever path hears of them
+    /// again: on the Mac a page check, a read or a Dock poll remembered the gateway and recorded its
+    /// open count, which put its requests straight back on the Dock.
+    @Test func aStoppedGatewaysRequestsStayOffUntilSetUp() {
+        let shared = shared()
+        let other = UUID()
+        shared.remember(installationID: "inst_office", appID: other, name: "Office Mac")
+        shared.recordOpen(1, gateway: "inst_office", at: at(0))
+        shared.recordOpen(2, gateway: "inst_home", at: at(0))
+        #expect(shared.badge == 3)
+
+        shared.stopPush(appID: home)
+        #expect(shared.badge == 1)
+        // The gateway is heard of again, and its plugin still counts two open requests.
+        shared.remember(installationID: "inst_home", appID: home, name: "Studio Mac")
+        shared.recordOpen(2, gateway: "inst_home", at: at(1))
+        #expect(shared.badge == 1, "the stopped gateway's requests stay off")
+        #expect(PushShared(suiteName: suite).badge == 1, "after a relaunch too")
+
+        // Set Up brings them back.
+        shared.resumePush(appID: home)
+        #expect(shared.badge == 3)
+    }
+
     /// Removing a gateway takes its requests and its chats off the badge while another gateway's count
     /// stays, and removing the last one leaves 0: the app only drops lists for gateways it no longer
     /// has (`keepUnread`) while it has one.

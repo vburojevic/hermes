@@ -105,11 +105,15 @@ final class MacNotifier {
     }
 
     private func post(_ notice: PushNotice, posted entry: Posted) {
+        // Stop Notifications holds here too: a gateway the person stopped posts nothing on this Mac
+        // until Set Up (`docs/notifications.md` §1.6).
+        let stopped = center.shared.isPushStopped(appID: entry.gatewayID)
         #if DEBUG
         // Logged before the permission check, so a Dev build with notifications off still shows the decision.
-        ConnectionLog.logger.notice("mac-notify: \(notice.kind.rawValue, privacy: .public) in \(notice.sessionID ?? "", privacy: .private) \(self.center.isShowing(notice) ? "on screen, not posted" : "would post", privacy: .public)")
+        let decision = stopped ? "stopped, not posted" : center.isShowing(notice) ? "on screen, not posted" : "would post"
+        ConnectionLog.logger.notice("mac-notify: \(notice.kind.rawValue, privacy: .public) in \(notice.sessionID ?? "", privacy: .private) \(decision, privacy: .public)")
         #endif
-        guard center.canNotify, !center.isShowing(notice) else { return }
+        guard !stopped, center.canNotify, !center.isShowing(notice) else { return }
         let presentation = NoticePresentation(notice, gatewayName: entry.conversation.flatMap { _ in notice.gateway?.name },
                                               slot: nil, showDetails: .always)
         let content = UNMutableNotificationContent()

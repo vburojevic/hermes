@@ -1011,28 +1011,33 @@ and does nothing), and `remove gateway <name>` removes a gateway as Remove in Se
 does once its alert is confirmed, without the alert; it removes only a gateway at 127.0.0.1,
 localhost or ::1 and logs a refusal for any other, so a drive can't remove a real gateway from the
 shared Hermes Dev preferences. `stopnotifications gateway <name>` does what Stop Notifications on
-that gateway's notification page does once confirmed, for the same local gateways only. Each step
-logs `HERMES_MAC_DRIVE` with the Settings window's title, so the page shown can be checked without a
-screenshot (`App/Support/MacDebugDriver.swift`), on standard output and in `-HERMES_MAC_DRIVE_LOG
-<file>` when it's given; `tabs` logs how many Settings tabs show, of how many, and `maintabs` which
-of the chats window's toolbar items show. Capture with
-`screencapture -x -o -l <window id>`. `-HERMES_SETTINGS_TABS_START <width>` starts the Settings
-tabs' width too narrow, to watch the toolbar check widen it. `-HERMES_LAUNCH_AGENTS_DIR <folder>`
-points Run at Full Priority (Setup → Priority) at a stand-in LaunchAgents folder and only logs its
-`launchctl` calls (`HERMES_LAUNCHCTL …`); the mock's `throttled-here` and `priority-here` states
-use `build/mock-launch-agents`. The main window's bars (the sidebar's footer, the composer) don't
-draw in an off-Space capture, so `-HERMES_GALLERY priority` shows the footer with its priority
-notice (at the sidebar's narrowest and usual widths, and with large text where SwiftUI scales it)
-and the update's result for the connected gateway; `priority:update` updates Hermes first, and
-`priority:update:fix` then runs Run at Full Priority (docs/setup.md §4.17). With `priority-here`,
-`priority:update` shows the app putting the gateway back at full priority by itself, and
-`priority:restart` does the same after Plugins' Restart Gateway (the mock's plist in
-`build/mock-launch-agents` says Interactive again; pointed at another folder, it stays without).
-`priority:states` draws each of the Mac line's states (`macPriorityNotice`, its next start,
-restarting and restored variants, and the connection alone) at the same widths and sizes from
-sample reads, with no Bot Mode. `-appearance light` or `dark` picks the gallery's look,
-`-HERMES_GALLERY_LOOK light+contrast` or `dark+contrast` adds Increase Contrast, and
-`+reducemotion` (`light+reducemotion`) Reduce Motion, which holds the restarting spinner still.
+that gateway's notification page does once confirmed, and `setup gateway <name>` what Set Up… on its
+row does (it clears the stop and checks again), for the same local gateways only. `checkagain
+gateway <name>` does what Check Again on such a row does and returns at once, so the `push` steps
+after it show the row checking, then its answer; it acts on local gateways only. `push` logs each
+gateway's notification state, whether its stop is kept, the badge's count and the Dock's label, and
+`look light|dark|system` sets the app's appearance for that run without touching the Appearance
+setting, so one run can show a page both ways. Each step (`App/Support/MacDebugDriver.swift`) logs
+`HERMES_MAC_DRIVE` with the Settings window's title, so the page shown can be checked without a
+screenshot, on standard output and in `-HERMES_MAC_DRIVE_LOG <file>` when it's given; `tabs` logs
+how many Settings tabs show, of how many, and `maintabs` which of the chats window's toolbar items
+show. Capture with `screencapture -x -o -l <window id>`. `-HERMES_SETTINGS_TABS_START <width>`
+starts the Settings tabs' width too narrow, to watch the toolbar check widen it.
+`-HERMES_LAUNCH_AGENTS_DIR <folder>` points Run at Full Priority (Setup → Priority) at a stand-in
+LaunchAgents folder and only logs its `launchctl` calls (`HERMES_LAUNCHCTL …`); the mock's
+`throttled-here` and `priority-here` states use `build/mock-launch-agents`. The main window's bars
+(the sidebar's footer, the composer) don't draw in an off-Space capture, so `-HERMES_GALLERY
+priority` shows the footer with its priority notice (at the sidebar's narrowest and usual widths,
+and with large text where SwiftUI scales it) and the update's result for the connected gateway;
+`priority:update` updates Hermes first, and `priority:update:fix` then runs Run at Full Priority
+(docs/setup.md §4.17). With `priority-here`, `priority:update` shows the app putting the gateway
+back at full priority by itself, and `priority:restart` does the same after Plugins' Restart Gateway
+(the mock's plist in `build/mock-launch-agents` says Interactive again; pointed at another folder,
+it stays without). `priority:states` draws each of the Mac line's states (`macPriorityNotice`, its
+next start, restarting and restored variants, and the connection alone) at the same widths and sizes
+from sample reads, with no Bot Mode. `-appearance light` or `dark` picks the gallery's look,
+`-HERMES_GALLERY_LOOK light+contrast` or `dark+contrast` adds Increase Contrast, and `+reducemotion`
+(`light+reducemotion`) Reduce Motion, which holds the restarting spinner still.
 
 A Mac window that isn't on screen (the screen locked, another Space, behind other windows) lays
 out differently: AppKit solves its split view's constraints from each column's minimum size, and a
