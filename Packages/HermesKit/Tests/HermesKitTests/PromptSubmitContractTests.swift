@@ -43,6 +43,36 @@ struct PromptSubmitContractTests {
         }
     }
 
+    /// A Bot Chat's message goes to the Bot selected, primary or not: on the session authority a
+    /// `profile` routes the frame to that Bot's own connection, the one that resumed the chat
+    /// (`gateway/session_controls.py` `_sibling_for`). Without it a secondary Bot's chat is refused
+    /// `permission_denied` on the primary's connection.
+    @Test(arguments: ["default", "writer"])
+    func anAuthoritySubmitNamesTheSelectedBot(profile: String) {
+        let submit = PromptSubmitContract(sessionID: "rt-1", text: "Hi", submissionID: "msg-1", profile: profile)
+        #expect(submit.params(sessionAuthority: true) == [
+            "session_id": .string("rt-1"), "text": .string("Hi"), "queued": .bool(true),
+            "submission_id": .string("msg-1"), "profile": .string(profile),
+        ])
+        #expect(submit.params(sessionAuthority: false) == [
+            "session_id": .string("rt-1"), "text": .string("Hi"), "queued": .bool(true),
+        ])
+    }
+
+    @Test func aResendAfterAStaleSessionStillNamesTheBot() async throws {
+        let submit = PromptSubmitContract(sessionID: "rt-old", text: "Hi", submissionID: "msg-1", profile: "writer")
+        var sent: [[String: JSONValue]] = []
+        _ = try await PromptSubmitContract.submittingOnce(submit) { submit in
+            sent.append(submit.params(sessionAuthority: true))
+            if submit.sessionID == "rt-old" { throw Self.authorityRefusal("permission_denied") }
+            return "started"
+        } resume: {
+            "rt-new"
+        }
+        #expect(sent.map { $0["profile"] } == [.string("writer"), .string("writer")])
+        #expect(sent.last?["session_id"] == .string("rt-new"))
+    }
+
     @Test func eachMessageMintsItsOwnID() {
         let first = PromptSubmitContract(sessionID: "rt-1", text: "Hi")
         let second = PromptSubmitContract(sessionID: "rt-1", text: "Hi")

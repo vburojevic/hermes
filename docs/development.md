@@ -493,13 +493,14 @@ authority does: `gateway.ready` says `session_authority: true`, a `prompt.submit
 `submission_id` answers 4001 `invalid_params` (with `data.reason`), the same id again is the same
 admission and never a second turn, every new message's receipt says `queued` (an idle chat's too;
 a steer says `started`), a closed session answers 4001 `not_found`, a `prompt.submit` from a socket
-that didn't create or resume the chat answers 4001 `permission_denied` (checked in that order, then
-the keys; `image.attach_bytes` is refused the same way), and `session.title` answers -32601. A
-`command.dispatch` without a session, or with one that is closed or of another profile than the one
-it names, answers 4001 `not_found`, and a command Hermes doesn't have answers 4001
-`unsupported_command` where the legacy dispatcher says 4018. The log prints each admission, each
-command and each refusal, and each `session.list` and `session.create`. Without it, a
-`prompt.submit` key the legacy dispatcher doesn't know answers 4000, as on Hermes.
+that didn't create or resume the chat for the Bot its `profile` names (the gateway's own without one)
+answers 4001 `permission_denied` (checked in that order, then the keys; `image.attach_bytes` and
+`file.attach` are refused the same way), a `profile` no Bot has answers 4001 `profile_mismatch`, and
+`session.title` answers -32601. A `command.dispatch` without a session, or with one that is closed
+or of another profile than the one it names, answers 4001 `not_found`, and a command Hermes doesn't
+have answers 4001 `unsupported_command` where the legacy dispatcher says 4018. The log prints each
+admission, each command and each refusal, and each `session.list` and `session.create`. Without
+it, a `prompt.submit` key the legacy dispatcher doesn't know answers 4000, as on Hermes.
 With the session authority a Bot Chat's approvals and questions are session events, as Hermes Agent
 0.23.4 asks them: `approval.request` and `clarify.request` with a `prompt_id` and the turn's
 `execution_generation`, `<kind>.settled` when one goes, and the waiting ones listed in

@@ -2473,7 +2473,7 @@ def install_authority_dispatch():
 def submit_refusal(params):
     """The refusal Hermes gives a `prompt.submit` with keys it doesn't take, or None."""
     if CONFIG.get("session_authority"):
-        problem = set(params) - AUTHORITY_SUBMIT_KEYS
+        problem = set(params) - AUTHORITY_SUBMIT_KEYS - {"profile"}
         request_id = params.get("submission_id") or params.get("input_id")
         if problem or not isinstance(request_id, str) or not request_id:
             return RPCError(4001, "invalid_params", {"reason": "invalid_params"})
@@ -2759,6 +2759,21 @@ def method_prompt_submit(params):
     return admit_prompt(params, submit_prompt)
 
 
+def check_authority_scope(params, runtime):
+    """Whether this socket holds the chat, on the session authority. A `profile` routes the frame to
+    that Bot's own connection (gateway/session_controls.py@v0.23.4:344-358 `_sibling_for`), one
+    nobody serves is refused `profile_mismatch` (:231), and the gateway's own home is the same as no
+    profile. A connection holds only the chats it created or resumed, so a chat resumed for another
+    Bot than the one named is refused `permission_denied` (:899)."""
+    if not CONFIG.get("session_authority"):
+        return
+    wanted = params.get("profile") or "default"
+    if wanted not in PROFILES:
+        raise RPCError(4001, "profile_mismatch", {"reason": "profile_mismatch"})
+    if wanted != runtime["profile"] or getattr(CURRENT, "peer", None) not in runtime["peers"]:
+        raise RPCError(4001, "permission_denied", {"reason": "permission_denied"})
+
+
 def admit_prompt(params, run):
     """The socket's `prompt.submit` contract around `run(sid, runtime, params)`, for every chat kind."""
     authority = CONFIG.get("session_authority")
@@ -2774,15 +2789,13 @@ def admit_prompt(params, run):
             # gateway/session_controls.py@v0.23.4:899: a socket holds only the chats it created or
             # resumed (`subscriptions`), so a reconnected one holds none until it resumes.
             with LOCK:
-                subscribed = getattr(CURRENT, "peer", None) in runtime["peers"]
-            if not subscribed:
-                raise RPCError(4001, "permission_denied", {"reason": "permission_denied"})
+                check_authority_scope(params, runtime)
             refusal = submit_refusal(params)
             if refusal is not None:
                 raise refusal
     except RPCError as error:
         # The id the app has to send again after it resumes, so a run's log shows it came back.
-        print(f"[backend] prompt.submit id={short_id(params.get('submission_id') or '-')} refused {error.code} {error}", flush=True)
+        print(f"[backend] prompt.submit id={short_id(params.get('submission_id') or '-')} for {params.get('profile') or 'no profile'} refused {error.code} {error}", flush=True)
         raise
     if not authority:
         return run(sid, runtime, params)
@@ -2807,7 +2820,7 @@ def admit_prompt(params, run):
             "outcome": None, "authority_epoch": 1, "execution_generation": None,
         }
         ADMISSIONS[key] = receipt
-    print(f"[backend] prompt.submit id={short_id(request_id)} admitted {receipt['status']}", flush=True)
+    print(f"[backend] prompt.submit id={short_id(request_id)} admitted {receipt['status']} in {runtime['stored']} ({runtime['profile']})", flush=True)
     return receipt
 
 
@@ -2932,9 +2945,7 @@ def method_image_attach_bytes(params):
         # gateway/session_images.py@v0.23.4 `attach_bytes`: like a submit, only on a chat this
         # socket created or resumed.
         with LOCK:
-            subscribed = getattr(CURRENT, "peer", None) in runtime["peers"]
-        if not subscribed:
-            raise RPCError(4001, "permission_denied", {"reason": "permission_denied"})
+            check_authority_scope(params, runtime)
     path = f"/home/user/.hermes/images/upload_{uuid.uuid4().hex[:8]}.png"
     with LOCK:
         runtime.setdefault("attached_images", []).append(path)

@@ -102,7 +102,14 @@ struct BackendIntegrationTests {
         let runtime = try #require(resumed["session_id"]?.stringValue)
 
         let messages = await socket.messages()
-        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "What's new?", queued: false), on: socket)
+        let prompt = PromptSubmitContract(sessionID: runtime, text: "What's new?", queued: false, profile: "writer")
+        if await socket.sessionAuthority {
+            let unscoped = await #expect(throws: GatewayRPCError.self) {
+                try await submit(PromptSubmitContract(sessionID: runtime, text: prompt.text), on: socket)
+            }
+            #expect(unscoped?.refusalReason == "permission_denied")
+        }
+        _ = try await submit(prompt, on: socket)
         var live = LiveTurn(id: "t", sessionID: runtime)
         var settled = false
         for await message in messages {
@@ -133,7 +140,7 @@ struct BackendIntegrationTests {
         let created = try await socket.request("session.create", ["profile": .string("writer"), "title": .string("scratch")])
         let runtime = try #require(created["session_id"]?.stringValue)
         let messages = await socket.messages()
-        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "What's new?", queued: false), on: socket)
+        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "What's new?", queued: false, profile: "writer"), on: socket)
         var cursor = ReplayCursor()
         var seen: [Int] = []
         for await message in messages {
@@ -187,7 +194,7 @@ struct BackendIntegrationTests {
         let created = try await socket.request("session.create", ["profile": .string("writer"), "title": .string("scratch")])
         let runtime = try #require(created["session_id"]?.stringValue)
         let messages = await socket.messages()
-        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "please approve the older cleanup", queued: false), on: socket)
+        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "please approve the older cleanup", queued: false, profile: "writer"), on: socket)
         var answer = ""
         for await message in messages {
             switch message {
@@ -221,7 +228,7 @@ struct BackendIntegrationTests {
         let created = try await socket.request("session.create", ["profile": .string("writer"), "title": .string("scratch")])
         let runtime = try #require(created["session_id"]?.stringValue)
         let messages = await socket.messages()
-        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "please approve the cleanup", queued: false), on: socket)
+        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "please approve the cleanup", queued: false, profile: "writer"), on: socket)
         var book = SessionPrompts()
         var sent: SessionPromptCall?
         var answer = ""
@@ -264,7 +271,7 @@ struct BackendIntegrationTests {
 
         func ask(_ text: String, answer: JSONValue) async throws {
             let messages = await socket.messages()
-            _ = try await submit(PromptSubmitContract(sessionID: runtime, text: text, queued: false), on: socket)
+            _ = try await submit(PromptSubmitContract(sessionID: runtime, text: text, queued: false, profile: "writer"), on: socket)
             var book = SessionPrompts()
             for await message in messages {
                 switch message {

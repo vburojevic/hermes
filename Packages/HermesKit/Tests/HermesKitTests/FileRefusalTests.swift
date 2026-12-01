@@ -60,11 +60,13 @@ struct FileRefusalTests {
         #expect(SendFailure.overSocket(refusal(5028, "[Errno 28] No space left on device: 'x'")) == .refused)
     }
 
-    /// A session Hermes no longer has is the send's to resume, and a retiring socket's to reconnect:
-    /// neither is a refusal of the file.
+    /// A session Hermes no longer has, or one this socket hasn't resumed, is the send's to resume,
+    /// and a retiring socket's to reconnect: neither is a refusal of the file.
     @Test func aLostSessionOrSocketIsNotAboutTheFile() {
         #expect(FileRefusal(name: "a.pdf", refusing: GatewayRPCError(code: 4001, message: "session not found")) == nil)
         #expect(FileRefusal(name: "a.pdf", refusing: GatewayRPCError(code: 5035, message: "reconnect to continue")) == nil)
+        let notResumed = GatewayRPCError(code: 4001, message: "permission_denied", data: .object(["reason": .string("permission_denied")]))
+        #expect(FileRefusal(name: "a.pdf", refusing: notResumed) == nil)
         #expect(FileRefusal(name: "a.pdf", refusing: URLError(.networkConnectionLost)) == nil)
         #expect(FileRefusal(name: "a.pdf", refusing: CancellationError()) == nil)
         #expect(FileRefusal(name: "a.pdf", refusing: GatewayRPCError(code: 4018, message: "PDF too large; cap is 50 MB"))?.reason == .tooLarge(cap: "50 MB"))

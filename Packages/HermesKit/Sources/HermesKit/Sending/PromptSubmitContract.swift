@@ -13,6 +13,11 @@ import Foundation
 public struct PromptSubmitContract: Sendable, Equatable {
     public var sessionID: String
     public var text: String
+    /// The Bot whose chat it is. The session authority routes the message to that Bot's own
+    /// connection, the one that resumed the chat (`gateway/session_controls.py` `_sibling_for`);
+    /// without it a secondary Bot's chat is looked for on the gateway's own Bot and refused
+    /// `permission_denied`. Only the authority gets it.
+    public var profile: String?
     /// A busy chat queues the message rather than steering its turn with it.
     public var queued: Bool
     /// Keys both dispatchers take, such as a spoken turn's (`VoiceTurn.submitParams`).
@@ -25,13 +30,15 @@ public struct PromptSubmitContract: Sendable, Equatable {
         text: String,
         queued: Bool = true,
         extras: [String: JSONValue] = [:],
-        submissionID: String = UUID().uuidString
+        submissionID: String = UUID().uuidString,
+        profile: String? = nil
     ) {
         self.sessionID = sessionID
         self.text = text
         self.queued = queued
         self.extras = extras
         self.submissionID = submissionID
+        self.profile = profile
     }
 
     /// The request's params for a socket that is (`sessionAuthority`) or isn't served by the session
@@ -41,7 +48,10 @@ public struct PromptSubmitContract: Sendable, Equatable {
         params["session_id"] = .string(sessionID)
         params["text"] = .string(text)
         if queued { params["queued"] = .bool(true) }
-        if sessionAuthority { params["submission_id"] = .string(submissionID) }
+        if sessionAuthority {
+            params["submission_id"] = .string(submissionID)
+            if let profile { params["profile"] = .string(profile) }
+        }
         return params
     }
 

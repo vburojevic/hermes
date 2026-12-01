@@ -45,10 +45,12 @@ public struct FileRefusal: Error, Sendable, Equatable, LocalizedError {
     }
 
     /// Hermes refusing the file itself, or nil when the error isn't about the file: a session Hermes
-    /// no longer has (4001: the chat resumes and uploads again), a socket that's retiring (5035: it
-    /// reconnects and goes again), or a socket that dropped. Those are the send's to handle.
+    /// no longer has, or one this socket hasn't resumed (`PromptSubmitContract.isStaleSession`: the
+    /// chat resumes and uploads again), a socket that's retiring (5035: it reconnects and goes
+    /// again), or a socket that dropped. Those are the send's to handle.
     public init?(name: String, refusing error: any Error) {
-        guard let error = error as? GatewayRPCError, !error.isSessionNotFound, error.code != 5035 else { return nil }
+        guard let error = error as? GatewayRPCError, !PromptSubmitContract.isStaleSession(error), error.code != 5035
+        else { return nil }
         self.init(name: name, error)
     }
 
