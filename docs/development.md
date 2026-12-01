@@ -67,7 +67,8 @@ team and their own tools.
 
 ```sh
 cd Packages/HermesKit && swift test
-# plus a round trip over a real WebSocket against the mock backend:
+# plus a round trip over a real WebSocket against the mock backend, started as Hermes Agent 0.23.4
+# (--hermes-version 0.23.4 --session-authority; without them approvalsAreSessionEvents fails):
 HERMES_MOCK_BACKEND=http://127.0.0.1:19119 swift test --filter BackendIntegrationTests
 # Bot Mode's password sign-in, against a backend started with --password pw (and --webapp-gateway):
 HERMES_MOCK_BACKEND=http://127.0.0.1:19119 HERMES_MOCK_BACKEND_PASSWORD=pw \
@@ -334,7 +335,11 @@ and turn on **Bot Mode** for the gateway with `127.0.0.1:19119`, or add
 "slow" and "fail" work in Bot Chats too ("marathon" is "slow" for about 45 s, "flood" reads sixteen
 sources with about 4,800 events in under a minute, more than the replay ring keeps (512 events or
 4 MiB a session, as Hermes): `POST /api/mock/drop-sockets {"outage": 10}` in its middle and the
-re-attach's `session.events.since` answers `truncated` (`docs/chat.md` §2), "essay" streams a long
+re-attach's `session.events.since` answers `truncated` (`docs/chat.md` §2); started as 0.23.4 the mock
+replays only in the session's epoch, as Hermes does: `POST /api/mock/release-replay {session_id}`
+releases the replay (of every session without `session_id`), so the next events count from 1 in a new
+epoch and an old cursor gets `snapshot_required`, and `POST /api/mock/replay-gap` sends
+`session.replay_gap` to the sockets of running turns and stops their events; "essay" streams a long
 Markdown reply for about ten seconds, "widgets" is a coding turn of about 25 s: two files, a failing
 check, a third file and a passing one, with `inline_diff`s as Hermes renders them, and a steer sent
 during the check is read after it, "late reply" ends its turn saying nothing and stores the reply 12 s
@@ -495,6 +500,22 @@ it names, answers 4001 `not_found`, and a command Hermes doesn't have answers 40
 `unsupported_command` where the legacy dispatcher says 4018. The log prints each admission, each
 command and each refusal, and each `session.list` and `session.create`. Without it, a
 `prompt.submit` key the legacy dispatcher doesn't know answers 4000, as on Hermes.
+With the session authority a Bot Chat's approvals and questions are session events, as Hermes Agent
+0.23.4 asks them: `approval.request` and `clarify.request` with a `prompt_id` and the turn's
+`execution_generation`, `<kind>.settled` when one goes, and the waiting ones listed in
+`session.resume`'s `prompts`. `approval.respond` and `clarify.respond` take exactly `session_id`,
+`execution_generation`, `prompt_id` and `choice` (or `answer`), checked in Hermes's order: other
+keys answer 4001 `invalid_params`, a socket that didn't create or resume the chat
+`permission_denied`, an ended turn's generation `stale_generation`, and a prompt that is gone
+`{status: "already_resolved"}`. The log prints each answer with its UTC time and keys, and how it
+went. `--prompt-shape server-request` asks as gateways before 0.23 do (a server request, answered as
+its JSON-RPC response), and so does any message with the word "older" in it, for one turn;
+`--prompt-shape events` asks with events even without the session authority. `POST
+/api/mock/answer-elsewhere` answers the newest waiting prompt as another device would (with
+`{"settle": false}` it sends no `<kind>.settled`, so the app's own answer comes second and is
+`already_resolved`), and `POST /api/mock/new-generation` moves that prompt's turn to a new
+generation, so the app's answer is refused as stale. `POST /api/mock/refuse-answer` refuses the
+next answer with `{"reason": …}` (`invalid_params` by default) while its prompt keeps waiting.
 `session.steer` refuses 4010 "agent does not support steer" in a turn's first half second (its
 agent being built; 6 s when the message says "cold start", as on a loaded Mac) and answers `rejected` when idle; while Hermes compacts the chat (a "snapshot"
 message with "compact", or a Bot Chat's "slow … compact", compacts for 8 s after its first step,

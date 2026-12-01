@@ -10,7 +10,8 @@ turns instead of a model, so no provider credentials or spend are needed.
     python3 Tools/mock-hermes/backend.py --port 19119 --password pw   # gated: sign in as admin / pw
 
 Scripted Bot Chat behaviour by message content:
-  contains "approve"  -> asks for approval (a server->client JSON-RPC request) first
+  contains "approve"  -> asks for approval first: an `approval.request` event with --session-authority (Hermes
+                         0.23.4), otherwise a server->client JSON-RPC request; "older" asks the older way
   "approve" + "clarify" -> an approval in front of a question, both waiting at once, each answered by its id
   contains "disk"     -> surveys Docker disk usage, then asks to prune it
   contains "fail"     -> the turn fails
@@ -93,6 +94,7 @@ PROFILES = {}      # name -> profile dict
 # Hermes' `last_activity_at`: the turn heartbeat (any API call, tool, compaction), not the newest message.
 STORED = {}
 LOSE_ANSWER = {}   # method -> taken or "freeze": the next such request loses its answer (/api/mock/lose-answer)
+REFUSE_ANSWER = []  # reasons: the next approval.respond or clarify.respond is refused so (/api/mock/refuse-answer)
 # /api/mock/stall {seconds}: the dashboard's event loop frozen, as Hermes logs it ("event loop
 # stalled N s (GIL pressure suspected)"). Requests, socket frames and pings wait, then all answer;
 # the API-server mock (the gateway, another process) keeps answering meanwhile.
@@ -118,15 +120,22 @@ def load_starve():
     return module
 
 
+IMAGE_TURNS_LOCK = threading.Lock()
+
+
 def load_image_turns():
     """image_turns.py: the user row Hermes stores for a turn with photos, shared with the gateway mock."""
-    module = sys.modules.get("mock_image_turns")
-    if module is None:
-        spec = importlib.util.spec_from_file_location("mock_image_turns", pathlib.Path(__file__).resolve().parent / "image_turns.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["mock_image_turns"] = module
-        spec.loader.exec_module(module)
-    return module
+    # Two turns can start together, each on its own thread. Registering the module before it has run
+    # handed the second one a half-loaded module, so it loads under a lock and is registered only
+    # once it has run; setdefault keeps one copy when the gateway mock in this process got there first.
+    with IMAGE_TURNS_LOCK:
+        module = sys.modules.get("mock_image_turns")
+        if module is None:
+            spec = importlib.util.spec_from_file_location("mock_image_turns", pathlib.Path(__file__).resolve().parent / "image_turns.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            module = sys.modules.setdefault("mock_image_turns", module)
+        return module
 
 
 def load_edits():
@@ -639,6 +648,9 @@ def emit(sid, kind, payload):
         if kind == "message.delta" and runtime.get("inflight"):
             runtime["inflight"]["assistant"] += str(payload.get("text") or "")
         event = {"type": kind, "session_id": sid, "seq": runtime["seq"], "payload": payload}
+        if CONFIG.get("session_authority"):
+            # gateway/session_events.py@v0.23.4:81: the authority stamps each frame with its session's epoch.
+            event["replay_epoch"] = runtime["epoch"]
         # Like Hermes' replay ring (tui_gateway/event_replay.py): 512 events or 4 MiB a session, oldest out
         # first, and a watermark of the newest one evicted, so a client that missed it hears `truncated`.
         frozen = {"type": kind, "session_id": sid, "payload": payload}
@@ -659,6 +671,10 @@ def emit(sid, kind, payload):
 
 
 def server_request(sid, method, params, timeout=300):
+    """Asks the person something and waits for the answer. Hermes's session authority (0.23.3 and newer)
+    asks for approvals and clarifications with session events instead (`prompt_request`)."""
+    if method in ("approval", "clarify") and prompt_shape(sid) == "events":
+        return prompt_request(sid, method, params, timeout)
     rid = f"srq-{uuid.uuid4().hex[:12]}"
     entry = {"event": threading.Event(), "result": None, "sid": sid, "declined": set(), "frame": {
         "jsonrpc": "2.0", "id": rid, "method": method, "params": {"session_id": sid, **params}}}
@@ -680,6 +696,146 @@ def open_requests(sid):
     with LOCK:
         return [{"id": rid, "method": e["frame"]["method"], "params": e["frame"]["params"]}
                 for rid, e in PENDING.items() if e["sid"] == sid]
+
+
+# Hermes Agent 0.23.4's session authority asks for approvals and clarifications as session events
+# (gateway/session_pending_controls.py@v0.23.4): `approval.request` and `clarify.request` carry a
+# `prompt_id` and the turn's `execution_generation`, the answer comes back as `approval.respond` or
+# `clarify.respond` with exactly those keys and the choice or answer, and `<kind>.settled` says a
+# prompt is gone. `--prompt-shape server-request`, or "older" in a message, asks as before.
+PROMPTS = {}  # prompt_id -> {"sid", "kind", "generation", "prompt", "event", "result"}
+OLDER_RE = re.compile(r"\bolder\b", re.IGNORECASE)
+
+
+def prompt_shape(sid):
+    runtime = RUNTIME.get(sid) or {}
+    if runtime.get("older_prompts"):
+        return "server-request"
+    shape = CONFIG.get("prompt_shape") or "auto"
+    if shape == "auto":
+        return "events" if CONFIG.get("session_authority") else "server-request"
+    return shape
+
+
+def settle_prompt(prompt_id):
+    """PendingControls.snapshot: a prompt that left the table is announced once as `<kind>.settled`."""
+    with LOCK:
+        entry = PROMPTS.pop(prompt_id, None)
+    if entry is not None:
+        emit(entry["sid"], entry["kind"] + ".settled",
+             {"prompt_id": prompt_id, "execution_generation": entry["generation"]})
+    return entry
+
+
+def ask_prompt(sid, kind, prompt, timeout):
+    """Publishes one prompt and waits for its answer; None when it timed out or the turn stopped."""
+    entry = {"sid": sid, "kind": kind, "generation": prompt["execution_generation"], "prompt": prompt,
+             "event": threading.Event(), "result": None}
+    with LOCK:
+        PROMPTS[prompt["prompt_id"]] = entry
+    emit(sid, kind + ".request", prompt)
+    entry["event"].wait(timeout)
+    settle_prompt(prompt["prompt_id"])
+    return entry["result"]
+
+
+def prompt_request(sid, method, params, timeout=300):
+    """The authority's shape of `server_request`, answering what the turn's code expects of either:
+    `{"choice"}` for an approval, `{"answers": {qid: answer}}` for questions (one card per question,
+    in order, stopping at the first unanswered, as run_turn_runner's `_clarify_callback_sync`)."""
+    generation = (RUNTIME.get(sid) or {}).get("generation", 0)
+    if method == "approval":
+        # PendingControls.register: once and deny always, session and always unless flagged.
+        offered = params.get("choices") or ["once", "session", "always", "deny"]
+        choices = ["once", "deny"] + [c for c in ("session", "always") if c in offered and not params.get("smart_denied")]
+        prompt = {"kind": "approval", "prompt_id": params.get("request_id") or f"ap_{uuid.uuid4().hex[:6]}",
+                  "execution_generation": generation, "command": params.get("command", ""),
+                  "description": params.get("description", ""), "choices": choices, "timeout_s": timeout}
+        answer = ask_prompt(sid, "approval", prompt, timeout)
+        return None if answer is None else {"choice": answer}
+    answers = {}
+    for question in params.get("questions") or []:
+        multi = bool(question.get("multi_select"))
+        prompt = {"kind": "clarify", "prompt_id": f"clr_{uuid.uuid4().hex[:12]}", "execution_generation": generation,
+                  "question": question.get("question", ""), "choices": list(question.get("choices") or []),
+                  "multi_select": multi, "timeout_s": timeout}
+        answer = ask_prompt(sid, "clarify", prompt, timeout)
+        if answer is None:
+            return {"answers": answers} if answers else None
+        if answer == "":
+            answers[question.get("qid", "")] = None  # tools/clarify_gateway.py SKIPPED
+            continue
+        if multi:
+            try:
+                picked = json.loads(answer)
+            except ValueError:
+                picked = None
+            answer = picked if isinstance(picked, list) else [part.strip() for part in answer.split(",") if part.strip()]
+        answers[question.get("qid", "")] = answer
+    return {"answers": answers}
+
+
+def authority_respond(params, kind):
+    """`approval.respond` and `clarify.respond` as gateway/session_controls.py@v0.23.4:1015 and
+    session_authority.py `respond` check them, in order: the exact keys, a subscriber, the turn's
+    generation, the prompt id, then the prompt itself (pending_controls `respond`)."""
+    field = "choice" if kind == "approval" else "answer"
+    params = {k: v for k, v in params.items() if k != "profile"}  # _PROFILE_IMPLICIT: our own home
+    keys = {"session_id", "execution_generation", "prompt_id", field}
+    stamp = time.strftime("%H:%M:%S", time.gmtime())
+    print(f"[backend] {kind}.respond {stamp}Z keys={sorted(params)}", flush=True)
+
+    def refuse(reason, **data):
+        print(f"[backend] {kind}.respond refused {reason}", flush=True)
+        raise RPCError(4001, reason, {"reason": reason, **data})
+    if set(params) != keys:
+        if kind == "clarify":
+            # clarify.respond has a canonical contract: unknown and missing keys are named.
+            problems = sorted(set(params) ^ keys)
+            refuse("invalid_params", fields=problems)
+        refuse("invalid_params")
+    with LOCK:
+        forced = REFUSE_ANSWER.pop(0) if REFUSE_ANSWER else None
+    if forced:
+        refuse(forced)
+    sid, runtime = runtime_for(params)
+    if getattr(CURRENT, "peer", None) not in runtime["peers"]:
+        refuse("permission_denied")
+    generation = params["execution_generation"]
+    if type(generation) is not int or generation != runtime.get("generation", 0) or not runtime["running"]:
+        refuse("stale_generation")
+    prompt_id = params["prompt_id"]
+    if not isinstance(prompt_id, str) or not prompt_id:
+        refuse("invalid_params")
+    with LOCK:
+        entry = PROMPTS.get(prompt_id)
+        if entry is None or entry["sid"] != sid or entry["event"].is_set():
+            print(f"[backend] {kind}.respond already_resolved {prompt_id}", flush=True)
+            return {"status": "already_resolved", "prompt_id": prompt_id}
+        if entry["kind"] != kind:
+            refuse("invalid_params")
+        value = params[field]
+        if not isinstance(value, str) or (kind == "approval" and value not in entry["prompt"]["choices"]):
+            refuse("invalid_params")
+        entry["result"] = value
+        entry["event"].set()
+    settle_prompt(prompt_id)
+    print(f"[backend] {kind}.respond resolved {prompt_id} {field}={value!r}", flush=True)
+    return {"status": "resolved", "prompt_id": prompt_id}
+
+
+def method_approval_respond(params):
+    return authority_respond(params, "approval")
+
+
+def method_clarify_respond(params):
+    return authority_respond(params, "clarify")
+
+
+def open_prompts(sid):
+    """The prompts still waiting in a chat, as `session.resume` lists them (`prompts`)."""
+    with LOCK:
+        return [dict(e["prompt"]) for e in PROMPTS.values() if e["sid"] == sid and not e["event"].is_set()]
 
 
 # ── Scripted turns ───────────────────────────────────────────────────────────
@@ -808,6 +964,9 @@ def start_turn(sid, text, runner):
         runtime["running"] = True
         runtime["interrupt"] = False
         runtime["turn_started"] = time.time()
+        # The authority's execution generation: one per turn, carried by its prompts and their answers.
+        runtime["generation"] = runtime.get("generation", 0) + 1
+        runtime["older_prompts"] = bool(OLDER_RE.search(text))
         # Hermes builds the turn's agent first: half a second here, 6 s for a "cold start" (a loaded
         # Mac), in which only a redirect queues and a steer is refused 4010.
         runtime["agent_build_s"] = 6.0 if "cold start" in text.lower() else 0.5
@@ -2242,8 +2401,9 @@ def method_profiles_create(params):
 
 def new_runtime(stored, profile, *, title=None, hidden=False):
     sid = uuid.uuid4().hex[:8]
+    # `epoch`: the session's replay epoch (gateway/session_events.py@v0.23.4 `SessionEvents.epoch`).
     RUNTIME[sid] = {"stored": stored, "profile": profile, "running": False, "interrupt": False, "seq": 0, "ring": [],
-                    "pending_title": title, "pending_hidden": hidden, "peers": set()}
+                    "epoch": uuid.uuid4().hex, "pending_title": title, "pending_hidden": hidden, "peers": set()}
     return sid
 
 
@@ -2411,6 +2571,9 @@ def method_session_resume(params):
                 **live_turn(runtime), "running": runtime["running"], "session_key": stored,
                 "started_at": session["started_at"], "status": "streaming" if runtime["running"] else "idle",
                 "open_requests": open_requests(sid),
+                **({"execution_generation": runtime.get("generation", 0), "prompts": open_prompts(sid),
+                    "replay_epoch": runtime["epoch"], "last_sequence": runtime["seq"]}
+                   if CONFIG.get("session_authority") else {}),
                 "queued": {"user": runtime["queue"][0]["text"]} if runtime.get("queue") else None}
 
 
@@ -2695,6 +2858,9 @@ def method_session_interrupt(params):
         runtime["queue"] = []
         runtime.pop("steers", None)
         cancelled = [(rid, e) for rid, e in PENDING.items() if e["sid"] == sid]
+        prompts = [e for e in PROMPTS.values() if e["sid"] == sid]
+    for entry in prompts:
+        entry["event"].set()  # its waiter announces it `<kind>.settled`
     for rid, entry in cancelled:
         entry["event"].set()
         # Each open request is withdrawn under its own method (`server_requests.cancel`). An approval gets
@@ -2722,12 +2888,40 @@ def method_session_compress(params):
 
 def method_events_since(params):
     sid, runtime = runtime_for(params)
-    last = int(params.get("last_seen") or 0)
+    if CONFIG.get("session_authority"):
+        return authority_events_since(sid, runtime, params)
+    # The legacy dispatcher (tui_gateway/methods_session.py@v0.23.4:2185) takes `last_seen` and ignores
+    # `replay_epoch`; its `epoch` is the process's (gateway.ready's).
+    try:
+        last = int(params.get("last_seen", 0))
+    except (TypeError, ValueError):
+        raise RPCError(-32602, "invalid params: last_seen must be an integer")
     with LOCK:
         frames = [e for e, _size in runtime["ring"] if e["seq"] > last]
         truncated = last < runtime.get("evicted_through", 0)
         return {"events": frames, "latest_seq": runtime["seq"], "truncated": truncated, "count": len(frames),
                 "epoch": EPOCH, "open_requests": open_requests(sid)}
+
+
+def authority_events_since(sid, runtime, params):
+    """The session authority's replay (gateway/session_controls.py@v0.23.4:818, session_events.py `since`):
+    the events after the cursor, only under the epoch they were sent in. A cursor from another epoch, or
+    none (a client that sends no `replay_epoch`), or one past a hole gets no events and
+    `snapshot_required`: the client reads the stored chat instead."""
+    sequence = params.get("last_sequence", params.get("last_seen", 0))
+    epoch = params.get("replay_epoch")
+    if type(sequence) is not int or sequence < 0 or (epoch is not None and not isinstance(epoch, str)):
+        raise RPCError(4001, "invalid_params", {"reason": "invalid_params"})
+    with LOCK:
+        latest = runtime["seq"]
+        missing = epoch != runtime["epoch"] or sequence > latest or sequence < runtime.get("evicted_through", 0)
+        frames = [] if missing else [e for e, _size in runtime["ring"] if e["seq"] > sequence]
+        print(f"[backend] session.events.since {short_id(sid)} last_sequence={sequence} "
+              f"epoch={'match' if epoch == runtime['epoch'] else ('none' if epoch is None else 'stale')} "
+              f"-> {len(frames)} events{', snapshot_required' if missing else ''}", flush=True)
+        return {"events": frames, "latest_seq": latest, "last_sequence": latest, "epoch": runtime["epoch"],
+                "replay_epoch": runtime["epoch"], "truncated": missing, "snapshot_required": missing,
+                "count": len(frames), "open_requests": open_requests(sid)}
 
 
 def method_image_attach_bytes(params):
@@ -2804,6 +2998,8 @@ class RPCError(Exception):
 
 
 METHODS = {
+    "approval.respond": method_approval_respond,
+    "clarify.respond": method_clarify_respond,
     "profiles.list": method_profiles_list,
     "profiles.get_asset": method_profiles_get_asset,
     "profiles.set_asset": method_profiles_set_asset,
@@ -3230,6 +3426,49 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("reap") is not None:
                 threading.Timer(float(body["reap"]), reap_orphans).start()
             return self.send_json(200, {"ok": True, "dropped": len(peers)})
+        if url.path == "/api/mock/release-replay":
+            # Mock-only: Hermes no longer holds the sessions' replayed events (gateway/session_events.py@v0.23.4
+            # `release`, or the shared replay cache evicting them, or a gateway restarted under the same session
+            # ids). Under --session-authority the next event starts a new replay epoch from seq 1, and a replay
+            # from a cursor in the old one answers `snapshot_required`. Without it, the replay has a hole
+            # (`truncated`). Turns keep running. A `session_id` releases that session alone.
+            only = (body or {}).get("session_id")
+            with LOCK:
+                released = 0
+                for sid, runtime in RUNTIME.items():
+                    if runtime.get("dead") or not runtime["seq"] or (only and sid != only):
+                        continue
+                    if CONFIG.get("session_authority"):
+                        runtime["epoch"] = uuid.uuid4().hex
+                        runtime["seq"] = 0
+                        runtime["evicted_through"] = 0
+                    else:
+                        runtime["evicted_through"] = runtime["seq"]
+                    runtime["ring"] = []
+                    runtime["ring_bytes"] = 0
+                    released += 1
+            print(f"[backend] released the replay of {released} sessions", flush=True)
+            return self.send_json(200, {"ok": True, "released": released})
+        if url.path == "/api/mock/replay-gap":
+            # Mock-only: a socket fell too far behind a running turn (tui_gateway/transport.py's bounded backlog).
+            # Hermes 0.23.3 and newer sends it `session.replay_gap` and retires its subscription
+            # (gateway/session_events.py@v0.23.4:99): no more of that session's events reach it until it attaches
+            # again. The socket stays up.
+            with LOCK:
+                sent = []
+                for sid, runtime in RUNTIME.items():
+                    if runtime.get("dead") or not runtime["running"]:
+                        continue
+                    peers = [p for p in runtime["peers"] if p in CLIENTS]
+                    runtime["peers"] = set()
+                    frame = {"jsonrpc": "2.0", "method": "event", "params": {
+                        "type": "session.replay_gap", "session_id": sid,
+                        "payload": {"replay_epoch": runtime["epoch"], "latest_seq": runtime["seq"]}}}
+                    sent += [(peer, frame) for peer in peers]
+            for peer, frame in sent:
+                peer.send(frame)
+            print(f"[backend] session.replay_gap to {len(sent)} sockets", flush=True)
+            return self.send_json(200, {"ok": True, "sent": len(sent)})
         if url.path == "/api/mock/close-sessions":
             # Mock-only: another client closes the idle chats' sessions (Hermes's `session.close`, as Desktop
             # does) while this app's socket stays up. Its runtime ids are then unknown: the next call on one
@@ -3286,6 +3525,22 @@ class Handler(BaseHTTPRequestHandler):
                 wanted = body.get("method")
                 rid = next((r for r in reversed(list(PENDING)) if not wanted or PENDING[r]["frame"]["method"] == wanted), None)
                 entry = PENDING.pop(rid, None) if rid else None
+                prompt_id = None if entry else next(
+                    (p for p in reversed(list(PROMPTS)) if not PROMPTS[p]["event"].is_set()
+                     and (not wanted or PROMPTS[p]["kind"] == wanted)), None)
+                prompt = PROMPTS.get(prompt_id) if prompt_id else None
+                if prompt is not None:
+                    # An authority prompt: answered as another device would, `<kind>.settled` to every
+                    # client, unless `"settle": false` keeps it quiet so the app's own answer comes second.
+                    first = (prompt["prompt"].get("choices") or [""])[0]
+                    prompt["result"] = body.get("result") or first
+                    if body.get("settle", True):
+                        prompt["event"].set()
+                    else:
+                        PROMPTS.pop(prompt_id, None)
+                        prompt["event"].set()
+            if prompt is not None:
+                return self.send_json(200, {"ok": True, "id": prompt_id, "method": prompt["kind"]})
             if entry is None:
                 return self.send_json(404, {"detail": "No open request"})
             method = entry["frame"]["method"]
@@ -3296,6 +3551,23 @@ class Handler(BaseHTTPRequestHandler):
             entry["result"] = body.get("result") or default
             entry["event"].set()
             return self.send_json(200, {"ok": True, "id": rid, "method": method})
+        if url.path == "/api/mock/new-generation":
+            # Mock-only: the chat with the newest open prompt moves to a new execution generation, as if
+            # its turn had ended and another begun elsewhere, so an answer to that prompt is refused
+            # 4001 `stale_generation`. The card stays up until the app answers it.
+            with LOCK:
+                entry = next((e for e in reversed(list(PROMPTS.values())) if not e["event"].is_set()), None)
+                if entry is not None:
+                    RUNTIME[entry["sid"]]["generation"] = RUNTIME[entry["sid"]].get("generation", 0) + 1
+            if entry is None:
+                return self.send_json(404, {"detail": "No open prompt"})
+            return self.send_json(200, {"ok": True, "generation": RUNTIME[entry["sid"]]["generation"]})
+        if url.path == "/api/mock/refuse-answer":
+            # Mock-only: the next `approval.respond` or `clarify.respond` is refused 4001 with `reason`
+            # (invalid_params by default) and its prompt keeps waiting, as Hermes does for a refusal.
+            with LOCK:
+                REFUSE_ANSWER.append(str(body.get("reason") or "invalid_params"))
+            return self.send_json(200, {"ok": True})
         if url.path == "/api/mock/lose-answer":
             # Mock-only: the next request for `method` loses its answer and the socket is cut, after
             # the request ran (`taken: true`) or before (`taken: false`). An unanswered send. With
@@ -3537,6 +3809,10 @@ def main():
     parser.add_argument("--session-authority", action="store_true",
                         help="with --hermes-version 0.23.3 or newer: the socket is served by the session authority, "
                              "which takes a message only with a submission_id")
+    parser.add_argument("--prompt-shape", choices=["auto", "events", "server-request"], default="auto",
+                        help="how a turn asks for approvals and answers: events (approval.request and clarify.request, "
+                             "Hermes 0.23.4's session authority), server-request (the older JSON-RPC request), or auto "
+                             "(events with --session-authority); \"older\" in a message asks the older way that turn")
     parser.add_argument("--quiet-world", action="store_true", help="no background activity")
     parser.add_argument("--long-bot-chats", action="store_true", help="give Ops a long Bot Chat (180 messages)")
     parser.add_argument("--seed-bot-chat", metavar="JSON", help="load Ops's Bot Chat from a local export of message rows")
@@ -3638,6 +3914,7 @@ def main():
         if (version + [0, 0, 0])[:3] < [0, 23, 3]:
             parser.error("--session-authority needs --hermes-version 0.23.3 or newer")
         CONFIG["session_authority"] = True
+    CONFIG["prompt_shape"] = args.prompt_shape
     if args.starve:
         STARVE.start(float("inf"), gap=STARVE.parse_gap(args.starve))
     CONFIG["late_store"] = args.late_store

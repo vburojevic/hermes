@@ -99,8 +99,11 @@ A chat runs over one of two transports, decided when a turn starts (`usesGateway
   events (see "Over the API server" below), so plans, diffs, full output, risk notes and the
   extras in this section only appear over the gateway protocol.
 
-Events are applied once per `seq`: a replay after a reconnect (`session.events.since`) and live
-delivery can overlap. An event for a chat with no turn running starts one when it is a turn event
+Events are applied once per `seq` within their replay epoch: a replay after a reconnect
+(`session.events.since`) and live delivery can overlap. Hermes Agent 0.23 stamps each event with its
+session's `replay_epoch`; when it releases a session's replay (a restart, or the session went quiet),
+the next events count from 1 in a new epoch and apply although their seqs are lower
+(`ReplayCursor`). An event for a chat with no turn running starts one when it is a turn event
 (`message.start`, `message.delta`, `message.interim`, `reasoning.*`, `tool.start`,
 `subagent.start`): a turn started by a routine, another device or another Bot shows live too.
 Those events carry no message, so the chat asks the live session for the turn
@@ -240,13 +243,20 @@ connection drops mid-turn (the socket, or a run's event stream twice in a row), 
 that is still running on the gateway. A note sent meanwhile waits for the re-attach, then steers.
 
 Hermes keeps the newest 512 events or 4 MiB of each session for the replay. A socket down longer
-than that gets `truncated: true` from `session.events.since`: the replay has a hole. The turn then
+than that gets `truncated: true` from `session.events.since`: the replay has a hole. Hermes Agent
+0.23 replays only to a catch-up that names the epoch of the events the chat applied
+(`{session_id, last_seen, replay_epoch}`); a call from another epoch, or without one, gets no events
+and `snapshot_required`, and an answer in another epoch than the one asked about is a hole too. A
+socket that falls too far behind a running turn gets `session.replay_gap` and no more of that
+session's events: the chat re-attaches, catches up and fills the hole the same way. The turn then
 reads the stored chat at once (Hermes stores as it goes) and takes the steps it missed from it
 (`LiveTurn.takeStored`): the stored steps in order, each call it saw live kept as it saw it, a call
 stored without its result still running, then what streamed in since. Nothing it did while the
 socket was down waits for the turn's end to show. After a gateway restart the session's events
 start again under a new `epoch` and runtime id: nothing is replayed, and the turn reads as it did.
-Mock: "flood" in a Bot Chat, with `POST /api/mock/drop-sockets {"outage": 10}` in its middle.
+Mock: "flood" in a Bot Chat, with `POST /api/mock/drop-sockets {"outage": 10}` in its middle; on the
+mock started as 0.23.4, "slow" with `POST /api/mock/release-replay` (a new epoch) or
+`POST /api/mock/replay-gap` in its middle.
 
 When Hermes keeps refusing the re-attach (half a minute of `4009` while a dropped socket's turn
 settles), the turn ends with "Couldn't reconnect to this chat. Reload to see how it ended." and
@@ -482,7 +492,7 @@ that opens to them, and consecutive subagents share one row.
 | A message another Bot sent (`message_agent`), a routine's, a webhook's or a script's delivery | Their own rows, never the person's bubble (§2a) | `botMessageCard` (`AgentMessageRow`), `RoutineDeliveryRow` ([bots-groups-skills.md](bots-groups-skills.md)) |
 | Stored notices (`model_switch`, `auto_continue`, `failed_turn`…) | One quiet centred line; a failed turn shows its whole sentence | `NoticeRow`, `FailedTurnRow` |
 | `process_complete`, `async_delegation_complete` | A line saying which and how, that opens to each (§2a) | `finishedNotice` (`FinishedWorkRow`) |
-| Approvals and other requests | A docked card above the composer, and a receipt in the chat once settled | [quick-actions.md](quick-actions.md) |
+| Approvals and other requests | A docked card above the composer, and a receipt in the chat once settled. Hermes Agent 0.23 asks for an approval or a question as a session event (`approval.request`, `clarify.request`, with its `prompt_id` and the turn's `execution_generation`), answered with `approval.respond` or `clarify.respond` `{session_id, execution_generation, prompt_id, choice}` (`answer` for a question), exactly those keys; `<kind>.settled` takes the card down, and `session.resume` lists the ones still waiting as `prompts`. Older gateways ask with a server request (`srq-…`), answered as its JSON-RPC response. A card is answered in the shape it came in, never both (`SessionPrompts`). An answer Hermes calls `already_resolved` settles the card quietly ("Not sent · already answered on another device"), and one it refuses as `stale_generation`, because the turn ended or moved on, settles it with "Hermes stopped waiting before your answer got there"; any other refusal says why and raises the card again, as does an answer that didn't go | [quick-actions.md](quick-actions.md) |
 
 ### Over the API server
 

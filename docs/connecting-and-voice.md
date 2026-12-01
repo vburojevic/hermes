@@ -63,7 +63,8 @@ second.
    only after the backend restarts (a new `replay_epoch`).
 
 After the socket opens, the app waits for the `gateway.ready` event (up to 60 s; a busy Mac can
-take most of a minute), notes its `replay_epoch` and `heartbeat`, then sends
+take most of a minute), notes its `replay_epoch` (the backend process's; a session's own epoch
+rides on its events, and a chat's catch-up sends that one, `docs/chat.md` §2) and `heartbeat`, then sends
 `client.capabilities {server_requests: true}` once. Without that, approvals and questions are never
 delivered. The app doesn't call `gateway.capabilities`.
 
@@ -387,8 +388,8 @@ an iPad scene in the background) stops until one does.
   gateway's answer (`RosterLoad`), so nothing it lacks reads as missing (a call to a Bot made
   since, "No Bots yet", a chat's empty layout, a notification's chat), and whether a Bot is
   online, busy or working waits for the gateway's list.
-- Chats re-attach with `session.resume` and replay what they missed with `session.events.since`
-  (`docs/sessions-and-models.md` §1).
+- Chats re-attach with `session.resume` and replay what they missed with `session.events.since`,
+  in the session's replay epoch on Hermes Agent 0.23 (`docs/sessions-and-models.md` §1).
 
 ## 9. Checks
 

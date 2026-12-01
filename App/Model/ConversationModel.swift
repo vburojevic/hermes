@@ -384,6 +384,10 @@ final class ConversationModel: Identifiable {
     @ObservationIgnored private var runQuestions = RunQuestions()
     /// How the running `/v1/runs` turn's approval cards end (`RunApprovals`, `approval.settled`).
     @ObservationIgnored private var runApprovals = RunApprovals()
+    /// The approvals and questions Hermes Agent 0.23 asks as session events (`approval.request`,
+    /// `clarify.request`) rather than as server requests, answered with `approval.respond` and
+    /// `clarify.respond` (`SessionPrompts`, `docs/chat.md` §2).
+    @ObservationIgnored private var sessionPrompts = SessionPrompts()
     @ObservationIgnored private var runStatusWatch: Task<Void, Never>?
     @ObservationIgnored private var lastRunEventAt = Date.distantPast
     /// Gives back what Stop cleared from Hermes's queue once the stopped turn settled.
@@ -682,8 +686,9 @@ final class ConversationModel: Identifiable {
     /// itself, and the socket coming back leaves the turn to it.
     @ObservationIgnored private var confirmingSend = false
     @ObservationIgnored private var replayRuntime: String?
-    /// The newest event applied for the current runtime id (event seqs only grow).
-    @ObservationIgnored private var lastAppliedSeq: Int?
+    /// The newest event applied for the current runtime id and the replay epoch it counts in
+    /// (`ReplayCursor`): seqs only grow within an epoch.
+    @ObservationIgnored private var replayCursor = ReplayCursor()
     @ObservationIgnored private var turnTask: Task<Void, Never>?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     /// Which folds are open in this chat (`DisclosureState`), kept here so a row's view can come
@@ -5191,7 +5196,7 @@ extension ConversationModel {
             let snapshot = try await roster.request("session.resume", params, timeout: patient ? BotRoster.patientTimeout : .seconds(45))
             guard let runtime = snapshot["session_id"]?.stringValue else { return nil }
             if runtime != runtimeSessionID {
-                lastAppliedSeq = nil
+                replayCursor = ReplayCursor()
                 // The session runs on the model Hermes reports: it's set again only if the chat's differs.
                 appliedRunSettings = Self.reportedModel(snapshot["info"]).map { RunSettings(model: $0, effort: nil) }
             }
@@ -5232,6 +5237,12 @@ extension ConversationModel {
             }
             // Cards answered on another device, or past their deadline, while this one was away.
             if let open = RequestSync.openIDs(snapshot["open_requests"]) { takeDownEndedRequests(open: open) }
+            // Hermes Agent 0.23 lists its session prompts apart (`prompts`), never in `open_requests`.
+            if snapshot["prompts"] != nil {
+                let listed = sessionPrompts.list(snapshot["prompts"])
+                for id in listed.ended { takeDownSessionPrompt(id, ending: .answeredElsewhere) }
+                for card in listed.cards { raise(card) }
+            }
             if case .array(let requests)? = snapshot["open_requests"] {
                 settleAnswers(open: requests.compactMap { $0["id"]?.stringValue }, roster: roster)
                 for request in requests {
@@ -5287,7 +5298,7 @@ extension ConversationModel {
             throw HermesError.invalidResponse("session.create")
         }
         runtimeSessionID = runtime
-        lastAppliedSeq = nil
+        replayCursor = ReplayCursor()
         sessionID = created["stored_session_id"]?.stringValue
         do {
             _ = try await roster.request("session.title", ["session_id": .string(runtime), "title": .string(botChatTitle)])
@@ -5778,7 +5789,7 @@ extension ConversationModel {
             throw HermesError.invalidResponse("session.create")
         }
         runtimeSessionID = runtime
-        lastAppliedSeq = nil
+        replayCursor = ReplayCursor()
         appliedRunSettings = RunSettings(model: model, effort: reasoningEffort)
         modelFollow.sent(model)
         roster.attach(self)
@@ -6018,11 +6029,19 @@ extension ConversationModel {
             }
             return
         }
+        if event.type == "session.replay_gap" {
+            // Hermes stopped sending this socket the chat's events: it fell too far behind. The
+            // chat attaches again, replays what Hermes still holds and takes the rest from the
+            // stored chat (`docs/chat.md` §2).
+            live?.noteGap()
+            botChatReconnected()
+            return
+        }
         if event.type == "session.reclaimed" {
             // The gateway put this idle chat to sleep; the next message resumes it.
             isResting = true
             runtimeSessionID = nil
-            lastAppliedSeq = nil
+            replayCursor = ReplayCursor()
             nextTurn = NextTurnHold()
             appliedRunSettings = nil
             if !items.isEmpty {
@@ -6034,10 +6053,13 @@ extension ConversationModel {
             catchUpBuffer?.append(event)
             return
         }
-        // Replays and live delivery can overlap after a reconnect: apply each seq once.
-        if let seq = event.seq {
-            if let last = lastAppliedSeq, seq <= last { return }
-            lastAppliedSeq = seq
+        // Replays and live delivery can overlap after a reconnect: apply each event once.
+        guard replayCursor.admit(event) else { return }
+        // An approval or question Hermes Agent 0.23 asks, or stopped waiting on, as a session
+        // event: its card is raised or taken down like a server request's.
+        if let prompt = SessionPromptEvent(event) {
+            receive(prompt)
+            return
         }
         // The next turn's, while the last one still finishes: it starts once that one has handed over.
         if nextTurn.holds(.event(event), startsTurn: Self.turnEvents.contains(event.type), turnEnded: turnHasEnded) {
@@ -6254,6 +6276,30 @@ extension ConversationModel {
         moveCards { requests.append(request) }
     }
 
+    private func receive(_ prompt: SessionPromptEvent) {
+        switch prompt {
+        case .asked(let asked):
+            if let card = sessionPrompts.ask(asked) { raise(card) }
+        case .settled(let id, _):
+            if let ending = sessionPrompts.settle(id) { takeDownSessionPrompt(id, ending: ending) }
+        }
+    }
+
+    private func raise(_ card: SessionPromptCard) {
+        switch card {
+        case .approval(let approval): receive(approval)
+        case .question(let request): receive(request)
+        }
+    }
+
+    /// Hermes stopped waiting on session prompt `id` while its card was up here: it goes, saying
+    /// whether it was answered on another device or ran out of time.
+    private func takeDownSessionPrompt(_ id: String, ending: SessionPrompts.Ending) {
+        let isApproval = pendingApproval?.gatewayRequestID == id || waitingApprovals.contains { $0.gatewayRequestID == id }
+        if let shown = pendingApproval, shown.gatewayRequestID == id { apply(.approvalResolved(requestID: shown.requestID)) }
+        withdrawRequest(id: id, method: isApproval ? "approval" : nil, reason: ending == .timedOut ? "timeout" : "resolved")
+    }
+
     /// Sends the card's answer. `receipt` is the line left in the chat; never put a secret in it.
     func answer(_ request: HermesRequest, with result: JSONValue, receipt: String?, symbol: String = "checkmark.circle") {
         // A double tap answers once.
@@ -6413,9 +6459,12 @@ extension ConversationModel {
     private var shownRequestCards: [RequestSync.Card] {
         // A `/v1/runs` turn's question is Hermes's run's, not the socket's: the socket never lists
         // it, and its card comes and goes with the run (`RunQuestions`).
-        let cards = requests.filter { if case .connection = $0.kind { false } else { !runQuestions.owns($0.id) } }
-            .map { RequestSync.Card(id: $0.id, deadline: $0.deadline) }
+        // Nor does it list Hermes Agent 0.23's session prompts: they end with `<kind>.settled`.
+        let cards = requests.filter {
+            if case .connection = $0.kind { false } else { !runQuestions.owns($0.id) && !sessionPrompts.owns($0.id) }
+        }.map { RequestSync.Card(id: $0.id, deadline: $0.deadline) }
         let approvals = ([pendingApproval].compactMap { $0 } + waitingApprovals).compactMap(\.gatewayRequestID)
+            .filter { !sessionPrompts.owns($0) }
         return cards + approvals.map { RequestSync.Card(id: $0) }
     }
 
@@ -6445,9 +6494,8 @@ extension ConversationModel {
     /// reads), or nil when it can't be asked.
     private func openRequestIDs() async -> Set<String>? {
         guard let roster = gatewayRoster, let runtime = runtimeSessionID,
-              let result = try? await roster.request("session.events.since", [
-                  "session_id": .string(runtime), "last_seen": .number(Double(lastAppliedSeq ?? 0)),
-              ]) else { return nil }
+              let result = try? await roster.request("session.events.since", replayCursor.sinceParams(sessionID: runtime))
+        else { return nil }
         return RequestSync.openIDs(result["open_requests"])
     }
 
@@ -6996,6 +7044,11 @@ extension ConversationModel {
     /// (`AnswerLedger`): with no socket to send it on, it goes as soon as the chat is attached again,
     /// to that request only, if Hermes still waits for it.
     private func sendAnswer(_ result: JSONValue, to id: String, about summary: String, roster: BotRoster) {
+        // Asked as a session event: answered in the same shape, never as a server request's response.
+        if sessionPrompts.owns(id) {
+            answerSessionPrompt(id, with: result, about: summary, roster: roster)
+            return
+        }
         answers.record(id: id, result: result, summary: summary)
         Task {
             // Hermes drops an answer to a request it no longer waits on without a word.
@@ -7010,6 +7063,44 @@ extension ConversationModel {
             answers.finishSending(id, sent: sent)
             if !sent, answers.holds(id) {
                 addReceipt(String(localized: "Your answer goes to \(gatewayName) when it's back"), symbol: "clock")
+            }
+        }
+    }
+
+    /// Answers a Hermes Agent 0.23 session prompt with `approval.respond` or `clarify.respond`, by
+    /// its id and generation. Answered elsewhere or in an ended generation settles the card
+    /// quietly; an answer Hermes refused or never got raises the card again to be answered.
+    private func answerSessionPrompt(_ id: String, with result: JSONValue, about summary: String, roster: BotRoster) {
+        // The banners show these sentences as written; `.invalidResponse` would wrap them as a reply
+        // the app doesn't understand.
+        let notConnected = String(localized: "\(gatewayName) isn't connected, so that didn't go. Answer again when it's back.")
+        guard let runtime = runtimeSessionID, let call = sessionPrompts.answer(id, result: result, sessionID: runtime) else {
+            banner = .server(status: 0, code: nil, message: notConnected)
+            return
+        }
+        Task {
+            let outcome: SessionPromptOutcome
+            do {
+                outcome = SessionPrompts.outcome(result: try await roster.request(call.method, call.params))
+            } catch {
+                outcome = SessionPrompts.outcome(error: error)
+            }
+            if let card = sessionPrompts.finish(call, outcome: outcome) { raise(card) }
+            switch outcome {
+            case .resolved:
+                break
+            case .answeredElsewhere:
+                if !markNotSent(id, .answeredElsewhere) {
+                    addReceipt(String(localized: "Not sent · already answered on another device"), symbol: "info.circle")
+                }
+            case .stoppedWaiting:
+                if !markNotSent(id, .stoppedWaiting) {
+                    addReceipt(String(localized: "Hermes stopped waiting before your answer got there · \(summary)"), symbol: "clock")
+                }
+            case .refused(let message):
+                banner = .server(status: 0, code: nil, message: message)
+            case .notSent:
+                banner = .server(status: 0, code: nil, message: notConnected)
             }
         }
     }
@@ -7081,7 +7172,7 @@ extension ConversationModel {
         // A second drop mid re-attach keeps the first runtime id: that's the one with our events.
         let previous = runtimeSessionID ?? replayRuntime
         replayRuntime = previous
-        let lastSeq = lastAppliedSeq
+        let cursor = replayCursor
         runtimeSessionID = nil
         // Hold live events until the missed ones have been replayed, then apply both in order.
         catchUpBuffer = []
@@ -7092,10 +7183,8 @@ extension ConversationModel {
             replayRuntime = nil
             var replay: EventReplay?
             if live != nil, let roster = gatewayRoster, let runtime = runtimeSessionID, runtime == previous,
-               let result = try? await roster.request("session.events.since", [
-                   "session_id": .string(runtime), "last_seen": .number(Double(lastSeq ?? 0)),
-               ]) {
-                replay = EventReplay(result, runtime: runtime)
+               let result = try? await roster.request("session.events.since", cursor.sinceParams(sessionID: runtime)) {
+                replay = EventReplay(result, runtime: runtime, sentEpoch: cursor.epoch)
             }
             let held = catchUpBuffer ?? []
             catchUpBuffer = nil
@@ -7111,10 +7200,7 @@ extension ConversationModel {
                 reload()
                 return
             }
-            for event in (replay?.events ?? []) + held {
-                receive(event)
-            }
-            if let replay { takeStoredSteps(after: replay) }
+            applyCatchUp(replay, held: held)
             if running == nil, isWorking {
                 // Half a minute of refusals: the turn's outcome is on the gateway. Sending the
                 // message again could run it twice, so the card offers a reload, not a retry, and
@@ -7143,14 +7229,27 @@ extension ConversationModel {
         }
     }
 
-    /// The socket's replay is in. One with a hole (`session.events.since` answered `truncated`):
-    /// Hermes no longer held every event the turn sent while the socket was down. The turn is
-    /// marked for its stored rows as a run's `replay.truncated` marks it (`LiveTurn.note`), and the
-    /// steps it took meanwhile are read from the stored chat now (Hermes stores as it goes): the
-    /// live turn carries on from them, rather than without them until its end (`docs/chat.md` §2).
-    /// Over the API server the steps have no call ids to pair them by, so its turn waits for its end.
-    private func takeStoredSteps(after replay: EventReplay) {
-        live?.note(replay)
+    /// Applies a catch-up after an attach: the replay's events, then those that arrived while it
+    /// was asked for, each once. A replay with a hole (or in another replay epoch than the chat
+    /// knew) moves the cursor to the epoch Hermes answered in, so the held events still apply, and
+    /// the turn takes what it missed from the stored chat (`takeStoredSteps`).
+    private func applyCatchUp(_ replay: EventReplay?, held: [GatewayEvent]) {
+        if let replay, replay.truncated { replayCursor.rejoin(after: replay) }
+        for event in (replay?.events ?? []) + held { receive(event) }
+        if let replay, replay.truncated { replayCursor.settle(after: replay) }
+        takeStoredSteps(after: replay)
+    }
+
+    /// The socket's replay is in. One with a hole (`session.events.since` answered `truncated` or
+    /// `snapshot_required`, or answered in a new replay epoch): Hermes no longer held every event
+    /// the turn sent while the socket was down. The turn is marked for its stored rows as a run's
+    /// `replay.truncated` marks it (`LiveTurn.note`), as `session.replay_gap` marks it
+    /// (`LiveTurn.noteGap`), and the steps it took meanwhile are read from the stored chat now
+    /// (Hermes stores as it goes): the live turn carries on from them, rather than without them
+    /// until its end (`docs/chat.md` §2). Over the API server the steps have no call ids to pair
+    /// them by, so its turn waits for its end.
+    private func takeStoredSteps(after replay: EventReplay?) {
+        if let replay { live?.note(replay) }
         guard let turnID = live?.turn.id, live?.needsReload == true, let sessionID else { return }
         let after = turnBaseline?.turnID == turnID ? turnBaseline?.newest : newestBeforeTurn
         storedStepsTask?.cancel()
@@ -7235,7 +7334,7 @@ extension ConversationModel {
         defer { confirmingSend = false }
         // Attached again, with what streamed meanwhile caught up first (as `botChatReconnected`).
         let previous = runtimeSessionID
-        let lastSeq = lastAppliedSeq
+        let cursor = replayCursor
         catchUpBuffer = []
         // Settled only by evidence, a turn Hermes took with or after it or a row it stored
         // (`LostPrompt`), looked for every 3 s for a minute and a half: Hermes can take a prompt
@@ -7263,15 +7362,12 @@ extension ConversationModel {
         }
         var replay: EventReplay?
         if running == true, let roster = gatewayRoster, let runtime = runtimeSessionID, runtime == previous,
-           let result = try? await roster.request("session.events.since", [
-               "session_id": .string(runtime), "last_seen": .number(Double(lastSeq ?? 0)),
-           ]) {
-            replay = EventReplay(result, runtime: runtime)
+           let result = try? await roster.request("session.events.since", cursor.sinceParams(sessionID: runtime)) {
+            replay = EventReplay(result, runtime: runtime, sentEpoch: cursor.epoch)
         }
         let held = catchUpBuffer ?? []
         catchUpBuffer = nil
-        for event in (replay?.events ?? []) + held { receive(event) }
-        if let replay { takeStoredSteps(after: replay) }
+        applyCatchUp(replay, held: held)
         // Not attached on this socket: the next reload attaches (`botChatReconnected` stood aside).
         if running == nil { runtimeSessionID = nil }
         switch finding {
