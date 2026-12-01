@@ -119,6 +119,56 @@ struct BackendIntegrationTests {
         #expect(live.turn.steps.contains { if case .tool(let tool) = $0 { tool.status == .succeeded && tool.callID != nil } else { false } })
     }
 
+    /// Hermes Agent 0.23 replays a session's events only to a catch-up in the epoch they were sent
+    /// in (`docs/chat.md` §2, gateway/session_events.py). The cursor's call replays what came after
+    /// it; once the replay is released, the old epoch's cursor gets no events and a new epoch, and the
+    /// chat reloads its stored rows. It needs the mock started as 0.23.4.
+    @Test(.timeLimit(.minutes(1))) func aCatchUpReplaysInItsEpochAndAStaleOneIsAGap() async throws {
+        let (client, socket) = try await connect()
+        defer { Task { await socket.close() } }
+        guard await socket.sessionAuthority else {
+            Issue.record("The mock backend runs without the session authority: start it with --hermes-version 0.23.4 --session-authority")
+            return
+        }
+        let created = try await socket.request("session.create", ["profile": .string("writer"), "title": .string("scratch")])
+        let runtime = try #require(created["session_id"]?.stringValue)
+        let messages = await socket.messages()
+        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "What's new?", queued: false), on: socket)
+        var cursor = ReplayCursor()
+        var seen: [Int] = []
+        for await message in messages {
+            guard case .frame(.event(let event)) = message, event.sessionID == runtime else { continue }
+            #expect(event.replayEpoch != nil)
+            if cursor.admit(event), let seq = event.seq { seen.append(seq) }
+            if GatewayTurnDecoder.decode(event).contains(where: { $0.event == .settled }) { break }
+        }
+        let epoch = try #require(cursor.epoch)
+        #expect(seen.count > 2)
+
+        // A chat that saw the first half catches up on the rest, in the same epoch.
+        let half = seen[seen.count / 2]
+        let behind = ReplayCursor(seq: half, epoch: epoch)
+        let answer = try await socket.request("session.events.since", behind.sinceParams(sessionID: runtime))
+        let replay = try #require(EventReplay(answer, runtime: runtime, sentEpoch: epoch))
+        #expect(!replay.truncated)
+        #expect(replay.events.compactMap(\.seq) == seen.filter { $0 > half })
+        #expect(replay.epoch == epoch)
+
+        // The same call without the epoch, as the app made it before, gets nothing on 0.23.
+        let unnamed = try await socket.request("session.events.since", ["session_id": .string(runtime), "last_seen": .number(Double(half))])
+        #expect(try #require(EventReplay(unnamed, runtime: runtime)).truncated)
+
+        _ = try await client.rest("api/mock/release-replay", method: "POST", body: .object(["session_id": .string(runtime)]))
+        let stale = try await socket.request("session.events.since", behind.sinceParams(sessionID: runtime))
+        let gap = try #require(EventReplay(stale, runtime: runtime, sentEpoch: epoch))
+        #expect(gap.truncated)
+        #expect(gap.events.isEmpty)
+        #expect(gap.epoch != nil && gap.epoch != epoch)
+        var live = LiveTurn(id: "t", sessionID: runtime)
+        live.note(gap)
+        #expect(live.needsReload)
+    }
+
     /// Sends a session prompt's answer and says how it went, as the chat reads it.
     private func send(_ call: SessionPromptCall, on socket: GatewaySocket) async -> SessionPromptOutcome {
         do {

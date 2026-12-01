@@ -358,6 +358,12 @@ public struct LiveTurn: Sendable, Equatable {
         if replay.truncated { needsReload = true }
     }
 
+    /// Hermes stopped sending this socket the session's events (`session.replay_gap`: it fell too
+    /// far behind): what it missed comes from the stored rows, as after a replay with a hole.
+    public mutating func noteGap() {
+        needsReload = true
+    }
+
     /// A turn marked for its stored rows takes the steps it missed from them (`takeStored`): the
     /// rows after `after`, the newest stored message from before the turn. Nothing while none of
     /// it is stored; it stays marked then.
@@ -505,18 +511,34 @@ public struct LiveTurn: Sendable, Equatable {
 /// missed, newest last, and whether Hermes still held them all. It keeps 512 events or 4 MiB a
 /// session (tui_gateway/event_replay.py); older ones are gone, and `truncated` says the replay
 /// has a hole, so the turn takes its stored rows (`LiveTurn.takeStored`).
+///
+/// Hermes Agent 0.23 also answers with the session's replay epoch, and replays nothing when the
+/// call's epoch isn't it (`snapshot_required`): its events were released and numbered again. An
+/// answer in another epoch than the one asked about is a hole too, whatever else it says.
 public struct EventReplay: Sendable, Equatable {
     public var events: [GatewayEvent]
     public var truncated: Bool
+    /// The session's replay epoch now; nil from gateways that don't number events in epochs.
+    public var epoch: String?
+    /// The newest event Hermes had for the session when it answered.
+    public var latestSeq: Int?
 
-    public init?(_ result: JSONValue, runtime: String) {
+    /// `sentEpoch` is the epoch the call asked about (`ReplayCursor.sinceParams`).
+    public init?(_ result: JSONValue, runtime: String, sentEpoch: String? = nil) {
         guard case .array(let frames)? = result["events"] else { return nil }
+        // Only the 0.23 session authority answers `replay_epoch`; the older `epoch` names the
+        // gateway process, not the session's numbering.
+        let epoch = result["replay_epoch"]?.stringValue
         events = frames.map { frame in
             GatewayEvent(
                 type: frame["type"]?.stringValue ?? "", sessionID: runtime,
-                seq: frame["seq"]?.truncatedIntValue, payload: frame["payload"] ?? .object([:])
+                seq: frame["seq"]?.truncatedIntValue, payload: frame["payload"] ?? .object([:]),
+                replayEpoch: frame["replay_epoch"]?.stringValue ?? epoch
             )
         }
-        truncated = result["truncated"]?.boolValue ?? false
+        self.epoch = epoch
+        latestSeq = (result["latest_seq"] ?? result["last_sequence"])?.truncatedIntValue
+        let otherEpoch = sentEpoch != nil && epoch != nil && sentEpoch != epoch
+        truncated = result["truncated"]?.boolValue == true || result["snapshot_required"]?.boolValue == true || otherEpoch
     }
 }

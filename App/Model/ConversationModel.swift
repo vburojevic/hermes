@@ -686,8 +686,9 @@ final class ConversationModel: Identifiable {
     /// itself, and the socket coming back leaves the turn to it.
     @ObservationIgnored private var confirmingSend = false
     @ObservationIgnored private var replayRuntime: String?
-    /// The newest event applied for the current runtime id (event seqs only grow).
-    @ObservationIgnored private var lastAppliedSeq: Int?
+    /// The newest event applied for the current runtime id and the replay epoch it counts in
+    /// (`ReplayCursor`): seqs only grow within an epoch.
+    @ObservationIgnored private var replayCursor = ReplayCursor()
     @ObservationIgnored private var turnTask: Task<Void, Never>?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     /// Which folds are open in this chat (`DisclosureState`), kept here so a row's view can come
@@ -5195,7 +5196,7 @@ extension ConversationModel {
             let snapshot = try await roster.request("session.resume", params, timeout: patient ? BotRoster.patientTimeout : .seconds(45))
             guard let runtime = snapshot["session_id"]?.stringValue else { return nil }
             if runtime != runtimeSessionID {
-                lastAppliedSeq = nil
+                replayCursor = ReplayCursor()
                 // The session runs on the model Hermes reports: it's set again only if the chat's differs.
                 appliedRunSettings = Self.reportedModel(snapshot["info"]).map { RunSettings(model: $0, effort: nil) }
             }
@@ -5297,7 +5298,7 @@ extension ConversationModel {
             throw HermesError.invalidResponse("session.create")
         }
         runtimeSessionID = runtime
-        lastAppliedSeq = nil
+        replayCursor = ReplayCursor()
         sessionID = created["stored_session_id"]?.stringValue
         do {
             _ = try await roster.request("session.title", ["session_id": .string(runtime), "title": .string(botChatTitle)])
@@ -5788,7 +5789,7 @@ extension ConversationModel {
             throw HermesError.invalidResponse("session.create")
         }
         runtimeSessionID = runtime
-        lastAppliedSeq = nil
+        replayCursor = ReplayCursor()
         appliedRunSettings = RunSettings(model: model, effort: reasoningEffort)
         modelFollow.sent(model)
         roster.attach(self)
@@ -6028,11 +6029,19 @@ extension ConversationModel {
             }
             return
         }
+        if event.type == "session.replay_gap" {
+            // Hermes stopped sending this socket the chat's events: it fell too far behind. The
+            // chat attaches again, replays what Hermes still holds and takes the rest from the
+            // stored chat (`docs/chat.md` §2).
+            live?.noteGap()
+            botChatReconnected()
+            return
+        }
         if event.type == "session.reclaimed" {
             // The gateway put this idle chat to sleep; the next message resumes it.
             isResting = true
             runtimeSessionID = nil
-            lastAppliedSeq = nil
+            replayCursor = ReplayCursor()
             nextTurn = NextTurnHold()
             appliedRunSettings = nil
             if !items.isEmpty {
@@ -6044,11 +6053,8 @@ extension ConversationModel {
             catchUpBuffer?.append(event)
             return
         }
-        // Replays and live delivery can overlap after a reconnect: apply each seq once.
-        if let seq = event.seq {
-            if let last = lastAppliedSeq, seq <= last { return }
-            lastAppliedSeq = seq
-        }
+        // Replays and live delivery can overlap after a reconnect: apply each event once.
+        guard replayCursor.admit(event) else { return }
         // An approval or question Hermes Agent 0.23 asks, or stopped waiting on, as a session
         // event: its card is raised or taken down like a server request's.
         if let prompt = SessionPromptEvent(event) {
@@ -6488,9 +6494,8 @@ extension ConversationModel {
     /// reads), or nil when it can't be asked.
     private func openRequestIDs() async -> Set<String>? {
         guard let roster = gatewayRoster, let runtime = runtimeSessionID,
-              let result = try? await roster.request("session.events.since", [
-                  "session_id": .string(runtime), "last_seen": .number(Double(lastAppliedSeq ?? 0)),
-              ]) else { return nil }
+              let result = try? await roster.request("session.events.since", replayCursor.sinceParams(sessionID: runtime))
+        else { return nil }
         return RequestSync.openIDs(result["open_requests"])
     }
 
@@ -7167,7 +7172,7 @@ extension ConversationModel {
         // A second drop mid re-attach keeps the first runtime id: that's the one with our events.
         let previous = runtimeSessionID ?? replayRuntime
         replayRuntime = previous
-        let lastSeq = lastAppliedSeq
+        let cursor = replayCursor
         runtimeSessionID = nil
         // Hold live events until the missed ones have been replayed, then apply both in order.
         catchUpBuffer = []
@@ -7178,10 +7183,8 @@ extension ConversationModel {
             replayRuntime = nil
             var replay: EventReplay?
             if live != nil, let roster = gatewayRoster, let runtime = runtimeSessionID, runtime == previous,
-               let result = try? await roster.request("session.events.since", [
-                   "session_id": .string(runtime), "last_seen": .number(Double(lastSeq ?? 0)),
-               ]) {
-                replay = EventReplay(result, runtime: runtime)
+               let result = try? await roster.request("session.events.since", cursor.sinceParams(sessionID: runtime)) {
+                replay = EventReplay(result, runtime: runtime, sentEpoch: cursor.epoch)
             }
             let held = catchUpBuffer ?? []
             catchUpBuffer = nil
@@ -7197,10 +7200,7 @@ extension ConversationModel {
                 reload()
                 return
             }
-            for event in (replay?.events ?? []) + held {
-                receive(event)
-            }
-            if let replay { takeStoredSteps(after: replay) }
+            applyCatchUp(replay, held: held)
             if running == nil, isWorking {
                 // Half a minute of refusals: the turn's outcome is on the gateway. Sending the
                 // message again could run it twice, so the card offers a reload, not a retry, and
@@ -7229,14 +7229,27 @@ extension ConversationModel {
         }
     }
 
-    /// The socket's replay is in. One with a hole (`session.events.since` answered `truncated`):
-    /// Hermes no longer held every event the turn sent while the socket was down. The turn is
-    /// marked for its stored rows as a run's `replay.truncated` marks it (`LiveTurn.note`), and the
-    /// steps it took meanwhile are read from the stored chat now (Hermes stores as it goes): the
-    /// live turn carries on from them, rather than without them until its end (`docs/chat.md` §2).
-    /// Over the API server the steps have no call ids to pair them by, so its turn waits for its end.
-    private func takeStoredSteps(after replay: EventReplay) {
-        live?.note(replay)
+    /// Applies a catch-up after an attach: the replay's events, then those that arrived while it
+    /// was asked for, each once. A replay with a hole (or in another replay epoch than the chat
+    /// knew) moves the cursor to the epoch Hermes answered in, so the held events still apply, and
+    /// the turn takes what it missed from the stored chat (`takeStoredSteps`).
+    private func applyCatchUp(_ replay: EventReplay?, held: [GatewayEvent]) {
+        if let replay, replay.truncated { replayCursor.rejoin(after: replay) }
+        for event in (replay?.events ?? []) + held { receive(event) }
+        if let replay, replay.truncated { replayCursor.settle(after: replay) }
+        takeStoredSteps(after: replay)
+    }
+
+    /// The socket's replay is in. One with a hole (`session.events.since` answered `truncated` or
+    /// `snapshot_required`, or answered in a new replay epoch): Hermes no longer held every event
+    /// the turn sent while the socket was down. The turn is marked for its stored rows as a run's
+    /// `replay.truncated` marks it (`LiveTurn.note`), as `session.replay_gap` marks it
+    /// (`LiveTurn.noteGap`), and the steps it took meanwhile are read from the stored chat now
+    /// (Hermes stores as it goes): the live turn carries on from them, rather than without them
+    /// until its end (`docs/chat.md` §2). Over the API server the steps have no call ids to pair
+    /// them by, so its turn waits for its end.
+    private func takeStoredSteps(after replay: EventReplay?) {
+        if let replay { live?.note(replay) }
         guard let turnID = live?.turn.id, live?.needsReload == true, let sessionID else { return }
         let after = turnBaseline?.turnID == turnID ? turnBaseline?.newest : newestBeforeTurn
         storedStepsTask?.cancel()
@@ -7321,7 +7334,7 @@ extension ConversationModel {
         defer { confirmingSend = false }
         // Attached again, with what streamed meanwhile caught up first (as `botChatReconnected`).
         let previous = runtimeSessionID
-        let lastSeq = lastAppliedSeq
+        let cursor = replayCursor
         catchUpBuffer = []
         // Settled only by evidence, a turn Hermes took with or after it or a row it stored
         // (`LostPrompt`), looked for every 3 s for a minute and a half: Hermes can take a prompt
@@ -7349,15 +7362,12 @@ extension ConversationModel {
         }
         var replay: EventReplay?
         if running == true, let roster = gatewayRoster, let runtime = runtimeSessionID, runtime == previous,
-           let result = try? await roster.request("session.events.since", [
-               "session_id": .string(runtime), "last_seen": .number(Double(lastSeq ?? 0)),
-           ]) {
-            replay = EventReplay(result, runtime: runtime)
+           let result = try? await roster.request("session.events.since", cursor.sinceParams(sessionID: runtime)) {
+            replay = EventReplay(result, runtime: runtime, sentEpoch: cursor.epoch)
         }
         let held = catchUpBuffer ?? []
         catchUpBuffer = nil
-        for event in (replay?.events ?? []) + held { receive(event) }
-        if let replay { takeStoredSteps(after: replay) }
+        applyCatchUp(replay, held: held)
         // Not attached on this socket: the next reload attaches (`botChatReconnected` stood aside).
         if running == nil { runtimeSessionID = nil }
         switch finding {
