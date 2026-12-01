@@ -1,6 +1,9 @@
 import HermesKit
 import Observation
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// A sheet a window shows. One at a time, owned by that window, so Mac windows and iPad
 /// scenes never mirror each other's sheets.
@@ -134,6 +137,13 @@ final class WindowRouter {
     /// Tools for the Settings window, which has no router.
     var pluginInstallRequest: String?
 
+    #if os(iOS)
+    /// The passing notice over this window when a window request fell back to it
+    /// (`docs/architecture.md`, "Windows and scenes"). A new value each time, so a second refusal
+    /// shows its notice again.
+    var windowNotice: WindowNotice?
+    #endif
+
     /// Opens `hermesapp://connect` and `hermesapp://plugin/install?catalog=<name>` links; ignores
     /// everything else.
     @discardableResult
@@ -154,6 +164,43 @@ final class WindowRouter {
         return true
     }
 }
+
+#if os(iOS)
+/// A window request's notice, shown once (`memoryNotice`).
+struct WindowNotice: Identifiable, Equatable {
+    let id = UUID()
+    let notice: SceneActivation.Notice
+}
+
+extension WindowRouter {
+    /// New Window on iPad and iPhone Duo (`docs/architecture.md`, "Windows and scenes"). SwiftUI's
+    /// `openWindow` has no way to fail on iOS and nothing says beforehand whether a display can
+    /// take another window, so this asks UIKit for the main window's scene with an error handler
+    /// and falls back to `router`'s window with the design's notice when the system says no.
+    static func requestNewWindow(noticeIn router: WindowRouter?) {
+        let request = UISceneSessionActivationRequest(role: .windowApplication)
+        UIApplication.shared.activateSceneSession(for: request, errorHandler: requestFailed(router: router))
+    }
+
+    /// Built outside the main actor: UIKit doesn't promise which queue the handler runs on, and a
+    /// main-actor closure called elsewhere traps. It hops to the main actor itself.
+    private nonisolated static func requestFailed(router: WindowRouter?) -> (any Error) -> Void {
+        { [weak router] error in
+            let error = error as NSError
+            let outcome = SceneActivation.Outcome(errorDomain: error.domain, code: error.code)
+            guard let router else { return }
+            Task { @MainActor in
+                router.windowRequestFell(back: SceneActivation.result(for: .newWindow, outcome: outcome))
+            }
+        }
+    }
+
+    private func windowRequestFell(back result: SceneActivation.Result) {
+        guard case .thisWindow(let notice?) = result else { return }
+        windowNotice = WindowNotice(notice: notice)
+    }
+}
+#endif
 
 extension FocusedValues {
     /// The key window's router, for menu commands.

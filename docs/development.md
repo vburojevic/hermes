@@ -281,6 +281,12 @@ since Connect sends the key only to the process Hermes recorded.
 Build with another bundle id (`PRODUCT_BUNDLE_IDENTIFIER=co.caffeinatedcode.hermes.welcome`) to
 see the Mac welcome with no gateways.
 
+New Window on iPhone, iPad and iPhone Duo ([architecture.md](architecture.md), "Windows and
+scenes"): `-HERMES_NEW_WINDOW YES` runs New Window 3 s after launch, as ⌥⌘N does, and logs whether
+the command shows on that device (`New Window command shown: true|false`); a device that can't
+have a second window answers with the refusal notice. `-HERMES_NEW_WINDOW openedHere` shows the
+"Opened in this window" notice, which no iOS request reaches yet.
+
 Pasting on a simulator, whose clipboard only takes text from the command line:
 `-HERMES_PASTEBOARD image:<path>|link:<path>|file:<path>` puts that file on the clipboard (`link:`
 adds the picture's address as text, as Safari's Copy Image does; `file:` copies it as the Files

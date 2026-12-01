@@ -214,6 +214,9 @@ struct RootView: View {
         .onOpenURL { url in
             if !openChatLink(url), !openBoardLink(url) { router.open(url) }
         }
+        #if os(iOS)
+        .modifier(WindowNoticeOverlay(notice: $router.windowNotice))
+        #endif
         #if os(macOS)
         // Settings → Apps & Tools opens in the Settings window, with a plugin link's review there
         // (`docs/connections.md` §2).
@@ -230,6 +233,20 @@ struct RootView: View {
         .motionProbe()
         #if os(iOS)
         .task { fillDebugPasteboard() }
+        // `-HERMES_NEW_WINDOW YES|openedHere`: New Window after 3 s, as ⌥⌘N runs it, or the notice
+        // a request with content shows (screenshots). Once per launch (`LaunchFlags`), so a window
+        // it opens doesn't ask again.
+        .task {
+            guard let flag = LaunchFlags.take("HERMES_NEW_WINDOW") else { return }
+            try? await Task.sleep(for: .seconds(3))
+            // Whether the New Window command shows on this device (`HermesCommands`).
+            Self.debugLogger.notice("New Window command shown: \(UIApplication.shared.supportsMultipleScenes)")
+            if flag == "openedHere" {
+                router.windowNotice = WindowNotice(notice: .openedHere)
+            } else {
+                WindowRouter.requestNewWindow(noticeIn: router)
+            }
+        }
         #endif
         #if os(macOS)
         // `-HERMES_APPS_TOOLS …` / `-HERMES_MEMORY …` / `-HERMES_SETTINGS_SETUP …` /
@@ -1251,3 +1268,60 @@ private struct HeyHermesTrigger: Equatable {
     var workspace: UUID?
     var connected: Bool
 }
+
+#if os(iOS)
+/// The notice a window request that fell back to this window shows (`memoryNotice`, the design's
+/// `duoOuterNewWindow` and `duoOuterOpenedHere`): one layer of Liquid Glass 12 pt above the
+/// composer for 4 s, read out by VoiceOver, dismissed by a tap. It wraps upward at large text
+/// sizes and fades in place under Reduce Motion, as Memory's notices do.
+private struct WindowNoticeOverlay: ViewModifier {
+    @Binding var notice: WindowNotice?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    /// The composer's height at this text size: the chat measures its own, so this follows it in
+    /// step with Dynamic Type.
+    @ScaledMetric(relativeTo: .body) private var composerHeight: CGFloat = 52
+
+    /// The composer's gap to the bottom (`ChatScreen`: 14 pt in a wide window, 6 in a narrow
+    /// one), the composer, and the design's 12 pt above it.
+    private var bottomPadding: CGFloat {
+        (horizontalSizeClass == .regular ? 14 : 6) + composerHeight + 12
+    }
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .bottom) {
+            if let notice {
+                Label {
+                    Text(notice.notice.text)
+                        .foregroundStyle(Theme.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } icon: {
+                    Image(systemName: notice.notice.symbol)
+                        .foregroundStyle(Theme.primaryText)
+                        .accessibilityHidden(true)
+                }
+                .font(.subheadline)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(maxWidth: 420)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .padding(.horizontal, 20)
+                .padding(.bottom, bottomPadding)
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                .task(id: notice.id) {
+                    AccessibilityNotification.Announcement(notice.notice.text).post()
+                    guard (try? await Task.sleep(for: SceneActivation.Notice.duration)) != nil else { return }
+                    withAnimation(Theme.snappy) { self.notice = nil }
+                }
+                .onTapGesture { withAnimation(Theme.snappy) { self.notice = nil } }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint(Text("Dismisses the notice"))
+            }
+        }
+        .animation(Theme.snappy, value: notice)
+    }
+}
+#endif
