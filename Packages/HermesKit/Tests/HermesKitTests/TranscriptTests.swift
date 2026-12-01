@@ -195,6 +195,21 @@ struct TranscriptTests {
         #expect(SessionTranscript.merge(earlier: rows(3...7), before: rows(6...12)).compactMap(\.id) == Array(3...12))
     }
 
+    /// What the app keeps next to a message (an answer to Hermes's question, `docs/quick-actions.md`
+    /// §1) is anchored to its item's id, so the ids of what was held stay the same when an earlier
+    /// page loads above them.
+    @Test func itemIDsStayWhenEarlierPagesLoad() {
+        func turn(_ id: Int) -> [SessionMessage] {
+            [SessionMessage(id: id, role: "user", content: .text("Ask \(id)")),
+             SessionMessage(id: id + 1, role: "assistant", content: .text("Reply \(id)"))]
+        }
+        let held = turn(10) + turn(12)
+        let before = TranscriptBuilder.build(held).map(\.id)
+        let after = TranscriptBuilder.build(SessionTranscript.merge(earlier: turn(2) + turn(4), before: held)).map(\.id)
+        #expect(after.count == before.count + 4)
+        #expect(Array(after.suffix(before.count)) == before)
+    }
+
     /// The owner's chat (2026-10-17): the Bot wrote a file, read it back and wrote it again with a
     /// few lines changed. Folded, that's one file in the turn's changes; opened, the second write
     /// shows only what it changed.

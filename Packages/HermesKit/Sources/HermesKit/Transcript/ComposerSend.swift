@@ -16,6 +16,8 @@ public enum ComposerSend: Equatable, Sendable {
     case sendQueued
     /// A note to the helper the composer is writing to (`subagent.steer`), not to Hermes.
     case steerHelper
+    /// The answer to the question on show, by its id (`ComposerRoute`, `docs/quick-actions.md` §1).
+    case answer
 
     /// What the chat looks like to Send.
     public struct State: Equatable, Sendable {
@@ -35,9 +37,12 @@ public enum ComposerSend: Equatable, Sendable {
         public var steersHelper: Bool
         /// The gateway or API server is there to send to now.
         public var isReachable: Bool
+        /// The words answer the question on show (`ComposerRoute.answers`).
+        public var answersRequest: Bool
 
         public init(hasContent: Bool, hasQueued: Bool = false, isWorking: Bool = false, isStopping: Bool = false,
-                    isFinishing: Bool = false, isTurnOpen: Bool = false, steersHelper: Bool = false, isReachable: Bool = true) {
+                    isFinishing: Bool = false, isTurnOpen: Bool = false, steersHelper: Bool = false, isReachable: Bool = true,
+                    answersRequest: Bool = false) {
             self.hasContent = hasContent
             self.hasQueued = hasQueued
             self.isWorking = isWorking
@@ -46,6 +51,7 @@ public enum ComposerSend: Equatable, Sendable {
             self.isTurnOpen = isTurnOpen
             self.steersHelper = steersHelper
             self.isReachable = isReachable
+            self.answersRequest = answersRequest
         }
 
         /// A turn holds the chat: a new one can't start until it ends.
@@ -61,6 +67,9 @@ public enum ComposerSend: Equatable, Sendable {
             return state.hasQueued && !state.isBusy && state.isReachable ? .sendQueued : nil
         }
         if state.steersHelper { return .steerHelper }
+        // A question holds the turn until it's answered: the words answer it, whatever the turn
+        // flags say, rather than going as a steer it never reads.
+        if state.answersRequest { return .answer }
         if state.isWorking, !state.isStopping { return .steer }
         return state.isBusy ? .queue : .send
     }

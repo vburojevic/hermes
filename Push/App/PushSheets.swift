@@ -286,7 +286,7 @@ private extension PushCenter.GatewayState {
     var setupCheck: PushSetupFlow.Check {
         switch self {
         case .notInstalled: .missing
-        case .needsBackend: .needsBotMode
+        case .needsBackend, .needsSignIn: .needsBotMode
         case .offline, .notRegistered, .failed: .ended
         default: .other
         }

@@ -29,6 +29,8 @@ cd "$ROOT_DIR"
 renice -n 10 -p $$ >/dev/null
 # An agent's environment can be minimal; Homebrew's tools (xcodegen) live here.
 export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+# Builds share the Mac with other work, so they use at most half its cores.
+JOBS=$(( $(sysctl -n hw.ncpu) / 2 )); [ "$JOBS" -ge 1 ] || JOBS=1
 
 CHECKS="$ROOT_DIR/build/checks"
 LOGS="$CHECKS/logs"
@@ -64,7 +66,7 @@ step() { # <title> <log name> <folder> <command…>: one check, its output in it
 }
 build() { # <title> <log name> <destination> <DerivedData folder>: a Debug build without warnings in our code
   step "$1" "$2" "$ROOT_DIR" xcodebuild -project Hermes.xcodeproj -scheme Hermes -configuration Debug \
-    -destination "$3" -derivedDataPath "$CHECKS/$4" -clonedSourcePackagesDirPath "$CHECKS/SourcePackages" \
+    -destination "$3" -derivedDataPath "$CHECKS/$4" -clonedSourcePackagesDirPath "$CHECKS/SourcePackages" -jobs "$JOBS" \
     CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= \
     build || return 0
   Scripts/check-build-warnings.sh "$LOGS/$2.log" || { echo "^^^ +++"; FAILED+=("$1 (warnings)"); }
@@ -77,7 +79,7 @@ env -i "${TOOL_ENV[@]}" swift --version 2>&1 | head -n 1
 echo "${BUILDKITE_COMMIT:-$(git rev-parse HEAD)} on main"
 step ":hammer_and_wrench: xcodegen generate" xcodegen "$ROOT_DIR" xcodegen generate || exit 1
 step ":swift: swift test (HermesKit)" swift-test "$ROOT_DIR/Packages/HermesKit" \
-  swift test --scratch-path "$CHECKS/swiftpm" || true
+  swift test --scratch-path "$CHECKS/swiftpm" --jobs "$JOBS" || true
 git checkout -q -- Packages/HermesKit/Package.resolved
 step ":convex: Relay tests" relay "$ROOT_DIR/Relay" /bin/sh -c 'npm ci --no-audit --no-fund && npm test' || true
 build ":iphone: iPhone Debug build" build-ios "generic/platform=iOS Simulator" DerivedData-ios

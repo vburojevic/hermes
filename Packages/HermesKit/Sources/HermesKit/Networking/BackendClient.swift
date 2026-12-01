@@ -94,14 +94,38 @@ public actor BackendClient {
     public private(set) var isRefused = false
     private let session: URLSession
     private let onCredentialChange: (@Sendable (BackendCredential) -> Void)?
+    /// An Automatic link: the session token comes from the backend's start page, and Hermes mints
+    /// a new one each time `hermes serve` starts. A signed-in 401 reads the page again and asks
+    /// once more before it counts as a refusal (`docs/setup.md` §4.1).
+    private let rereadsSessionToken: Bool
+    /// How many page re-reads have finished, so a 401 to a request sent before the last one
+    /// doesn't stop requests the new token is already making.
+    private var tokenRereads = 0
+    /// The re-read in flight: every refusal that arrives meanwhile waits for this one.
+    private var tokenReread: Task<Bool, Never>?
+    /// No signed-in call has succeeded since the last re-read, so a 401 now refuses the token it
+    /// found and is no reason to read the page again. False at launch, so the first 401 still
+    /// re-reads after a restart that rotated the token.
+    private var rereadAwaitsSuccess = false
+
+    /// How a signed-in request was turned away, for `send` to decide whether a re-read of the
+    /// session token gets it one more try. Never leaves this type.
+    private enum Refusal: Error {
+        /// Held back by the stop without reaching the backend.
+        case latched
+        /// The backend answered 401 to a request sent after `sentAt` re-reads.
+        case answered(sentAt: Int)
+    }
 
     public init(
         baseURL: URL,
         credential: BackendCredential?,
+        rereadsSessionToken: Bool = false,
         onCredentialChange: (@Sendable (BackendCredential) -> Void)? = nil
     ) {
         self.baseURL = baseURL
         self.credential = credential
+        self.rereadsSessionToken = rereadsSessionToken
         self.onCredentialChange = onCredentialChange
         let configuration = URLSessionConfiguration.ephemeral
         // Bot Mode on a busy Mac answers late, not never.
@@ -129,6 +153,7 @@ public actor BackendClient {
     /// person asked for.
     public func allowRequests() {
         isRefused = false
+        rereadAwaitsSuccess = false
     }
 
     /// Holds signed-in requests back as a refusal would: the address turned out not to be a
@@ -600,12 +625,73 @@ public actor BackendClient {
         component.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? component
     }
 
-    /// A read that came back 502, 503 or 504 (the dashboard was too busy to answer its proxy in
-    /// time) is asked again after 2 s and then 5 s before it fails.
+    /// A signed-in request the backend refused is asked once more after the session token is
+    /// read again, on an Automatic link only; a second refusal stops (`docs/setup.md` §4.1).
+    /// Hermes checks the token before the route runs, so a refused request did nothing.
     private func send(
         path: String, method: String = "GET", query: [URLQueryItem] = [], body: JSONValue? = nil,
         authenticated: Bool = true, accept: String = "application/json", captureCookies: Bool = false,
         timeout: TimeInterval? = nil, headers: [String: String] = [:]
+    ) async throws -> (Data, HTTPURLResponse) {
+        func attempt() async throws -> (Data, HTTPURLResponse) {
+            try await sendRetryingBusy(path: path, method: method, query: query, body: body, authenticated: authenticated,
+                                       accept: accept, captureCookies: captureCookies, timeout: timeout, headers: headers)
+        }
+        do {
+            return try await attempt()
+        } catch let refusal as Refusal {
+            guard rereadsSessionToken, await rereadSessionToken(after: refusal) else { throw Failure.signInRequired }
+        }
+        do {
+            return try await attempt()
+        } catch is Refusal {
+            throw Failure.signInRequired
+        }
+    }
+
+    /// Whether a refused request is worth one more try: the session token was read again since
+    /// it was sent, by this call or by another refusal's re-read. Concurrent refusals share one
+    /// page read, and a refusal after a re-read that nothing has succeeded with since starts no
+    /// other. A read that finds the same token still lifts the stop, since a 401 can pass (a
+    /// backend restarting with a fixed token); one that finds no token keeps it.
+    private func rereadSessionToken(after refusal: Refusal) async -> Bool {
+        if let tokenReread { return await tokenReread.value }
+        switch refusal {
+        case .latched:
+            return false
+        case .answered(let sentAt) where sentAt != tokenRereads:
+            return !isRefused
+        case .answered where rereadAwaitsSuccess:
+            return false
+        case .answered:
+            let reread = Task { await self.readSessionTokenAgain() }
+            tokenReread = reread
+            return await reread.value
+        }
+    }
+
+    private func readSessionTokenAgain() async -> Bool {
+        defer {
+            tokenRereads += 1
+            tokenReread = nil
+            rereadAwaitsSuccess = true
+        }
+        do {
+            _ = try await discoverSessionToken()
+            // `discoverSessionToken` lifts the stop only when the token changed.
+            isRefused = false
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// A read that came back 502, 503 or 504 (the dashboard was too busy to answer its proxy in
+    /// time) is asked again after 2 s and then 5 s before it fails.
+    private func sendRetryingBusy(
+        path: String, method: String, query: [URLQueryItem], body: JSONValue?,
+        authenticated: Bool, accept: String, captureCookies: Bool,
+        timeout: TimeInterval?, headers: [String: String]
     ) async throws -> (Data, HTTPURLResponse) {
         let rereadable = method == "GET" || method == "HEAD"
         for wait in rereadable ? [2.0, 5.0] : [] {
@@ -636,8 +722,9 @@ public actor BackendClient {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONEncoder().encode(body)
         }
+        let sentAt = tokenRereads
         if authenticated {
-            if isRefused { throw Failure.signInRequired }
+            if isRefused { throw Refusal.latched }
             switch credential {
             case .sessionToken(let token):
                 request.setValue(token, forHTTPHeaderField: "X-Hermes-Session-Token")
@@ -666,12 +753,16 @@ public actor BackendClient {
 
         switch http.statusCode {
         case 200..<300:
+            // Only a call sent with the token the last re-read found vouches for it.
+            if authenticated, sentAt == tokenRereads { rereadAwaitsSuccess = false }
             return (data, http)
         case 401:
             if path == "auth/password-login" { throw Failure.invalidCredentials }
+            guard authenticated else { throw Failure.signInRequired }
             // After `absorbCookies`, whose cleared cookies would otherwise lift the stop at once.
-            if authenticated { isRefused = true }
-            throw Failure.signInRequired
+            // A 401 to a request sent with a token since read again says nothing about the new one.
+            if sentAt == tokenRereads { isRefused = true }
+            throw Refusal.answered(sentAt: sentAt)
         case 429:
             throw Failure.rateLimited
         default:

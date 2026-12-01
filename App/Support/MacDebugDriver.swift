@@ -1,5 +1,6 @@
 #if DEBUG && os(macOS)
 import AppKit
+import QuartzCore
 import HermesKit
 import HermesPush
 
@@ -33,15 +34,19 @@ import HermesPush
 /// <name>` removes a gateway as Remove in Settings → Gateways does once confirmed, without the
 /// alert; only a gateway on this Mac (127.0.0.1, localhost or ::1), so a run can't remove a real
 /// one. `stopnotifications gateway <name>` does what Stop Notifications on that gateway's
-/// notification page does once confirmed, for a gateway on this Mac only. Each step logs
-/// `HERMES_MAC_DRIVE` with its result and the Settings window's title, which is the page it shows,
-/// to `-HERMES_MAC_DRIVE_LOG <file>` too when it's given.
+/// notification page does once confirmed, `setup gateway <name>` what Set Up… on its row does, and
+/// `checkagain gateway <name>` what Check Again on its row does, for a gateway on this Mac only;
+/// `push` logs each gateway's notification state, the badge's count and the Dock's label. `look
+/// light|dark|system` sets the app's appearance for the run, without touching the Appearance
+/// setting. Each step logs `HERMES_MAC_DRIVE` with its result and the Settings window's title,
+/// which is the page it shows, to `-HERMES_MAC_DRIVE_LOG <file>` too when it's given.
 ///
 /// The freeze scenarios (docs/development.md, Hangs) mark each step in the hang log
 /// (`-HERMES_HANG_LOG`): `mark <text>`; `mode chats|bots` (the sidebar's list); `scroll sidebar
 /// <points/s> <rounds>` (the sidebar's list from the top to the bottom and back);
 /// `cycle <rounds> <target>,<target>…` (opens each in turn and stays 4 s: `chat:<id>`,
-/// `chat:#<n>` the n-th chat in the list, `bot:<name>`, `bot:#<n>`, `group:<id>`, `group:#<n>`);
+/// `chat:#<n>` the n-th chat in the list, `bot:<name>`, `bot:#<n>`, `group:<id>`, `group:#<n>`;
+/// each switch logs `switch <previous> → <target> in <ms> ms`, to its first committed frame);
 /// `burst <count> <seconds>` (the mock backend sends that many messages across chats, through
 /// `/api/mock/burst`); `sleepwake <seconds>` (the Mac's sleep as the app hears it: the sleep
 /// notice, the mock's sockets cut for that long, then the wake notice). The mock calls go to
@@ -150,12 +155,32 @@ enum MacDebugDriver {
                 result = remove(argument, in: app)
             case "stopnotifications":
                 result = stopNotifications(argument, in: app)
+            case "setup":
+                result = await setUp(argument, in: app)
+            case "checkagain":
+                result = checkAgain(argument, in: app)
+            case "push":
+                result = pushState(in: app)
+            case "look":
+                result = look(argument)
             default:
                 result = "unknown step"
             }
             log("\(step) → \(result) · window: \(settingsWindow?.title ?? "none")")
         }
         log("done")
+    }
+
+    /// `look light|dark|system`: the app's appearance for this run only, as the system's would set
+    /// it, so one run can show a page both ways. It writes nothing to the Appearance setting.
+    private static func look(_ name: String) -> String {
+        switch name {
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        case "system": NSApp.appearance = nil
+        default: return "look needs light, dark or system"
+        }
+        return "now \(name)"
     }
 
     /// `badge needsYou|unreadChats`: what the Dock Badge picker's choice sets.
@@ -242,6 +267,56 @@ enum MacDebugDriver {
         #endif
     }
 
+    /// `setup gateway <name>`: what Set Up… on that gateway's notification row does once its sheet
+    /// opens (it clears a stop and checks again), without the sheet. For a gateway on this Mac only.
+    private static func setUp(_ argument: String, in app: AppModel) async -> String {
+        #if HERMES_PUSH
+        guard argument.hasPrefix("gateway ") else { return "setup needs gateway <name>" }
+        let name = String(argument.dropFirst("gateway ".count))
+        guard let bot = app.bots.first(where: { $0.name == name }) else { return "no gateway named that" }
+        guard let host = bot.baseURL.host(), ["127.0.0.1", "localhost", "::1"].contains(host) else {
+            return "refused: not a gateway on this Mac"
+        }
+        PushCenter.shared.resumeNotifications(bot.id)
+        await PushCenter.shared.recheck(bot.id)
+        return "checked again"
+        #else
+        return "no push in this build"
+        #endif
+    }
+
+    /// `checkagain gateway <name>`: what Check Again on that gateway's notification row does. It
+    /// returns at once; `push` steps after it show the row's states. For a gateway on this Mac only.
+    private static func checkAgain(_ argument: String, in app: AppModel) -> String {
+        #if HERMES_PUSH
+        guard argument.hasPrefix("gateway ") else { return "checkagain needs gateway <name>" }
+        let name = String(argument.dropFirst("gateway ".count))
+        guard let bot = app.bots.first(where: { $0.name == name }) else { return "no gateway named that" }
+        guard let host = bot.baseURL.host(), ["127.0.0.1", "localhost", "::1"].contains(host) else {
+            return "refused: not a gateway on this Mac"
+        }
+        PushCenter.shared.checkAgain(bot.id)
+        return "asked"
+        #else
+        return "no push in this build"
+        #endif
+    }
+
+    /// `push`: each gateway's notification row state, whether it's stopped, the badge's count and
+    /// what the Dock shows, so a run can read them without a screenshot.
+    private static func pushState(in app: AppModel) -> String {
+        #if HERMES_PUSH
+        let center = PushCenter.shared
+        let rows = app.bots.map { bot in
+            let state = center.gatewayStates[bot.id].map { "\($0)" } ?? "none"
+            return "\(bot.name): \(state)\(center.shared.isPushStopped(appID: bot.id) ? " (stop kept)" : "")"
+        }
+        return "\(rows.joined(separator: ", ")) · badge \(center.shared.badge) · Dock \"\(NSApp.dockTile.badgeLabel ?? "")\""
+        #else
+        return "no push in this build"
+        #endif
+    }
+
     /// `select group:<id>` or `select bot:<name>`: what a click on that sidebar row does, so a chat
     /// can be left and opened again in one launch. `select bots` goes back to the Bots home and its
     /// tiles, as `-HERMES_OPEN bots` opens it.
@@ -285,18 +360,43 @@ enum MacDebugDriver {
         guard words.count == 2, let rounds = Int(words[0]) else { return "cycle needs rounds and targets" }
         let targets = words[1].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         var missed: [String] = []
+        var previous: String?
         for round in 1...max(rounds, 1) {
             for target in targets {
+                let start = CACurrentMediaTime()
                 guard open(target, in: workspace) else {
                     if round == 1 { missed.append(target) }
                     continue
                 }
+                timeSwitch(from: previous, to: target, startedAt: start)
+                previous = target
                 HangLog.shared.mark("cycle \(round): open \(target)")
                 try? await Task.sleep(for: .seconds(4))
                 HangLog.shared.mark("cycle \(round): settled \(target)")
             }
         }
         return missed.isEmpty ? "cycled" : "cycled, not found: \(missed.joined(separator: ","))"
+    }
+
+    /// Logs how long a switch took as the person sees it: from the moment the drive makes it to
+    /// the end of the first display cycle that commits after it, as `switch <previous> → <target>
+    /// in <ms> ms`, with both ends in the hang log's time. The end is a one-shot observer of the
+    /// main run loop going to wait, ordered just after Core Animation's commit observer
+    /// (2000000), whose commit runs AppKit's display cycle: the window's layout, its toolbar and
+    /// its drawing. A `CATransaction` completion block would wait for the switch's animations to
+    /// finish as well, so it would time them rather than the frame.
+    private static func timeSwitch(from previous: String?, to target: String, startedAt start: CFTimeInterval) {
+        let afterCommit: CFIndex = 2_000_001
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, afterCommit) { _, _ in
+            let end = CACurrentMediaTime()
+            MainActor.assumeIsolated {
+                let line = String(format: "switch %@ → %@ in %.1f ms (start=%.0fms end=%.0fms)", previous ?? "none", target,
+                                  (end - start) * 1000, HangLog.shared.milliseconds(at: start), HangLog.shared.milliseconds(at: end))
+                log(line)
+                HangLog.shared.mark(line)
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
     }
 
     private static func open(_ target: String, in workspace: BotWorkspace) -> Bool {

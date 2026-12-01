@@ -63,7 +63,8 @@ second.
    only after the backend restarts (a new `replay_epoch`).
 
 After the socket opens, the app waits for the `gateway.ready` event (up to 60 s; a busy Mac can
-take most of a minute), notes its `replay_epoch` and `heartbeat`, then sends
+take most of a minute), notes its `replay_epoch` (the backend process's; a session's own epoch
+rides on its events, and a chat's catch-up sends that one, `docs/chat.md` §2) and `heartbeat`, then sends
 `client.capabilities {server_requests: true}` once. Without that, approvals and questions are never
 delivered. The app doesn't call `gateway.capabilities`.
 
@@ -342,6 +343,11 @@ an iPad scene in the background) stops until one does.
   failing into "Couldn't tell whether Hermes got this message". A chat whose load Hermes was too
   slow for keeps what it shows, turns nothing red ("The Hermes backend answered 502."), and asks
   again after 5, 10, 15… up to 60 s (`ConversationModel.retriesQuietly`).
+- **A new token, not a refusal.** Hermes mints the session token each time its backend starts
+  (`hermes_cli/web_server_session_token.py`), so an Automatic link's token can go stale under an
+  open chat. A signed-in call that gets 401 there reads the start page again, once for all the
+  calls refused meanwhile, and asks once more; only a second 401 stops Bot Mode (`docs/setup.md`
+  §4.1). The chat keeps what it shows and never reads as a refused sign-in for that one 401.
 - Why the dashboard freezes: it runs every Bot's agent turns in its own process, so they share
   its event loop's lock. Hermes can run them in a child process instead
   (`dashboard.turn_isolation: true` in `config.yaml`; group-room turns are refused then). Telegram
@@ -382,8 +388,8 @@ an iPad scene in the background) stops until one does.
   gateway's answer (`RosterLoad`), so nothing it lacks reads as missing (a call to a Bot made
   since, "No Bots yet", a chat's empty layout, a notification's chat), and whether a Bot is
   online, busy or working waits for the gateway's list.
-- Chats re-attach with `session.resume` and replay what they missed with `session.events.since`
-  (`docs/sessions-and-models.md` §1).
+- Chats re-attach with `session.resume` and replay what they missed with `session.events.since`,
+  in the session's replay epoch on Hermes Agent 0.23 (`docs/sessions-and-models.md` §1).
 
 ## 9. Checks
 

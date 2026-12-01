@@ -25,6 +25,9 @@ Scripted behaviour by message content:
                          "clarify elsewhere": answered on another device after 5 s;
                          "clarify timeout": Hermes stops waiting after 20 s; with --late-events 8
                          the question reaches the app 8 s after Hermes asked)
+  contains "approve" and "clarify" -> an approval in front of a question: a command and a question
+                         asked at once, both waiting, the approval first; the turn goes on once
+                         both are answered
   contains "fail"     -> the run fails
   contains "key expired" -> the run fails on the provider's key (Provider authentication failed)
   contains "slow"     -> a long multi-tool turn (good for testing stop/resume)
@@ -74,15 +77,22 @@ def load_starve():
 STARVE = load_starve()
 
 
+IMAGE_TURNS_LOCK = threading.Lock()
+
+
 def load_image_turns():
     """image_turns.py, the user row Hermes stores for a turn with photos, one copy per process."""
-    module = sys.modules.get("mock_image_turns")
-    if module is None:
-        spec = importlib.util.spec_from_file_location("mock_image_turns", pathlib.Path(__file__).resolve().parent / "image_turns.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["mock_image_turns"] = module
-        spec.loader.exec_module(module)
-    return module
+    # Two turns can start together, each on its own thread. Registering the module before it has run
+    # handed the second one a half-loaded module, so it loads under a lock and is registered only
+    # once it has run; setdefault keeps one copy when the gateway mock in this process got there first.
+    with IMAGE_TURNS_LOCK:
+        module = sys.modules.get("mock_image_turns")
+        if module is None:
+            spec = importlib.util.spec_from_file_location("mock_image_turns", pathlib.Path(__file__).resolve().parent / "image_turns.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            module = sys.modules.setdefault("mock_image_turns", module)
+        return module
 HOUR = 3600
 DAY = 86400
 
@@ -677,6 +687,10 @@ class Run:
         # execution_generation. An answer must name both, or it's refused.
         self.approval = None
         self.approval_choice = None
+        # A question asked alongside the approval (two tool calls at once): Hermes keeps every
+        # pending prompt (`PendingControls.pending`), each answered by its own id.
+        self.question = None
+        self.question_answer = None
         self.generation = 1
         # Prompts dropped with an older generation, announced (`approval.settled`) the next time the
         # run is read, as Hermes's `PendingControls.snapshot` does.
@@ -798,7 +812,9 @@ def agent_turn(run):
             run.error = "Provider returned 500: upstream overloaded"
             run.emit("run.failed", error=run.error)
             return
-        if "clarify" in lowered:
+        if "clarify" in lowered and "approve" in lowered:
+            gated_clarify_turn(run)
+        elif "clarify" in lowered:
             clarify_turn(run, lowered)
         elif "heartbeat" in lowered:
             heartbeat_turn(run)
@@ -1096,6 +1112,70 @@ def clarify_turn(run, lowered):
     run.output = out
 
 
+def gated_clarify_turn(run):
+    """An approval in front of a question: the model calls a command and the clarify tool at once,
+    so both prompts wait in the run's pending controls, the approval first (`PendingControls`
+    keeps each until it's answered by its id). The turn goes on once both are answered."""
+    sid = run.session_id
+    narration = "I'll clean the build folder, and I need one answer before I deploy. "
+    stream_text(run, narration)
+    command, description = "rm -rf ./build && make release", "Recursive delete"
+    question, choices = "Where should I deploy the build?", ["Staging (Recommended)", "Production"]
+    add_message(sid, "assistant", narration.strip(), finish_reason="tool_calls", tool_calls=[
+        {"id": "call_x", "type": "function", "function": {"name": "terminal", "arguments": json.dumps({"command": command})}},
+        {"id": "call_q", "type": "function", "function": {"name": "clarify", "arguments": json.dumps(
+            {"questions": [{"question": question, "choices": [c.replace(" (Recommended)", "") for c in choices]}]})}},
+    ])
+    run.emit("tool.started", tool="terminal", preview=command)
+    approval_id, clarify_id = uuid.uuid4().hex, uuid.uuid4().hex
+    run.approval = {"kind": "approval", "prompt_id": approval_id, "execution_generation": run.generation,
+                    "command": command, "description": description, "choices": ["once", "deny", "session", "always"]}
+    run.status = "waiting_for_approval"
+    run.emit("approval.request", command=command, description=description, pattern_key="rm_rf", pattern_keys=["rm_rf"],
+             execution_generation=run.generation, request_id=approval_id, allow_session=True, allow_permanent=True,
+             choices=["once", "session", "always", "deny"])
+    run.emit("tool.started", tool="clarify", preview=question[:80])
+    run.question = {"kind": "clarify", "prompt_id": clarify_id, "execution_generation": run.generation,
+                    "question": question + '\nReply "skip" to skip this question.', "choices": choices, "multi_select": False}
+    run.emit("clarify.request", **run.question)
+    choice = answer = None
+    while (run.approval or run.question) and not run.stop.is_set():
+        # Each prompt settles as it's answered; the other keeps waiting.
+        if run.approval and run.approval_choice is not None:
+            choice, run.approval, run.approval_choice = run.approval_choice, None, None
+            run.emit("approval.settled", prompt_id=approval_id, execution_generation=run.generation)
+        if run.question and run.question_answer is not None:
+            answer, run.question, run.question_answer = run.question_answer, None, None
+            run.emit("clarify.settled", prompt_id=clarify_id, execution_generation=run.generation)
+        if run.question and not run.approval:
+            run.status = "running"
+        time.sleep(0.1)
+    for prompt, kind in ((run.approval, "approval"), (run.question, "clarify")):
+        if prompt:
+            run.emit(kind + ".settled", prompt_id=prompt["prompt_id"], execution_generation=run.generation)
+    run.approval = run.question = run.approval_choice = run.question_answer = None
+    run.status = "running"
+    if run.stop.is_set() or run.killed:
+        return
+    if choice == "deny":
+        run.emit("tool.completed", tool="terminal", duration=0.01, error=True, preview="BLOCKED: denied by user")
+        add_message(sid, "tool", "BLOCKED: denied by user", tool_call_id="call_x", tool_name="terminal")
+    else:
+        run.emit("tool.completed", tool="terminal", duration=1.6, error=False, preview="Release build succeeded in 41.2s")
+        add_message(sid, "tool", json.dumps({"output": "Release build succeeded in 41.2s", "exit_code": 0}), tool_call_id="call_x", tool_name="terminal")
+    said = answer.replace(" (Recommended)", "") if answer else None
+    result = json.dumps({"responses": [{"question": question, "choices_offered": [c.replace(" (Recommended)", "") for c in choices],
+                                        "status": "answered" if said else "skipped", "user_response": said}], "outcome": "submitted"},
+                        ensure_ascii=False)
+    run.emit("tool.completed", tool="clarify", duration=0.01, error=False, preview=result[:500])
+    add_message(sid, "tool", result, tool_call_id="call_q", tool_name="clarify")
+    built = "I left the build folder alone" if choice == "deny" else "The release build **succeeded in 41.2 s**"
+    reply = f"{built}. Deploying to **{said}** now." if said else f"{built}. No answer on where, so I'll hold the deploy."
+    out, ok = stream_text(run, reply)
+    add_message(sid, "assistant", out, finish_reason="stop")
+    run.output = out
+
+
 # ---------------------------------------------------------------- HTTP
 
 
@@ -1132,13 +1212,19 @@ class Handler(BaseHTTPRequestHandler):
         if run.terminal or run.status not in ("running", "waiting_for_approval") or type(generation) is not int \
                 or generation != run.generation:
             return self.error(409, "stale_generation", "stale_generation")
-        prompt = run.approval
+        # Each pending prompt is answered by its own id.
+        prompt, taken = run.approval, run.approval_choice
+        if run.question and run.question["prompt_id"] == body["request_id"]:
+            prompt, taken = run.question, run.question_answer
         # Answered a moment ago: Hermes no longer lists it, though the turn hasn't moved on yet.
-        if not prompt or run.approval_choice is not None or prompt["prompt_id"] != body["request_id"] or prompt["kind"] != kind:
+        if not prompt or taken is not None or prompt["prompt_id"] != body["request_id"] or prompt["kind"] != kind:
             return self.error(409, "approval_not_pending", "approval_not_pending")
         if not isinstance(body[field], str) or (kind == "approval" and body[field] not in prompt["choices"]):
             return self.error(400, "invalid_params", "invalid_params")
-        run.approval_choice = body[field]
+        if prompt is run.question:
+            run.question_answer = body[field]
+        else:
+            run.approval_choice = body[field]
         return self.send_json(200, {"run_id": run.id, "status": "resolved", "prompt_id": prompt["prompt_id"]})
 
     def body(self):
@@ -1252,7 +1338,7 @@ class Handler(BaseHTTPRequestHandler):
             while run.dropped and not run.terminal:
                 prompt_id, generation = run.dropped.pop(0)
                 run.emit("approval.settled", prompt_id=prompt_id, execution_generation=generation)
-            pending = [dict(run.approval)] if run.approval else []
+            pending = [dict(prompt) for prompt in (run.approval, run.question) if prompt]
             body = {"object": "hermes.run", "run_id": run.id, "status": run.status, "session_id": run.session_id,
                     "admission_id": run.admission_id, "execution_generation": run.generation, "pending_controls": pending,
                     "model": "hermes-agent", "output": run.output if run.terminal else None}

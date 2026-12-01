@@ -134,6 +134,15 @@ public struct HermesRequest: Identifiable, Sendable, Hashable {
         case vaultCode(site: String?, hint: String?)
         case choose(Choice)
         case connection(Connection)
+
+        /// The answer is a password, a key, a login or a code: answered by id and never shown,
+        /// kept or read back (no receipt with it, no settled card, never in a log or a label).
+        public var carriesSecret: Bool {
+            switch self {
+            case .secret, .sudo, .vaultUnlock, .vaultSaveLogin, .vaultCode: true
+            case .clarify, .choose, .connection: false
+            }
+        }
     }
 
     /// The JSON-RPC id to answer (`srq-…`), or the connection's `op_id`.
