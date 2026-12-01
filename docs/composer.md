@@ -118,15 +118,19 @@ refuses a normal chat's turn before anything started, the turn goes to the API s
 
 When `gateway.ready` says `session_authority: true` (Hermes Agent 0.23.3 and newer, Bot Mode
 backends), `prompt.submit` also carries a `submission_id`. The app mints it once per message and
-sends the same one when it resends that message after a resume, so Hermes admits it once. Besides
-a session it no longer has (`not_found`), the authority refuses a message with 4001
+sends the same one when it resends that message after a resume, so Hermes admits it once. Besides a
+session it no longer has (`not_found`), the authority refuses a message with 4001
 `permission_denied` when this socket hasn't resumed the chat, as after a reconnect: it refuses
-before taking anything, so the app resumes and sends once more there too. Photos uploaded with
-the message (`image.attach_bytes`) are refused the same way and uploaded again after the same
-resume. A Bot's chat names that Bot's `profile` on every message and upload, as its resume does,
-queued messages and notification replies included: without it the authority looks for the chat
-on the gateway's own Bot and refuses it `permission_denied`, even right after the resume. Send
-Again is a new message with a new id. Other sockets get exactly the keys they always got: their
+before taking anything, so the app resumes and sends once more there too. Photos uploaded with the
+message (`image.attach_bytes`) are refused the same way and uploaded again after the same resume. A
+Bot's chat names that Bot's `profile` on every message and upload, as its resume does, queued
+messages and notification replies included: without it the authority looks for the chat on the
+gateway's own Bot and refuses it `permission_denied`, even right after the resume. The authority
+only stages an uploaded photo: each message names its own photos in `attachments`, by path and type,
+queued messages included, so a photo always goes with the message it was sent with. It takes at most
+ten per message, so a message with more stays unsent, in the field or held in Up Next, and says
+"Hermes takes up to 10 photos per message" as a refusal without Try Again (`refusedBannerSettle`,
+docs/chat.md §4d). Send Again is a new message with a new id. Other sockets get exactly the keys they always got: their
 `prompt.submit` refuses any key it doesn't know with error 4000.
 
 Attachments are uploaded only when the message is sent, so removing one from the composer needs

@@ -11,6 +11,22 @@ import Foundation
 ///   (`gateway/session_controls.py` `submission`). A repeated id is the same admission, never a
 ///   second turn, so the id is minted once per message and kept for every resend of it.
 public struct PromptSubmitContract: Sendable, Equatable {
+    /// The most photos the session authority takes with one message; it refuses more as
+    /// `invalid_params` (`gateway/session_ingress_media.py` `_ATTACHMENT_LIMIT`).
+    public static let authorityPhotoLimit = 10
+
+    /// Whether a message with `count` photos can go. The legacy dispatcher sets no limit.
+    public static func allowsPhotoCount(_ count: Int, sessionAuthority: Bool) -> Bool {
+        !sessionAuthority || count <= authorityPhotoLimit
+    }
+
+    /// A message with more photos than the session authority takes, kept from going. It shows the
+    /// way Hermes's own refusals do, in words and without Try Again, since the same photos would be
+    /// refused again (`refusedBanner`, `docs/chat.md` §4d).
+    public static var photoLimitRefusal: HermesError {
+        .server(status: 409, code: HermesError.photoLimitCode, message: String(localized: "Hermes takes up to \(authorityPhotoLimit) photos per message. Remove some and send it again."))
+    }
+
     public var sessionID: String
     public var text: String
     /// The Bot whose chat it is. The session authority routes the message to that Bot's own
@@ -18,6 +34,9 @@ public struct PromptSubmitContract: Sendable, Equatable {
     /// without it a secondary Bot's chat is looked for on the gateway's own Bot and refused
     /// `permission_denied`. Only the authority gets it.
     public var profile: String?
+    /// Photos staged for this message. The session authority attaches a staged photo only to the
+    /// prompt that names it (`attachments`); the legacy dispatcher attaches what was staged by itself.
+    public var images: StagedImages
     /// A busy chat queues the message rather than steering its turn with it.
     public var queued: Bool
     /// Keys both dispatchers take, such as a spoken turn's (`VoiceTurn.submitParams`).
@@ -31,7 +50,8 @@ public struct PromptSubmitContract: Sendable, Equatable {
         queued: Bool = true,
         extras: [String: JSONValue] = [:],
         submissionID: String = UUID().uuidString,
-        profile: String? = nil
+        profile: String? = nil,
+        images: StagedImages = StagedImages()
     ) {
         self.sessionID = sessionID
         self.text = text
@@ -39,6 +59,7 @@ public struct PromptSubmitContract: Sendable, Equatable {
         self.extras = extras
         self.submissionID = submissionID
         self.profile = profile
+        self.images = images
     }
 
     /// The request's params for a socket that is (`sessionAuthority`) or isn't served by the session
@@ -51,6 +72,7 @@ public struct PromptSubmitContract: Sendable, Equatable {
         if sessionAuthority {
             params["submission_id"] = .string(submissionID)
             if let profile { params["profile"] = .string(profile) }
+            if !images.references.isEmpty { params["attachments"] = .array(images.references) }
         }
         return params
     }

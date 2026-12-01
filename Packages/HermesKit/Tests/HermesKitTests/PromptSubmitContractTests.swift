@@ -73,6 +73,31 @@ struct PromptSubmitContractTests {
         #expect(sent.last?["session_id"] == .string("rt-new"))
     }
 
+    @Test func onlyAuthoritySubmitsCarryStagedPhotoReferences() {
+        var images = StagedImages()
+        let photo: JSONValue = .object(["path": .string("/staged/photo.jpg"), "mime": .string("image/jpeg")])
+        images.staged(photo)
+        let submit = PromptSubmitContract(sessionID: "rt-1", text: "", images: images)
+        #expect(submit.params(sessionAuthority: true)["attachments"] == .array([photo]))
+        #expect(submit.params(sessionAuthority: false)["attachments"] == nil)
+    }
+
+    @Test func onlyAuthorityPromptsRejectMoreThanTenPhotos() {
+        #expect(PromptSubmitContract.allowsPhotoCount(10, sessionAuthority: true))
+        #expect(!PromptSubmitContract.allowsPhotoCount(11, sessionAuthority: true))
+        #expect(PromptSubmitContract.allowsPhotoCount(11, sessionAuthority: false))
+    }
+
+    /// Too many photos is a refusal in words (never the red banner), and sending the same photos
+    /// again can't help, so it has no Try Again.
+    @Test func tooManyPhotosIsARefusalWithoutTryAgain() {
+        let refusal = PromptSubmitContract.photoLimitRefusal
+        #expect(refusal.isRefusal)
+        #expect(!refusal.refusalOffersRetry)
+        #expect(refusal.errorDescription == "Hermes takes up to 10 photos per message. Remove some and send it again.")
+        #expect(HermesError.refused("Busy").refusalOffersRetry)
+    }
+
     @Test func eachMessageMintsItsOwnID() {
         let first = PromptSubmitContract(sessionID: "rt-1", text: "Hi")
         let second = PromptSubmitContract(sessionID: "rt-1", text: "Hi")

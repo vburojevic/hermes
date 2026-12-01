@@ -496,11 +496,20 @@ a steer says `started`), a closed session answers 4001 `not_found`, a `prompt.su
 that didn't create or resume the chat for the Bot its `profile` names (the gateway's own without one)
 answers 4001 `permission_denied` (checked in that order, then the keys; `image.attach_bytes` and
 `file.attach` are refused the same way), a `profile` no Bot has answers 4001 `profile_mismatch`, and
-`session.title` answers -32601. A `command.dispatch` without a session, or with one that is closed
-or of another profile than the one it names, answers 4001 `not_found`, and a command Hermes doesn't
-have answers 4001 `unsupported_command` where the legacy dispatcher says 4018. The log prints each
-admission, each command and each refusal, and each `session.list` and `session.create`. Without
-it, a `prompt.submit` key the legacy dispatcher doesn't know answers 4000, as on Hermes.
+`session.title`, `image.detach` and `pdf.attach` answer -32601. There `image.attach_bytes` only
+stages a photo and answers its `path` and `mime`, as Hermes Agent 0.23.4 does: an unknown or
+non-string key, base64 that is invalid or empty, more than 25 MB or a type other than PNG, JPEG,
+GIF or WebP answers 4001 `invalid_params`. A `prompt.submit` takes only the photos its
+`attachments` name (1 to 10 staged photos, each `{path, mime}`, else `invalid_params`). Photos are
+staged in the Bot's image cache, not in the session, so one staged before a resume still sends, and
+`POST /api/mock/refuse-photos {count}` refuses the next `count` the way Hermes refuses a photo too
+large or of another type, which the app never sends itself. And `session.resume` lists what waits in
+`pending` (the running turn `started`, each held message `queued`, never joined) where the legacy
+dispatcher says `queued`. A `command.dispatch` without a session, or with one that is closed or of
+another profile than the one it names, answers 4001 `not_found`, and a command Hermes doesn't have
+answers 4001 `unsupported_command` where the legacy dispatcher says 4018. The log prints each
+admission, each command and each refusal, and each `session.list` and `session.create`. Without it,
+a `prompt.submit` key the legacy dispatcher doesn't know answers 4000, as on Hermes.
 With the session authority a Bot Chat's approvals and questions are session events, as Hermes Agent
 0.23.4 asks them: `approval.request` and `clarify.request` with a `prompt_id` and the turn's
 `execution_generation`, `<kind>.settled` when one goes, and the waiting ones listed in
