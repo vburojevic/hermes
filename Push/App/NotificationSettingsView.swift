@@ -161,6 +161,8 @@ struct NotificationSettingsView: View {
             await push.refreshAuthorization()
             for workspace in app.workspaces.values { await push.check(workspace) }
         }
+        // A Check Again wait belongs to this page: leaving it puts the row back to Offline.
+        .onDisappear { push.cancelChecksAgain() }
     }
 
     private var sampleGateway: String {
@@ -221,26 +223,65 @@ struct GatewayPushRow: View {
     let bot: BotConfiguration
     let state: PushCenter.GatewayState
     let setUp: () -> Void
+    @State private var editingSignIn = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 12) {
-            #if os(iOS)
-            BotAvatar(bot: bot, size: 34)
-            #endif
-            VStack(alignment: .leading, spacing: 2) {
-                Text(bot.name)
-                    .foregroundStyle(Theme.primaryText)
-                if let detail {
-                    Text(detail)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.secondaryText)
+        Group {
+            if wraps {
+                // Largest text: the row wraps, so the capsule sits under the words at the
+                // leading edge rather than squeezing them (`docs/notifications.md` §5).
+                VStack(alignment: .leading, spacing: 8) {
+                    #if os(iOS)
+                    BotAvatar(bot: bot, size: 34)
+                    #endif
+                    texts
+                    trailing
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 12) {
+                    #if os(iOS)
+                    BotAvatar(bot: bot, size: 34)
+                    #endif
+                    texts
+                    Spacer(minLength: 8)
+                    trailing
                 }
             }
-            Spacer(minLength: 8)
-            trailing
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+
+    /// Only the phone and iPad form wraps; the Mac pane keeps its buttons trailing at every size.
+    private var wraps: Bool {
+        #if os(iOS)
+        typeSize.isAccessibilitySize && hasCapsule
+        #else
+        false
+        #endif
+    }
+
+    /// Whether the trailing place holds a button (or its kept place) rather than a dot or a spinner.
+    private var hasCapsule: Bool {
+        switch state {
+        case .on, .unknown: false
+        case .checking: PushCenter.shared.checkingAgain.contains(bot.id)
+        default: true
+        }
+    }
+
+    private var texts: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(bot.name)
+                .foregroundStyle(Theme.primaryText)
+            if let detail {
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondaryText)
+            }
+        }
     }
 
     @ViewBuilder private var trailing: some View {
@@ -258,19 +299,44 @@ struct GatewayPushRow: View {
                 #else
                 .cardButton()
                 #endif
+        case .needsSignIn:
+            // Bot Mode's own fix, as its Setup row offers (`BotModeLinkButton`): never Check Again,
+            // which would leave the refused sign-in where it is (`docs/notifications.md` §5).
+            Button("Edit Sign-In…") { editingSignIn = true }
+                #if os(macOS)
+                .buttonStyle(.bordered)
+                #else
+                .cardButton()
+                #endif
+                .sheet(isPresented: $editingSignIn) {
+                    NavigationStack {
+                        BotEditorView(mode: .edit(bot)) { editingSignIn = false }
+                    }
+                    #if os(macOS)
+                    .frame(width: 520).frame(minHeight: 420, idealHeight: 540)
+                    #endif
+                }
+        case .checking where PushCenter.shared.checkingAgain.contains(bot.id):
+            // The person's own wait: the spinner takes the button's place, so the row keeps its
+            // size, and stands at the edge the button is aligned to.
+            checkAgainButton
+                .hidden()
+                .overlay(alignment: wraps ? .leading : .trailing) { Spinner() }
         case .checking, .unknown:
             ProgressView().controlSize(.small)
         case .offline, .failed, .notRegistered:
             // Never a dead end (`docs/setup.md` §4.13).
-            Button("Check Again") {
-                Task { await PushCenter.shared.recheck(bot.id) }
-            }
+            checkAgainButton
+        }
+    }
+
+    private var checkAgainButton: some View {
+        Button("Check Again") { PushCenter.shared.checkAgain(bot.id) }
             #if os(macOS)
             .buttonStyle(.bordered)
             #else
             .cardButton()
             #endif
-        }
     }
 
     private var detail: String? {
@@ -292,6 +358,8 @@ struct GatewayPushRow: View {
             #endif
         case .needsBackend:
             String(localized: "Needs Bot Mode, so Hermes can reach the plugin.")
+        case .needsSignIn:
+            String(localized: "Needs Bot Mode, which needs you to sign in again.")
         case .stopped:
             String(localized: "You stopped notifications from this gateway.")
         case .notRegistered(let reason):

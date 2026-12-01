@@ -179,6 +179,17 @@ have been fixed since), or when the person asks again (Check Again in Settings �
 reconnect). Before, a refused sign-in was asked again every few seconds for as long as the app
 ran.
 
+An Automatic link reads its session token from the backend's start page, and Hermes mints a new
+one each time `hermes serve` starts, so one 401 to a signed-in call isn't a refusal yet.
+`BackendClient` (made with `rereadsSessionToken` for Automatic links) reads the page once more,
+lifts its stop even when the page carries the same token, and asks that call once again. Calls
+refused while the page is being read wait for that one read and share it, and a 401 that comes
+after it, before any signed-in call has succeeded with the token it found, reads nothing more.
+Only a second 401, or a page without a token, counts as refused: the backend hears about two
+requests and one page read, and then nothing, as above. Token and password links stop at the
+first 401. Before, one passing 401 on an Automatic link stopped every call, and the chat showed
+"The backend refused Bot Mode's sign-in…" while the backend was fine.
+
 Where the stop shows, as drawn:
 
 - Settings → Setup: Bot Mode's row, Not set up with "Sign-in refused, so Bot Mode stopped
@@ -472,15 +483,20 @@ Not set up, "You stopped notifications from <gateway>.", with Set Up…, which c
 registers again, the sheet waiting on its check rather than offering an install the gateway already
 has, and closing when the check ends offline, not set up or with an error, so the row says why with
 Check Again; the row keeps the stop across checks and relaunches until then
-([notifications.md](notifications.md) §1.2). A relay problem: Partly set up, the app still reaches
-you while it's open. Every gateway row that isn't on has Check Again. With push on, a plugin
-missing, older or turned off in some Bots, or a restart still to do, is Partly set up in the plugins
-page's words (`AppPluginStatus`, [plugins.md](plugins.md) §2); an update whose pin adds access reads
-"An update asks for more access" until the person allows it. Hermes Agent 0.23.3 and newer run a
-plugin command only in a session, so the checks run in the gateway's Bot Chat there; without one,
-every check read Can't check ([notifications.md](notifications.md) §1.2). The Mac notifies while
-the app runs and needs no plugin. Installing the plugin is [plugins.md](plugins.md) §2;
-[notifications.md](notifications.md) §5 has the page.
+([notifications.md](notifications.md) §1.2). On the Mac a stopped gateway reads the same and
+keeps the stop the same way: its checks ask the gateway nothing, its requests stay off the Dock and
+its chats post no notifications until Set Up…, which checks again. A relay problem: Partly set up,
+the app still reaches you while it's open. Every gateway row that isn't on has Check Again, except
+one whose Bot Mode refused its sign-in: Not set up, "Needs Bot Mode, which needs you to sign in
+again.", with Edit Sign-In…. On an Offline row, Check Again asks Bot Mode to reconnect now and
+checks once it's back or 8 s have passed; a Bot Mode stop stays until its own fix
+([notifications.md](notifications.md) §5). With push on, a plugin missing, older or turned off in
+some Bots, or a restart still to do, is Partly set up in the plugins page's words (`AppPluginStatus`, [plugins.md](plugins.md) §2); an update whose pin
+adds access reads "An update asks for more access" until the person allows it. Hermes Agent 0.23.3
+and newer run a plugin command only in a session, so the checks run in the gateway's Bot Chat there;
+without one, every check read Can't check ([notifications.md](notifications.md) §1.2). The Mac
+notifies while the app runs and needs no plugin. Installing the plugin is [plugins.md](plugins.md)
+§2; [notifications.md](notifications.md) §5 has the page.
 
 ### 4.14 Widgets
 

@@ -102,8 +102,9 @@ public final class PushShared: @unchecked Sendable {
         return record
     }
 
-    /// Stop Notifications on an iPhone or iPad: the device leaves the gateway's push list
-    /// (`leavePush`) and stays off it until Set Up (`resumePush`).
+    /// Stop Notifications, on every device: it leaves the gateway's push list (`leavePush`) and stays
+    /// off it until Set Up (`resumePush`). The Mac is on no list, so for it the stop keeps its checks
+    /// away from the gateway and its requests off the Dock (`docs/notifications.md` §1.2).
     public func stopPush(appID: UUID) {
         stoppedGateways.insert(appID.uuidString)
         leavePush(appID: appID)
@@ -112,7 +113,7 @@ public final class PushShared: @unchecked Sendable {
     /// This device left the gateway's push list (Stop Notifications on its page): its key goes, so
     /// its notices stop opening, and its open requests leave the badge. Its unread chats stay, as every
     /// gateway's do, Push on or not: forgetting its list too dropped them until its next count put them
-    /// back (`docs/notifications.md` §2 Badge). The Mac's Stop is this alone: it keeps no stop.
+    /// back (`docs/notifications.md` §2 Badge). Stop Notifications keeps a stop as well (`stopPush`).
     public func leavePush(appID: UUID) {
         removeDeviceKeys(appID: appID)
         gateways = gateways.filter { $0.value.appID != appID }
@@ -121,13 +122,13 @@ public final class PushShared: @unchecked Sendable {
         openCounts = counts
     }
 
-    /// What an iPhone's check of a gateway does (`PushCenter.check`), on every path that checks:
+    /// What a device's check of a gateway does (`PushCenter.check`), on every path that checks:
     /// the Notifications page, the hourly refresh, a new push address, the gateway coming back.
     public enum GatewayCheck: Sendable, Equatable {
         /// Puts this device on the gateway's push list.
         case register
         /// Only asks the plugin whether it's there: without a push address or permission this
-        /// device can't be on the list (`docs/setup.md` §4.13).
+        /// device can't be on the list (`docs/setup.md` §4.13), and the Mac is never on it.
         case status
         /// Stays off the list: the person stopped notifications from this gateway on this device.
         case stopped
@@ -136,6 +137,66 @@ public final class PushShared: @unchecked Sendable {
     public func gatewayCheck(appID: UUID, hasToken: Bool, canNotify: Bool) -> GatewayCheck {
         if isPushStopped(appID: appID) { return .stopped }
         return hasToken && canNotify ? .register : .status
+    }
+
+    /// The Mac's check: it hears its chats over its own connection and never joins a push list, so it
+    /// only asks the plugin for its open requests, unless the person stopped this gateway.
+    public func gatewayCheck(appID: UUID) -> GatewayCheck {
+        isPushStopped(appID: appID) ? .stopped : .status
+    }
+
+    /// What Check Again on a gateway's push row does (`docs/notifications.md` §5).
+    public enum CheckAgain: Sendable, Equatable {
+        /// Checks now, as the row always did: the gateway answers, or the row isn't Offline.
+        case recheck
+        /// Asks the gateway's connection to reconnect now, skipping its backoff, waits for it
+        /// (`CheckAgain.wait`), then checks. Waiting for the app's own reconnect took most of a minute.
+        case reconnectFirst
+        /// Bot Mode stopped trying (a refused sign-in, an address that isn't its backend): nothing
+        /// is asked of the connection, so the stop stays Bot Mode's to fix, and the check says why.
+        case leaveStop
+
+        /// The row the person tapped.
+        public enum Row: Sendable { case offline, failed, notRegistered }
+
+        /// The gateway's Bot Mode connection when they tapped.
+        public enum Link: Sendable {
+            case online
+            /// Down, or on its way back: a reconnect may bring it.
+            case down
+            /// Bot Mode stopped trying until the person signs in or changes its address.
+            case stopped
+        }
+
+        public static func decide(row: Row, link: Link) -> CheckAgain {
+            if link == .stopped { return .leaveStop }
+            // Failed and Not registered had an answering gateway: checking again is all they need.
+            guard row == .offline, link == .down else { return .recheck }
+            return .reconnectFirst
+        }
+
+        /// How long Check Again waits for the reconnect before checking anyway. A gateway that answers
+        /// connects within a second or two; one still down after this reads Offline again.
+        public static let wait: Duration = .seconds(8)
+
+        /// One look while Check Again waits for the reconnect.
+        public enum Step: Sendable, Equatable {
+            /// Not yet: look again shortly.
+            case wait
+            /// Check now: the connection is back, Bot Mode stopped, or the wait is over.
+            case check
+            /// A newer tap, leaving the page or removing the gateway took over: do nothing more.
+            case giveUp
+        }
+
+        /// - Parameters:
+        ///   - generation: the tap this wait belongs to; `current`, the gateway's latest one.
+        public static func step(generation: Int, current: Int, link: Link, waited: Duration,
+                                limit: Duration = wait) -> Step {
+            guard generation == current else { return .giveUp }
+            if link != .down || waited >= limit { return .check }
+            return .wait
+        }
     }
 
     /// Gateways this device left with Stop Notifications, by app id. Kept on disk, so a relaunch, a
@@ -402,14 +463,16 @@ public final class PushShared: @unchecked Sendable {
 
     /// Each known gateway's open requests as the badge counts them: its latest count, ignoring counts
     /// older than six hours; in front no more than the app shows waiting there, and away less what an
-    /// older plugin counted that the app didn't show (`leave`).
+    /// older plugin counted that the app didn't show (`leave`). A gateway this device stopped counts
+    /// none until Set Up, whichever path heard of it again.
     private func openShares(at date: Date) -> [(appID: UUID, count: Int)] {
         let cutoff = date.addingTimeInterval(-6 * 3600)
         let known = gateways
         let shown = shownCounts.filter { $0.value.at > date.addingTimeInterval(-Self.shownLifetime) }
         let stale = staleOpen
+        let stopped = stoppedGateways
         return openCounts.compactMap { key, open in
-            guard let gateway = known[key], open.at > cutoff else { return nil }
+            guard let gateway = known[key], open.at > cutoff, !stopped.contains(gateway.appID.uuidString) else { return nil }
             if let cap = shown[gateway.appID.uuidString] { return (gateway.appID, min(open.count, cap.count)) }
             return (gateway.appID, max(0, open.count - (stale[key] ?? 0)))
         }

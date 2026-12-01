@@ -99,8 +99,11 @@ A chat runs over one of two transports, decided when a turn starts (`usesGateway
   events (see "Over the API server" below), so plans, diffs, full output, risk notes and the
   extras in this section only appear over the gateway protocol.
 
-Events are applied once per `seq`: a replay after a reconnect (`session.events.since`) and live
-delivery can overlap. An event for a chat with no turn running starts one when it is a turn event
+Events are applied once per `seq` within their replay epoch: a replay after a reconnect
+(`session.events.since`) and live delivery can overlap. Hermes Agent 0.23 stamps each event with its
+session's `replay_epoch`; when it releases a session's replay (a restart, or the session went quiet),
+the next events count from 1 in a new epoch and apply although their seqs are lower
+(`ReplayCursor`). An event for a chat with no turn running starts one when it is a turn event
 (`message.start`, `message.delta`, `message.interim`, `reasoning.*`, `tool.start`,
 `subagent.start`): a turn started by a routine, another device or another Bot shows live too.
 Those events carry no message, so the chat asks the live session for the turn
@@ -180,6 +183,15 @@ stored after the newest row from before the turn. Never by words, and never by b
   again every 5 s until the reply's row is there; then the stored rows take over in place
   (`TurnPlacement`). The stored part is never drawn as a second turn still working elsewhere: that
   showed one turn twice, "Thinking… · 4m 19s" over its own narration above "Worked for 3m 57s".
+  The turn on screen keeps the questions of the part it stands in for, as Hermes stored them or as
+  answered here (`docs/quick-actions.md` §1): an answer made here or on another device stays
+  under its question while Hermes is still saving the turn, and gives way only to the stored item
+  for the same question in that turn. Taking the stored part's place once dropped both, so the
+  answer vanished at the first read until the reply's row came. While nothing of the turn is
+  stored, its answers stay after it on screen; once its message is, they go after that message,
+  found by the turn's ids (`TurnPlacement.answersAnchor`), never after the newest stored message
+  from the person. That one is an older turn then, maybe with the same questions, and its stored
+  answer once took this turn's in, so the newest turn showed none.
 - A live header never outlives its run, and a reply the app stopped hearing recovers by itself.
   The turn can end unheard in normal use: Hermes reaps a session 20 s after its last socket left
   (`ws_orphan_reap_grace_s`), so a phone away while its reply ended re-attaches to a new runtime
@@ -231,13 +243,20 @@ connection drops mid-turn (the socket, or a run's event stream twice in a row), 
 that is still running on the gateway. A note sent meanwhile waits for the re-attach, then steers.
 
 Hermes keeps the newest 512 events or 4 MiB of each session for the replay. A socket down longer
-than that gets `truncated: true` from `session.events.since`: the replay has a hole. The turn then
+than that gets `truncated: true` from `session.events.since`: the replay has a hole. Hermes Agent
+0.23 replays only to a catch-up that names the epoch of the events the chat applied
+(`{session_id, last_seen, replay_epoch}`); a call from another epoch, or without one, gets no events
+and `snapshot_required`, and an answer in another epoch than the one asked about is a hole too. A
+socket that falls too far behind a running turn gets `session.replay_gap` and no more of that
+session's events: the chat re-attaches, catches up and fills the hole the same way. The turn then
 reads the stored chat at once (Hermes stores as it goes) and takes the steps it missed from it
 (`LiveTurn.takeStored`): the stored steps in order, each call it saw live kept as it saw it, a call
 stored without its result still running, then what streamed in since. Nothing it did while the
 socket was down waits for the turn's end to show. After a gateway restart the session's events
 start again under a new `epoch` and runtime id: nothing is replayed, and the turn reads as it did.
-Mock: "flood" in a Bot Chat, with `POST /api/mock/drop-sockets {"outage": 10}` in its middle.
+Mock: "flood" in a Bot Chat, with `POST /api/mock/drop-sockets {"outage": 10}` in its middle; on the
+mock started as 0.23.4, "slow" with `POST /api/mock/release-replay` (a new epoch) or
+`POST /api/mock/replay-gap` in its middle.
 
 When Hermes keeps refusing the re-attach (half a minute of `4009` while a dropped socket's turn
 settles), the turn ends with "Couldn't reconnect to this chat. Reload to see how it ended." and
@@ -378,6 +397,7 @@ instead (§4d). The mock's holds are in `docs/development.md`.
 | `skill_manage` with `action: create` that succeeded | "Learned a new skill: …" after the reply; tap opens it | `memoryNote` with the sparkles glyph ([learned.md](learned.md)) |
 | `memory` tool | One line after the reply: remembered, updated, forgot, or waiting for review; tap for the entry | `memoryNote`, `Memory.memoryNoteUpdated` / `Forgot` / `Waiting` ([memory.md](memory.md)) |
 | An approval titled "Save to memory?" (Ask Before Saving on) | Docked card with Don't Save, Save, Save All in This Chat | `Memory.memorySaveAsk` ([memory.md](memory.md)) |
+| A `clarify` call and its result | The question with the person's answer, in the reply where it was asked: "Hermes asked", each question, the answer under "You answered", or why there is none. It is rebuilt from the stored call and result, so it stays after a reload, a relaunch and on other devices. The step stays in the reply's steps too. A call with no result yet is asked on the card; once its turn is over, it reads "Not answered" ([quick-actions.md](quick-actions.md) §1) | `settledQuestion`, `SettledQuestionView` |
 | `subagent.*` events, `delegate_task` | The team card: one live row per helper; it folds to a summary after the turn and keeps working after it (background delegation) | `Subagents.teamCard`, `teamSummary` ([helpers.md](helpers.md)) |
 | A `terminal` call with `background: true`, `message_agent`; `agent.terminal.output`, `status.update {kind: "process"}`, `terminal.close` | The process as a step in place of its call: its name, live state, command and latest line; the composer's chip and the Inspector's Terminal ([background-processes.md](background-processes.md)) | `processStep`, `ProcessStepLine`; `processChip` |
 
@@ -472,7 +492,7 @@ that opens to them, and consecutive subagents share one row.
 | A message another Bot sent (`message_agent`), a routine's, a webhook's or a script's delivery | Their own rows, never the person's bubble (§2a) | `botMessageCard` (`AgentMessageRow`), `RoutineDeliveryRow` ([bots-groups-skills.md](bots-groups-skills.md)) |
 | Stored notices (`model_switch`, `auto_continue`, `failed_turn`…) | One quiet centred line; a failed turn shows its whole sentence | `NoticeRow`, `FailedTurnRow` |
 | `process_complete`, `async_delegation_complete` | A line saying which and how, that opens to each (§2a) | `finishedNotice` (`FinishedWorkRow`) |
-| Approvals and other requests | A docked card above the composer, and a receipt in the chat once settled | [quick-actions.md](quick-actions.md) |
+| Approvals and other requests | A docked card above the composer, and a receipt in the chat once settled. Hermes Agent 0.23 asks for an approval or a question as a session event (`approval.request`, `clarify.request`, with its `prompt_id` and the turn's `execution_generation`), answered with `approval.respond` or `clarify.respond` `{session_id, execution_generation, prompt_id, choice}` (`answer` for a question), exactly those keys; `<kind>.settled` takes the card down, and `session.resume` lists the ones still waiting as `prompts`. Older gateways ask with a server request (`srq-…`), answered as its JSON-RPC response. A card is answered in the shape it came in, never both (`SessionPrompts`). An answer Hermes calls `already_resolved` settles the card quietly ("Not sent · already answered on another device"), and one it refuses as `stale_generation`, because the turn ended or moved on, settles it with "Hermes stopped waiting before your answer got there"; any other refusal says why and raises the card again, as does an answer that didn't go | [quick-actions.md](quick-actions.md) |
 
 ### Over the API server
 
@@ -483,7 +503,7 @@ that opens to them, and consecutive subagents share one row.
 | `reasoning.available` | The reasoning step |
 | `subagent.start`, `subagent.complete` | A "Delegated to subagents" row on the rail |
 | `approval.request`, `approval.settled` | The approval card, and its end: `approval.settled` takes down the card for its `prompt_id` only, with a line when it was answered on another device or timed out (`approval.responded` on older gateways). Answered with `POST /v1/runs/{id}/approval`, naming the prompt and the run's `execution_generation` ([quick-actions.md](quick-actions.md) §3) |
-| `clarify.request`, `clarify.settled` | The question card a socket chat's `clarify` gets, and its end; answered with `POST /v1/runs/{id}/clarify`. A gateway that lists the question only in the run's status (`pending_controls`) is read while the events are quiet ([quick-actions.md](quick-actions.md) §3) |
+| `clarify.request`, `clarify.settled` | The question card a socket chat's `clarify` gets, and its end; answered with `POST /v1/runs/{id}/clarify`. A gateway that lists the question only in the run's status (`pending_controls`) is read while the events are quiet ([quick-actions.md](quick-actions.md) §3). Once answered, the question and the answer stay in the reply as the stored `clarify` call and result show them, the same as in a socket chat ([quick-actions.md](quick-actions.md) §1) |
 | `run.completed` (`output`, `usage`), `run.failed`, `run.cancelled`, `run.interrupted` | The finished, failed, stopped or interrupted turn |
 | `replay.truncated` | The transcript is reloaded when the turn ends |
 | `run.steered` | Ignored: the steer shows as the person's message |
@@ -949,12 +969,12 @@ typing bubbles, no waving dots and no spinners for agent work.
 |---|---|---|
 | A chat, before the reply streams (Hermes's own chats and Bot chats) | The turn header's words shimmer: "Thinking…", then the running step ("Searching the web", "Running swift test · 212 of 240") (`turnHeaderRunning`) | The sparkle. Running steps (`toolStepRunning`) show their tool glyph and a time that counts up. A running helper's time counts up (`helperRow`) |
 | A chat, while the reply streams | Nothing: the words arriving are the sign. The header goes still ("Working · 3 tools") | The composer's Stop button says it's still running |
-| A Bot chat's toolbar | The face's mood (eyes up while thinking, a glance while working). No dots | The subtitle keeps the handle. Never "Thinking…", never orange (orange means it needs you) |
+| A Bot chat's toolbar | The face's mood (eyes up while thinking, a glance while working). No dots | The subtitle keeps the handle while the Bot works. Never "Thinking…" or a step. Orange only when the Bot needs you ([bots-groups-skills.md](bots-groups-skills.md) §1.1) |
 | A group chat, before a Bot's first words | `botThinkingLine`: the Bot's face thinking, no dots, and "Ada is thinking…" shimmering. One line per Bot, at most two, then "+1 more" | – |
 | Rows: chats, Bots, groups, the Mac sidebar | The activity line's words shimmer (`activityLine`) | A still ink dot before a running chat's title. Faces show the mood, without dots. While a reply streams, its newest words switch in place: only a new step cross-fades ([inbox.md](inbox.md) §3) |
 | The jump pill | "Hermes is writing…" (or the running step) shimmers (`newMessagesPillLive`) | – |
 | Live Activity, Dynamic Island, notifications, widgets | Static words (the system can't shimmer) | The face shows its dots only where it stands alone (the compact Island) |
-| Waiting for you, or stopped | Nothing: solid orange or red words ("Waiting for your approval", "Waiting for your answer" while a question or other request waits on its card) | The card says what's waiting; the line above it doesn't shimmer the tool that asked |
+| Waiting for you, or stopped | Nothing: solid orange or red words ("Waiting for your approval", "Waiting for your answer" while a question or other request waits on its card). A Bot chat's toolbar says it in the Bot row's words, "Waiting for your approval", "Has a question" or "Needs a key", in orange, and its face goes idle | The card says what's waiting; the line above it doesn't shimmer the tool that asked |
 | Run in Background, an unread steer | "Working in the background: …" shimmers; a steer keeps its dashed border | No spinner |
 
 - **`ShimmerText`** (`App/Design/Components.swift`), one view everywhere: a soft `thinking-shimmer`
@@ -1005,6 +1025,7 @@ out with a message waiting in Up Next, and the queue never sent either.
 | A turn holds the chat and can't take a note: open on the gateway with nothing streaming (started elsewhere, or its end missed), finishing, or stopping | **Queue**: the message goes to Up Next and sends when the turn ends (after Stop too: a Send pressed since Stop lets the queue go on) | the chip, locked on Send Next; "Send, Send Next" |
 | The field is empty, nothing runs, Up Next has messages | sends the first one | Send |
 | Writing to a helper (`helperSteer`) | the note goes to that helper (`subagent.steer`) | the strip "To helper 2 · …" with its close button |
+| Hermes asks a question, or an approval or a secret waits | answers the question on show by its id, or sends a message with the reason it doesn't answer (`ComposerRoute`, [quick-actions.md](quick-actions.md) §1) | "Answer <name>" or "Answer question 2 of 3"; otherwise a strip such as "Sends as a message · answer on the card" or "Sends next · the approval comes first", from the first character |
 
 - **A helper target clears itself.** The composer writes to a helper only while that helper can
   read a note (running, and taking notes). Once it finishes, the strip goes and the composer
@@ -1103,6 +1124,11 @@ message is always in one of these states:
   else holds or Hermes's chat limit (`waitsForChat`, `chatHolder`, §4d). Up Next's header always
   says what it waits for, and a row the person didn't put there says why
   ([follow-ups.md](follow-ups.md) §4).
+- **Sent while Hermes asks**: a question holds the turn until it's answered and reads no steer,
+  so a message that doesn't answer it (several picks, a picture, a quote, a secret or sudo ask, an
+  approval in front) goes as the mode chip says and its bubble reads "Sent as a message · Hermes
+  reads it after you answer" (`followUpBubbleAfterAnswer`). Words that answer go by the
+  question's id instead and settle into the question's own item ([quick-actions.md](quick-actions.md) §1).
 - **Steered in**: a steer goes only into the running turn. When that turn can't take it (it ended,
   its agent was still being built, it waits on an approval, the chat never came back while it
   waited) it goes first in Up Next as the next message instead, its row noting why

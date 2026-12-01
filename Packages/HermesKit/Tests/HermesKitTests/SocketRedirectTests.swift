@@ -127,13 +127,15 @@ final class LoopbackServer: @unchecked Sendable {
         case binary(Data)
     }
 
-    enum Answer: Sendable {
+    indirect enum Answer: Sendable {
         case redirect(Int, String)
         case webSocket(Frame)
         case picture(Data)
         /// Any other answer: a status, its content type and body (an access gateway's refusal).
         case page(Int, String, Data)
         case close
+        /// The same answer, held back for a while without holding up other requests.
+        case later(TimeInterval, Answer)
     }
 
     let port: UInt16
@@ -144,12 +146,12 @@ final class LoopbackServer: @unchecked Sendable {
 
     private let listener: NWListener
     private let queue: DispatchQueue
-    private let answer: @Sendable (String, UInt16) -> Answer
+    private let answer: @Sendable (String, String, UInt16) -> Answer
     private let recorded = Mutex<[String]>([])
     private let recordedHeads = Mutex<[String]>([])
     private let connections = Mutex<[NWConnection]>([])
 
-    private init(listener: NWListener, port: UInt16, queue: DispatchQueue, answer: @escaping @Sendable (String, UInt16) -> Answer) {
+    private init(listener: NWListener, port: UInt16, queue: DispatchQueue, answer: @escaping @Sendable (String, String, UInt16) -> Answer) {
         self.listener = listener
         self.port = port
         self.queue = queue
@@ -157,6 +159,13 @@ final class LoopbackServer: @unchecked Sendable {
     }
 
     static func start(answer: @escaping @Sendable (_ requestLine: String, _ ownPort: UInt16) -> Answer) async throws -> LoopbackServer {
+        try await start(answeringHeads: { line, _, port in answer(line, port) })
+    }
+
+    /// Answers from the whole request head, for a server that looks at a request's headers.
+    static func start(
+        answeringHeads answer: @escaping @Sendable (_ requestLine: String, _ head: String, _ ownPort: UInt16) -> Answer
+    ) async throws -> LoopbackServer {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let listener = try NWListener(using: parameters)
@@ -223,7 +232,11 @@ final class LoopbackServer: @unchecked Sendable {
         let requestLine = lines.first ?? ""
         recorded.withLock { $0.append(requestLine) }
         recordedHeads.withLock { $0.append(head) }
-        switch answer(requestLine, port) {
+        reply(answer(requestLine, head, port), to: lines, on: connection)
+    }
+
+    private func reply(_ answer: Answer, to lines: [String], on connection: NWConnection) {
+        switch answer {
         case .redirect(let status, let location):
             let response = "HTTP/1.1 \(status) Redirect\r\nLocation: \(location)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
@@ -244,6 +257,8 @@ final class LoopbackServer: @unchecked Sendable {
             connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
         case .close:
             connection.cancel()
+        case .later(let delay, let answer):
+            queue.asyncAfter(deadline: .now() + delay) { [self] in reply(answer, to: lines, on: connection) }
         }
     }
 

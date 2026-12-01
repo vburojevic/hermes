@@ -287,7 +287,9 @@ final class BotRoster {
     }
 
     private static func makeClient(botID: UUID, link: BackendLink, credential: BackendCredential?, store: BotStore) -> BackendClient {
-        BackendClient(baseURL: link.url, credential: credential) { credential in
+        // An Automatic link's token changes whenever the backend restarts: a refusal reads it again
+        // and asks once more before Bot Mode shows the sign-in as refused (`docs/setup.md` §4.1).
+        BackendClient(baseURL: link.url, credential: credential, rereadsSessionToken: link.signIn == .automatic) { credential in
             // The gate refreshes cookies on use; keep the newest pair.
             try? store.setBackendCredential(credential, for: botID)
         }

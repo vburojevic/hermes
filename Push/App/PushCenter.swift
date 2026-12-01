@@ -29,13 +29,16 @@ final class PushCenter {
         /// The plugin answered, but this iPhone isn't on its list: no permission, or no push
         /// address from Apple yet (`docs/setup.md` §4.13). Why, in words.
         case notRegistered(String)
-        /// The person stopped notifications from this gateway on this iPhone: it stays off the
-        /// gateway's list until Set Up (`docs/setup.md` §4.13).
+        /// The person stopped notifications from this gateway on this device: it stays off the
+        /// gateway's list, and on the Mac its requests off the Dock, until Set Up (`docs/setup.md` §4.13).
         case stopped
         /// The gateway has no `/app-push` command: Set Up Push.
         case notInstalled
         /// No Bot Mode link, so the app can't reach the gateway's commands.
         case needsBackend
+        /// Bot Mode's sign-in was refused, so it stopped trying: Edit Sign-In…, never Check Again
+        /// (`docs/notifications.md` §5).
+        case needsSignIn
         case offline
         case failed(String)
 
@@ -92,6 +95,13 @@ final class PushCenter {
     /// Checks in a row that found no plugin or failed: the next one waits longer (30 s, then
     /// doubling up to an hour). A reconnect or the Set Up sheet asks again at once.
     @ObservationIgnored private var failedChecks: [UUID: Int] = [:]
+    /// Gateways whose Offline row is waiting on Check Again's reconnect (`checkAgain`): the row
+    /// shows its spinner where the button was, and other checks leave it checking meanwhile.
+    private(set) var checkingAgain: Set<UUID> = []
+    /// Per gateway, the latest Check Again: a newer tap, leaving the page or removing the gateway
+    /// moves it on, and an older wait gives up.
+    @ObservationIgnored private var checkAgainGenerations: [UUID: Int] = [:]
+    @ObservationIgnored private var checksAgain: [UUID: Task<Void, Never>] = [:]
 
     /// When a gateway whose check failed is looked at again: `registeredAt` set back so the
     /// hourly refresh comes due after the backoff.
@@ -185,6 +195,7 @@ final class PushCenter {
         if !workingChats.isEmpty { considerAsking(.longTurn) }
         loop?.cancel()
         loop = nil
+        cancelChecksAgain()
         #if os(iOS)
         (activities as? TurnActivityController)?.appDidEnterBackground()
         reportAway()
@@ -394,25 +405,37 @@ final class PushCenter {
     /// Registers this device with a gateway's plugin (iPhone), or checks the plugin is there (Mac).
     func check(_ workspace: BotWorkspace) async {
         let id = workspace.id
-        #if os(iOS)
         // One rule for every path that checks (the page, the hourly refresh, a new push address, the
-        // gateway coming back): a gateway the person stopped never gets this device back on its own.
+        // gateway coming back, a read on the Mac): a gateway the person stopped never gets this device
+        // back on its own.
+        #if os(iOS)
         let rule = shared.gatewayCheck(appID: id, hasToken: deviceToken != nil, canNotify: canNotify)
+        #else
+        let rule = shared.gatewayCheck(appID: id)
+        #endif
         if rule == .stopped {
             gatewayStates[id] = .stopped
             registeredAt[id] = .now
             failedChecks[id] = nil
+            #if os(iOS)
             await keepOff(workspace)
+            #endif
             return
         }
-        #endif
         guard let roster = workspace.roster else {
             gatewayStates[id] = .needsBackend
             return
         }
+        if roster.stop == .refused {
+            // Bot Mode waits for the person to sign in again; push can't reach the plugin until then.
+            gatewayStates[id] = .needsSignIn
+            return
+        }
         guard roster.state.isOnline else {
             // A stopped row Set Up just took back says offline too, so Set Up Push can close on it.
-            let replaceable = gatewayStates[id] == nil || gatewayStates[id] == .checking
+            // A row waiting on Check Again's reconnect stays checking until its wait ends.
+            let replaceable = gatewayStates[id] == nil || gatewayStates[id] == .needsSignIn
+                || (gatewayStates[id] == .checking && !checkingAgain.contains(id))
                 || (gatewayStates[id] == .stopped && !shared.isPushStopped(appID: id))
             if replaceable { gatewayStates[id] = .offline }
             return
@@ -465,6 +488,7 @@ final class PushCenter {
             }
             #else
             let status = try await client.status(deviceID: shared.deviceID)
+            if stoppedMeanwhile(id) { return }
             // Its open requests count in the Dock badge, as on the iPhone: they're kept by installation.
             if let installation = status.installationID {
                 shared.remember(installationID: installation, appID: id, name: workspace.bot.name)
@@ -490,15 +514,11 @@ final class PushCenter {
     /// Stop Notifications while a check waited on the gateway: the row stays stopped, whatever the
     /// check found. The check reads the stop once, before it starts.
     private func stoppedMeanwhile(_ id: UUID) -> Bool {
-        #if os(iOS)
         guard shared.isPushStopped(appID: id) else { return false }
         gatewayStates[id] = .stopped
         registeredAt[id] = .now
         failedChecks[id] = nil
         return true
-        #else
-        return false
-        #endif
     }
 
     /// Whether the app names this gateway's never-marked chats to the service extension, which then
@@ -528,6 +548,88 @@ final class PushCenter {
         await check(workspace)
     }
 
+    /// Check Again on a gateway's row (`docs/notifications.md` §5). Offline asks the gateway's
+    /// connection to come back now, then checks once it's back or the wait ends; Failed and Not
+    /// registered check at once. A Bot Mode stop is never lifted here: that is Bot Mode's own
+    /// Check Again, after the person fixes its sign-in or address.
+    func checkAgain(_ id: UUID) {
+        guard let workspace = model?.workspaces[id] else { return }
+        let row: PushShared.CheckAgain.Row
+        switch gatewayStates[id] {
+        case .offline?: row = .offline
+        case .failed?: row = .failed
+        case .notRegistered?: row = .notRegistered
+        default: return
+        }
+        let generation = (checkAgainGenerations[id] ?? 0) + 1
+        checkAgainGenerations[id] = generation
+        checksAgain[id]?.cancel()
+        // A check already on its way isn't cancelled: a cancelled request would read as a failure.
+        guard let roster = workspace.roster else {
+            Task { [weak self] in await self?.recheck(id) }
+            return
+        }
+        switch PushShared.CheckAgain.decide(row: row, link: Self.link(of: roster)) {
+        case .recheck, .leaveStop:
+            // Asks nothing of a stopped connection: the check only reads it, and shows the stop.
+            Task { [weak self] in await self?.recheck(id) }
+        case .reconnectFirst:
+            gatewayStates[id] = .checking
+            checkingAgain.insert(id)
+            // Skips the backoff; does nothing while Bot Mode is stopped or a socket is on its way.
+            roster.retryNow()
+            checksAgain[id] = Task { [weak self] in await self?.waitForReconnect(id, generation: generation) }
+        }
+    }
+
+    private static func link(of roster: BotRoster) -> PushShared.CheckAgain.Link {
+        if roster.stop != nil { return .stopped }
+        return roster.state.isOnline ? .online : .down
+    }
+
+    /// Looks at the connection every quarter second until it's back, Bot Mode stops or the wait
+    /// ends, then checks: a gateway still down reads Offline again.
+    private func waitForReconnect(_ id: UUID, generation: Int) async {
+        let clock = ContinuousClock()
+        let started = clock.now
+        while !Task.isCancelled {
+            // A removed gateway has moved its generation on already; nil here is the same give-up.
+            let link = model?.workspaces[id]?.roster.map(Self.link) ?? .stopped
+            switch PushShared.CheckAgain.step(generation: generation, current: checkAgainGenerations[id] ?? 0,
+                                              link: link, waited: clock.now - started) {
+            case .giveUp:
+                return
+            case .wait:
+                try? await Task.sleep(for: .milliseconds(250))
+            case .check:
+                checkingAgain.remove(id)
+                checksAgain[id] = nil
+                // The tick may have checked as the connection came back: that check answers.
+                if !registering.contains(id), gatewayStates[id] == .checking { await recheck(id) }
+                return
+            }
+        }
+        endCheckAgain(id, generation: generation)
+    }
+
+    /// A Check Again wait that was cancelled: the row goes back to the state the next check finds.
+    private func endCheckAgain(_ id: UUID, generation: Int) {
+        guard checkAgainGenerations[id] == generation, checkingAgain.remove(id) != nil else { return }
+        checksAgain[id] = nil
+        if gatewayStates[id] == .checking { gatewayStates[id] = .offline }
+    }
+
+    /// Leaving the Notifications page or the app: no Check Again goes on checking behind it. The
+    /// connection's own reconnect and the tick still turn a row on when the gateway is back.
+    func cancelChecksAgain() {
+        for id in checksAgain.keys {
+            checkAgainGenerations[id, default: 0] += 1
+            if checkingAgain.remove(id) != nil, gatewayStates[id] == .checking { gatewayStates[id] = .offline }
+        }
+        checksAgain.values.forEach { $0.cancel() }
+        checksAgain = [:]
+    }
+
     /// Set Up on a gateway this device stopped: the next check puts it back on the gateway's list.
     func resumeNotifications(_ id: UUID) {
         shared.resumePush(appID: id)
@@ -536,7 +638,8 @@ final class PushCenter {
 
     #if os(iOS)
     /// A stop made while the gateway was away never reached it: when the plugin still lists this
-    /// device, it hears the `unregister` again.
+    /// device, it hears the `unregister` again. The Mac needs none: it never registers, so no plugin
+    /// lists it.
     private func keepOff(_ workspace: BotWorkspace) async {
         guard let roster = workspace.roster, roster.state.isOnline else { return }
         let client = AppPushClient { try await roster.request($0, $1, timeout: .seconds(20)) }
@@ -576,29 +679,23 @@ final class PushCenter {
 
     private func leave(_ workspace: BotWorkspace, removed: Bool) {
         let deviceID = shared.deviceID
+        checkAgainGenerations[workspace.id, default: 0] += 1
+        checksAgain.removeValue(forKey: workspace.id)?.cancel()
+        checkingAgain.remove(workspace.id)
         if let roster = workspace.roster, roster.state.isOnline {
             Task { _ = try? await AppPushClient { try await roster.request($0, $1) }.unregister(deviceID: deviceID) }
         }
         if removed {
             shared.forget(appID: workspace.id)
         } else {
-            #if os(iOS)
+            // The stop holds on every device until Set Up (`docs/notifications.md` §1.2).
             shared.stopPush(appID: workspace.id)
-            #else
-            // The Mac keeps no stop: its next check finds the gateway, as before
-            // (`docs/notifications.md` §1.2).
-            shared.leavePush(appID: workspace.id)
-            #endif
         }
         forgetReads(of: workspace.id)
         pluginVersions[workspace.id] = nil
         savePluginVersions()
-        #if os(iOS)
         // A stopped gateway keeps its row, stopped, with Set Up to come back.
         gatewayStates[workspace.id] = removed ? nil : .stopped
-        #else
-        gatewayStates[workspace.id] = nil
-        #endif
         registerCategories()
         #if os(macOS)
         // The Dock takes the new count in the same turn when a gateway is removed or stops
@@ -912,6 +1009,34 @@ final class PushCenter {
             }
             guard let self else { return }
             self.go(to: self.routing(in: workspace).destination(for: notice), notice, in: workspace)
+        }
+    }
+
+    /// Opens the chat a Live Activity's tap names (`ChatLink`, `docs/notifications.md` §4), once
+    /// the Bots and the chat list are in, as for a notice. Only a chat the app knows opens; any
+    /// other lands on the chat list. It only shows the chat: nothing is sent, answered or fetched
+    /// for it, and no draft changes.
+    func show(_ link: ChatLink, in workspace: BotWorkspace) {
+        let loading = { workspace.roster.map { !$0.hasLiveList } == true || !workspace.hasFetchedSessions }
+        guard loading() else { return open(link, in: workspace) }
+        Task { [weak self] in
+            for _ in 0..<20 where loading() {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            self?.open(link, in: workspace)
+        }
+    }
+
+    private func open(_ link: ChatLink, in workspace: BotWorkspace) {
+        switch routing(in: workspace).knownChat(link.session) {
+        case .bot(let profile)?:
+            workspace.sidebarMode = .bots
+            workspace.selection = .bot(profile)
+        case .chat(let key)?:
+            workspace.sidebarMode = .chats
+            workspace.selection = .session(key)
+        default:
+            workspace.showChatList()
         }
     }
 

@@ -66,6 +66,7 @@ struct NeedsYouDock: View {
                 .lineLimit(isLarge ? 1 : 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
+                .accessibilityValue(stepPlace(item))
             if count > 1 {
                 WaitingStepper(conversation: conversation, items: conversation.waitingItems, index: index)
             }
@@ -155,12 +156,36 @@ struct NeedsYouDock: View {
 
     // MARK: Words
 
-    /// How this one is answered from here: a chip, words in the composer, or its card.
+    /// How this one is answered from here: a chip, words in the composer, or its card; and what
+    /// Send does with a draft that can't answer it (`docs/quick-actions.md` §1). HermesKit
+    /// decides which (`RequestDock.hint`); this words it.
     private func hint(for request: HermesRequest, chips: [RequestDock.Chip]) -> String {
-        guard let question = RequestDock.typedQuestion(for: request) else { return String(localized: "Open it to answer.") }
-        if !chips.isEmpty { return String(localized: "Or type your own answer below.") }
-        if !question.choices.isEmpty { return String(localized: "Open it to pick one, or type your answer below.") }
-        return String(localized: "Type your answer below and send it.")
+        let hint = RequestDock.hint(
+            for: request, steps: conversation.steps(for: request), route: conversation.composerRoute,
+            sentPast: conversation.sentWithoutAnswering == request.id, hasDraftText: conversation.hasDraftText,
+            hasChips: !chips.isEmpty
+        )
+        switch hint {
+        case .wordsOnly:
+            return String(localized: "Type your answer below in words. A picture, a file, a quote or a command sends without answering.")
+        case .step(let number, let count, let saved, let how):
+            // One step of several (`needsYouDockStep`, `needsYouDockStepSaved`): no chips.
+            let place = String(localized: "Question \(number) of \(count).")
+            return (saved ? String(localized: "Answer saved.") + " " : "") + place + " " + words(how)
+        case .picks: return words(.picks)
+        case .openToAnswer: return String(localized: "Open it to answer.")
+        case .orTypeOwn: return String(localized: "Or type your own answer below.")
+        case .pickOrType: return words(.pickOrType)
+        case .type: return words(.type)
+        }
+    }
+
+    private func words(_ how: RequestDock.Hint.Answered) -> String {
+        switch how {
+        case .picks: String(localized: "Open it to pick. What you type below sends as a message.")
+        case .pickOrType: String(localized: "Open it to pick one, or type your answer below.")
+        case .type: String(localized: "Type your answer below and send it.")
+        }
     }
 
     private func symbol(_ item: WaitingItem) -> String {
@@ -184,11 +209,16 @@ struct NeedsYouDock: View {
             if let fill = approval.paymentFill { return String(localized: "Fill your card on \(fill.site)?") }
             return approval.summary
         case .request(let request):
-            if case .clarify(let questions) = request.kind, questions.count > 1 {
-                return String(localized: "\(questions.count) questions. \(questions[0].question)")
-            }
+            // A card of several questions: the step it's on, which the composer answers.
+            if let steps = conversation.steps(for: request) { return steps.question.question }
             return ConversationModel.title(of: request)
         }
+    }
+
+    /// "Question 2 of 3", read after the title on a card of several questions.
+    private func stepPlace(_ item: WaitingItem) -> String {
+        guard case .request(let request) = item, let steps = conversation.steps(for: request) else { return "" }
+        return String(localized: "Question \(steps.step + 1) of \(steps.questions.count)")
     }
 
     private func isCommand(_ item: WaitingItem) -> Bool {

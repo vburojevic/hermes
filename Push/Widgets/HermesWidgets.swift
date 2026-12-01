@@ -19,6 +19,7 @@ struct TurnActivityWidget: Widget {
         ActivityConfiguration(for: TurnActivityAttributes.self) { context in
             TurnActivityView(attributes: context.attributes, state: DeviceKey.state(context.state, gateway: context.attributes.gatewayID))
                 .padding(16)
+                .widgetURL(Self.chatLink(context.attributes))
         } dynamicIsland: { context in
             let state = DeviceKey.state(context.state, gateway: context.attributes.gatewayID)
             let attributes = context.attributes
@@ -73,7 +74,20 @@ struct TurnActivityWidget: Widget {
                 }
             }
             .keylineTint(state.phase == .needsYou ? Palette.warning : nil)
+            .widgetURL(Self.chatLink(attributes))
         }
+    }
+
+    /// A tap opens the turn's chat (`ChatLink`), in the scheme this build registers: Hermes Dev
+    /// answers its own links, not the App Store app's (as `BoardModel.link(to:)`). Allow and Deny
+    /// keep their own intents; the link only shows the chat.
+    static func chatLink(_ attributes: TurnActivityAttributes) -> URL {
+        #if DEBUG
+        let scheme = "hermesapp-dev"
+        #else
+        let scheme = "hermesapp"
+        #endif
+        return ChatLink(gateway: attributes.gatewayID, session: attributes.sessionID).url(scheme: scheme)
     }
 }
 

@@ -17,7 +17,7 @@ final class RequestCardUITests: XCTestCase {
         XCTAssertTrue(element(app, "label BEGINSWITH 'Question 1 of 2'").waitForExistence(timeout: 60), "no clarify card")
         try expectOnScreen(app, "question 1")
 
-        let pick = element(app, "label BEGINSWITH 'Yes—Gmail'")
+        let pick = choice(app, "Yes—Gmail")
         XCTAssertTrue(pick.waitForExistence(timeout: 5), "no long pick")
         pick.tap()
         app.buttons["Next"].tap()
@@ -25,23 +25,160 @@ final class RequestCardUITests: XCTestCase {
         // The card moves in with a blur; measure where it settles.
         try await Task.sleep(for: .seconds(1))
         try expectOnScreen(app, "question 2")
-        XCTAssertTrue(element(app, "label BEGINSWITH 'Which Google Workspace'").exists, "no summary of the first answer")
+        let card = app.descendants(matching: .any)["requestCard"]
+        XCTAssertTrue(card.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Which Google Workspace'")).firstMatch.exists, "no summary of the first answer")
 
         // Answered, the card goes.
-        element(app, "label BEGINSWITH 'No or not sure'").tap()
+        choice(app, "No or not sure").tap()
         app.buttons["Send"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["requestCard"].waitForNonExistence(timeout: 10), "the card stayed")
     }
 
+    /// The answers stay next to the questions, once (`docs/quick-actions.md` §1): after the turn,
+    /// and after a relaunch reads the chat back from what Hermes stored. The chat keeps the same
+    /// answers from earlier runs, so this looks only below the newest message, the turn it sent.
+    @MainActor
+    func testAnswersStayNextToTheQuestionsAfterARelaunch() async throws {
+        var app = try await launch(["-HERMES_OPEN", "bot:researcher", "-HERMES_SEND_HERE", "clarify pair", "-HERMES_SEND_HERE_AFTER", "4"])
+        XCTAssertTrue(element(app, "label BEGINSWITH 'Question 1 of 2'").waitForExistence(timeout: 60), "no clarify card")
+        let answered = { (label: String) in label.contains("You picked Yes—Gmail") && label.contains("You picked No or not sure") }
+        choice(app, "Yes—Gmail").tap()
+        app.buttons["Next"].tap()
+        XCTAssertTrue(element(app, "label BEGINSWITH 'Question 2 of 2'").waitForExistence(timeout: 10), "didn't move to question 2")
+        choice(app, "No or not sure").tap()
+        app.buttons["Send"].tap()
+
+        try expectOneItemInTheNewestTurn(app, holding: answered, timeout: 20, "after the turn")
+
+        app.terminate()
+        app = try await launch(["-HERMES_OPEN", "bot:researcher"])
+        try expectOneItemInTheNewestTurn(app, holding: answered, timeout: 30, "after a relaunch")
+    }
+
+    /// The answered questions in landscape, the iPad's other orientation (`docs/quick-actions.md`
+    /// §1): the settled item stays inside the window, with a screenshot to look at.
+    @MainActor
+    func testAnswersStayInsideTheWindowInLandscape() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "landscape is checked on iPad")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let app = try await launch(["-HERMES_OPEN", "bot:researcher", "-HERMES_SEND_HERE", "clarify pair", "-HERMES_SEND_HERE_AFTER", "4"])
+        XCTAssertTrue(element(app, "label BEGINSWITH 'Question 1 of 2'").waitForExistence(timeout: 60), "no clarify card")
+        try expectOnScreen(app, "landscape question 1")
+        choice(app, "Yes—Gmail").tap()
+        app.buttons["Next"].tap()
+        XCTAssertTrue(element(app, "label BEGINSWITH 'Question 2 of 2'").waitForExistence(timeout: 10), "didn't move to question 2")
+        choice(app, "No or not sure").tap()
+        app.buttons["Send"].tap()
+
+        // Earlier tests leave answered turns in the same chat: measure the newest one.
+        try expectOneItemInTheNewestTurn(app, holding: { $0.contains("asked 2 questions") && $0.contains("You picked No or not sure") },
+                                         timeout: 20, "after the turn")
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = "settled-questions-landscape"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let window = app.windows.firstMatch.frame.insetBy(dx: -0.5, dy: -0.5)
+        XCTAssertGreaterThan(window.width, window.height, "the window isn't in landscape (\(window))")
+        let settled = itemsInTheNewestTurn(app)
+        XCTAssertEqual(settled.count, 1, "not one answered item in the newest turn: \(settled.map(\.label))")
+        let frame = try XCTUnwrap(settled.first).frame
+        XCTAssertTrue(window.contains(frame), "the answers are \(frame), the window \(window)")
+    }
+
+    /// The composer answers each step of the card in landscape, the iPad's other orientation
+    /// (`docs/quick-actions.md` §1 and §7): Send reads "Send answer", saves step 1 and moves the card
+    /// to step 2, and the last step sends both answers. Screenshots to look at.
+    @MainActor
+    func testTheComposerAnswersEachStepInLandscape() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "landscape is checked on iPad")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let app = try await launch(["-HERMES_OPEN", "bot:researcher", "-HERMES_SEND_HERE", "clarify pair", "-HERMES_SEND_HERE_AFTER", "4"])
+        XCTAssertTrue(element(app, "label BEGINSWITH 'Question 1 of 2'").waitForExistence(timeout: 60), "no clarify card")
+        let window = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(window.width, window.height, "the window isn't in landscape (\(window))")
+
+        try type(app, "Somewhere near the river")
+        let send = app.buttons["Send answer"]
+        XCTAssertTrue(send.waitForExistence(timeout: 5), "Send doesn't answer the step")
+        keep("composer-answer-landscape-step-1")
+        send.tap()
+        XCTAssertTrue(element(app, "label BEGINSWITH 'Question 2 of 2'").waitForExistence(timeout: 10), "the composer didn't save step 1")
+        // A wide window keeps the whole card up while typing (`RequestDock.docks`), so the saved
+        // step shows on the card itself rather than as the dock's "Answer saved.".
+        let saved = element(app, "label BEGINSWITH 'Answered, ' AND label ENDSWITH ': Somewhere near the river'")
+        XCTAssertTrue(saved.waitForExistence(timeout: 5), "the card doesn't keep step 1's answer")
+        try await Task.sleep(for: .seconds(1))
+        keep("composer-answer-landscape-step-2")
+        // Under the keyboard the card scrolls in the room above the composer: its foot stays in the window.
+        let card = app.descendants(matching: .any)["requestCard"]
+        XCTAssertTrue(card.frame.maxY <= window.maxY + 0.5 && window.intersects(card.frame), "the card is \(card.frame), the window \(window)")
+
+        try type(app, "Under 150")
+        XCTAssertTrue(send.waitForExistence(timeout: 5), "Send doesn't answer the last step")
+        send.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["requestCard"].waitForNonExistence(timeout: 10), "the card stayed")
+        try expectOneItemInTheNewestTurn(app, holding: { $0.contains("Somewhere near the river") && $0.contains("Under 150") },
+                                         timeout: 20, "after the composer answered")
+        keep("composer-answer-landscape-answered")
+    }
+
+    /// A secret is answered only on its card (`docs/quick-actions.md` §7): in landscape, words in the
+    /// composer show the strip that says they go as a message, read as two sentences, inside the
+    /// window, and Send doesn't answer.
+    @MainActor
+    func testASecretAskSaysTheWordsGoAsAMessageInLandscape() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "landscape is checked on iPad")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        // Secrets are asked in a Hermes chat over the backend socket.
+        let app = try await launch(["-HERMES_SEND", "secret please"])
+        XCTAssertTrue(app.descendants(matching: .any)["requestCard"].waitForExistence(timeout: 60), "no secret card")
+        let strip = element(app, "label == 'Sends as a message. Answer on the card.'")
+        XCTAssertFalse(strip.exists, "the strip shows before anything is typed")
+        try type(app, "Which key is this?")
+        XCTAssertTrue(strip.waitForExistence(timeout: 5), "no strip saying the words go as a message")
+        let window = app.windows.firstMatch.frame.insetBy(dx: -0.5, dy: -0.5)
+        XCTAssertGreaterThan(window.width, window.height, "the window isn't in landscape (\(window))")
+        XCTAssertTrue(window.contains(strip.frame), "the strip is \(strip.frame), the window \(window)")
+        XCTAssertFalse(app.buttons["Send answer"].exists, "Send would answer a secret from the composer")
+        keep("composer-secret-landscape")
+    }
+
     /// Answered on another device (`docs/quick-actions.md` §1): Hermes tells no one else, so this
-    /// device finds out as the chat moves on, takes the card down and says so.
+    /// device finds out as the chat moves on and takes the card down. "Answered on another device"
+    /// takes its place, then gives way to the answer Hermes stored: one answer, never two.
     @MainActor
     func testACardAnsweredElsewhereGoes() async throws {
         let app = try await launch(["-HERMES_OPEN", "bot:researcher", "-HERMES_SEND_HERE", "clarify pair", "-HERMES_SEND_HERE_AFTER", "4"])
         XCTAssertTrue(element(app, "label BEGINSWITH 'Question 1 of 2'").waitForExistence(timeout: 60), "no clarify card")
         try await answerElsewhere("clarify")
         XCTAssertTrue(app.descendants(matching: .any)["requestCard"].waitForNonExistence(timeout: 10), "the card stayed")
-        XCTAssertTrue(element(app, "label CONTAINS 'Answered on another device'").waitForExistence(timeout: 5), "no receipt")
+        try expectOneItemInTheNewestTurn(app, holding: { $0.contains("You picked") }, timeout: 30, "once read back")
+        XCTAssertFalse(element(app, "label CONTAINS 'Answered on another device'").exists, "the receipt stayed next to the stored answer")
+    }
+
+    /// Answered on another device while Hermes is still saving the turn (`docs/chat.md` §2): the
+    /// turn ends before any of it is stored ("held save" in the mock, as a busy database does), so
+    /// the chat keeps it on screen and reads the chat again until the stored copy is whole. The
+    /// answer stays under its question at every read, then gives way to the stored one.
+    @MainActor
+    func testAnAnswerStaysWhileHermesIsStillSaving() async throws {
+        let message = "clarify pair held save"
+        let app = try await launch(["-HERMES_OPEN", "bot:researcher", "-HERMES_SEND_HERE", message, "-HERMES_SEND_HERE_AFTER", "4"])
+        XCTAssertTrue(element(app, "label BEGINSWITH 'Question 1 of 2'").waitForExistence(timeout: 60), "no clarify card")
+        try await answerElsewhere("clarify")
+        XCTAssertTrue(app.descendants(matching: .any)["requestCard"].waitForNonExistence(timeout: 10), "the card stayed")
+        // The mock writes the turn 10 s after it ends: look every few seconds through that time.
+        // Until then the answer is the one made here; once saved, the stored one.
+        let answered = { (label: String) in label.contains("Answered on another device") || label.contains("You picked") }
+        for look in 1...6 {
+            try expectOneItemInTheNewestTurn(app, message: message, holding: answered, timeout: 4, "at look \(look)")
+            try await Task.sleep(for: .seconds(3))
+        }
+        try expectOneItemInTheNewestTurn(app, message: message, holding: { $0.contains("You picked") }, timeout: 20, "once saved")
+        XCTAssertFalse(element(app, "label CONTAINS 'Answered on another device'").exists, "the receipt stayed next to the stored answer")
     }
 
     /// Away while another device answered: coming back, the card is gone.
@@ -58,6 +195,24 @@ final class RequestCardUITests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// Types `text` into the composer.
+    @MainActor
+    private func type(_ app: XCUIApplication, _ text: String) throws {
+        let composer = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 5), "no composer")
+        composer.tap()
+        composer.typeText(text)
+    }
+
+    /// A screenshot kept with the result.
+    @MainActor
+    private func keep(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
 
     /// `POST /api/mock/answer-elsewhere`: another device answers the newest open `method`.
     private func answerElsewhere(_ method: String) async throws {
@@ -131,6 +286,46 @@ final class RequestCardUITests: XCTestCase {
         ] + arguments
         app.launch()
         return app
+    }
+
+    /// Exactly one item for Research Buddy's two questions below the newest `message`, the turn
+    /// this test sent, and its label passes `holding`. Earlier turns in the chat sit above
+    /// that message, and a long chat leaves them out of the accessibility tree, so only the newest
+    /// turn is counted.
+    @MainActor
+    private func expectOneItemInTheNewestTurn(_ app: XCUIApplication, message: String = "clarify pair", holding: @escaping (String) -> Bool,
+                                              timeout: TimeInterval, _ when: String) throws {
+        let one = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let found = self.itemsInTheNewestTurn(app, message: message)
+            return found.count == 1 && holding(found[0].label)
+        }, object: nil)
+        if XCTWaiter().wait(for: [one], timeout: timeout) != .completed {
+            XCTFail("not one answered item in the newest turn \(when): \(itemsInTheNewestTurn(app, message: message).map(\.label))")
+        }
+    }
+
+    /// The items for Research Buddy's two questions below the newest `message`, with their frames.
+    @MainActor
+    private func itemsInTheNewestTurn(_ app: XCUIApplication, message: String = "clarify pair") -> [(label: String, frame: CGRect)] {
+        guard let tree = try? app.snapshot() else { return [] }
+        var messages: [CGRect] = [], items: [(label: String, frame: CGRect)] = []
+        func walk(_ node: any XCUIElementSnapshot) {
+            if node.label == "You: \(message)" { messages.append(node.frame) }
+            // The whole item, not its "… asked 2 questions" caption.
+            if node.elementType == .other, node.label.hasPrefix("Research Buddy asked 2 questions.") {
+                items.append((node.label, node.frame))
+            }
+            node.children.forEach(walk)
+        }
+        walk(tree)
+        guard let newest = messages.max(by: { $0.minY < $1.minY }) else { return [] }
+        return items.filter { $0.frame.minY >= newest.maxY }
+    }
+
+    /// A choice on the request card: answered questions earlier in the chat show the same words.
+    @MainActor
+    private func choice(_ app: XCUIApplication, _ prefix: String) -> XCUIElement {
+        app.descendants(matching: .any)["requestCard"].buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
     }
 
     @MainActor

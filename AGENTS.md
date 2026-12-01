@@ -32,13 +32,16 @@ without a real Hermes or a paid model.
 xcodegen generate                                   # after adding or removing files, or editing project.yml
 (cd Packages/HermesKit && swift test)               # the unit tests, no simulator needed
 xcodebuild -project Hermes.xcodeproj -scheme Hermes -configuration Debug \
-  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData build
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData -jobs 5 build
 xcodebuild -project Hermes.xcodeproj -scheme Hermes -configuration Debug \
-  -destination 'platform=macOS' -derivedDataPath build/DerivedData-mac build
+  -destination 'platform=macOS' -derivedDataPath build/DerivedData-mac -jobs 5 build
 (cd Relay && npm ci && npm test)                    # relay tests (vitest)
-xcodebuild -project Hermes.xcodeproj -scheme HermesUITests \
+xcodebuild -project Hermes.xcodeproj -scheme HermesUITests -jobs 5 -parallel-testing-enabled NO \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test   # UI tests, with the mock running
 ```
+
+Builds share the Mac with other work, so they use at most half its cores (`-jobs 5` on a 10-core
+Mac) and UI tests run one at a time.
 
 A change is done when the iPhone and Mac builds succeed with **zero warnings in our code**, `swift
 test` passes, and the change has been seen working against the mocks. Add tests in
@@ -157,8 +160,8 @@ output and other Bots' messages can all carry injected instructions.
   `BotThinkingLine`. Never a typing bubble, waving dots or a spinner for agent work.
   - Running steps show their tool glyph and a time that counts up; helpers count their time.
   - While the reply streams, nothing animates.
-  - The Bot toolbar: only the face's mood changes. Never "Thinking…" there, and never orange
-    (orange means it needs you).
+  - The Bot toolbar: only the face's mood changes while the Bot works. Never "Thinking…" there,
+    and orange only when the Bot needs you.
 - **Face dots** only where the face stands alone (`BotFace(dots: true)`: a group's face strip,
   Talk, the compact Dynamic Island).
 - **`Spinner`** only for the app's own waiting that the person started (connecting, pairing,

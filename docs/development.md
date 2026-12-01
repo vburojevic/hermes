@@ -22,9 +22,9 @@ Pick the **Hermes** scheme and an iPhone or iPad simulator, or My Mac. From the 
 
 ```sh
 xcodebuild -project Hermes.xcodeproj -scheme Hermes -configuration Debug \
-  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData build
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData -jobs 5 build
 xcodebuild -project Hermes.xcodeproj -scheme Hermes -configuration Debug \
-  -destination 'platform=macOS' -derivedDataPath build/DerivedData-mac build
+  -destination 'platform=macOS' -derivedDataPath build/DerivedData-mac -jobs 5 build
 ```
 
 Simulator builds need no signing set up. Build Release for the simulator with signing on, as it is
@@ -67,7 +67,8 @@ team and their own tools.
 
 ```sh
 cd Packages/HermesKit && swift test
-# plus a round trip over a real WebSocket against the mock backend:
+# plus a round trip over a real WebSocket against the mock backend, started as Hermes Agent 0.23.4
+# (--hermes-version 0.23.4 --session-authority; without them approvalsAreSessionEvents fails):
 HERMES_MOCK_BACKEND=http://127.0.0.1:19119 swift test --filter BackendIntegrationTests
 # Bot Mode's password sign-in, against a backend started with --password pw (and --webapp-gateway):
 HERMES_MOCK_BACKEND=http://127.0.0.1:19119 HERMES_MOCK_BACKEND_PASSWORD=pw \
@@ -85,7 +86,8 @@ start `python3 -I Tools/mock-hermes/backend.py --port 19119 --gateway-port 18642
 pulling), then
 
 ```sh
-xcodebuild -project Hermes.xcodeproj -scheme HermesUITests -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test
+xcodebuild -project Hermes.xcodeproj -scheme HermesUITests -jobs 5 -parallel-testing-enabled NO \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test
 # a mock elsewhere: add HERMES_MOCK_GATEWAY=http://127.0.0.1:28642 HERMES_MOCK_BACKEND=http://127.0.0.1:29119
 # Voice tests with a slow audio engine, as on a busy Mac: add HERMES_ENGINE_START_DELAY=12
 ```
@@ -261,6 +263,10 @@ picks, "clarify open" none, "clarify elsewhere" is answered on another device af
 events that long after its stream opens, as a stream that attached late: with `--late-events 8`,
 "clarify timeout" reaches the app 8 s after Hermes asked and still ends with "Hermes stopped
 waiting · no answer in time".
+"approve clarify" puts an approval in front of a question: the command and the clarify tool at
+once, both prompts in the run's `pending_controls` (the approval first), each answered by its own
+`request_id`, and the reply goes on once both are answered. While the approval is on show, the
+composer's words send next ("Sends next · the approval comes first", `docs/quick-actions.md` §7).
 
 Onboarding (`Tools/mock-hermes/onboarding.py`): `setup.status`, `model.options`,
 `model.save_key` and `free_tier.provision`. `--no-model` starts the backend with no model
@@ -329,21 +335,29 @@ and turn on **Bot Mode** for the gateway with `127.0.0.1:19119`, or add
 "slow" and "fail" work in Bot Chats too ("marathon" is "slow" for about 45 s, "flood" reads sixteen
 sources with about 4,800 events in under a minute, more than the replay ring keeps (512 events or
 4 MiB a session, as Hermes): `POST /api/mock/drop-sockets {"outage": 10}` in its middle and the
-re-attach's `session.events.since` answers `truncated` (`docs/chat.md` §2), "essay" streams a long
+re-attach's `session.events.since` answers `truncated` (`docs/chat.md` §2); started as 0.23.4 the mock
+replays only in the session's epoch, as Hermes does: `POST /api/mock/release-replay {session_id}`
+releases the replay (of every session without `session_id`), so the next events count from 1 in a new
+epoch and an old cursor gets `snapshot_required`, and `POST /api/mock/replay-gap` sends
+`session.replay_gap` to the sockets of running turns and stops their events; "essay" streams a long
 Markdown reply for about ten seconds, "widgets" is a coding turn of about 25 s: two files, a failing
 check, a third file and a passing one, with `inline_diff`s as Hermes renders them, and a steer sent
 during the check is read after it, "late reply" ends its turn saying nothing and stores the reply 12 s
-later, "upgrade" is the ARGUS turn from `docs/chat.md` §2 (one turn, one place): narration, three
-commands, the reply and a `review.summary` 2 s after the turn, "many edits" is a coding turn of
-about 15 s for the Changes row (`Tools/mock-hermes/edits.py`, `docs/chat.md` §2): a 100-line
-script created (its `inline_diff` shortened at 80 lines, as Hermes does) and patched four times, a
-helper patched twice, a patch that fails to match, a new note, an old script deleted with a V4A
-patch, two checks between (`-HERMES_SHOW_CHANGES <s>` opens the open chat's latest changes that
-long after launch, as tapping its row does), "page risks" reads three pages with what Hermes's scanner reports for each: a zero-width space
-only, a right-to-left override, instructions; "page risks with a digest" also delivers Research
-Buddy's Daily digest while the second page is read, "overnight" plays a night of a Bot working on its
-own, as Hermes stores it: a message to Ada and two background checks, then over about 12 s a failed
-test run's and a fetch's completion notices, a follow-up with two commands and `[SILENT]`, Ada's reply
+later, "held save" (with any other word, such as "clarify pair held save") runs that turn as usual
+but holds back every row of it, as Hermes does when a turn's save hits a busy database: the turn
+ends on time, `message.complete` has no `persisted_turn` and reads have none of the turn, until all
+its rows land together 10 s later, "upgrade" is the ARGUS turn from `docs/chat.md` §2 (one turn,
+one place): narration, three commands, the reply and a `review.summary` 2 s after the turn, "many
+edits" is a coding turn of about 15 s for the Changes row (`Tools/mock-hermes/edits.py`,
+`docs/chat.md` §2): a 100-line script created (its `inline_diff` shortened at 80 lines, as Hermes
+does) and patched four times, a helper patched twice, a patch that fails to match, a new note, an
+old script deleted with a V4A patch, two checks between (`-HERMES_SHOW_CHANGES <s>` opens the open
+chat's latest changes that long after launch, as tapping its row does), "page risks" reads three
+pages with what Hermes's scanner reports for each: a zero-width space only, a right-to-left
+override, instructions; "page risks with a digest" also delivers Research Buddy's Daily digest
+while the second page is read, "overnight" plays a night of a Bot working on its own, as Hermes
+stores it: a message to Ada and two background checks, then over about 12 s a failed test run's and
+a fetch's completion notices, a follow-up with two commands and `[SILENT]`, Ada's reply
 carried back by the delivery's notice, a batch of helpers' results with one timed out, and Ada's
 machine-style brief; `docs/chat.md` §2a), "bot messages" sends five messages to other Bots in
 both shapes Hermes has (`Tools/mock-hermes/processes.py`): `message_agent` to Ada, replied about 3 s
@@ -407,6 +421,13 @@ checks included (`health: "prompt"` keeps those quick), until the process gets a
 of CPU every `gap` seconds (5–30 by default), when everything waiting goes out at once. It is what
 Hermes did at load 500 on 2026-10-19, and how the app tells busy from offline
 ([connecting-and-voice.md](connecting-and-voice.md) §8); `{"seconds": 0}` ends it.
+`POST /api/mock/rotate-token` on the backend mock changes the session token in place, as a
+`hermes serve` restart does: the start page carries the new one and the old one gets 401
+(`{"token": "..."}` picks it). `{"blips": n}` refuses the next n signed-in calls that carry the
+right token, a passing hiccup, and `{"refuse": true}` refuses every token from then on, a
+backend that never takes the sign-in (`false` lifts it). Once the route is used, the mock logs
+each start page read and each refused call by path, never the token, so a refusal's cost can be
+counted ([setup.md](setup.md) §4.1).
 `--token-flush SECONDS` on either mock holds each chat-list read (`GET /api/sessions`) that long
 while any run is under way, as Hermes does while it writes a running reply's token counts
 (`flush_for_read`, up to 5 s): the person's own turns then slow the chat list, which must never
@@ -479,6 +500,22 @@ it names, answers 4001 `not_found`, and a command Hermes doesn't have answers 40
 `unsupported_command` where the legacy dispatcher says 4018. The log prints each admission, each
 command and each refusal, and each `session.list` and `session.create`. Without it, a
 `prompt.submit` key the legacy dispatcher doesn't know answers 4000, as on Hermes.
+With the session authority a Bot Chat's approvals and questions are session events, as Hermes Agent
+0.23.4 asks them: `approval.request` and `clarify.request` with a `prompt_id` and the turn's
+`execution_generation`, `<kind>.settled` when one goes, and the waiting ones listed in
+`session.resume`'s `prompts`. `approval.respond` and `clarify.respond` take exactly `session_id`,
+`execution_generation`, `prompt_id` and `choice` (or `answer`), checked in Hermes's order: other
+keys answer 4001 `invalid_params`, a socket that didn't create or resume the chat
+`permission_denied`, an ended turn's generation `stale_generation`, and a prompt that is gone
+`{status: "already_resolved"}`. The log prints each answer with its UTC time and keys, and how it
+went. `--prompt-shape server-request` asks as gateways before 0.23 do (a server request, answered as
+its JSON-RPC response), and so does any message with the word "older" in it, for one turn;
+`--prompt-shape events` asks with events even without the session authority. `POST
+/api/mock/answer-elsewhere` answers the newest waiting prompt as another device would (with
+`{"settle": false}` it sends no `<kind>.settled`, so the app's own answer comes second and is
+`already_resolved`), and `POST /api/mock/new-generation` moves that prompt's turn to a new
+generation, so the app's answer is refused as stale. `POST /api/mock/refuse-answer` refuses the
+next answer with `{"reason": …}` (`invalid_params` by default) while its prompt keeps waiting.
 `session.steer` refuses 4010 "agent does not support steer" in a turn's first half second (its
 agent being built; 6 s when the message says "cold start", as on a loaded Mac) and answers `rejected` when idle; while Hermes compacts the chat (a "snapshot"
 message with "compact", or a Bot Chat's "slow … compact", compacts for 8 s after its first step,
@@ -678,10 +715,18 @@ line, in a sentence, `www.`, a Markdown link, `localhost`, one in code) to check
 does after a photo of a supplement box; "clarify open" in a Bot Chat asks one in words; "clarify
 twice" asks two at once (parallel tool calls). Each runs as a clarify step ("Asking a question"),
 as in Hermes, and "… later" (a Bot Chat) asks 4 s after the message, so it arrives while you type
-the next one (the dock, `docs/quick-actions.md` §1).
+the next one (the dock, `docs/quick-actions.md` §1). The backend stores each clarify as Hermes
+does: the assistant's `clarify` call with the questions the model asked (choices without
+"(Recommended)"), then the tool result in the shape of `tools/clarify_tool.py` `_result`. That is
+one response per question with `status` answered, skipped (sent as null or empty) or unanswered,
+and the `outcome`: submitted, `timed_out`, or cancelled when the reply was stopped. So a reload
+or a relaunch reads the answers back next to their questions.
 "clarify pair" (a Bot Chat or a Hermes chat) asks two questions in one card, the first with a long
-pick; `-HERMES_CLARIFY_STEP 2` opens such a card at its second question with the first answered
-by its first pick, so its one-line summary shows without a click (the Mac).
+pick, also as a clarify step; `-HERMES_CLARIFY_STEP 2` opens such a card at its second question
+with the first answered by its first pick, so its one-line summary shows without a click (the Mac).
+"approve clarify" in a Bot Chat or a Hermes chat on the socket asks for approval and a question at
+once (parallel tool calls), two server requests answered by their own ids, the approval listed
+first, as over `/v1/runs`.
 
 Bot Mode's numbers ([inbox.md](inbox.md) §5, [bots-groups-skills.md](bots-groups-skills.md) §2):
 `backend.py --group-counts` adds two group chats to Launch crew. Ada and Ops are in all three.
@@ -743,8 +788,12 @@ an unknown command and `status` says 1.5.0. On a simulator, enrol Face ID with `
 a check with `notifyutil -p com.apple.BiometricKit_Sim.pearl.match`.
 
 UI tests (`HermesUITests`, `UITests/`) run against the mock: start it first, then
-`xcodebuild test -scheme HermesUITests -destination 'platform=iOS Simulator,name=…'`
-(other ports: `HERMES_MOCK_GATEWAY=… HERMES_MOCK_BACKEND=…`).
+
+```sh
+xcodebuild test -scheme HermesUITests -jobs 5 -parallel-testing-enabled NO \
+  -destination 'platform=iOS Simulator,name=…'
+# other ports: add HERMES_MOCK_GATEWAY=… HERMES_MOCK_BACKEND=…
+```
 
 With `--gateway-port 18642` the backend also has projects (`Tools/mock-hermes/projects.py`): the
 design's Hermes App, Homelab, Blog, Hermes Agent fork and dotfiles, an archived Portfolio written
@@ -984,28 +1033,33 @@ and does nothing), and `remove gateway <name>` removes a gateway as Remove in Se
 does once its alert is confirmed, without the alert; it removes only a gateway at 127.0.0.1,
 localhost or ::1 and logs a refusal for any other, so a drive can't remove a real gateway from the
 shared Hermes Dev preferences. `stopnotifications gateway <name>` does what Stop Notifications on
-that gateway's notification page does once confirmed, for the same local gateways only. Each step
-logs `HERMES_MAC_DRIVE` with the Settings window's title, so the page shown can be checked without a
-screenshot (`App/Support/MacDebugDriver.swift`), on standard output and in `-HERMES_MAC_DRIVE_LOG
-<file>` when it's given; `tabs` logs how many Settings tabs show, of how many, and `maintabs` which
-of the chats window's toolbar items show. Capture with
-`screencapture -x -o -l <window id>`. `-HERMES_SETTINGS_TABS_START <width>` starts the Settings
-tabs' width too narrow, to watch the toolbar check widen it. `-HERMES_LAUNCH_AGENTS_DIR <folder>`
-points Run at Full Priority (Setup → Priority) at a stand-in LaunchAgents folder and only logs its
-`launchctl` calls (`HERMES_LAUNCHCTL …`); the mock's `throttled-here` and `priority-here` states
-use `build/mock-launch-agents`. The main window's bars (the sidebar's footer, the composer) don't
-draw in an off-Space capture, so `-HERMES_GALLERY priority` shows the footer with its priority
-notice (at the sidebar's narrowest and usual widths, and with large text where SwiftUI scales it)
-and the update's result for the connected gateway; `priority:update` updates Hermes first, and
-`priority:update:fix` then runs Run at Full Priority (docs/setup.md §4.17). With `priority-here`,
-`priority:update` shows the app putting the gateway back at full priority by itself, and
-`priority:restart` does the same after Plugins' Restart Gateway (the mock's plist in
-`build/mock-launch-agents` says Interactive again; pointed at another folder, it stays without).
-`priority:states` draws each of the Mac line's states (`macPriorityNotice`, its next start,
-restarting and restored variants, and the connection alone) at the same widths and sizes from
-sample reads, with no Bot Mode. `-appearance light` or `dark` picks the gallery's look,
-`-HERMES_GALLERY_LOOK light+contrast` or `dark+contrast` adds Increase Contrast, and
-`+reducemotion` (`light+reducemotion`) Reduce Motion, which holds the restarting spinner still.
+that gateway's notification page does once confirmed, and `setup gateway <name>` what Set Up… on its
+row does (it clears the stop and checks again), for the same local gateways only. `checkagain
+gateway <name>` does what Check Again on such a row does and returns at once, so the `push` steps
+after it show the row checking, then its answer; it acts on local gateways only. `push` logs each
+gateway's notification state, whether its stop is kept, the badge's count and the Dock's label, and
+`look light|dark|system` sets the app's appearance for that run without touching the Appearance
+setting, so one run can show a page both ways. Each step (`App/Support/MacDebugDriver.swift`) logs
+`HERMES_MAC_DRIVE` with the Settings window's title, so the page shown can be checked without a
+screenshot, on standard output and in `-HERMES_MAC_DRIVE_LOG <file>` when it's given; `tabs` logs
+how many Settings tabs show, of how many, and `maintabs` which of the chats window's toolbar items
+show. Capture with `screencapture -x -o -l <window id>`. `-HERMES_SETTINGS_TABS_START <width>`
+starts the Settings tabs' width too narrow, to watch the toolbar check widen it.
+`-HERMES_LAUNCH_AGENTS_DIR <folder>` points Run at Full Priority (Setup → Priority) at a stand-in
+LaunchAgents folder and only logs its `launchctl` calls (`HERMES_LAUNCHCTL …`); the mock's
+`throttled-here` and `priority-here` states use `build/mock-launch-agents`. The main window's bars
+(the sidebar's footer, the composer) don't draw in an off-Space capture, so `-HERMES_GALLERY
+priority` shows the footer with its priority notice (at the sidebar's narrowest and usual widths,
+and with large text where SwiftUI scales it) and the update's result for the connected gateway;
+`priority:update` updates Hermes first, and `priority:update:fix` then runs Run at Full Priority
+(docs/setup.md §4.17). With `priority-here`, `priority:update` shows the app putting the gateway
+back at full priority by itself, and `priority:restart` does the same after Plugins' Restart Gateway
+(the mock's plist in `build/mock-launch-agents` says Interactive again; pointed at another folder,
+it stays without). `priority:states` draws each of the Mac line's states (`macPriorityNotice`, its
+next start, restarting and restored variants, and the connection alone) at the same widths and sizes
+from sample reads, with no Bot Mode. `-appearance light` or `dark` picks the gallery's look,
+`-HERMES_GALLERY_LOOK light+contrast` or `dark+contrast` adds Increase Contrast, and `+reducemotion`
+(`light+reducemotion`) Reduce Motion, which holds the restarting spinner still.
 
 A Mac window that isn't on screen (the screen locked, another Space, behind other windows) lays
 out differently: AppKit solves its split view's constraints from each column's minimum size, and a
@@ -1189,7 +1243,18 @@ backend mock started with `--token <t>` and the app given `-HERMES_MOCK_TOKEN <t
 - `mode chats; scroll sidebar 2000 3`: the chat list from the top to its end and back, 3 times,
   at 2000 points a second (`--many-chats` makes it long).
 - `cycle 3 chat:#0,chat:#5,bot:#0,group:#0,…`: opens each in turn for 4 s, 3 rounds. A target is
-  `chat:<id>`, `bot:<name>`, `group:<id>`, or `#<n>` for its place in the list.
+  `chat:<id>`, `bot:<name>`, `group:<id>`, or `#<n>` for its place in the list. Each switch writes
+  `switch <previous> → <target> in <ms> ms (start=<ms> end=<ms>)` to the drive log and as a `MARK`
+  in the hang log (`none` before the first). It runs from the moment the drive makes the switch to
+  the end of the first display cycle that commits after it: an observer of the main run loop going
+  to wait, ordered just after Core Animation's commit, where AppKit lays out and draws the window.
+  `start` and `end` are in the hang log's time, so a `HANG` line reads against the switch it's in;
+  a hang that starts inside a switch and ends after its `end` is work the switch left for a later
+  frame, which the time doesn't count. With `cycle 3 chat:#0,…,chat:#5,bot:#0,bot:#1,group:#0,group:#1`,
+  Chats to Bots is `chat:#5 → bot:#0` and Bots to Chats `group:#1 → chat:#0` (rounds 2 and 3);
+  take the median of each over the runs. Start the backend mock with `--many-chats 200
+  --group-counts`: without `--group-counts` it has one group chat, `group:#1` isn't found and the
+  drive goes on to the next target.
 - `burst 50 5`: `POST /api/mock/burst {count, seconds}` sends that many messages within that time,
   across the newest chats, between Bots and into group chats (every tenth).
 - `sleepwake 30`: the sleep notice the app hears from the system, the mock's sockets cut for 30 s

@@ -9,6 +9,7 @@ its sessions, writing turns into its store. Bot Chats keep backend.py's own scri
 Scripted chat behaviour by message content (gateway-protocol events):
   contains "approve"  -> asks to run a command (an `approval` server request; "approve script":
                          a long heredoc, taller than the card's command box)
+  contains "approve" and "clarify" -> an approval and a question wait at once, the approval first
   contains "fail"     -> the turn fails (recoverable)
   contains "key expired" / "signed out" -> the provider refused its key / sign-in (error_surface)
   contains "slow"     -> a long multi-tool turn (stop, reconnect)
@@ -139,7 +140,7 @@ def resume_chat(params):
     with G.LOCK:
         count = len(G.MESSAGES.get(stored, []))
     return {"session_id": sid, "resumed": stored, "message_count": count, "messages": [], "messages_omitted": True,
-            **({"execution_generation": runtime.get("execution_generation", 0)} if B["CONFIG"].get("session_authority") else {}),
+            **({"execution_generation": runtime.get("generation", 0)} if B["CONFIG"].get("session_authority") else {}),
             "info": {**session_model(stored), "running": runtime["running"]},
             **B["live_turn"](runtime), "running": runtime["running"], "session_key": stored,
             "status": "streaming" if runtime["running"] else "idle", "open_requests": B["open_requests"](sid),
@@ -167,7 +168,7 @@ def turn_elsewhere(stored, text, reply, seconds, display_kind="internal_notifica
         with B["LOCK"]:
             runtime = B["RUNTIME"][sid]
             runtime.update(running=True, interrupt=False, turn_started=time.time())
-            runtime["execution_generation"] = runtime.get("execution_generation", 0) + 1
+            runtime["generation"] = runtime.get("generation", 0) + 1
             runtime["inflight"] = {"user": text, "assistant": "", "streaming": True, "display_kind": display_kind}
         G.add_message(stored, "user", text, **extra)
         emit(sid, "session.info", {"running": True})
@@ -532,13 +533,53 @@ def summarise(result):
     return json.dumps(result)[:120]
 
 
-def clarify(sid, params, timeout=300):
-    return B["clarify_step"](sid, params, timeout=timeout)
+def clarify(sid, stored, params, timeout=300):
+    return B["clarify_step"](sid, stored, params, timeout=timeout, add=G.add_message)
+
+
+def gated_clarify_turn(sid, stored):
+    """An approval in front of a question, as in Bot Chats (backend.py `gated_clarify`): both server
+    requests wait at once, the approval first, each answered by its own id."""
+    command = "rm -rf ./build && make release"
+    stream(sid, "I'll clean the build folder, and I need one answer before I deploy.")
+    results = {}
+
+    def approve():
+        results["approval"] = B["server_request"](sid, "approval", {
+            "request_id": uuid.uuid4().hex, "command": command, "description": "Recursive delete",
+            "pattern_key": "rm_rf", "pattern_keys": ["rm_rf"], "tool_name": "terminal",
+            "allow_session": True, "allow_permanent": True})
+
+    def question():
+        results["clarify"] = clarify(sid, stored, {"questions": [{"qid": "where", "question": "Where should I deploy the build?",
+                                                                 "choices": ["Staging (Recommended)", "Production"]}]})
+    threads = [threading.Thread(target=approve), threading.Thread(target=question)]
+    for t in threads:
+        t.start()
+        time.sleep(0.15)
+    for t in threads:
+        t.join()
+    if interrupted(sid):
+        return finish(sid, stored, "", status="interrupted")
+    if (results.get("approval") or {}).get("choice", "deny") == "deny":
+        built = "I left the build folder alone"
+    else:
+        tool(sid, stored, "terminal", {"command": command}, 1.6, context=command,
+             result=json.dumps({"output": "Release build succeeded in 41.2s", "exit_code": 0}))
+        built = "The release build **succeeded in 41.2 s**"
+    said = ((results.get("clarify") or {}).get("answers") or {}).get("where")
+    said = said.replace(" (Recommended)", "") if isinstance(said, str) and said.strip() else None
+    answer = f"{built}. Deploying to **{said}** now." if said else f"{built}. No answer on where, so I'll hold the deploy."
+    stream(sid, answer)
+    return finish(sid, stored, answer)
 
 
 def run_request_turn(sid, stored, lower):
     """Scripted turns that stop to ask for something. Returns True when one ran."""
     ask = B["server_request"]
+    if "approve" in lower and "clarify" in lower:
+        gated_clarify_turn(sid, stored)
+        return True
     if "batch" in lower:
         commands = ["docker system prune -af", "rm -rf ~/Library/Caches/hermes", "git clean -fdx"]
         results = [None] * len(commands)
@@ -561,7 +602,7 @@ def run_request_turn(sid, stored, lower):
         answer = f"Flagged command: {(r or {}).get('choice', 'none')}."
     elif "clarify dose" in lower:
         # A long question with short picks, like a supplement's dose: the dock shows it whole.
-        r = clarify(sid, {"questions": [B["CLARIFY_DOSE"]]})
+        r = clarify(sid, stored, {"questions": [B["CLARIFY_DOSE"]]})
         answer = f"Saved with: {json.dumps((r or {}).get('answers'), ensure_ascii=False)}."
     elif "clarify twice" in lower:
         # Two questions at once (parallel tool calls): the dock says "1 of 2" and steps through them.
@@ -570,7 +611,7 @@ def run_request_turn(sid, stored, lower):
                 {"questions": [{"qid": "skip", "question": "Which topics should the daily digest skip from now on?"}]}]
 
         def one(index):
-            results[index] = clarify(sid, asks[index])
+            results[index] = clarify(sid, stored, asks[index])
         threads = [threading.Thread(target=one, args=(i,)) for i in range(2)]
         for t in threads:
             t.start()
@@ -579,30 +620,30 @@ def run_request_turn(sid, stored, lower):
             t.join()
         answer = "Answers: " + "; ".join(json.dumps((r or {}).get("answers"), ensure_ascii=False) for r in results) + "."
     elif "clarify steps" in lower:
-        r = clarify(sid, {"questions": [
+        r = clarify(sid, stored, {"questions": [
             {"qid": "dates", "question": "Which dates?", "choices": ["14–17 Nov", "21–24 Nov"]},
             {"qid": "area", "question": "Where would you like to stay in Lisbon?", "choices": ["Alfama", "Chiado", "Príncipe Real"]},
             {"qid": "budget", "question": "What's the nightly budget?"}]})
         answer = f"Got it: {json.dumps((r or {}).get('answers'))}."
     elif "clarify multi" in lower:
-        r = clarify(sid, {"questions": [{"qid": "notes", "question": "Which changes should go in the 1.3 release notes?",
+        r = clarify(sid, stored, {"questions": [{"qid": "notes", "question": "Which changes should go in the 1.3 release notes?",
                                                 "choices": ["Bot Chat routine cards", "Faster reconnects", "Typed throws migration", "Internal refactors"],
                                                 "multi_select": True}]})
         answer = f"Including: {json.dumps((r or {}).get('answers'))}."
     elif "clarify open" in lower:
-        r = clarify(sid, {"questions": [{"qid": "skip", "question": "Which topics should the daily digest skip from now on?"}]})
+        r = clarify(sid, stored, {"questions": [{"qid": "skip", "question": "Which topics should the daily digest skip from now on?"}]})
         answer = f"Noted: {json.dumps((r or {}).get('answers'))}."
     elif "clarify pair" in lower:
-        r = clarify(sid, {"questions": B["CLARIFY_PAIR"]})
+        r = clarify(sid, stored, {"questions": B["CLARIFY_PAIR"]})
         answer = f"Set up with: {json.dumps((r or {}).get('answers'), ensure_ascii=False)}."
     elif "clarify long" in lower:
         # A real ask: a long question, and picks too long for one line (three on an iPhone).
-        r = clarify(sid, {"questions": [{"qid": "swap", "question": "Pull Appeeky volume and difficulty for replacement keywords (e.g. carryon, camping, flight, beach, essentials) and bring you an exact keyword-field swap? Costs roughly 20–30 Appeeky credits.",
+        r = clarify(sid, stored, {"questions": [{"qid": "swap", "question": "Pull Appeeky volume and difficulty for replacement keywords (e.g. carryon, camping, flight, beach, essentials) and bring you an exact keyword-field swap? Costs roughly 20–30 Appeeky credits.",
                                                 "choices": ["Yes, research and draft the swap, then note which keywords changed and why (Recommended, about 25 credits)", "Leave keywords as they are",
                                                             "Draft from judgement, no credit spend"]}]})
         answer = f"Going with: {json.dumps((r or {}).get('answers'))}."
     elif "clarify" in lower:
-        r = clarify(sid, {"questions": [{"qid": "db", "question": "Which database should I run the migration against first?",
+        r = clarify(sid, stored, {"questions": [{"qid": "db", "question": "Which database should I run the migration against first?",
                                                 "choices": ["Staging — Safe to reset; refreshed nightly", "Production — Takes a backup first",
                                                             "A local copy — Docker, on this Mac"]}]})
         answer = f"Running against: {json.dumps((r or {}).get('answers'))}."
@@ -672,7 +713,7 @@ def run_request_turn(sid, stored, lower):
              "detail": "Render Mermaid diagrams to SVG."}])
         answer = f"Add-ons: {summarise(r)}."
     elif "timeout" in lower:
-        r = clarify(sid, {"questions": [{"qid": "x", "question": "Quick check: go ahead?", "choices": ["Yes", "No"]}]}, timeout=6)
+        r = clarify(sid, stored, {"questions": [{"qid": "x", "question": "Quick check: go ahead?", "choices": ["Yes", "No"]}]}, timeout=6)
         answer = "No answer, so I carried on with the safe default."
     else:
         return False

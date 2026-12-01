@@ -257,6 +257,9 @@ review requests and stops have none, so the plugin's gateway process also tails 
 once across processes, and a board seen for the first time starts from now, never the backlog.
 Without the plugin, cards send nothing ([plugins.md](plugins.md)).
 
+A Bot's own cards also show in its Bot Chat, counted by what they need, with Inspect, Open Chat
+and Mark Done ([bots-groups-skills.md](bots-groups-skills.md) §1.4).
+
 | Board event | Notice kind | Title | Level |
 |---|---|---|---|
 | `blocked` waiting on a person (not `dependency` or `transient`) | `card_needs_you` | "Ada needs you on “Write the App Store listing”", with the question | Time Sensitive; **Reply…** answers as in §3 (comment, then Ready) |
