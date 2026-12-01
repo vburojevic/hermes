@@ -16,6 +16,13 @@ struct WindowLayoutTests {
         #expect(layout.docksSidebar)
     }
 
+    @Test func theBoardOffersFilterWhereItsBarHasRoom() {
+        #expect(WindowLayout.boardBarShowsFilter(isCompact: false, barIsVertical: false))
+        #expect(!WindowLayout.boardBarShowsFilter(isCompact: true, barIsVertical: false))
+        #expect(WindowLayout.boardBarShowsFilter(isCompact: true, barIsVertical: true))
+        #expect(WindowLayout.boardBarShowsFilter(isCompact: false, barIsVertical: true))
+    }
+
     @Test func theSidebarStepsAsideBelowSevenHundred() {
         #expect(layout(at: 700).docksSidebar)
         #expect(!layout(at: 700).isNarrow)

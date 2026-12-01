@@ -946,6 +946,13 @@ code with syntax colours, a language label and Copy, horizontal rules, and image
   portrait, 669 × 951), and any other keeps it beside the chat (the Duo's inner display in
   landscape, 951 × 669). A compact width (iPhone, the Duo's outer display, a Split View half)
   shows the chat list and pushes the chat over it ([design-to-swiftui.md](design-to-swiftui.md) §6).
+- **The iPhone Duo's vertical bar** ([design-to-swiftui.md](design-to-swiftui.md) §6). On the
+  outer display, and on the inner one except in portrait, the detail's bar runs down the side. A
+  group chat's bar keeps Activity, then Group settings, as their symbols there; the Board pins
+  New Card right under Back and adds Filter below it, which a compact horizontal bar leaves out.
+  Sheets with Cancel and a confirm button put Cancel first, then the confirm button, each with its
+  symbol. A sheet whose only button closes it keeps its horizontal bar. Everywhere else, and on
+  the Mac, the bars look as they did.
 - **A narrow Mac window** (`WindowLayout`, `screens/mac/narrow-window.elyx`). The window can be
   made as narrow as 480 pt (and 520 pt high). At 700 pt and wider everything is as above.
   - Under 700 pt the sidebar steps aside on its own; the window never resizes for it. The toolbar's
@@ -1208,6 +1215,9 @@ once when the chat's stored rows show the other turn ending.
 - Dynamic Type: a reply's actions (copy, share, listen, branch, more) grow with the text up to
   44 pt, so the row still fits, and the "Earlier messages" line wraps in full at the
   accessibility sizes.
+- A bar item shown as its symbol in the iPhone Duo's vertical bar still reads its word to
+  VoiceOver ("Activity", "Group settings", "New Card", "Show cards for", "Cancel", "Save"), the
+  same as in a horizontal bar (§4).
 - Not built yet: one VoiceOver container per turn with the steps summarised ("3 steps") and
   skipped by default.
 

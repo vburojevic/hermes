@@ -98,6 +98,7 @@ struct ReviewChangesSheet: View {
                     Button("Close", systemImage: "xmark") { dismiss() }
                 }
             }
+            .keepsHorizontalBar()
             .safeAreaBar(edge: .bottom) {
                 PairedSheetButtons(
                     secondary: String(localized: "Done"), onSecondary: { dismiss() },

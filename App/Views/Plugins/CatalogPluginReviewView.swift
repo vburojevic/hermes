@@ -338,6 +338,7 @@ private struct ProfilePicker: View {
                     Button(String(localized: "Done"), systemImage: "checkmark") { dismiss() }
                 }
             }
+            .keepsHorizontalBar()
         }
         #if os(macOS)
         .frame(width: 380, height: 420)

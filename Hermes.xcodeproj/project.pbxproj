@@ -40,6 +40,7 @@
 		20623955B4DCDBFFB4F07A3D /* BoardModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BF0637C55B964A45E3D01AA /* BoardModel.swift */; };
 		20A2038E7DD4EA336624CFF1 /* SetupOverviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 838A0DCB68F713AD1796A723 /* SetupOverviewView.swift */; };
 		20ED0A86CBE0F1AE0BC95301 /* MarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64008DDC964C1C69C8B394C9 /* MarkdownView.swift */; };
+		21C95313A1902B86CA701AB9 /* VerticalBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A25629EDCA60331BD802B852 /* VerticalBar.swift */; };
 		22150A76E4D001D6274E42DC /* VoiceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C97DF02257238BF57306A10B /* VoiceSettingsView.swift */; };
 		231131FFB24E9282959561D7 /* BoardCardDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC56E7D8E3B85C5092025C9C /* BoardCardDetailView.swift */; };
 		235BF6690F11A25B1DA5D828 /* ListenViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52DB9C9178484F460FCC7459 /* ListenViews.swift */; };
@@ -606,6 +607,7 @@
 		A10CCD80E543E6E1E4F17479 /* NowPlayingPublisher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingPublisher.swift; sourceTree = "<group>"; };
 		A1C976FDFA49A2BC736F66D3 /* PluginOfferCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginOfferCard.swift; sourceTree = "<group>"; };
 		A20B62887DA33B2D81F9CE7A /* SetupCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupCenter.swift; sourceTree = "<group>"; };
+		A25629EDCA60331BD802B852 /* VerticalBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VerticalBar.swift; sourceTree = "<group>"; };
 		A3E5DF5B94D19CAC9ABC78C1 /* HelperViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperViews.swift; sourceTree = "<group>"; };
 		A526CB3D525BDF1E197EEFBC /* AnswerFromActivityIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnswerFromActivityIntent.swift; sourceTree = "<group>"; };
 		A561B3A740221D8E69A1230F /* InboxListParts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxListParts.swift; sourceTree = "<group>"; };
@@ -1242,6 +1244,7 @@
 				F64F1CA13067D78A8E375D18 /* SetupViews.swift */,
 				5EFF89F60A2BD93A621783F1 /* Shaders.metal */,
 				F9F767ABBADB39D58165E593 /* Theme.swift */,
+				A25629EDCA60331BD802B852 /* VerticalBar.swift */,
 			);
 			path = Design;
 			sourceTree = "<group>";
@@ -2077,6 +2080,7 @@
 				EEBB26CBEA825B506837FF01 /* TurnExtras.swift in Sources */,
 				23B57873A2D3008FDE703B31 /* UnreadStore.swift in Sources */,
 				CCB83E5FDF3DEA9C3FBB3032 /* UserBubble.swift in Sources */,
+				21C95313A1902B86CA701AB9 /* VerticalBar.swift in Sources */,
 				12B48C568E5C443FA1378DB1 /* VoiceMessageViews.swift in Sources */,
 				43DD54BB30E936BE9CC68161 /* VoiceRecorder.swift in Sources */,
 				99AA83C101ED4F68D92B6B0E /* VoiceRecorderViews.swift in Sources */,

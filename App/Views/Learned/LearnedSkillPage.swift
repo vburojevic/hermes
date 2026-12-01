@@ -379,11 +379,13 @@ struct LearnedSkillEditor: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button { dismiss() } label: { BarItemLabel("Cancel", systemImage: "xmark") }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
+                    Button {
                         Task { await save() }
+                    } label: {
+                        BarItemLabel("Save", systemImage: "checkmark")
                     }
                     .disabled(draft == text || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }

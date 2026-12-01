@@ -19,6 +19,8 @@ struct BoardScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @State private var size: CGSize = .zero
+    /// The bar runs down the side (the iPhone Duo's outer display), with room for Filter.
+    @State private var barIsVertical = false
     @State private var targetedColumn: String?
     @State private var edgeFades = BoardEdgeFades(leading: false, trailing: false)
 
@@ -68,6 +70,7 @@ struct BoardScreen: View {
         .modifier(BoardCardPresentation(model: model, layout: layout,
                                         inspectorIdealWidth: BoardLayout.inspectorIdealWidth(isAccessibilitySize: dynamicTypeSize.isAccessibilitySize)))
         .toolbar { toolbar }
+        .readsVerticalBar($barIsVertical)
         #if os(macOS)
         .navigationTitle(String(localized: "\(model.projectName) Board"))
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -600,7 +603,7 @@ struct BoardScreen: View {
         #if os(macOS)
         ToolbarSpacer(.flexible)
         #endif
-        if !isCompact {
+        if WindowLayout.boardBarShowsFilter(isCompact: isCompact, barIsVertical: barIsVertical) {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Picker("Show", selection: Binding(get: { model.assigneeFilter }, set: { model.assigneeFilter = $0 })) {
@@ -615,7 +618,8 @@ struct BoardScreen: View {
                     Label(filterName, systemImage: "line.3.horizontal.decrease")
                         .labelStyle(.titleAndIcon)
                     #else
-                    Image(systemName: "line.3.horizontal.decrease")
+                    // A Label, so the vertical bar shows it; a horizontal bar shows the glyph.
+                    Label("Show cards for", systemImage: "line.3.horizontal.decrease")
                         .symbolVariant(model.assigneeFilter == nil ? .none : .circle.fill)
                     #endif
                 }
@@ -625,7 +629,9 @@ struct BoardScreen: View {
                 .disabled(!isReady)
             }
         }
-        ToolbarItem(placement: .primaryAction) {
+        // Pinned only in the vertical bar, right under Back, where it never moves into More. A bar
+        // across the top keeps it in Filter's capsule, as before.
+        ToolbarItem(placement: barIsVertical ? ToolbarItemPlacement.pinnedAction : .primaryAction) {
             #if os(macOS)
             Button("New Card", systemImage: "plus") { model.newCard = BoardModel.NewCardTarget() }
                 .labelStyle(.titleAndIcon)
@@ -637,6 +643,7 @@ struct BoardScreen: View {
                 .disabled(!model.isOnline || !isReady)
             #endif
         }
+        .keptInBar()
     }
 
     private var filterName: String {

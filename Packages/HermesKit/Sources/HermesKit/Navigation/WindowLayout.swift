@@ -37,6 +37,13 @@ public struct WindowLayout: Equatable, Sendable {
         width < height || width < sidebarCutoff
     }
 
+    /// Whether the Board's bar offers Filter (`docs/design-to-swiftui.md` §6): a regular-width bar
+    /// has room for it, a compact horizontal bar keeps New Card alone, and the iPhone Duo's
+    /// vertical bar, compact as it is, has room down the side.
+    public static func boardBarShowsFilter(isCompact: Bool, barIsVertical: Bool) -> Bool {
+        !isCompact || barIsVertical
+    }
+
     /// Too narrow for the sidebar beside the chat. An unmeasured window counts as wide.
     public var isNarrow: Bool { width > 0 && width < Self.sidebarCutoff }
 

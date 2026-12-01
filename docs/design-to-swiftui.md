@@ -223,6 +223,29 @@ code field. The Mac reads the pasteboard when asked.
   display, an iPhone in landscape, a narrow iPad window).
 - Detail-page actions float in a bottom bar (Task detail: Run Now, Pause) attached with
   `safeAreaBar(edge: .bottom)`.
+- The iPhone Duo's vertical bar (iOS 27.1, `App/Design/VerticalBar.swift`). On the outer
+  display, and on the inner one except in portrait, a detail column's bar and a sheet's run down
+  the side. Only items with a title and a symbol (a `Label`) join it, in this order: Back or
+  Cancel, the pinned item (`.topBarPinnedTrailing`, which `.pinnedAction` falls back to
+  `.primaryAction` from), then the rest; when it runs short, items go into More from the bottom
+  up, and those marked `keptInBar()` (`visibilityPriority(.high)`) go last.
+  - A text button's title is `BarItemLabel`: the word alone in a horizontal bar, as on iPhone,
+    iPad and Mac before, and word and symbol in the vertical bar (`toolbarVerticalEdge`). The
+    edge goes nil for a moment while the bar moves; nothing animates on it. VoiceOver reads the
+    word in both.
+  - Symbols are the design's, or the app's own for the same action: Cancel `xmark`, Save, Create
+    and Install `checkmark`, Reply `arrowshape.turn.up.left`, Copy `doc.on.doc`. A button with
+    neither (Pair) stays text and stays out of the vertical bar until the design names one.
+    The pairing access sheet keeps a horizontal bar (`keepsHorizontalBar()`), so Cancel and Pair
+    stay together.
+  - The Board pins New Card in the vertical bar (`.pinnedAction`, `keptInBar()`); a bar across
+    the top keeps it in Filter's capsule (`.primaryAction`), as before. Filter joins it where the
+    bar has room, a regular width or the vertical bar (`WindowLayout.boardBarShowsFilter`).
+  - A sheet whose only button closes it (Done, Close, Cancel) keeps its horizontal bar
+    (`keepsHorizontalBar()`, `toolbarVerticalBehavior(.disabled)`), as the design's Assign To,
+    Activity and Settings sheets do.
+  - Choose by the bar's edge or the window's size, never the device. No compression behavior is
+    set (`toolbarVerticalCompressionBehavior`): the design names none. The Mac keeps its toolbars.
 - Mac Settings: a page pushed inside a Settings tab (Setup's feature pages, Hermes's voice, a
   gateway's notifications, Browse All Apps…) carries `.settingsPage(back:)`. Its back button sits
   at the top of the page with ⌘[. The system one in the window's toolbar pushes the tab buttons

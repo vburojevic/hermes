@@ -309,6 +309,7 @@ struct AssignCardSheet: View {
                     Button("Cancel", systemImage: "xmark") { dismiss() }
                 }
             }
+            .keepsHorizontalBar()
         }
         #if os(iOS)
         .presentationDetents([.medium, .large])

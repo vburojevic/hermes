@@ -232,6 +232,7 @@ struct PluginKeysSheet: View {
                         Button(String(localized: "Cancel"), systemImage: "xmark") { dismiss() }
                     }
                 }
+                .keepsHorizontalBar()
         }
         #if os(macOS)
         .frame(width: 480, height: 460)
