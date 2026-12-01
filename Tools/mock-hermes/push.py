@@ -851,23 +851,32 @@ def install(backend_globals, gateway_module=None, relay_mode="simctl", gateway_n
         raise backend_globals["RPCError"](4018, f"not a quick/plugin/bundle/skill command: {params.get('name')}")
 
     def approval_respond(params):
-        # The session authority (0.23.3 and newer) answers its own `approval.respond`, which takes
-        # exactly session_id, execution_generation, prompt_id and choice (backend.py `authority_respond`).
-        if backend_globals["CONFIG"].get("session_authority") or "prompt_id" in params:
-            return backend_globals["method_approval_respond"](params)
+        # Hermes 0.23.4's session authority answers its own `approval.respond`, which takes exactly
+        # session_id, execution_generation, prompt_id and choice and refuses a `request_id` as
+        # invalid_params (gateway/session_controls.py@v0.23.4:1015, backend.py `authority_respond`).
+        # A chat asking the older way (`--prompt-shape server-request`, or "older" in its message) is
+        # answered the older way, by request id.
         request_id = params.get("request_id") or ""
-        choice = params.get("choice") or "deny"
         with backend_globals["LOCK"]:
             pending = backend_globals["PENDING"]
             rid = next((rid for rid, entry in pending.items() if entry["frame"]["method"] == "approval"
                         and entry["frame"]["params"].get("request_id") == request_id), None)
-            if rid is None:
+        if "prompt_id" in params or (rid is None and backend_globals["prompt_shape"](params.get("session_id") or "") == "events"):
+            return backend_globals["method_approval_respond"](params)
+        stamp = time.strftime("%H:%M:%S", time.gmtime())
+        log(f"approval.respond {stamp}Z keys={sorted(params)} (older shape)")
+        choice = params.get("choice") or "deny"
+        with backend_globals["LOCK"]:
+            pending = backend_globals["PENDING"]
+            if rid is None or rid not in pending:
                 return {"resolved": 0}
             pending[rid]["result"] = {"choice": choice}
             pending[rid]["event"].set()
         return {"resolved": 1}
 
     def request_answer(params):
+        stamp = time.strftime("%H:%M:%S", time.gmtime())
+        log(f"request.answer {stamp}Z keys={sorted(params)} (older shape)")
         rid = params.get("id") or ""
         with backend_globals["LOCK"]:
             entry = backend_globals["PENDING"].get(rid)

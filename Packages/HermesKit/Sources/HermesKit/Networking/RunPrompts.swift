@@ -451,3 +451,132 @@ public struct SessionPrompts: Sendable {
         return prompt.questionRequest(receivedAt: receivedAt).map(SessionPromptCard.question)
     }
 }
+
+/// The call an answer from a notification goes out as (`docs/notifications.md` §3), read from the
+/// session's `session.resume` snapshot. A gateway with the session authority (Hermes Agent 0.23)
+/// lists the prompts it waits on (`prompts`), and a prompt is answered with its own call; it
+/// refuses the older shapes. An older gateway lists its server requests (`open_requests`), which
+/// are answered the way they were asked. Each answer keeps the shape its prompt came in, and only
+/// one call is ever sent.
+public enum NotificationAnswer: Sendable, Hashable {
+    /// `approval.respond` or `clarify.respond` with the prompt's four keys.
+    case prompt(SessionPromptCall)
+    /// The older shapes: `approval.respond {session_id, choice, request_id}`, or `request.answer
+    /// {id, result: {answers}}` for a question.
+    case request(method: String, params: [String: JSONValue])
+    /// Hermes no longer waits on it: answered elsewhere, timed out, or its turn ended.
+    case gone
+
+    /// Whether Allow may go from outside the app (`ActivityAnswering`), as Hermes lists the approval.
+    public enum Check: Sendable, Hashable {
+        case allowed
+        /// A card fill or a flagged command: answered on its card in the app only.
+        case answerInApp
+        case gone
+    }
+
+    /// Allow Once, Deny, Save or Don't Save on the approval `requestID`: an approval's prompt id is
+    /// the request id its notice carries. With no snapshot (an older gateway that couldn't resume
+    /// the session), or one without `prompts`, the older call goes as it always has.
+    public static func approval(requestID: String, choice: ApprovalChoice, sessionID: String, snapshot: JSONValue?) -> NotificationAnswer {
+        let older = NotificationAnswer.request(method: "approval.respond", params: [
+            "session_id": .string(sessionID), "choice": .string(choice.rawValue), "request_id": .string(requestID),
+        ])
+        guard let snapshot, case .array? = snapshot["prompts"] else { return older }
+        if let prompt = listed(snapshot).first(where: { $0.promptID == requestID && $0.kind == RunPromptAnswer.Kind.approval.rawValue }) {
+            return call(prompt, result: .object(["choice": .string(choice.rawValue)]), sessionID: sessionID, snapshot: snapshot)
+        }
+        // A chat on the same gateway that asked the older way is answered that way.
+        return olderApproval(requestID, in: snapshot) != nil ? older : .gone
+    }
+
+    /// A question's pick or typed answer. The notice's request id isn't the prompt's, so the
+    /// question is found by its words (`wanted`), else it's the first one waiting, as a chat has
+    /// one question open at a time.
+    public static func question(wanted: String, answer text: String, sessionID: String, snapshot: JSONValue) -> NotificationAnswer {
+        let prompts = listed(snapshot).filter { $0.kind == RunPromptAnswer.Kind.clarify.rawValue && $0.questionRequest() != nil }
+        let requests: [HermesRequest] = if case .array(let open)? = snapshot["open_requests"] {
+            open.compactMap { row in
+                guard let id = row["id"]?.stringValue, row["method"]?.stringValue == "clarify" else { return nil }
+                return HermesRequest.parse(GatewayServerRequest(id: id, method: "clarify", params: row["params"] ?? .object([:])))
+            }
+        } else { [] }
+        func asks(_ request: HermesRequest) -> Bool {
+            if case .clarify(let items) = request.kind { return items.first?.question == wanted }
+            return false
+        }
+        func answering(_ prompt: RunPrompt) -> NotificationAnswer {
+            call(prompt, result: .object(["answers": .object([prompt.promptID: .string(text)])]), sessionID: sessionID, snapshot: snapshot)
+        }
+        func answering(_ request: HermesRequest) -> NotificationAnswer {
+            guard case .clarify(let items) = request.kind else { return .gone }
+            var answers: [String: JSONValue] = [:]
+            for (index, item) in items.enumerated() {
+                answers[item.id] = index == 0 ? .string(text) : .null
+            }
+            return .request(method: "request.answer", params: ["id": .string(request.id), "result": .object(["answers": .object(answers)])])
+        }
+        if let prompt = prompts.first(where: { $0.question == wanted }) { return answering(prompt) }
+        if let request = requests.first(where: asks) { return answering(request) }
+        if let prompt = prompts.first { return answering(prompt) }
+        if let request = requests.first { return answering(request) }
+        return .gone
+    }
+
+    /// Whether the Live Activity's Allow may answer `requestID`: it names only the id, so the
+    /// command comes from Hermes. A card fill, and a command Hermes's safety check flagged, are
+    /// answered on their card. Hermes 0.23 lists a flagged command with Allow Once and Deny alone
+    /// and no flag (`session_pending_controls.py` `register`), so an approval offering neither
+    /// this session nor always is answered on its card too, as is one that edits a card (`edit`).
+    public static func check(requestID: String, snapshot: JSONValue) -> Check {
+        if case .array(let rows)? = snapshot["prompts"],
+           let row = rows.first(where: { $0["prompt_id"]?.stringValue == requestID && $0["kind"]?.stringValue == RunPromptAnswer.Kind.approval.rawValue }) {
+            let choices = row["choices"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            let flagged = !choices.contains(ApprovalChoice.session.rawValue) && !choices.contains(ApprovalChoice.always.rawValue)
+            if flagged || row["edit"] != nil || PaymentFill.isPaymentFill(row["command"]?.stringValue) { return .answerInApp }
+            return .allowed
+        }
+        guard let approval = olderApproval(requestID, in: snapshot) else { return .gone }
+        return approval.smartDenied || approval.isPaymentFill ? .answerInApp : .allowed
+    }
+
+    /// How Hermes took the answer: a prompt's `{status}`, the older `approval.respond`'s count of
+    /// approvals it settled (`{resolved: 0}` for one already answered or timed out), or the older
+    /// `request.answer`'s `{status: "expired"}`.
+    public func outcome(result: JSONValue) -> SessionPromptOutcome {
+        switch self {
+        case .prompt: return SessionPrompts.outcome(result: result)
+        case .request:
+            if let resolved = result["resolved"]?.doubleValue, resolved < 1 { return .answeredElsewhere }
+            return result["status"]?.stringValue == "expired" ? .answeredElsewhere : .resolved
+        case .gone: return .answeredElsewhere
+        }
+    }
+
+    /// The prompts the snapshot lists, each with the id and generation its answer names.
+    private static func listed(_ snapshot: JSONValue) -> [RunPrompt] {
+        guard case .array(let rows)? = snapshot["prompts"] else { return [] }
+        return rows.compactMap { row in
+            guard let prompt = (try? JSONEncoder().encode(row)).flatMap({ try? JSONDecoder().decode(RunPrompt.self, from: $0) }),
+                  !prompt.promptID.isEmpty, prompt.executionGeneration != nil else { return nil }
+            return prompt
+        }
+    }
+
+    /// The prompt's own call, to the session the snapshot names: on 0.23 that is the session's
+    /// live id, which the answer must name, rather than the stored one the notice carries.
+    private static func call(_ prompt: RunPrompt, result: JSONValue, sessionID: String, snapshot: JSONValue) -> NotificationAnswer {
+        var book = SessionPrompts()
+        _ = book.list(snapshot["prompts"])
+        let session = snapshot["session_id"]?.stringValue ?? sessionID
+        return book.answer(prompt.promptID, result: result, sessionID: session).map(NotificationAnswer.prompt) ?? .gone
+    }
+
+    private static func olderApproval(_ requestID: String, in snapshot: JSONValue) -> ApprovalRequest? {
+        guard case .array(let open)? = snapshot["open_requests"] else { return nil }
+        return open.lazy.compactMap { row -> ApprovalRequest? in
+            guard let id = row["id"]?.stringValue, let method = row["method"]?.stringValue else { return nil }
+            return GatewayTurnDecoder.approval(from: GatewayServerRequest(id: id, method: method, params: row["params"] ?? .object([:])))
+        }.first { $0.requestID == requestID || $0.gatewayRequestID == requestID }
+    }
+}
