@@ -99,8 +99,11 @@ A chat runs over one of two transports, decided when a turn starts (`usesGateway
   events (see "Over the API server" below), so plans, diffs, full output, risk notes and the
   extras in this section only appear over the gateway protocol.
 
-Events are applied once per `seq`: a replay after a reconnect (`session.events.since`) and live
-delivery can overlap. An event for a chat with no turn running starts one when it is a turn event
+Events are applied once per `seq` within their replay epoch: a replay after a reconnect
+(`session.events.since`) and live delivery can overlap. Hermes Agent 0.23 stamps each event with its
+session's `replay_epoch`; when it releases a session's replay (a restart, or the session went quiet),
+the next events count from 1 in a new epoch and apply although their seqs are lower
+(`ReplayCursor`). An event for a chat with no turn running starts one when it is a turn event
 (`message.start`, `message.delta`, `message.interim`, `reasoning.*`, `tool.start`,
 `subagent.start`): a turn started by a routine, another device or another Bot shows live too.
 Those events carry no message, so the chat asks the live session for the turn
@@ -240,13 +243,20 @@ connection drops mid-turn (the socket, or a run's event stream twice in a row), 
 that is still running on the gateway. A note sent meanwhile waits for the re-attach, then steers.
 
 Hermes keeps the newest 512 events or 4 MiB of each session for the replay. A socket down longer
-than that gets `truncated: true` from `session.events.since`: the replay has a hole. The turn then
+than that gets `truncated: true` from `session.events.since`: the replay has a hole. Hermes Agent
+0.23 replays only to a catch-up that names the epoch of the events the chat applied
+(`{session_id, last_seen, replay_epoch}`); a call from another epoch, or without one, gets no events
+and `snapshot_required`, and an answer in another epoch than the one asked about is a hole too. A
+socket that falls too far behind a running turn gets `session.replay_gap` and no more of that
+session's events: the chat re-attaches, catches up and fills the hole the same way. The turn then
 reads the stored chat at once (Hermes stores as it goes) and takes the steps it missed from it
 (`LiveTurn.takeStored`): the stored steps in order, each call it saw live kept as it saw it, a call
 stored without its result still running, then what streamed in since. Nothing it did while the
 socket was down waits for the turn's end to show. After a gateway restart the session's events
 start again under a new `epoch` and runtime id: nothing is replayed, and the turn reads as it did.
-Mock: "flood" in a Bot Chat, with `POST /api/mock/drop-sockets {"outage": 10}` in its middle.
+Mock: "flood" in a Bot Chat, with `POST /api/mock/drop-sockets {"outage": 10}` in its middle; on the
+mock started as 0.23.4, "slow" with `POST /api/mock/release-replay` (a new epoch) or
+`POST /api/mock/replay-gap` in its middle.
 
 When Hermes keeps refusing the re-attach (half a minute of `4009` while a dropped socket's turn
 settles), the turn ends with "Couldn't reconnect to this chat. Reload to see how it ended." and

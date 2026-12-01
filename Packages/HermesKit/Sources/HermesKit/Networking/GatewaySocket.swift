@@ -42,12 +42,16 @@ public struct GatewayEvent: Sendable, Equatable {
     public var sessionID: String
     public var seq: Int?
     public var payload: JSONValue
+    /// The replay epoch `seq` counts in (Hermes Agent 0.23 stamps each session event with it);
+    /// nil from older gateways (`ReplayCursor`).
+    public var replayEpoch: String?
 
-    public init(type: String, sessionID: String, seq: Int?, payload: JSONValue) {
+    public init(type: String, sessionID: String, seq: Int?, payload: JSONValue, replayEpoch: String? = nil) {
         self.type = type
         self.sessionID = sessionID
         self.seq = seq
         self.payload = payload
+        self.replayEpoch = replayEpoch
     }
 
     init(params: JSONValue) {
@@ -55,6 +59,7 @@ public struct GatewayEvent: Sendable, Equatable {
         sessionID = params["session_id"]?.stringValue ?? ""
         seq = params["seq"]?.truncatedIntValue
         payload = params["payload"] ?? .object([:])
+        replayEpoch = params["replay_epoch"]?.stringValue
     }
 }
 
@@ -169,7 +174,8 @@ public actor GatewaySocket {
     /// The backend answers `gateway.ping` (it said `heartbeat` in `gateway.ready`).
     private var serverHeartbeat = false
     public private(set) var isOpen = false
-    /// Identifies the backend process; a change means event watermarks are void.
+    /// Identifies the backend process; a change means event watermarks are void. A session's own
+    /// replay epoch, which `session.events.since` takes, rides on its events (`ReplayCursor`).
     public private(set) var replayEpoch: String?
     /// The socket is served by the gateway's session authority (`gateway.ready` said
     /// `session_authority`, Hermes Agent 0.23.3 and newer), whose parameter rules differ from the

@@ -648,6 +648,9 @@ def emit(sid, kind, payload):
         if kind == "message.delta" and runtime.get("inflight"):
             runtime["inflight"]["assistant"] += str(payload.get("text") or "")
         event = {"type": kind, "session_id": sid, "seq": runtime["seq"], "payload": payload}
+        if CONFIG.get("session_authority"):
+            # gateway/session_events.py@v0.23.4:81: the authority stamps each frame with its session's epoch.
+            event["replay_epoch"] = runtime["epoch"]
         # Like Hermes' replay ring (tui_gateway/event_replay.py): 512 events or 4 MiB a session, oldest out
         # first, and a watermark of the newest one evicted, so a client that missed it hears `truncated`.
         frozen = {"type": kind, "session_id": sid, "payload": payload}
@@ -2398,8 +2401,9 @@ def method_profiles_create(params):
 
 def new_runtime(stored, profile, *, title=None, hidden=False):
     sid = uuid.uuid4().hex[:8]
+    # `epoch`: the session's replay epoch (gateway/session_events.py@v0.23.4 `SessionEvents.epoch`).
     RUNTIME[sid] = {"stored": stored, "profile": profile, "running": False, "interrupt": False, "seq": 0, "ring": [],
-                    "pending_title": title, "pending_hidden": hidden, "peers": set()}
+                    "epoch": uuid.uuid4().hex, "pending_title": title, "pending_hidden": hidden, "peers": set()}
     return sid
 
 
@@ -2567,7 +2571,8 @@ def method_session_resume(params):
                 **live_turn(runtime), "running": runtime["running"], "session_key": stored,
                 "started_at": session["started_at"], "status": "streaming" if runtime["running"] else "idle",
                 "open_requests": open_requests(sid),
-                **({"execution_generation": runtime.get("generation", 0), "prompts": open_prompts(sid)}
+                **({"execution_generation": runtime.get("generation", 0), "prompts": open_prompts(sid),
+                    "replay_epoch": runtime["epoch"], "last_sequence": runtime["seq"]}
                    if CONFIG.get("session_authority") else {}),
                 "queued": {"user": runtime["queue"][0]["text"]} if runtime.get("queue") else None}
 
@@ -2883,12 +2888,40 @@ def method_session_compress(params):
 
 def method_events_since(params):
     sid, runtime = runtime_for(params)
-    last = int(params.get("last_seen") or 0)
+    if CONFIG.get("session_authority"):
+        return authority_events_since(sid, runtime, params)
+    # The legacy dispatcher (tui_gateway/methods_session.py@v0.23.4:2185) takes `last_seen` and ignores
+    # `replay_epoch`; its `epoch` is the process's (gateway.ready's).
+    try:
+        last = int(params.get("last_seen", 0))
+    except (TypeError, ValueError):
+        raise RPCError(-32602, "invalid params: last_seen must be an integer")
     with LOCK:
         frames = [e for e, _size in runtime["ring"] if e["seq"] > last]
         truncated = last < runtime.get("evicted_through", 0)
         return {"events": frames, "latest_seq": runtime["seq"], "truncated": truncated, "count": len(frames),
                 "epoch": EPOCH, "open_requests": open_requests(sid)}
+
+
+def authority_events_since(sid, runtime, params):
+    """The session authority's replay (gateway/session_controls.py@v0.23.4:818, session_events.py `since`):
+    the events after the cursor, only under the epoch they were sent in. A cursor from another epoch, or
+    none (a client that sends no `replay_epoch`), or one past a hole gets no events and
+    `snapshot_required`: the client reads the stored chat instead."""
+    sequence = params.get("last_sequence", params.get("last_seen", 0))
+    epoch = params.get("replay_epoch")
+    if type(sequence) is not int or sequence < 0 or (epoch is not None and not isinstance(epoch, str)):
+        raise RPCError(4001, "invalid_params", {"reason": "invalid_params"})
+    with LOCK:
+        latest = runtime["seq"]
+        missing = epoch != runtime["epoch"] or sequence > latest or sequence < runtime.get("evicted_through", 0)
+        frames = [] if missing else [e for e, _size in runtime["ring"] if e["seq"] > sequence]
+        print(f"[backend] session.events.since {short_id(sid)} last_sequence={sequence} "
+              f"epoch={'match' if epoch == runtime['epoch'] else ('none' if epoch is None else 'stale')} "
+              f"-> {len(frames)} events{', snapshot_required' if missing else ''}", flush=True)
+        return {"events": frames, "latest_seq": latest, "last_sequence": latest, "epoch": runtime["epoch"],
+                "replay_epoch": runtime["epoch"], "truncated": missing, "snapshot_required": missing,
+                "count": len(frames), "open_requests": open_requests(sid)}
 
 
 def method_image_attach_bytes(params):
@@ -3393,6 +3426,49 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("reap") is not None:
                 threading.Timer(float(body["reap"]), reap_orphans).start()
             return self.send_json(200, {"ok": True, "dropped": len(peers)})
+        if url.path == "/api/mock/release-replay":
+            # Mock-only: Hermes no longer holds the sessions' replayed events (gateway/session_events.py@v0.23.4
+            # `release`, or the shared replay cache evicting them, or a gateway restarted under the same session
+            # ids). Under --session-authority the next event starts a new replay epoch from seq 1, and a replay
+            # from a cursor in the old one answers `snapshot_required`. Without it, the replay has a hole
+            # (`truncated`). Turns keep running. A `session_id` releases that session alone.
+            only = (body or {}).get("session_id")
+            with LOCK:
+                released = 0
+                for sid, runtime in RUNTIME.items():
+                    if runtime.get("dead") or not runtime["seq"] or (only and sid != only):
+                        continue
+                    if CONFIG.get("session_authority"):
+                        runtime["epoch"] = uuid.uuid4().hex
+                        runtime["seq"] = 0
+                        runtime["evicted_through"] = 0
+                    else:
+                        runtime["evicted_through"] = runtime["seq"]
+                    runtime["ring"] = []
+                    runtime["ring_bytes"] = 0
+                    released += 1
+            print(f"[backend] released the replay of {released} sessions", flush=True)
+            return self.send_json(200, {"ok": True, "released": released})
+        if url.path == "/api/mock/replay-gap":
+            # Mock-only: a socket fell too far behind a running turn (tui_gateway/transport.py's bounded backlog).
+            # Hermes 0.23.3 and newer sends it `session.replay_gap` and retires its subscription
+            # (gateway/session_events.py@v0.23.4:99): no more of that session's events reach it until it attaches
+            # again. The socket stays up.
+            with LOCK:
+                sent = []
+                for sid, runtime in RUNTIME.items():
+                    if runtime.get("dead") or not runtime["running"]:
+                        continue
+                    peers = [p for p in runtime["peers"] if p in CLIENTS]
+                    runtime["peers"] = set()
+                    frame = {"jsonrpc": "2.0", "method": "event", "params": {
+                        "type": "session.replay_gap", "session_id": sid,
+                        "payload": {"replay_epoch": runtime["epoch"], "latest_seq": runtime["seq"]}}}
+                    sent += [(peer, frame) for peer in peers]
+            for peer, frame in sent:
+                peer.send(frame)
+            print(f"[backend] session.replay_gap to {len(sent)} sockets", flush=True)
+            return self.send_json(200, {"ok": True, "sent": len(sent)})
         if url.path == "/api/mock/close-sessions":
             # Mock-only: another client closes the idle chats' sessions (Hermes's `session.close`, as Desktop
             # does) while this app's socket stays up. Its runtime ids are then unknown: the next call on one

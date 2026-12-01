@@ -335,7 +335,11 @@ and turn on **Bot Mode** for the gateway with `127.0.0.1:19119`, or add
 "slow" and "fail" work in Bot Chats too ("marathon" is "slow" for about 45 s, "flood" reads sixteen
 sources with about 4,800 events in under a minute, more than the replay ring keeps (512 events or
 4 MiB a session, as Hermes): `POST /api/mock/drop-sockets {"outage": 10}` in its middle and the
-re-attach's `session.events.since` answers `truncated` (`docs/chat.md` §2), "essay" streams a long
+re-attach's `session.events.since` answers `truncated` (`docs/chat.md` §2); started as 0.23.4 the mock
+replays only in the session's epoch, as Hermes does: `POST /api/mock/release-replay {session_id}`
+releases the replay (of every session without `session_id`), so the next events count from 1 in a new
+epoch and an old cursor gets `snapshot_required`, and `POST /api/mock/replay-gap` sends
+`session.replay_gap` to the sockets of running turns and stops their events; "essay" streams a long
 Markdown reply for about ten seconds, "widgets" is a coding turn of about 25 s: two files, a failing
 check, a third file and a passing one, with `inline_diff`s as Hermes renders them, and a steer sent
 during the check is read after it, "late reply" ends its turn saying nothing and stores the reply 12 s
