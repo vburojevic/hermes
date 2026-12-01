@@ -176,4 +176,27 @@ struct WindowLayoutTests {
         layout.inspectorChanged(open: true)
         #expect(!layout.showsSidebarOver)
     }
+
+    // MARK: Where the iPhone and iPad sidebar rests
+
+    @Test func aWindowTallerThanWideRestsWithTheSidebarAway() {
+        #expect(WindowLayout.restsSidebarHidden(width: 820, height: 1180))  // iPad, portrait
+        #expect(WindowLayout.restsSidebarHidden(width: 669, height: 951))  // iPhone Duo inner, portrait
+        #expect(WindowLayout.restsSidebarHidden(width: 1000, height: 1001))
+        #expect(!WindowLayout.restsSidebarHidden(width: 1000, height: 1000))
+        #expect(!WindowLayout.restsSidebarHidden(width: 1001, height: 1000))
+    }
+
+    @Test func aWideWindowUnderSevenHundredPointsRestsWithTheSidebarAway() {
+        #expect(WindowLayout.restsSidebarHidden(width: 699, height: 600))
+        #expect(!WindowLayout.restsSidebarHidden(width: 700, height: 600))
+        #expect(!WindowLayout.restsSidebarHidden(width: 700, height: 700))
+        #expect(WindowLayout.restsSidebarHidden(width: 700, height: 701))
+    }
+
+    @Test func aLandscapeWindowKeepsTheSidebarBesideTheDetail() {
+        #expect(!WindowLayout.restsSidebarHidden(width: 1180, height: 820))  // iPad, landscape
+        #expect(!WindowLayout.restsSidebarHidden(width: 951, height: 669))  // iPhone Duo inner, landscape
+        #expect(!WindowLayout.restsSidebarHidden(width: 1366, height: 1024))
+    }
 }

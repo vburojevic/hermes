@@ -209,12 +209,18 @@ code field. The Mac reads the pasteboard when asked.
   where reading is hardest and needed a second place for the rest.
 - Not built yet: the toolbar shrinking while scrolling (frame `chatReplyMinimized`).
 - One `NavigationSplitView` (`MainView` in `RootView`; balanced, sidebar 240–380 pt, ideally 290)
-  on every platform. The sidebar floats as inset glass by default on the current SDK. iPad in
-  portrait, or a window under 700 pt, hides the sidebar so the detail runs full width: the
-  system's sidebar button brings it back beside the detail, and picking something puts it away.
+  on every platform. The sidebar floats as inset glass by default on the current SDK. A window
+  taller than wide or under 700 pt (an iPad, or the iPhone Duo's inner display, in portrait)
+  hides the sidebar so the detail runs full width (`WindowLayout.restsSidebarHidden`, decided by
+  size, never by the device): the system's sidebar button brings it back beside the detail, and
+  picking something puts it away.
   The Inspector beside a chat and the Board hide it the same way. In a compact width (iPhone,
   narrow iPad windows) it collapses to a stack: the chat list is the root and what is picked
   pushes over it (`preferredCompactColumn`, driven by `CompactNavigation` in HermesKit).
+- Settings on iPhone and iPad (`SettingsView`) is chosen by size class, never by the device: two
+  columns (`ipadSettings`) at a regular width and a regular height (iPad full screen, the iPhone
+  Duo's inner display), the grouped list (`settings`) anywhere else (iPhone, the Duo's outer
+  display, an iPhone in landscape, a narrow iPad window).
 - Detail-page actions float in a bottom bar (Task detail: Run Now, Pause) attached with
   `safeAreaBar(edge: .bottom)`.
 - Mac Settings: a page pushed inside a Settings tab (Setup's feature pages, Hermes's voice, a

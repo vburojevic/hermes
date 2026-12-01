@@ -940,6 +940,12 @@ code with syntax colours, a language label and Copy, horizontal rules, and image
   finishes, and a warning tap when an approval arrives; none per token.
 - **Sizes.** The transcript is at most 760 pt wide (`Theme.readableWidth`), centred on iPad and
   Mac, with 20 pt side margins; the person's bubbles keep a 56 pt leading inset.
+- **Where the sidebar rests on iPhone and iPad** (`WindowLayout.restsSidebarHidden`). By the
+  window's size, never the device or its orientation: a window taller than wide, or under 700 pt
+  wide, puts the sidebar away behind its button (an iPad or the iPhone Duo's inner display in
+  portrait, 669 × 951), and any other keeps it beside the chat (the Duo's inner display in
+  landscape, 951 × 669). A compact width (iPhone, the Duo's outer display, a Split View half)
+  shows the chat list and pushes the chat over it ([design-to-swiftui.md](design-to-swiftui.md) §6).
 - **A narrow Mac window** (`WindowLayout`, `screens/mac/narrow-window.elyx`). The window can be
   made as narrow as 480 pt (and 520 pt high). At 700 pt and wider everything is as above.
   - Under 700 pt the sidebar steps aside on its own; the window never resizes for it. The toolbar's

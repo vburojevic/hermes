@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 import AppKit
 typealias PlatformImage = NSImage
 #else
+import GameController
 import UIKit
 typealias PlatformImage = UIImage
 #endif
@@ -78,23 +79,32 @@ enum Pasteboard {
     }
 }
 
-enum Device {
-    static var isPhone: Bool {
-        #if os(iOS)
-        UIDevice.current.userInterfaceIdiom == .phone
-        #else
-        false
-        #endif
-    }
+#if os(iOS)
+/// Whether a hardware keyboard is connected, kept current as one comes and goes. The slash and
+/// `@` menus show their key hints only then, on iPhone and iPad alike, whatever the display
+/// (`docs/composer.md` §5): the on-screen keyboard has no arrow keys or Tab to hint at.
+@Observable
+final class HardwareKeyboard {
+    static let shared = HardwareKeyboard()
 
-    static var isMac: Bool {
-        #if os(macOS)
-        true
-        #else
-        false
-        #endif
+    private(set) var isConnected = GCKeyboard.coalesced != nil
+    private var observers: [any NSObjectProtocol] = []
+
+    private init() {
+        // Every keyboard is coalesced into one, so these come once for the first keyboard in
+        // and once for the last one out.
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: .GCKeyboardDidConnect, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.isConnected = true }
+            },
+            center.addObserver(forName: .GCKeyboardDidDisconnect, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.isConnected = false }
+            },
+        ]
     }
 }
+#endif
 
 /// Keeps work going for as long as iOS allows after the app moves to the background (about 30 s:
 /// a streaming turn, the connection, answering a notification), and always gives the time back

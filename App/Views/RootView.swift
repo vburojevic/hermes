@@ -756,9 +756,10 @@ struct MainView: View {
     /// when the Inspector opens.
     @State private var windowWidth: CGFloat = 0
     @State private var boardHidesSidebar = false
-    /// iPad in portrait (or a window under 700 pt): the sidebar rests hidden so the detail runs
-    /// full width; the system's sidebar button brings it back beside the detail
-    /// (`docs/design-to-swiftui.md` §6).
+    /// A window taller than wide or under 700 pt (an iPad, or the iPhone Duo's inner display, in
+    /// portrait): the sidebar rests hidden so the detail runs full width; the system's sidebar
+    /// button brings it back beside the detail (`WindowLayout.restsSidebarHidden`,
+    /// `docs/design-to-swiftui.md` §6).
     @State private var isPortraitLike = false
     /// iPhone (and an iPad window narrow enough to collapse): the list or what was picked. Kept
     /// through rotation, so turning the device keeps the open chat.
@@ -939,7 +940,7 @@ struct MainView: View {
             storedOnList = column != .detail
         }
         .onGeometryChange(for: Bool.self) { proxy in
-            proxy.size.width < proxy.size.height || proxy.size.width < 700
+            WindowLayout.restsSidebarHidden(width: proxy.size.width, height: proxy.size.height)
         } action: { portraitLike in
             isPortraitLike = portraitLike
             // Turning the iPad puts the sidebar where that orientation keeps it, unless the

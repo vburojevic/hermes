@@ -28,6 +28,15 @@ public struct WindowLayout: Equatable, Sendable {
 
     public init() {}
 
+    /// Where an iPhone or iPad split view's sidebar rests when nothing else hides it
+    /// (`docs/design-to-swiftui.md` §6): put away when the window is taller than wide (an iPad,
+    /// or the iPhone Duo's inner display, in portrait) or under 700 pt wide, so the detail runs
+    /// full width and the system's sidebar button brings it back; beside the detail otherwise.
+    /// Decided by the window's size alone, never by the device or its orientation.
+    public static func restsSidebarHidden(width: Double, height: Double) -> Bool {
+        width < height || width < sidebarCutoff
+    }
+
     /// Too narrow for the sidebar beside the chat. An unmeasured window counts as wide.
     public var isNarrow: Bool { width > 0 && width < Self.sidebarCutoff }
 

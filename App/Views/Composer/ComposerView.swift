@@ -684,11 +684,13 @@ struct ComposerView: View {
 
     // MARK: Slash menu
 
+    /// The menus' key hints: on the Mac always; on iPhone and iPad only while a hardware keyboard
+    /// is connected, never by the device (`docs/composer.md` §5).
     private var showsKeyHints: Bool {
         #if os(macOS)
         true
         #else
-        UIDevice.current.userInterfaceIdiom == .pad
+        HardwareKeyboard.shared.isConnected
         #endif
     }
 

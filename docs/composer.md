@@ -184,7 +184,11 @@ its states, audio and system integration, is in [voice.md](voice.md) §4.
   its own.
 - **A narrow Mac window** (under 700 pt, `macNarrow480`): the processes chip shows only its
   count and the project chip drops its branch, so Send keeps its place (`docs/chat.md` §4).
-- The slash and `@` menus follow the arrow keys, Tab and Escape, with key hints on iPad and Mac.
+- The slash and `@` menus follow the arrow keys, Tab and Escape. The slash menu's key hints
+  (Move, Choose, Complete · esc Close) show on the Mac, and on iPhone and iPad while a hardware
+  keyboard is connected (`GCKeyboard.coalesced`, `HardwareKeyboard`), on any display: the iPhone
+  Duo's outer and inner displays alike, never chosen by the device. With the on-screen keyboard
+  they are gone. VoiceOver skips the key line. A group chat's `@` menu has no key hints.
 - **Paste** (⌘V, Edit ▸ Paste, the field's edit menu): files copied in the Finder or the Files
   app attach as files (pictures among them as pictures); a copied picture attaches as a picture,
   even with its address alongside it (a browser's Copy Image); text goes into the field (pasted
