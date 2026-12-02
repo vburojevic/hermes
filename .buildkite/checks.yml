@@ -26,13 +26,14 @@ steps:
       queue: "macos"
     # A clean run takes about 7 minutes on the mini.
     timeout_in_minutes: 60
-    # In the studio's signing group, so it never runs during a release on the mini. The Keychain
-    # tests run unsigned, so KeychainStore falls back to the user's default keychain, and while a
-    # release runs that is the release's signing keychain, alone in the search list
-    # (Scripts/release.sh): the tests would write into it, and its cleanup would swap the keychain
-    # out under them. The builds sign ad hoc, which needs no keychain.
+    # In the studio's release-signing group, so it never runs during any studio release on the mini,
+    # whatever queue that release runs on. The Keychain tests run unsigned, so KeychainStore falls
+    # back to the user's default keychain, and while a release runs that is the release's signing
+    # keychain, alone in the search list (Scripts/release.sh): the tests would write into it, and
+    # its cleanup would swap the keychain out under them. The builds sign ad hoc, which needs no
+    # keychain.
     concurrency: 1
-    concurrency_group: "mini-signing"
+    concurrency_group: "mini-release-signing"
     # Only a lost agent is retried.
     retry:
       automatic:

@@ -350,6 +350,107 @@ struct BackendIntegrationTests {
         #expect(questions.last?.parts.first?.answer == .given(picks: [], words: "Sports, unless it's the final"))
     }
 
+    /// Answering from a notification (`docs/notifications.md` §3): the phone opens a socket of its
+    /// own, resumes the chat the notice names and answers in the shape the snapshot asked in
+    /// (`NotificationAnswer`), as `PushResponder` does. On Hermes Agent 0.23 the older
+    /// `approval.respond {session_id, choice, request_id}` is refused; the prompt's four keys go
+    /// through, and a chat that asked the older way is still answered the older way. It needs the
+    /// mock started as 0.23.4.
+    @Test(.timeLimit(.minutes(1))) func notificationAnswersKeepTheirPromptsShape() async throws {
+        let (_, chat) = try await connect()
+        defer { Task { await chat.close() } }
+        guard await chat.sessionAuthority else {
+            Issue.record("The mock backend runs without the session authority: start it with --hermes-version 0.23.4 --session-authority")
+            return
+        }
+        let created = try await chat.request("session.create", ["profile": .string("writer"), "title": .string("notified")])
+        let runtime = try #require(created["session_id"]?.stringValue)
+        let stored = try #require(created["stored_session_id"]?.stringValue)
+
+        /// What a notification action sends: a socket of its own, the chat resumed, then the answer.
+        func phone(_ build: (JSONValue) -> NotificationAnswer) async throws -> (NotificationAnswer, SessionPromptOutcome) {
+            let (_, phone) = try await connect()
+            defer { Task { await phone.close() } }
+            let snapshot = try await phone.request("session.resume", ["session_id": .string(stored), "profile": .string("writer"), "omit_messages": .bool(true)])
+            let answer = build(snapshot)
+            switch answer {
+            case .prompt(let call): return (answer, await send(call, on: phone))
+            case .request(let method, let params): return (answer, answer.outcome(result: try await phone.request(method, params)))
+            case .gone: return (answer, .answeredElsewhere)
+            }
+        }
+        /// Runs a turn and answers what it asks from the phone; the reply it ends with.
+        func turn(_ text: String, answering: (_ id: String, _ question: String?) async throws -> Void) async throws -> String {
+            let messages = await chat.messages()
+            _ = try await submit(PromptSubmitContract(sessionID: runtime, text: text, queued: false), on: chat)
+            for await message in messages {
+                switch message {
+                case .frame(.request(let request)):
+                    // The older shape: the notice names the approval's own request id.
+                    let approval = try #require(GatewayTurnDecoder.approval(from: request))
+                    try await answering(try #require(approval.requestID), nil)
+                case .frame(.event(let event)) where event.sessionID == runtime:
+                    if case .asked(let prompt)? = SessionPromptEvent(event) { try await answering(prompt.promptID, prompt.question) }
+                    if event.type == "message.complete" { return event.payload["text"]?.stringValue ?? "" }
+                default:
+                    continue
+                }
+            }
+            return ""
+        }
+        let fourKeys: Set<String> = ["session_id", "execution_generation", "prompt_id", "choice"]
+
+        // Allow Once. The shape the app sent before is refused first, as 0.23 refuses it.
+        let allowed = try await turn("please approve the cleanup") { id, _ in
+            let (_, older) = try await connect()
+            defer { Task { await older.close() } }
+            let refused = await #expect(throws: GatewayRPCError.self) {
+                try await older.request("approval.respond", ["session_id": .string(stored), "choice": .string("once"), "request_id": .string(id)])
+            }
+            #expect(refused?.code == 4001)
+            #expect(refused?.refusalReason == "invalid_params")
+            let (answer, outcome) = try await phone { .approval(requestID: id, choice: .once, sessionID: stored, snapshot: $0) }
+            guard case .prompt(let call) = answer else { Issue.record("not the prompt's call: \(answer)"); return }
+            #expect(call.method == "approval.respond")
+            #expect(Set(call.params.keys) == fourKeys)
+            #expect(call.params["session_id"]?.stringValue == runtime)
+            #expect(outcome == .resolved)
+            // Answered again (another device got there first): Hermes no longer waits on it.
+            #expect(await send(call, on: chat) == .answeredElsewhere)
+        }
+        #expect(allowed.contains("approved: `once`"))
+
+        let denied = try await turn("please approve the cleanup") { id, _ in
+            let (answer, outcome) = try await phone { .approval(requestID: id, choice: .deny, sessionID: stored, snapshot: $0) }
+            guard case .prompt(let call) = answer else { Issue.record("not the prompt's call: \(answer)"); return }
+            #expect(Set(call.params.keys) == fourKeys)
+            #expect(call.params["choice"]?.stringValue == "deny")
+            #expect(outcome == .resolved)
+        }
+        #expect(denied.contains("didn't delete"))
+
+        // A question choice, found by the question's words.
+        _ = try await turn("clarify dose") { _, question in
+            let words = try #require(question)
+            let (answer, outcome) = try await phone { .question(wanted: words, answer: "2 with dinner", sessionID: stored, snapshot: $0) }
+            guard case .prompt(let call) = answer else { Issue.record("not the prompt's call: \(answer)"); return }
+            #expect(call.method == "clarify.respond")
+            #expect(Set(call.params.keys) == ["session_id", "execution_generation", "prompt_id", "answer"])
+            #expect(call.params["answer"]?.stringValue == "2 with dinner")
+            #expect(outcome == .resolved)
+        }
+
+        // A chat that asked the older way keeps that shape.
+        let older = try await turn("please approve the older cleanup") { id, _ in
+            let (answer, outcome) = try await phone { .approval(requestID: id, choice: .once, sessionID: stored, snapshot: $0) }
+            guard case .request(let method, let params) = answer else { Issue.record("not the older call: \(answer)"); return }
+            #expect(method == "approval.respond")
+            #expect(Set(params.keys) == ["session_id", "choice", "request_id"])
+            #expect(outcome == .resolved)
+        }
+        #expect(older.contains("approved: `once`"))
+    }
+
     @Test func routinesRoundTrip() async throws {
         let (_, socket) = try await connect()
         defer { Task { await socket.close() } }
