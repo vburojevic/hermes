@@ -80,7 +80,7 @@ struct GroupChatScreen: View {
             CeilingMarker(ceiling: $ceiling)
             transcript
         }
-        .safeAreaBar(edge: .bottom) { bottomBar.environment(\.composerCeiling, ceiling) }
+        .bottomBarClearOfFold(ceiling: ceiling) { bottomBar }
         .toolbar { toolbar }
         #if os(macOS)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -214,6 +214,9 @@ struct GroupChatScreen: View {
             if !isAtEnd {
                 JumpPillView(pill: pill, activity: chat.isWorking ? .thinking : nil, face: pillFace, action: jump)
                     .padding(.bottom, 12)
+                    .frame(maxWidth: .infinity)
+                    // Beside the iPhone Duo's fold the pill moves with the composer.
+                    .clearOfFold()
                     .transition(reduceMotion ? .opacity : .offset(y: 12).combined(with: .scale(scale: 0.9)).combined(with: .opacity))
             }
         }

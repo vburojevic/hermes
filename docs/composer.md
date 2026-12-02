@@ -76,6 +76,18 @@ so the keyboard moving doesn't redraw the composer), and the bar's height is nev
 chat's jump pill sits in the same room: while a menu leaves it none, it steps aside rather than
 rise over the top bar.
 
+On an iPhone Duo held partly folded, nothing under a screen crosses the fold (`fold.elyx`
+`duoBookChat`, `duoTabletopChat`; [iphone-duo-design.md](iphone-duo-design.md)). The screen reads
+the fold's reserved region (`reservedRegions(kind: .division)`) and `FoldLayout` decides from it and
+the screen's size, never from a midpoint. With the fold down the screen (book), the composer and the
+bars of a group chat, a helper's page and a Board card move into the trailing half, or the leading
+one when the trailing half is under 320 pt and the leading one is wider; the jump pill moves with
+them. With the fold across it (tabletop), the composer stays below the fold and its menus stop at
+the fold's lower edge, as they stop at the top bar. For a screen laid out in columns, `FoldLayout`
+splits them evenly either side, keeping the outer margins and widening the gap at the fold. The bar
+moves without animation and nothing follows the hinge. Held flat, before iOS 27.1, on other iPhones,
+iPad and the Mac, the bar spans the screen as above.
+
 The trailing button is the only tinted control:
 
 | Situation | Trailing button |

@@ -426,7 +426,7 @@ struct HelperDetailView: View {
             withAnimation(.easeOut(duration: 0.24)) { position.scrollTo(edge: .bottom) }
         }
         .overlay { CeilingMarker(ceiling: $ceiling) }
-        .safeAreaBar(edge: .bottom) { bottomBar(helper, team).environment(\.composerCeiling, ceiling) }
+        .bottomBarClearOfFold(ceiling: ceiling) { bottomBar(helper, team) }
         .toolbar { toolbar(helper, team) }
         .pageTitle(String(localized: "Helper \(team.number(of: helper))"), isPage: style == .page)
         #if os(iOS)

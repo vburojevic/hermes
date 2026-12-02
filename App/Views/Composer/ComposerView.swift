@@ -1666,3 +1666,107 @@ private struct CatalogTrigger: Hashable {
     var usesGateway: Bool
     var connected: Bool
 }
+
+// MARK: - The fold
+
+extension EnvironmentValues {
+    /// How far a screen's bottom bar stands in from each side to clear the iPhone Duo's fold
+    /// (`docs/composer.md` §1), for what floats over the bar's content and moves with it (a chat's
+    /// jump pill). Zero everywhere else.
+    @Entry var foldBarInsets = FoldLayout.BarInsets.zero
+}
+
+extension View {
+    /// A screen's bottom bar (the composer, or a page's actions) in a `safeAreaBar`, clear of the
+    /// iPhone Duo's fold (`docs/composer.md` §1, `FoldLayout`): in book it moves into one half,
+    /// and in tabletop it stays below the fold and the composer's menus stop at it. `ceiling` is
+    /// where the top bar ends, passed on as `composerCeiling`. Before iOS 27.1, on a Duo held
+    /// flat, and everywhere else, the bar spans the screen as it always has. The fold moves the
+    /// bar without animation: the hinge drives no layout.
+    func bottomBarClearOfFold<Bar: View>(ceiling: CGFloat? = nil, @ViewBuilder _ bar: () -> Bar) -> some View {
+        modifier(FoldClearBottomBar(ceiling: ceiling, bar: bar()))
+    }
+
+    /// Moves what floats over a screen's content (a chat's jump pill) into the same half as the
+    /// bottom bar beside the iPhone Duo's fold. It reads `foldBarInsets` where it is applied,
+    /// inside the screen's content, because the screen's own `@Environment` sits above
+    /// `bottomBarClearOfFold` and never sees the value it sets.
+    func clearOfFold() -> some View {
+        modifier(FoldClearFloat())
+    }
+}
+
+private struct FoldClearFloat: ViewModifier {
+    @Environment(\.foldBarInsets) private var insets
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, insets.leading)
+            .padding(.trailing, insets.trailing)
+    }
+}
+
+private struct FoldClearBottomBar<Bar: View>: ViewModifier {
+    let ceiling: CGFloat?
+    let bar: Bar
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 27.1, *) {
+            content.modifier(FoldReadingBottomBar(ceiling: ceiling, bar: bar))
+        } else {
+            content.safeAreaBar(edge: .bottom) { bar.environment(\.composerCeiling, ceiling) }
+        }
+        #else
+        content.safeAreaBar(edge: .bottom) { bar.environment(\.composerCeiling, ceiling) }
+        #endif
+    }
+}
+
+#if os(iOS)
+/// What the fold asks of the screen's bottom bar, as last measured. Only these are kept, so a
+/// screen without a fold (or a keyboard resizing it) never redraws the bar.
+private nonisolated struct FoldReading: Equatable, Sendable {
+    var insets = FoldLayout.BarInsets.zero
+    /// The fold's lower edge in the window's coordinates, where it runs across the screen.
+    var ceiling: CGFloat?
+}
+
+@available(iOS 27.1, *)
+private struct FoldReadingBottomBar<Bar: View>: ViewModifier {
+    let ceiling: CGFloat?
+    let bar: Bar
+    @State private var reading = FoldReading()
+
+    /// The top bar's edge, or the fold's lower edge where it runs across the screen below it.
+    private var menuCeiling: CGFloat? {
+        guard let fold = reading.ceiling else { return ceiling }
+        return max(ceiling ?? fold, fold)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.foldBarInsets, reading.insets)
+            .safeAreaBar(edge: .bottom) {
+                bar
+                    .environment(\.composerCeiling, menuCeiling)
+                    .padding(.leading, reading.insets.leading)
+                    .padding(.trailing, reading.insets.trailing)
+            }
+            // The whole screen is measured, not the bar: only regions that overlap the measured
+            // view come back, and the bar itself moves out of the fold's way.
+            .onGeometryChange(for: FoldReading.self) { proxy in
+                let divisions = proxy.reservedRegions(kind: .division).map(\.frame)
+                let layout = FoldLayout(size: proxy.size, divisions: divisions)
+                return FoldReading(
+                    insets: layout.barInsets,
+                    ceiling: layout.barCeiling.map { (proxy.frame(in: .global).minY + $0).rounded() }
+                )
+            } action: { newReading in
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { reading = newReading }
+            }
+    }
+}
+#endif
