@@ -3246,6 +3246,23 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
+    def send_bundle_unavailable(self, status, message):
+        """hermes_cli/web_server_dashboard.py@v0.23.6 `_bundle_unavailable`: the JSON error for API
+        clients, a "Hermes is unavailable" page for anything that accepts text/html."""
+        if "text/html" not in self.headers.get("Accept", ""):
+            return self.send_json(status, {"error": message})
+        from html import escape
+        data = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Hermes is unavailable</title>'
+                f"</head><body><h1>Hermes is unavailable</h1><p>{escape(message)}</p>"
+                "<p>Ask whoever runs this Hermes host to run that command, then reload this page.</p>"
+                "</body></html>").encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
     def cookies(self):
         jar = {}
         for part in (self.headers.get("Cookie") or "").split(";"):
@@ -3359,8 +3376,23 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             if ROTATION["log"]:
                 print("[backend] start page read", flush=True)
+            withheld = CONFIG.get("withhold_token")
+            if withheld:
+                print(f"[backend] start page read, token withheld ({withheld})", flush=True)
+            if withheld in ("unbuilt", "stale"):
+                # hermes_cli/web_server_dashboard.py@v0.23.6 `_serve_index`: no Webapp bundle (404),
+                # or one `hermes update` couldn't rebuild (503, gateway/webapp_listener.py NOT_REBUILT).
+                return self.send_bundle_unavailable(*({
+                    "unbuilt": (404, "The Webapp is not built. Run: hermes webapp"),
+                    "stale": (503, "The Webapp is not built for this version of Hermes: hermes update could "
+                                   "not rebuild it. Run hermes webapp to rebuild it."),
+                }[withheld]))
             gated = CONFIG["password"] or CONFIG.get("auth_providers")
-            html = INDEX.format(token=json.dumps("" if gated else CONFIG["token"])).encode()
+            html = INDEX.format(token=json.dumps("" if gated else CONFIG["token"]))
+            if withheld:
+                # The withheld page has no assignment at all (`token_js = ""`).
+                html = re.sub(r"window\.__HERMES_SESSION_TOKEN__=[^;]*;", "", html)
+            html = html.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(html)))
@@ -3988,6 +4020,12 @@ def main():
     parser.add_argument("--webapp-gateway", metavar="ID", type=webapp_gateway_id,
                         help="with --password: sign in as the gateway's Webapp does (0.23.0 on), cookies "
                              "named `<name>_<ID>` (16 lowercase hex) and a `hermes_webapp_signin` binding")
+    parser.add_argument("--withhold-token", choices=["page", "unbuilt", "stale"],
+                        help="serve Bot Mode as the gateway's own Webapp listener does (Hermes 0.23 on, "
+                             "gateway/run_api.py@v0.23.6 `withhold_session_token`): ungated, but GET / never "
+                             "carries the session token (page: the page without it; unbuilt: the 404 of a "
+                             "Webapp not built yet; stale: the 503 of one `hermes update` couldn't rebuild). "
+                             "--token still signs in, in the session header and on the socket")
     parser.add_argument("--hermes-version", default="0.21.6",
                         help="the version /api/status reports; before 0.23.1 the socket closes on a message over 16 MiB")
     parser.add_argument("--session-authority", action="store_true",
@@ -4088,6 +4126,7 @@ def main():
         parser.error("--webapp-gateway needs --password")
     WEBAPP["gateway"] = args.webapp_gateway
     CONFIG["api_server_only"] = args.api_server_only
+    CONFIG["withhold_token"] = args.withhold_token
     CONFIG["gateway_key"] = args.gateway_key
     if args.auth_providers:
         CONFIG["auth_providers"] = [name.strip() for name in args.auth_providers.split(",") if name.strip()]
@@ -4272,6 +4311,8 @@ def main():
     mode = f"gated (admin / {args.password})" if args.password else f"ungated (token {CONFIG['token']})"
     if args.webapp_gateway:
         mode += f", the gateway's Webapp {args.webapp_gateway}"
+    if args.withhold_token:
+        mode += f", token withheld from GET / ({args.withhold_token})"
     if args.api_server_only:
         mode = f"the gateway's API server only (key {args.gateway_key})"
     elif args.auth_providers:

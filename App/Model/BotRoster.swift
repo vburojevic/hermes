@@ -595,13 +595,15 @@ final class BotRoster {
                 stopTrying(.refused)
                 return
             }
-            // The gateway's API server refuses every Bot Mode request alike: one look at what
-            // answers there, then say so and stop, rather than retry it every 15 seconds. Another
-            // server keeps the usual retry, with its error (`docs/setup.md` §4.1).
+            // The gateway's API server refuses every Bot Mode request alike, and a gateway's
+            // Webapp never hands out its session token: one look at what answers there, then say
+            // so and stop, rather than retry it every 15 seconds. Another server keeps the usual
+            // retry, with its error (`docs/setup.md` §4.1).
             if Self.mayBeWrongServer(error) {
                 let check = try? await client.check()
                 guard isCurrent() else { return }
-                if let check, let stop = BotModeStop.after(check, signInRefused: false) {
+                let tokenNotFound = (error as? BackendClient.Failure) == .tokenNotFound
+                if let check, let stop = BotModeStop.after(check, signInRefused: false, tokenNotFound: tokenNotFound) {
                     endPause()
                     stopTrying(stop)
                     return
@@ -644,6 +646,8 @@ final class BotRoster {
             state = .signInRequired(BackendClient.Failure.signInRequired.errorDescription)
         case .wrongServer:
             state = .failed(BotModeWarning.stopped(.wrongServer(address: address))?.body ?? "")
+        case .tokenWithheld:
+            state = .signInRequired(BotModeStop.tokenWithheldSteps)
         }
         for conversation in allConversations {
             conversation.botChatWaitsForSignIn()

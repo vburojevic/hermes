@@ -202,8 +202,17 @@ public actor BackendClient {
 
     /// Reads the token an ungated backend injects into its start page — the way Hermes
     /// Desktop attaches to a local `hermes serve`. Only works over loopback.
+    ///
+    /// A gateway's Webapp (Hermes 0.23 and later) never puts it there. Its page has none, and
+    /// while its page isn't built it answers 404, or 503 with its own reason when `hermes update`
+    /// couldn't rebuild it. All of these throw `tokenNotFound`. A proxy's 503 carries no reason.
     public func discoverSessionToken() async throws -> String {
-        let (data, _) = try await send(path: "", authenticated: false, accept: "text/html")
+        let data: Data
+        do {
+            (data, _) = try await send(path: "", authenticated: false, accept: "text/html")
+        } catch Failure.http(let status, let reason) where status == 404 || (status == 503 && reason != nil) {
+            throw Failure.tokenNotFound
+        }
         let html = String(decoding: data, as: UTF8.self)
         guard let token = Self.sessionToken(inHTML: html) else { throw Failure.tokenNotFound }
         updateCredential(.sessionToken(token))
@@ -218,6 +227,19 @@ public actor BackendClient {
         guard let open = assignment.firstIndex(of: "\"") else { return nil }
         let literal = String(assignment[open...])
         return (try? JSONDecoder().decode(String.self, from: Data(literal.utf8))).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The reason on the page Hermes serves a browser in place of its own when it can't
+    /// (`_bundle_unavailable` in hermes_cli/web_server_dashboard.py@v0.23.6), so its 404 and 503
+    /// read apart from a proxy's.
+    static func unavailableReason(inPage html: String) -> String? {
+        guard let range = html.range(of: #"<h1>Hermes is unavailable</h1><p>[^<]*</p>"#, options: .regularExpression) else {
+            return nil
+        }
+        let paragraph = html[range].dropFirst("<h1>Hermes is unavailable</h1><p>".count).dropLast("</p>".count)
+        let reason = [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#x27;", "'"), ("&amp;", "&")]
+            .reduce(String(paragraph)) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+        return reason.isEmpty ? nil : reason
     }
 
     // MARK: - Sign-in
@@ -768,6 +790,7 @@ public actor BackendClient {
         default:
             let json = JSONValue.parse(data)
             let message = json?["detail"]?.stringValue ?? json?["error"]?.stringValue ?? json?["error"]?["message"]?.stringValue
+                ?? (json == nil ? Self.unavailableReason(inPage: String(decoding: data, as: UTF8.self)) : nil)
             throw Failure.http(http.statusCode, message)
         }
     }
