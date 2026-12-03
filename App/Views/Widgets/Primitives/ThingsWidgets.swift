@@ -1731,7 +1731,7 @@ struct PassBody: View {
         .disabled(isExpired)
         .accessibilityLabel(String(localized: "\(code.format.word), double-tap to show full screen"))
         #if os(iOS)
-        .fullScreenCover(isPresented: $showsCode) { PassCodeScreen(code: code) }
+        .fullScreenCover(isPresented: $showsCode) { PassCodeScreen(code: code).coverContainer() }
         #else
         .sheet(isPresented: $showsCode) { PassCodeScreen(code: code).frame(width: 420, height: 420) }
         #endif
@@ -1792,13 +1792,16 @@ private struct PassCodeScreen: View {
     var body: some View {
         VStack(spacing: 20) {
             if let image = PassCode.image(code) {
-                Image(decorative: image, scale: 1).interpolation(.none).resizable().scaledToFit().padding(24)
+                // Named, never read: VoiceOver says "Pass code", then the code's text and Done.
+                Image(image, scale: 1, label: Text("Pass code"))
+                    .interpolation(.none).resizable().scaledToFit().padding(24)
             }
             if let text = code.text { Text(text).font(.system(.body, design: .monospaced)).foregroundStyle(.black) }
             Button("Done") { dismiss() }.buttonStyle(.bordered).tint(.black)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.white)
+        // Always white, under the side bar and the home indicator too, so a scanner reads it.
+        .background(Color.white.ignoresSafeArea())
         #if os(iOS)
         .onAppear {
             if let screen = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen {

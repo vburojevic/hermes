@@ -173,6 +173,19 @@ code field. The Mac reads the pasteboard when asked.
 - Half-height sheets (Connect, Activity, Permissions, the iPhone Inspector):
   `.presentationDetents` with a medium or custom height. The system insets them and makes them
   glass; the 8 pt inset and radius 46 in the designs are that system look.
+- Sheets keep the system's automatic placement on the iPhone Duo, never
+  `presentationPlacement(.trailing)`: a trailing sheet runs its bar down the side, and the designs
+  draw every sheet centered or from the bottom (`duoInnerSheet`). Apple's tech talks on the Duo
+  cover placement and the vertical bar at 111462 [03:43-04:15] and [14:37-14:51], 111466
+  [08:45-09:48] and 111461 [05:51-05:57].
+- A sheet whose bar item has no symbol in the design (the model picker's Refresh) keeps its
+  horizontal bar on the Duo's outer display with `keepsHorizontalBar()` (§6), rather than a
+  symbol made up in code. Each one is a design follow-up.
+- Full-screen covers (Talk, the media viewer, a pass code) wrap their content in
+  `coverContainer()`: a `NavigationStack` with no bar and a clear container background. Only
+  content inside a system container gets the Duo's side-bar insets, so the cover's background runs
+  full-bleed under the side bar and the home indicator while its controls stay in the safe area.
+  A cover that already holds its own stack (setup) and the system camera need nothing more.
 - Menus: `Menu` and `.contextMenu` with labelled buttons and SF Symbols. Destructive items use the
   destructive role.
 - Alerts: `.alert` and `.confirmationDialog`. "Always Allow" always goes through a confirmation

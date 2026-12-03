@@ -381,7 +381,19 @@ A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (t
 - **iPad:** in landscape a floating glass panel over the chat (`ipadTalk`, `TalkPanel`), with the
   turns landing in the chat behind it, and the waiting call in the same place
   (`PendingCallPanel`); in portrait the iPhone layout. The route button never offers
-  an earpiece.
+  an earpiece. VoiceOver reads the panel as "Talking with <name>" and its state.
+- **Where the call goes** is decided by the window, never the device or its orientation
+  (`WindowLayout.talkArrangement`): the panel in a regular-width window wider than tall (an iPad,
+  or the iPhone Duo's inner display, in landscape); the face beside the words in a compact-height
+  window (an iPhone, or the Duo's outer display, in landscape: the 84 pt face in a column on the
+  left, the words and the controls on the right); full screen otherwise.
+- **Accessibility sizes** (`WindowLayout.TalkScreenStyle`): full-screen Talk shows the compact
+  face, two whole lines of the latest words and no hint; the controls keep their size and drop
+  their labels, which the Large Content Viewer shows on a long press.
+- **The full-screen call** is a cover in a system container (`docs/design-to-swiftui.md` §5):
+  its background runs under the Duo's side bar and the home indicator, its controls stay in the
+  safe area.
+- **Tabletop** (the Duo half folded, the call split at the fold) is pending.
 - **Mac:** its own small window (`macTalk`), floating over every app, opened and closed with the
   call, and also while a call from outside the app waits to start (§4.4); Space mutes while it's
   focused, ⌥⌘V starts and ends. ActivityKit doesn't run in Mac apps, so the call also shows in the

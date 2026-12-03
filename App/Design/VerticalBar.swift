@@ -109,6 +109,20 @@ extension View {
         #endif
     }
 
+    #if os(iOS)
+    /// A full-screen cover's content in a system container (`docs/design-to-swiftui.md` §5): on
+    /// the iPhone Duo a cover's background runs under the side bar while its controls stay in the
+    /// safe area, and only content inside a navigation container gets the side bar's insets. The
+    /// stack draws no bar and no background of its own; the content paints its background
+    /// full-bleed.
+    func coverContainer() -> some View {
+        NavigationStack {
+            toolbarVisibility(.hidden, for: .navigationBar)
+                .containerBackground(.clear, for: .navigation)
+        }
+    }
+    #endif
+
     /// A sheet whose only button closes it keeps its own horizontal bar on the outer display
     /// (`docs/iphone-duo-design.md` §2, call 7).
     @ViewBuilder

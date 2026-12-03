@@ -15,6 +15,18 @@ struct InspectorPanel: View {
     var onlyTab: String?
 
     @Environment(\.colorScheme) private var colorScheme
+    /// The column's width, which decides where + goes.
+    @State private var width = 0.0
+
+    /// + moves into the tab row's … menu as New Tab where the column beside the chat is narrow
+    /// (`docs/inspector.md` §1, design `duoInnerInspector`). The Mac keeps it in the bar.
+    private var foldsNewTab: Bool {
+        #if os(iOS)
+        style == .panel && WindowLayout.inspectorFoldsNewTab(columnWidth: width)
+        #else
+        false
+        #endif
+    }
 
     private var shown: InspectorTab? {
         if let onlyTab { return inspector.tab(onlyTab) }
@@ -24,7 +36,7 @@ struct InspectorPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             if onlyTab == nil {
-                InspectorTabStrip(inspector: inspector, style: style)
+                InspectorTabStrip(inspector: inspector, style: style, foldsNewTab: foldsNewTab)
                     .padding(.horizontal, style == .sheet ? 12 : 8)
                     .padding(.top, style == .sheet ? 4 : 8)
                     .padding(.bottom, 6)
@@ -40,6 +52,9 @@ struct InspectorPanel: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(style == .sheet ? Color.clear : Theme.canvas)
+        #if os(iOS)
+        .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { width = $0 }
+        #endif
         // Cards inside the Inspector don't offer to open themselves in it.
         .environment(\.inspectorModel, nil)
         .focusedValue(\.inspectorPanel, inspector)
@@ -77,6 +92,9 @@ struct InspectorTabStrip: View {
     let inspector: InspectorModel
     var style = InspectorPanel.Style.panel
 
+    /// + sits in the … menu as New Tab rather than in the bar (a narrow column).
+    var foldsNewTab = false
+
     @State private var showsMenu = false
     @Environment(\.openWindow) private var openWindow
 
@@ -97,8 +115,14 @@ struct InspectorTabStrip: View {
                 }
             }
             if style != .sheet {
-                addButton
+                if !foldsNewTab {
+                    addButton
+                }
                 moreMenu
+                    // Folded, New Tab opens the same menu from here.
+                    .popover(isPresented: foldsNewTab ? $showsMenu : .constant(false), arrowEdge: .bottom) {
+                        openMenu
+                    }
             }
         }
         .padding(.horizontal, 5)
@@ -137,13 +161,21 @@ struct InspectorTabStrip: View {
         .accessibilityLabel("Open in Inspector")
         .help("Open in Inspector")
         .popover(isPresented: $showsMenu, arrowEdge: .bottom) {
-            InspectorOpenMenu(inspector: inspector) { showsMenu = false }
-                .presentationCompactAdaptation(.popover)
+            openMenu
         }
+    }
+
+    private var openMenu: some View {
+        InspectorOpenMenu(inspector: inspector) { showsMenu = false }
+            .presentationCompactAdaptation(.popover)
     }
 
     private var moreMenu: some View {
         Menu {
+            if foldsNewTab {
+                Button("New Tab", systemImage: "plus") { showsMenu = true }
+                Divider()
+            }
             if let tab = inspector.selected {
                 Button(inspector.isPinned(tab.id) ? "Unpin Tab" : "Pin Tab", systemImage: inspector.isPinned(tab.id) ? "pin.slash" : "pin") {
                     inspector.togglePin(tab.id)
