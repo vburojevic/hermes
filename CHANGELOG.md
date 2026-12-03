@@ -31,6 +31,26 @@ The first public beta, for iPhone, iPad and Mac.
   notifications, pairing links only Hermes opens, and content that can't approve commands or reach
   your network.
 
+### Build 2612020902 (December 2, 2026)
+
+- **Sidebar:** switching between Chats and Bots on the Mac no longer rebuilds the whole list
+- **Notifications:** Stop Notifications stays stopped on iPhone and iPad until you set them up again
+- **Notifications:** the push plugin's checks work on Hermes Agent 0.23.3 and newer
+- **Notifications:** tapping a Live Activity opens its chat
+- **Notifications:** Stop Notifications on the Mac stays stopped until Set Up
+- **Notifications:** Check Again on an offline gateway reconnects right away
+- **Notifications:** answering from a notification works on Hermes Agent 0.23
+- **Tooling:** CI checks, releases and the build recipes use at most half the Mac's cores
+- **Bot Mode:** signing in works with a gateway Webapp
+- **Bot Mode:** chats send again on Hermes Agent 0.23.3 and newer
+- **Bot Mode:** a brief sign-in hiccup on an Automatic link no longer shows the refused banner
+- **Chat:** your answers to Hermes's questions stay next to them after a reload
+- **Chat:** the composer says where your words go while Hermes asks a question
+- **Bots:** a Bot Chat's title says when the Bot needs you
+- **Bots:** a Bot Chat shows the Bot's Board cards
+- **Bot Chat:** command approvals work on Hermes Agent 0.23
+- **Bot Chat:** a chat catches up after a reconnect on Hermes Agent 0.23
+
 ### Build 2611240800 (November 24, 2026)
 
 - **Mac:** Hermes and Hermes Dev keep their own outbox, Up Next, waiting chats and caches
