@@ -4,6 +4,30 @@ import Testing
 
 @Suite("Hermes refusing or too busy to answer")
 struct RefusalTests {
+    @Test func socketFailureLogUsesOnlyDomainAndCode() throws {
+        let refusal = GatewayRPCError(code: 4001, message: "private gateway text")
+        let rpc = GatewaySocket.failureLogFields(refusal)
+        #expect(rpc.domain == (refusal as NSError).domain)
+        #expect(rpc.code == 4001)
+
+        let url = try #require(URL(string: "https://example.invalid/private"))
+        let transport = URLError(.timedOut, userInfo: [NSURLErrorFailingURLErrorKey: url])
+        let network = GatewaySocket.failureLogFields(transport)
+        #expect(network.domain == NSURLErrorDomain)
+        #expect(network.code == URLError.timedOut.rawValue)
+    }
+
+    /// The session authority refuses a Stop that names another execution than the running one
+    /// (`gateway/session_authority.py` `interrupt`): that turn goes on, so the chat doesn't show it
+    /// stopped. The legacy dispatcher refuses only when nothing runs.
+    @Test func anInterruptRefusalLeavesTheTurnRunning() {
+        let stale = GatewayRPCError(code: 4001, message: "stale_generation",
+                                    data: .object(["reason": .string("stale_generation")]))
+        #expect(BotStopOutcome(authority: true, error: stale) == .refused(reason: "stale_generation", turnGoesOn: true))
+        let idle = GatewayRPCError(code: 4001, message: "session not found")
+        #expect(BotStopOutcome(authority: false, error: idle) == .refused(reason: nil, turnGoesOn: false))
+    }
+
     @Test func aChatHeldByAnotherProcessIsNotACapacityLimit() {
         let held = GatewayRPCError(code: 4090, message: "Session x is already active in another Hermes process.",
                                    data: .object(["reason": .string("SESSION_NOT_OWNED")]))

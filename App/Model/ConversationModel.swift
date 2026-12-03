@@ -624,6 +624,11 @@ final class ConversationModel: Identifiable {
     /// Settling only counts once Hermes has taken our prompt (creating a chat settles too, and so
     /// does building its agent: `TurnSettleGate`).
     @ObservationIgnored private var turnGate = TurnSettleGate()
+    /// Which of Hermes's executions the turn on screen is, so Stop names that one (`ExecutionFence`).
+    @ObservationIgnored private var executionFence = ExecutionFence()
+    /// Counts the Bot socket's reconnects, so a Stop answered before one gives up instead of acting
+    /// on the turn it re-attached, which keeps its id (`stopBotTurn`).
+    @ObservationIgnored private var reconnectGeneration = 0
     /// A turn the backend started on its own (a routine, another device, a Bot's message).
     @ObservationIgnored private var isRemoteTurn = false
     @ObservationIgnored private var seenActivity: Date?
@@ -5242,6 +5247,9 @@ extension ConversationModel {
                 recoverStoredMidTurn()
             }
             if let inflight { adopt(inflight) }
+            if running {
+                executionFence.resumed(snapshot["execution_generation"]?.truncatedIntValue, turn: live?.turn.id)
+            }
             // What Hermes holds for the next turn: the tray keeps this device's whole messages.
             let head = GatewayQueue.queuedPrompt(in: snapshot).map { $0.isEmpty ? String(localized: "Photo") : $0 }
             let heldNone = gatewayHeld.isEmpty
@@ -6128,6 +6136,7 @@ extension ConversationModel {
         }
         connectionNote = nil
         if Self.turnEvents.contains(event.type) || event.type == "message.complete" {
+            executionFence.event(event.executionGeneration, turn: live?.turn.id)
             turnGate.take()
             endDelivery()
         }
@@ -6957,33 +6966,78 @@ extension ConversationModel {
         }
         let turnID = live?.turn.id
         let baseline = turnBaseline?.newest
+        let reconnects = reconnectGeneration
         // Hermes ends more than the turn: the chat's helpers and the approval it waited on.
         let helpersRunning = helpers.teams.reduce(0) { $0 + $1.runningCount + $1.waitingCount }
         let approvalWaiting = live?.approval != nil
         Task {
+            let outcome: BotStopOutcome
             do {
-                _ = try await roster.request("session.interrupt", ["session_id": .string(runtime)])
-                // Hermes empties its queue with the turn: nothing it held for the next one runs.
+                outcome = try await roster.interruptPrompt(sessionID: runtime, profile: gatewayProfile) {
+                    guard let turnID else { return nil }
+                    return try await stopGeneration(for: turnID, runtime: runtime)
+                }
+            } catch {
+                // The turn ended, or the chat moved on, before Hermes named it: nothing to stop.
+                return
+            }
+            // A refusal says the turn on screen goes on only if the socket hasn't dropped since: a
+            // re-attached turn says how it ends with its own events. A queue Hermes cleared still
+            // comes back, and a Stop that never got there is still reported, either way.
+            let sameSocket = reconnectGeneration == reconnects
+            switch outcome {
+            case .taken(queueCleared: true):
+                // The legacy dispatcher empties its queue with the turn: nothing it held for the
+                // next one runs.
                 giveBackClearedByStop(baseline: baseline)
                 if let line = StopReceipt.line(helpersStopped: helpersRunning, approvalDeclined: approvalWaiting) {
                     addReceipt(line, symbol: "stop.circle")
                 }
-            } catch where !(error is GatewayRPCError) {
+            case .taken(queueCleared: false):
+                // The session authority stops this turn's execution only: its queue runs next, and
+                // the chat's helpers keep going, so there's nothing to give back or report.
+                break
+            case .refused(_, turnGoesOn: false):
+                // Hermes answered with a refusal: the chat has nothing running to stop.
+                break
+            case .refused(_, turnGoesOn: true):
+                guard sameSocket, self.live?.turn.id == turnID, self.isWorking else { return }
+                self.isStopping = false
+                banner = .server(status: 0, code: nil, message: String(localized: "\(gatewayName) didn't stop this. It's still running."))
+                return
+            case .unanswered:
                 // The stop never got there, or its answer was lost: the turn may still be running,
                 // so it isn't shown as stopped (its events, or the next attach, say how it ends).
-                ConnectionLog.logger.notice("chat: a stop wasn't answered (\(BotRoster.describe(error), privacy: .public))")
                 if self.live?.turn.id == turnID { self.isStopping = false }
                 banner = .server(status: 0, code: nil, message: String(localized: "Couldn't reach \(gatewayName) to stop this. It may still be running."))
                 return
-            } catch {
-                // Hermes answered with a refusal: the chat has nothing running to stop.
             }
             try? await Task.sleep(for: .seconds(12))
-            if self.live?.turn.id == turnID, self.isWorking {
+            guard self.live?.turn.id == turnID, self.isWorking, reconnectGeneration == reconnects else { return }
+            if outcome == .taken(queueCleared: false) {
+                // Hermes ends the turn with its own events; settling here would run ahead of the
+                // queued message it starts next.
+                self.isStopping = false
+            } else {
                 self.live?.markStopped()
                 self.settle()
             }
         }
+    }
+
+    /// The execution Stop names for `turnID` (`ExecutionFence`). A Stop tapped before the turn's
+    /// first event waits up to 5 s for Hermes to name it; one whose turn ends meanwhile stops nothing.
+    private func stopGeneration(for turnID: String, runtime: String) async throws -> Int {
+        let deadline = ContinuousClock.now + .seconds(5)
+        repeat {
+            guard live?.turn.id == turnID, live?.isFinished == false, runtimeSessionID == runtime else {
+                if live?.turn.id == turnID { isStopping = false }
+                throw CancellationError()
+            }
+            if let generation = executionFence.generation(for: turnID) { return generation }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        throw GatewaySocket.Failure.missingExecutionGeneration
     }
 
     /// Stop emptied Hermes's queue (`session.interrupt`): what the tray showed comes back to the top
@@ -7178,6 +7232,10 @@ extension ConversationModel {
     }
 
     func botChatReconnected() {
+        // A Stop still waiting on its answer is let go: Stop shows again, and the re-attached
+        // turn's events say how it ends (`stopBotTurn`).
+        reconnectGeneration &+= 1
+        isStopping = false
         // A send still on its way attaches the chat itself once the Bots are back (`runGatewayTurn`).
         guard !confirmingSend, delivery == nil else { return }
         switch loadState {

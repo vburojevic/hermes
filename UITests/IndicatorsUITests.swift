@@ -53,6 +53,40 @@ final class IndicatorsUITests: XCTestCase {
         try await expectMotion(app, sweeps: 0)
     }
 
+    /// Stop on Hermes's session authority (`docs/chat.md` §4c): it names the running turn's
+    /// execution, so Hermes stops that turn and keeps its queue, and the message waiting there runs
+    /// next. Needs the mock with `--hermes-version 0.23.4 --session-authority`.
+    @MainActor
+    func testStopInterruptsAnAuthorityBotsRunningTurn() async throws {
+        let quiet = try await mock("stop-turns", ["profile": "default"])
+        XCTAssertEqual(quiet, 200, "the default Bot's turn didn't stop")
+        let app = try await launch(["-HERMES_OPEN", "bot:default", "-HERMES_SEND_HERE", "marathon on these sources",
+                                    "-HERMES_SEND_HERE_AFTER", "4", "-HERMES_PASTEBOARD", "none"])
+        XCTAssertTrue(element(app, "label BEGINSWITH 'Searching the web'").waitForExistence(timeout: 60),
+                      "the authority Bot did not start a tool")
+        // Another device's Send Next: Hermes holds it behind the running turn.
+        let queued = try await mock("queue-elsewhere", ["profile": "default", "text": "queued after Stop"])
+        XCTAssertEqual(queued, 200, "the mock didn't hold the message (restart it after pulling)")
+        let stop = app.buttons["Stop"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 10), "no Stop while the turn runs")
+        keep(app, "stop-1-running-with-a-held-message")
+        stop.tap()
+        // The held message runs as soon as the turn stops. The marathon has about 40 s left, so a
+        // turn that runs on holds it well past this wait.
+        let ran = element(app, "label CONTAINS 'queued after Stop'").waitForExistence(timeout: 15)
+        keep(app, "stop-2-after-stop")
+        XCTAssertTrue(ran, "Hermes didn't interrupt the running turn: the queued message is still waiting")
+        XCTAssertTrue(element(app, "label CONTAINS 'it works the way you expect'").waitForExistence(timeout: 30),
+                      "the queued message got no reply")
+        // The new turn glides to the top; the stopped one sits above it. Once rows are stored after
+        // it, it reads from its stored rows: what it did and no reply (`docs/chat.md` §1, 2).
+        let stopped = element(app, "label CONTAINS 'Searched the web · no reply'")
+        for _ in 0..<4 where !stopped.exists { app.swipeDown() }
+        keep(app, "stop-3-stopped-turn-above-the-answer")
+        XCTAssertTrue(stopped.exists, "the stopped turn doesn't show what it did with no reply")
+        XCTAssertFalse(element(app, "label CONTAINS 'ship it on Friday'").exists, "the stopped turn finished anyway")
+    }
+
     /// Helpers at work: the header's line moves; helper rows count their time, no spinner.
     @MainActor
     func testHelpersCountTheirTime() async throws {
@@ -191,6 +225,15 @@ final class IndicatorsUITests: XCTestCase {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (_, response) = try await URLSession.shared.data(for: request)
         return (response as? HTTPURLResponse)?.statusCode
+    }
+
+    /// A screenshot kept in the result bundle under `name`, pass or fail.
+    @MainActor
+    private func keep(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 
     @MainActor

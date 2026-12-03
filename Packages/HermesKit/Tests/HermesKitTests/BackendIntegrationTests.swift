@@ -232,6 +232,71 @@ struct BackendIntegrationTests {
         #expect(content.contains { $0.contains("queued media") && $0.contains(path) })
     }
 
+    /// On the session authority Stop names the running turn's execution and Hermes keeps its queue
+    /// (`gateway/session_authority.py` `interrupt`): a Stop naming none, or another turn, is refused
+    /// and the turn goes on; the one naming it stops that turn, and the message queued behind it
+    /// still runs, as the next execution. It needs the mock started as 0.23.4.
+    @Test(.timeLimit(.minutes(1))) func authorityStopFencesTheGenerationAndKeepsQueuedWork() async throws {
+        let (_, socket) = try await connect()
+        defer { Task { await socket.close() } }
+        guard await socket.sessionAuthority else {
+            Issue.record("The mock backend runs without the session authority: start it with --hermes-version 0.23.4 --session-authority")
+            return
+        }
+        let created = try await socket.request("session.create", [
+            "profile": .string("default"), "title": .string("Stop scratch"), "hidden": .bool(true),
+        ])
+        let stored = try #require(created["stored_session_id"]?.stringValue)
+        let runtime = try #require(created["session_id"]?.stringValue)
+        let events = await socket.messages()
+        var iterator = events.makeAsyncIterator()
+        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "marathon before Stop"), on: socket)
+        var started: GatewayEvent?
+        while let message = await iterator.next() {
+            guard case .frame(.event(let event)) = message, event.sessionID == runtime, event.type == "message.start" else { continue }
+            started = event
+            break
+        }
+        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "queued after Stop"), on: socket)
+        let waiting = try await socket.request("session.resume", ["session_id": .string(stored), "omit_messages": .bool(true)])
+        #expect(GatewayQueue.queuedPrompt(in: waiting) == "queued after Stop")
+
+        // The Stop the app sent before: the session alone names no execution.
+        let bare = await #expect(throws: GatewayRPCError.self) {
+            try await socket.request("session.interrupt", ["session_id": .string(runtime)])
+        }
+        #expect(bare?.refusalReason == "stale_generation")
+        let generation = try #require(started?.executionGeneration)
+        #expect(waiting["execution_generation"]?.truncatedIntValue == generation)
+        let stale = await #expect(throws: GatewayRPCError.self) {
+            try await socket.interrupt(sessionID: runtime, profile: nil, generation: generation - 1)
+        }
+        #expect(stale?.refusalReason == "stale_generation")
+        let nobody = await #expect(throws: GatewayRPCError.self) {
+            try await socket.interrupt(sessionID: runtime, profile: "nobody", generation: generation)
+        }
+        #expect(nobody?.refusalReason == "profile_mismatch")
+
+        #expect(try await socket.interrupt(sessionID: runtime, profile: "default", generation: generation))
+        var endings: [String] = []
+        var next: GatewayEvent?
+        while let message = await iterator.next() {
+            guard case .frame(.event(let event)) = message, event.sessionID == runtime else { continue }
+            if event.type == "message.start" { next = event }
+            guard event.type == "message.complete", let status = event.payload["status"]?.stringValue else { continue }
+            endings.append(status)
+            if endings.count == 2 { break }
+        }
+        #expect(endings == ["interrupted", "complete"])
+        #expect(next?.executionGeneration == generation + 1)
+        let snapshot = try await socket.request("session.resume", ["session_id": .string(stored)])
+        guard case .array(let rows)? = snapshot["messages"] else { Issue.record("No stored rows"); return }
+        let users = rows.filter { $0["role"]?.stringValue == "user" }.compactMap { $0["content"]?.stringValue }
+        #expect(users.first == "marathon before Stop")
+        #expect(users.contains("queued after Stop"))
+        #expect(rows.last?["role"]?.stringValue == "assistant")
+    }
+
     /// The chat is a Bot's (the writer's profile), so the backend runs the turn and asks for the
     /// approval itself, here as the server request gateways before Hermes Agent 0.23 send ("older"
     /// in the message asks the mock for that shape when it runs as 0.23).

@@ -530,8 +530,12 @@ next answer with `{"reason": …}` (`invalid_params` by default) while its promp
 agent being built; 6 s when the message says "cold start", as on a loaded Mac) and answers `rejected` when idle; while Hermes compacts the chat (a "snapshot"
 message with "compact", or a Bot Chat's "slow … compact", compacts for 8 s after its first step,
 `status.update` kind `compacting`) a steer or redirect is held for the next turn and answered
-`queued`; `session.interrupt` empties the queue held for
-the next turn. A turn stopped while a card waits (an approval, a question, a password) ends as on
+`queued`; `session.interrupt` empties the queue held for the next turn. With `--session-authority`
+it takes `{session_id, execution_generation, profile}` as Hermes does: another generation, or none,
+is refused `stale_generation`, another Bot's profile `profile_mismatch`, and it keeps the queue,
+which runs once the stopped turn ends. `POST /api/mock/queue-elsewhere {"profile", "text"}` holds a
+message in a Bot's running turn's queue, as another device's Send Next does; its log counts what a
+Stop kept. A turn stopped while a card waits (an approval, a question, a password) ends as on
 Hermes: the card is withdrawn (`request.cancel` with the card's own method, reason `interrupted`)
 and the turn ends `interrupted` with no reply stored. On the API server mock a chat's runs go one at a time: a run posted behind another
 answers `started` but sends nothing and reads `queued` until it runs, `POST /v1/runs/{id}/steer`

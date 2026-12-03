@@ -650,8 +650,12 @@ def emit(sid, kind, payload):
             runtime["inflight"]["assistant"] += str(payload.get("text") or "")
         event = {"type": kind, "session_id": sid, "seq": runtime["seq"], "payload": payload}
         if CONFIG.get("session_authority"):
-            # gateway/session_events.py@v0.23.4:81: the authority stamps each frame with its session's epoch.
+            # gateway/session_events.py@v0.23.4:81: the authority stamps each frame with its session's epoch,
+            # and with the execution stamp of the turn it last claimed (session_authority.py@v0.23.4:1240-1252
+            # `_stamp_claim`), which stays on the session's frames until the next claim replaces it.
             event["replay_epoch"] = runtime["epoch"]
+            if runtime.get("generation"):
+                event.update(authority_epoch=1, execution_generation=runtime["generation"])
         # Like Hermes' replay ring (tui_gateway/event_replay.py): 512 events or 4 MiB a session, oldest out
         # first, and a watermark of the newest one evicted, so a client that missed it hears `truncated`.
         frozen = {"type": kind, "session_id": sid, "payload": payload}
@@ -2904,15 +2908,44 @@ def prompt_attachments(runtime, params):
 
 
 def method_session_interrupt(params):
-    """Hermes's `session.interrupt` (`session_lifecycle.py`): the turn stops, unread steers go, and the
-    whole queue held for the next turn is purged: nothing in it runs."""
+    """`session.interrupt`. The legacy dispatcher (tui_gateway/methods_session_interrupt.py@v0.23.4:81-117)
+    stops the turn, drops unread steers and purges the whole queue held for the next turn: nothing in it
+    runs. The session authority stops one turn, named by its `execution_generation`, and keeps the queue:
+    its drain runs the next held message after the stopped turn settles (session_authority.py@v0.23.4
+    `interrupt`, :979-1006)."""
+    authority = CONFIG.get("session_authority")
+    if authority:
+        authority_interrupt_refusal(params)
     sid, runtime = runtime_for(params)
+    generation = params.get("execution_generation")
     with LOCK:
-        runtime["interrupt"] = True
-        runtime["queue"] = []
-        runtime.pop("steers", None)
+        if authority:
+            # A profile names its Bot's own authority (session_controls.py@v0.23.4:205-230 `_sibling_for`):
+            # one nobody serves is `profile_mismatch`, and a chat another Bot holds isn't there (`not_found`).
+            wanted = params.get("profile") or "default"
+            if wanted not in PROFILES:
+                raise RPCError(4001, "profile_mismatch", {"reason": "profile_mismatch"})
+            if wanted != runtime["profile"]:
+                raise RPCError(4001, "not_found", {"reason": "not_found"})
+            # :982-983: a Stop for any other turn than the one the session last claimed, or one that
+            # names none, is refused, and the running turn goes on.
+            if generation != runtime.get("generation", 0):
+                print(f"[backend] session.interrupt {runtime['stored']} refused stale_generation: "
+                      f"asked {generation!r}, running {runtime.get('generation', 0)}", flush=True)
+                # A bare `AuthorityRefusal('stale_generation')`, so its data is the reason alone
+                # (session_controls.py@v0.23.4:23-38 `_refusal_data`).
+                raise RPCError(4001, "stale_generation", {"reason": "stale_generation"})
+            running = runtime["running"]
+        if not authority or running:
+            runtime["interrupt"] = True
+        if not authority:
+            runtime["queue"] = []
+            runtime.pop("steers", None)
+        held = len(runtime.get("queue", []))
         cancelled = [(rid, e) for rid, e in PENDING.items() if e["sid"] == sid]
         prompts = [e for e in PROMPTS.values() if e["sid"] == sid]
+    print(f"[backend] session.interrupt {runtime['stored']} generation {generation!r}: "
+          f"{'stopped the turn' if runtime['interrupt'] else 'nothing running'}, {held} held message(s) kept", flush=True)
     for entry in prompts:
         entry["event"].set()  # its waiter announces it `<kind>.settled`
     for rid, entry in cancelled:
@@ -2920,7 +2953,29 @@ def method_session_interrupt(params):
         # Each open request is withdrawn under its own method (`server_requests.cancel`). An approval gets
         # no `approval.cancelled` here: withdrawing the request already took it off Hermes's queue.
         emit(sid, "request.cancel", {"id": rid, "method": entry["frame"]["method"], "reason": "interrupted"})
+    if authority:
+        # `asdict(SessionHandle)` (gateway/session_contract.py@v0.23.4:27-33).
+        with LOCK:
+            return {"ref": {"profile_id": runtime["profile"], "session_id": runtime["stored"]},
+                    "instance_id": EPOCH, "authority_epoch": 1, "revision": runtime["seq"],
+                    "execution_generation": runtime.get("generation", 0),
+                    "execution_state": "running" if runtime["running"] else "idle"}
     return {"status": "interrupted"}
+
+
+def authority_interrupt_refusal(params):
+    """The canonical contract's closed key set (tui_gateway/contracts/canonical_sessions.py@v0.23.4:360,
+    `CanonicalControlParams`): an unknown key, or a generation that isn't a whole number, is refused before
+    the handler runs (session_controls.py@v0.23.4:369-373). A missing generation reaches the handler,
+    which refuses it `stale_generation`."""
+    allowed = {"session_id", "execution_generation", "profile"}
+    fields = sorted(key for key in params if key not in allowed)
+    generation = params.get("execution_generation")
+    if "execution_generation" in params and (type(generation) is not int and not (
+            type(generation) is float and generation.is_integer())):
+        fields.append("execution_generation")
+    if fields:
+        raise RPCError(4001, "invalid_params", {"reason": "invalid_params", "fields": fields})
 
 
 def method_session_compress(params):
@@ -3615,7 +3670,9 @@ class Handler(BaseHTTPRequestHandler):
                 running = [sid for sid, runtime in RUNTIME.items() if runtime["running"] and not runtime.get("dead")
                            and (not profile or runtime["profile"] == profile)]
             for sid in running:
-                method_session_interrupt({"session_id": sid})
+                runtime = RUNTIME[sid]
+                method_session_interrupt({"session_id": sid, "profile": runtime["profile"],
+                                          "execution_generation": runtime.get("generation", 0)})
             deadline = time.time() + float(body.get("seconds") or 15)
             while True:
                 with LOCK:
@@ -3626,6 +3683,19 @@ class Handler(BaseHTTPRequestHandler):
             if left:
                 return self.send_json(504, {"detail": "Turns still running", "running": left})
             return self.send_json(200, {"ok": True, "stopped": len(running)})
+        if url.path == "/api/mock/queue-elsewhere":
+            # Mock-only: another device's Send Next while a Bot's turn runs (`prompt.submit {queued: true}`).
+            # Hermes holds it for the next turn; Stop on the session authority keeps it (UI tests of Stop).
+            profile = body.get("profile") or "default"
+            with LOCK:
+                running = [sid for sid, runtime in RUNTIME.items() if runtime["running"] and not runtime.get("dead")
+                           and runtime["profile"] == profile]
+            if not running:
+                return self.send_json(404, {"detail": "Nothing running"})
+            answer = busy_submit(running[0], body.get("text") or "queued after Stop", True)
+            print(f"[backend] queue-elsewhere {RUNTIME[running[0]]['stored']} ({profile}): {answer['status']}, "
+                  f"{len(RUNTIME[running[0]].get('queue', []))} held", flush=True)
+            return self.send_json(200, {"ok": True, **answer})
         if url.path == "/api/mock/answer-elsewhere":
             # Mock-only: another device answers the newest open request (of `method`, if given) the way
             # Hermes settles it: no event to the clients still showing its card (`RequestSync`).
