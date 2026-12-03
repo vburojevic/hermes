@@ -31,6 +31,13 @@ The first public beta, for iPhone, iPad and Mac.
   notifications, pairing links only Hermes opens, and content that can't approve commands or reach
   your network.
 
+### Build 2612031310 (December 3, 2026)
+
+- **Bot Mode:** Messages reach the secondary Bot you selected
+- **Bot Mode:** Photos arrive with the message you send
+- **Bot Mode:** Stop interrupts the running turn without dropping queued messages
+- **Bot Mode:** on Hermes 0.23 the app asks for the session token instead of showing Bots offline
+
 ### Build 2612020902 (December 2, 2026)
 
 - **Sidebar:** switching between Chats and Bots on the Mac no longer rebuilds the whole list
