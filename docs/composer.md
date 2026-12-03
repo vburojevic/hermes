@@ -97,7 +97,7 @@ Offline, the panel dims to half opacity and +, Dictate and the trailing button a
 | Control | Behaviour | Hermes |
 |---|---|---|
 | Send | Submits the text with its images, files and skills; the message appears at once and the chat turns the page ([chat.md](chat.md) §4). If the turn can't start, everything goes back into the field | Gateway protocol: `session.create` or `session.resume`, then `prompt.submit {session_id, text}` (see below). API server: `POST /v1/runs {input, session_id, model, provider, model_options}` with an `Idempotency-Key`, or `POST /api/sessions/{id}/chat/stream` when there are images |
-| Stop | Interrupts the running turn; queued messages wait for a Send. What the gateway's own queue held comes back first in Up Next, Not sent, and a receipt names helpers stopped and an approval declined with it ([follow-ups.md](follow-ups.md) §4) | `session.interrupt {session_id}`, or `POST /v1/runs/{id}/stop` (retried while a queued run answers 409). If no end arrives, the app marks the turn stopped after 12 s (15 s over the API server) |
+| Stop | Interrupts the running turn; queued messages wait for a Send. On the legacy dispatcher, what the gateway's own queue held comes back first in Up Next, Not sent, and a receipt names helpers stopped and an approval declined with it; the session authority keeps its queue and runs it next ([follow-ups.md](follow-ups.md) §4) | `session.interrupt {session_id}` (on the session authority `{session_id, execution_generation, profile}`, naming the turn on screen), or `POST /v1/runs/{id}/stop` (retried while a queued run answers 409). If no end arrives, the app marks the turn stopped after 12 s (15 s over the API server); on the session authority it waits for Hermes's own end, and a refused Stop leaves the turn running |
 | + → Photos, Camera, Paste | Attach images (up to four per pick from Photos; Camera on iPhone and iPad; Paste takes an image from the clipboard). Images are scaled to 1600 px and kept as JPEG. Disabled where the chat can't send images | `image.attach_bytes {session_id, content_base64, filename}` per image at send time. Over the API server, images need the gateway's session chat stream |
 | + → Files | Attach files or PDFs from the device, up to 20 MB each; images picked here become image attachments. A file in iCloud Drive or another provider is downloaded first; a package or folder (a Pages document) goes as a zip of it. A file that can't be read or downloaded, or a pick Files couldn't hand over, says so in an alert. When Hermes refuses a file at send time, everything goes back into the field and the banner says why in plain words, with the file's name (a full disk, over Hermes's cap, a file that arrived broken, a Hermes without uploads), never the raw error. A Hermes before 0.23.1 reads a file in one socket message of at most 16 MiB, so a file over 12 MB isn't sent to it: the banner says it's larger than this Hermes takes until Hermes is updated. A chat whose session Hermes closed meanwhile resumes and uploads again, once | `pdf.attach {session_id, content_base64, filename}` sends a PDF's pages as images; anything else, or a PDF the gateway can't render, goes with `file.attach {session_id, data_url, name}` and the prompt carries its `@file:` reference. A file over 12 MB waits for `/api/status`'s `version` first. A 4001 "session not found" on an upload resumes the chat (`session.resume`) and uploads everything again. The API server has no upload: text files and PDFs with a text layer go inline after the message, anything else is refused with an alert |
 | + → File on Gateway… | Puts `@` in the field to pick a file on the Hermes machine; the same as typing `@path`. Gateway protocol only, not in Bot Chats | `complete.path` |
@@ -118,13 +118,19 @@ refuses a normal chat's turn before anything started, the turn goes to the API s
 
 When `gateway.ready` says `session_authority: true` (Hermes Agent 0.23.3 and newer, Bot Mode
 backends), `prompt.submit` also carries a `submission_id`. The app mints it once per message and
-sends the same one when it resends that message after a resume, so Hermes admits it once. Besides
-a session it no longer has (`not_found`), the authority refuses a message with 4001
+sends the same one when it resends that message after a resume, so Hermes admits it once. Besides a
+session it no longer has (`not_found`), the authority refuses a message with 4001
 `permission_denied` when this socket hasn't resumed the chat, as after a reconnect: it refuses
-before taking anything, so the app resumes and sends once more there too. Photos uploaded with
-the message (`image.attach_bytes`) are refused the same way and uploaded again after the same
-resume. Send
-Again is a new message with a new id. Other sockets get exactly the keys they always got: their
+before taking anything, so the app resumes and sends once more there too. Photos uploaded with the
+message (`image.attach_bytes`) are refused the same way and uploaded again after the same resume. A
+Bot's chat names that Bot's `profile` on every message and upload, as its resume does, queued
+messages and notification replies included: without it the authority looks for the chat on the
+gateway's own Bot and refuses it `permission_denied`, even right after the resume. The authority
+only stages an uploaded photo: each message names its own photos in `attachments`, by path and type,
+queued messages included, so a photo always goes with the message it was sent with. It takes at most
+ten per message, so a message with more stays unsent, in the field or held in Up Next, and says
+"Hermes takes up to 10 photos per message" as a refusal without Try Again (`refusedBannerSettle`,
+docs/chat.md §4d). Send Again is a new message with a new id. Other sockets get exactly the keys they always got: their
 `prompt.submit` refuses any key it doesn't know with error 4000.
 
 Attachments are uploaded only when the message is sent, so removing one from the composer needs

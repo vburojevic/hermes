@@ -4,7 +4,7 @@ queue and its forwarded prompts, the chat limit, a slow or lost answer, photos s
 prompt, steer accepted and refused, Stop emptying the queue, Stop while a card waits (the turn ends
 interrupted, nothing stored after it), a turn whose save Hermes held back, the API server's run
 FIFO, Idempotency-Key and steer, and the push plugin's open requests, which end with their wait
-however it ends (a restart included).
+however it ends (a restart included). And photos on Hermes Agent 0.23.4's session authority.
 
 Starts its own backend and gateway on free ports, stdlib only:
     python3 -I -m unittest discover -s Tools/mock-hermes/tests
@@ -42,15 +42,16 @@ def wait_for(url, server):
 
 
 class MockCase(unittest.TestCase):
-    """A backend and gateway of its own; `relay` is the push plugin's (`none`: no plugin)."""
+    """A backend and gateway of its own; `relay` is the push plugin's (`none`: no plugin), `flags` any others."""
     relay = "none"
+    flags = ()
 
     @classmethod
     def setUpClass(cls):
         cls.port, cls.gateway = free_port(), free_port()
         cls.server = subprocess.Popen(
             [sys.executable, "-I", BACKEND, "--port", str(cls.port), "--gateway-port", str(cls.gateway), "--token", TOKEN,
-             "--quiet-world", "--push-relay", cls.relay, "--gateway-key", KEY],
+             "--quiet-world", "--push-relay", cls.relay, "--gateway-key", KEY, *cls.flags],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         wait_for(f"http://127.0.0.1:{cls.port}/", cls.server)
         wait_for(f"http://127.0.0.1:{cls.gateway}/health", cls.server)
@@ -524,6 +525,47 @@ class Sending(MockCase):
         status, _ = self.call("GET", f"/v1/runs/{keyed['run_id']}", port=self.gateway)
         self.assertEqual(status, 404)
 
+
+
+class AuthorityPhotos(MockCase):
+    """Photos on Hermes Agent 0.23.4's session authority (`docs/development.md`): staged in the Bot's
+    image cache, so they outlive the runtime that staged them, and admitted only by a prompt that names them."""
+    flags = ("--hermes-version", "0.23.4", "--session-authority")
+    PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+    def submit_photos(self, ws, sid, text, attachments, key):
+        return self.submit(ws, sid, text, submission_id=key, attachments=attachments)
+
+    def test_a_photo_staged_before_a_resume_still_sends_with_its_prompt(self):
+        ws, sid, stored = self.open_chat(title="Bot Chat")
+        staged = self.rpc(ws, "image.attach_bytes", {"session_id": sid, "content_base64": self.PNG})["result"]
+        self.assertEqual(staged["mime"], "image/png")
+        self.call("POST", "/api/mock/drop-sockets", {"reap": 0.2})
+        time.sleep(0.6)
+        ws = Socket(self.port, f"/api/ws?token={TOKEN}")
+        self.addCleanup(ws.close)
+        ws.sock.settimeout(40)
+        resumed = self.rpc(ws, "session.resume", {"session_id": stored, "omit_messages": True})["result"]
+        self.assertNotEqual(resumed["session_id"], sid)
+        photo = [{"path": staged["path"], "mime": staged["mime"]}]
+        answer = self.submit_photos(ws, resumed["session_id"], "describe", photo, "resumed-photo")
+        self.assertEqual(answer["result"]["status"], "queued")
+
+    def test_a_photo_nobody_staged_or_with_another_type_is_refused(self):
+        ws, sid, _stored = self.open_chat(title="Bot Chat")
+        staged = self.rpc(ws, "image.attach_bytes", {"session_id": sid, "content_base64": self.PNG})["result"]
+        for index, attachments in enumerate(([{"path": staged["path"].replace("upload_", "other_"), "mime": "image/png"}],
+                                             [{"path": staged["path"], "mime": "image/tiff"}],
+                                             [{"path": staged["path"], "mime": "image/png"}] * 11, [])):
+            answer = self.submit_photos(ws, sid, "describe", attachments, f"refused-{index}")
+            self.assertEqual(self.refusal(answer)[:2], (4001, "invalid_params"))
+
+    def test_refuse_photos_refuses_the_next_ones_as_hermes_refuses_one(self):
+        ws, sid, _stored = self.open_chat(title="Bot Chat")
+        self.assertEqual(self.call("POST", "/api/mock/refuse-photos", {"count": 1})[0], 200)
+        answer = self.rpc(ws, "image.attach_bytes", {"session_id": sid, "content_base64": self.PNG})
+        self.assertEqual(self.refusal(answer)[:2], (4001, "invalid_params"))
+        self.assertTrue(self.rpc(ws, "image.attach_bytes", {"session_id": sid, "content_base64": self.PNG})["result"]["attached"])
 
 
 class OpenRequests(MockCase):

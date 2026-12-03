@@ -533,7 +533,8 @@ public struct EventReplay: Sendable, Equatable {
             GatewayEvent(
                 type: frame["type"]?.stringValue ?? "", sessionID: runtime,
                 seq: frame["seq"]?.truncatedIntValue, payload: frame["payload"] ?? .object([:]),
-                replayEpoch: frame["replay_epoch"]?.stringValue ?? epoch
+                replayEpoch: frame["replay_epoch"]?.stringValue ?? epoch,
+                executionGeneration: frame["execution_generation"]?.truncatedIntValue
             )
         }
         self.epoch = epoch

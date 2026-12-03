@@ -1140,15 +1140,23 @@ message is always in one of these states:
 
 Nothing is sent twice. Up Next keeps its order: Send Again, Talk, Send as Message and Try Again wait
 behind a running turn, a held chat and what already waits (`UpNext.goesNow`), with their skills,
-mentions and attachments. Photos staged for a prompt Hermes refused, or one that never went, are
-taken back (`image.detach`, `StagedImages`), so they never ride on the next message. Hermes sends
-its queue one envelope per turn: words join a text-only head while nothing waits behind it, and a
-message with photos or files is always a turn of its own, so the tray lets go of only what each turn
-carries (`GatewayHeldQueue`). Stop empties Hermes's queue with the turn. Once the stopped turn
-settled, what the tray held comes back to the top of Up Next, whole, held for a Send
-(`UpNextNote.clearedByStop`), except a message the stored chat shows ran after all (its turn started
-just before the Stop got there). A Stop that never got an answer says it couldn't reach the gateway
-and leaves the turn running. Hermes writes a row for each message as it takes it into its queue
+mentions and attachments. On the legacy dispatcher, photos staged for a prompt Hermes refused, or
+one that never went, are taken back (`image.detach`, `StagedImages`), so they never ride on the next
+message. The session authority attaches only the photos a prompt names in its `attachments`, so
+each photo goes with its own message, and `session.resume` lists the messages it holds in `pending`
+(`queued`) behind the running turn (`started`). The legacy dispatcher sends its queue one envelope
+per turn: words join a text-only head while nothing waits behind it, and a message with photos or
+files is always a turn of its own; the authority never joins messages. So the tray lets go of only
+what each turn carries (`GatewayHeldQueue`). On the legacy dispatcher Stop empties Hermes's queue
+with the turn. Once the stopped turn settled, what the tray held comes back to the top of Up Next,
+whole, held for a Send (`UpNextNote.clearedByStop`), except a message the stored chat shows ran
+after all (its turn started just before the Stop got there). The session authority stops only the
+execution Stop names: the turn on screen's own `execution_generation`, from its events
+(`ExecutionFence`), so a late Stop never stops the message that runs next. Hermes keeps its queue
+and runs that message once the stopped turn ends; a Stop it refuses leaves the turn running and says
+so, and a reconnect lets go of a Stop still waiting on its answer (Stop shows again; the turn's own
+events say how it ends). A Stop that never got an answer says it couldn't reach the gateway and
+leaves the turn running. Hermes writes a row for each message as it takes it into its queue
 (`display_metadata` `_queued_prompt`) and swaps it for the turn's own row when it runs; after a Stop
 the marked row stays until Hermes next mounts the chat, so the chat never shows a marked row as a
 message (`SessionMessage.isWaitingInQueue`). A message that falls back from Ask Aside or Run in Background with no
@@ -1176,9 +1184,10 @@ never another reason's words.
 A refusal is never the red error banner. One the app waits out shows in Up Next (its header and
 the hold note); one it can't shows `refusedBanner` above the composer: a raised hand, "Hermes
 didn't take this message", Hermes's words, Try Again and Dismiss. The API server's refusals (409,
-429, its bare store reasons, `HermesError.isRefusal`) show the same way. Where sending again can't
-help now (the durable queue above, `not_found`, `permission_denied`: `refusalOffersRetry`) the
-banner has no Try Again (`refusedBannerSettle`).
+429, its bare store reasons, `HermesError.isRefusal`) show the same way, and so does a message with
+more photos than the session authority takes, which the app keeps from going (docs/composer.md §2).
+Where sending again can't help now (the durable queue above, `not_found`, `permission_denied`, too
+many photos: `refusalOffersRetry`) the banner has no Try Again (`refusedBannerSettle`).
 
 Hermes sends `MAX_CONCURRENT_SESSIONS` only when `max_concurrent_sessions` is set on the gateway.
 A message that waits for the chat goes again after 30 s, 1 and 2 minutes, then every 5, and at

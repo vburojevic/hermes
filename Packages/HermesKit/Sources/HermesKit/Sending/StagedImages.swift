@@ -5,8 +5,12 @@ import Foundation
 /// for a prompt it refused, or one that never went, ride on the next message: the app sends them
 /// again with this one later, so they went twice, or with a message they weren't for. They're
 /// taken back (`image.detach`, by path) unless the prompt may have them (`docs/chat.md` §4c).
+/// The session authority only stages a photo; it goes with the prompt that names it in
+/// `attachments` (`references`), and with no other.
 public struct StagedImages: Sendable, Equatable {
     public private(set) var paths: [String] = []
+    /// Each staged photo as `{path, mime}`, the shape a prompt's `attachments` takes.
+    public private(set) var references: [JSONValue] = []
 
     public init() {}
 
@@ -14,9 +18,17 @@ public struct StagedImages: Sendable, Equatable {
 
     /// Notes what an attach staged: `{path}` for a photo, `{pages: [{path}]}` for a PDF's pages.
     public mutating func staged(_ result: JSONValue) {
-        if let path = result["path"]?.stringValue, !path.isEmpty { paths.append(path) }
+        record(result)
         if case .array(let pages)? = result["pages"] {
-            paths += pages.compactMap { $0["path"]?.stringValue }.filter { !$0.isEmpty }
+            for page in pages { record(page) }
+        }
+    }
+
+    private mutating func record(_ result: JSONValue) {
+        guard let path = result["path"]?.stringValue, !path.isEmpty else { return }
+        paths.append(path)
+        if let mime = result["mime"]?.stringValue {
+            references.append(.object(["path": .string(path), "mime": .string(mime)]))
         }
     }
 

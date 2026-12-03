@@ -43,6 +43,61 @@ struct PromptSubmitContractTests {
         }
     }
 
+    /// A Bot Chat's message goes to the Bot selected, primary or not: on the session authority a
+    /// `profile` routes the frame to that Bot's own connection, the one that resumed the chat
+    /// (`gateway/session_controls.py` `_sibling_for`). Without it a secondary Bot's chat is refused
+    /// `permission_denied` on the primary's connection.
+    @Test(arguments: ["default", "writer"])
+    func anAuthoritySubmitNamesTheSelectedBot(profile: String) {
+        let submit = PromptSubmitContract(sessionID: "rt-1", text: "Hi", submissionID: "msg-1", profile: profile)
+        #expect(submit.params(sessionAuthority: true) == [
+            "session_id": .string("rt-1"), "text": .string("Hi"), "queued": .bool(true),
+            "submission_id": .string("msg-1"), "profile": .string(profile),
+        ])
+        #expect(submit.params(sessionAuthority: false) == [
+            "session_id": .string("rt-1"), "text": .string("Hi"), "queued": .bool(true),
+        ])
+    }
+
+    @Test func aResendAfterAStaleSessionStillNamesTheBot() async throws {
+        let submit = PromptSubmitContract(sessionID: "rt-old", text: "Hi", submissionID: "msg-1", profile: "writer")
+        var sent: [[String: JSONValue]] = []
+        _ = try await PromptSubmitContract.submittingOnce(submit) { submit in
+            sent.append(submit.params(sessionAuthority: true))
+            if submit.sessionID == "rt-old" { throw Self.authorityRefusal("permission_denied") }
+            return "started"
+        } resume: {
+            "rt-new"
+        }
+        #expect(sent.map { $0["profile"] } == [.string("writer"), .string("writer")])
+        #expect(sent.last?["session_id"] == .string("rt-new"))
+    }
+
+    @Test func onlyAuthoritySubmitsCarryStagedPhotoReferences() {
+        var images = StagedImages()
+        let photo: JSONValue = .object(["path": .string("/staged/photo.jpg"), "mime": .string("image/jpeg")])
+        images.staged(photo)
+        let submit = PromptSubmitContract(sessionID: "rt-1", text: "", images: images)
+        #expect(submit.params(sessionAuthority: true)["attachments"] == .array([photo]))
+        #expect(submit.params(sessionAuthority: false)["attachments"] == nil)
+    }
+
+    @Test func onlyAuthorityPromptsRejectMoreThanTenPhotos() {
+        #expect(PromptSubmitContract.allowsPhotoCount(10, sessionAuthority: true))
+        #expect(!PromptSubmitContract.allowsPhotoCount(11, sessionAuthority: true))
+        #expect(PromptSubmitContract.allowsPhotoCount(11, sessionAuthority: false))
+    }
+
+    /// Too many photos is a refusal in words (never the red banner), and sending the same photos
+    /// again can't help, so it has no Try Again.
+    @Test func tooManyPhotosIsARefusalWithoutTryAgain() {
+        let refusal = PromptSubmitContract.photoLimitRefusal
+        #expect(refusal.isRefusal)
+        #expect(!refusal.refusalOffersRetry)
+        #expect(refusal.errorDescription == "Hermes takes up to 10 photos per message. Remove some and send it again.")
+        #expect(HermesError.refused("Busy").refusalOffersRetry)
+    }
+
     @Test func eachMessageMintsItsOwnID() {
         let first = PromptSubmitContract(sessionID: "rt-1", text: "Hi")
         let second = PromptSubmitContract(sessionID: "rt-1", text: "Hi")

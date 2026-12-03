@@ -70,7 +70,8 @@ def install(backend_globals, gateway_module):
             return original["prompt.submit"](params)
         # The same contract as every other chat: refusals, `not_found` and admissions (backend.py `admit_prompt`).
         return B["admit_prompt"](params, lambda sid, runtime, params: submit_chat(
-            sid, runtime, params.get("text") or "", bool(params.get("queued"))))
+            sid, runtime, params.get("text") or "", bool(params.get("queued")),
+            B["prompt_attachments"](runtime, params)))
 
     B["CHATS_HOOKS"].update({"add_message": G.add_message, "finish": finish})
     methods["session.create"] = create
@@ -140,10 +141,11 @@ def resume_chat(params):
     with G.LOCK:
         count = len(G.MESSAGES.get(stored, []))
     return {"session_id": sid, "resumed": stored, "message_count": count, "messages": [], "messages_omitted": True,
+            **({"execution_generation": runtime.get("generation", 0)} if B["CONFIG"].get("session_authority") else {}),
             "info": {**session_model(stored), "running": runtime["running"]},
             **B["live_turn"](runtime), "running": runtime["running"], "session_key": stored,
             "status": "streaming" if runtime["running"] else "idle", "open_requests": B["open_requests"](sid),
-            "queued": {"user": runtime["queue"][0]["text"]} if runtime.get("queue") else None}
+            **B["queue_snapshot"](runtime)}
 
 
 def turn_elsewhere(stored, text, reply, seconds, display_kind="internal_notification", display_metadata=None):
@@ -167,6 +169,7 @@ def turn_elsewhere(stored, text, reply, seconds, display_kind="internal_notifica
         with B["LOCK"]:
             runtime = B["RUNTIME"][sid]
             runtime.update(running=True, interrupt=False, turn_started=time.time())
+            runtime["generation"] = runtime.get("generation", 0) + 1
             runtime["inflight"] = {"user": text, "assistant": "", "streaming": True, "display_kind": display_kind}
         G.add_message(stored, "user", text, **extra)
         emit(sid, "session.info", {"running": True})
@@ -183,15 +186,16 @@ def turn_elsewhere(stored, text, reply, seconds, display_kind="internal_notifica
     return True
 
 
-def submit_chat(sid, runtime, text, queued=False):
+def submit_chat(sid, runtime, text, queued=False, attachments=None):
     gated = B["submit_gate"](sid, runtime, text)
     if gated is not None:
         return gated
     with B["LOCK"]:
-        busy = runtime["running"]
-    if busy:
-        return B["busy_submit"](sid, text, queued)
-    B["start_turn"](sid, text, run_chat_turn)
+        if runtime["running"]:
+            return B["busy_submit"](sid, text, queued, attachments)
+        if attachments is not None:
+            runtime["held_images"] = attachments
+        B["start_turn"](sid, text, run_chat_turn)
     return {"status": "streaming"}
 
 
@@ -244,7 +248,9 @@ def file_attach(params):
     # Like `tui_gateway` `file.attach`: 4015 without bytes, 5028 with the reason for a payload it
     # can't decode (`_stage_session_file_attachment`). A name with "refuseupload" is refused as a
     # full disk would be, and one with "toolarge" as a file over Hermes's 256 MB cap.
-    B["runtime_for"](params)
+    _, runtime = B["runtime_for"](params)
+    with B["LOCK"]:
+        B["check_authority_scope"](params, runtime)
     name = params.get("name") or "file"
     data_url = str(params.get("data_url") or "").strip()
     if not data_url and not params.get("path"):
