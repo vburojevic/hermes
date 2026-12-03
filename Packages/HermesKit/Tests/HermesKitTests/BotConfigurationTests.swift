@@ -396,6 +396,22 @@ struct BackendCheckTests {
         #expect(BotModeStop.after(.unreachable("Timed out."), signInRefused: true) == nil)
     }
 
+    /// A gateway's Webapp (Hermes 0.23) answers `/api/status` as an ungated backend but keeps its
+    /// session token off its page: signing in by itself never works, so Bot Mode stops and asks
+    /// for the token instead of retrying behind "Bots offline".
+    @Test func aWithheldTokenStopsBotModeAndAsksForIt() {
+        let webapp = BackendCheck.backend(signIns: [.automatic, .token], version: "0.23.6")
+        #expect(BotModeStop.after(webapp, signInRefused: false, tokenNotFound: true) == .tokenWithheld)
+        // A token that was read and then refused is a refusal; any other failure is retried.
+        #expect(BotModeStop.after(webapp, signInRefused: true, tokenNotFound: true) == .refused)
+        #expect(BotModeStop.after(webapp, signInRefused: false, tokenNotFound: false) == nil)
+        // Only where signing in by itself was on offer; the gateway's API server stays wrongServer.
+        #expect(BotModeStop.after(.backend(signIns: [.password], version: nil), signInRefused: false, tokenNotFound: true) == nil)
+        #expect(BotModeStop.after(.apiServer, signInRefused: false, tokenNotFound: true) == .wrongServer)
+        #expect(BotModeStop.tokenWithheldSteps.contains("webapp/session-token"))
+        #expect(BotModeStop.tokenWithheldSteps.contains("Session token"))
+    }
+
     @Test func showsTheBackendAddressAsTyped() throws {
         let link = BackendLink(url: try #require(URL(string: "http://studio.local:9119")), signIn: .token)
         #expect(link.displayAddress == "studio.local:9119")

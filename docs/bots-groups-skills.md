@@ -431,7 +431,10 @@ changes (`BotDraft.changesColor`, `BotRoster.updateBot`).
 
 ## 5. Setup
 
-Bots need Bot Mode ([setup.md](setup.md) §4.1). A Bot Chat's cards also need the Board
-([board.md](board.md) §8); without it they don't show, and the chat says nothing about them. Group chats need the room service, two Bots and
-turn isolation off (§4.12): with it on, the room shows a note with Turn Off… above the composer,
-and New Group Chat a setup section; with one Bot, New Group Chat says to make another.
+Bots need Bot Mode ([setup.md](setup.md) §4.1). On a gateway's Webapp (Hermes 0.23 and later)
+Bot Mode can't sign in by itself: the roster and the sidebar read "Sign in to see your Bots" with
+where to copy the session token, and Sign In… opens Edit Gateway, where Session token takes it.
+A Bot Chat's cards also need the Board ([board.md](board.md) §8); without it they don't show, and
+the chat says nothing about them. Group chats need the room service, two Bots and turn isolation
+off (§4.12): with it on, the room shows a note with Turn Off… above the composer, and New Group
+Chat a setup section; with one Bot, New Group Chat says to make another.

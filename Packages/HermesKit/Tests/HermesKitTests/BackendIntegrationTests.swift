@@ -786,3 +786,30 @@ struct BackendRotationIntegrationTests {
         #expect(await client.credential == before)
     }
 }
+
+/// A gateway's Webapp, as Hermes 0.23 serves it: the mock started with `--withhold-token page` (a
+/// start page without the token) or `--withhold-token unbuilt` (a 404 while the page isn't built),
+/// given as `HERMES_MOCK_BACKEND_WITHHELD`, with its `--token` as `HERMES_MOCK_BACKEND_TOKEN`.
+@Suite("Mock backend with a withheld token",
+       .enabled(if: ProcessInfo.processInfo.environment["HERMES_MOCK_BACKEND_WITHHELD"] != nil))
+struct BackendWithheldTokenIntegrationTests {
+    private var baseURL: URL { URL(string: ProcessInfo.processInfo.environment["HERMES_MOCK_BACKEND_WITHHELD"]!)! }
+
+    @Test func signingInByItselfFindsNoTokenAndBotModeStops() async throws {
+        let client = BackendClient(baseURL: baseURL, credential: nil)
+        await #expect(throws: BackendClient.Failure.tokenNotFound) {
+            try await client.discoverSessionToken()
+        }
+        let check = try await client.check()
+        #expect(BotModeStop.after(check, signInRefused: false, tokenNotFound: true) == .tokenWithheld)
+    }
+
+    @Test func thePastedTokenStillSignsIn() async throws {
+        let token = try #require(ProcessInfo.processInfo.environment["HERMES_MOCK_BACKEND_TOKEN"])
+        let client = BackendClient(baseURL: baseURL, credential: .sessionToken(token))
+        let socket = GatewaySocket(url: try await client.gatewaySocketURL())
+        try await socket.connect()
+        defer { Task { await socket.close() } }
+        #expect(!(try await socket.request("profiles.list")["profiles"].items.isEmpty))
+    }
+}

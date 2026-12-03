@@ -276,17 +276,32 @@ public enum BotModeStop: Hashable, Sendable {
     case refused
     /// The address is Hermes's API server (the gateway), not its backend.
     case wrongServer
+    /// The backend answers, but keeps its session token to itself, so signing in by itself can
+    /// never work: the Webapp a gateway serves (Hermes 0.23 and later) withholds it from its
+    /// page. Bot Mode needs the token pasted in Edit Gateway.
+    case tokenWithheld
+
+    /// What the person does about `tokenWithheld`, under "Sign in to see your Bots".
+    public static var tokenWithheldSteps: String {
+        String(localized: "Hermes doesn't share its session token with apps. On the computer running Hermes, copy it from webapp/session-token in its Hermes folder (usually ~/.hermes), then sign in to Bot Mode with Session token.")
+    }
+
+    /// The code on the error a sign-in check throws for `tokenWithheld`, so the editor can tell
+    /// it from a backend that isn't running.
+    public static let tokenWithheldCode = "token_withheld"
 
     /// What a failed connect means once the address was checked. `signInRefused` when the
-    /// backend answered 401 to Bot Mode's credential. An address that didn't answer, or a
-    /// backend that only failed some other way, is retried as before. An address that isn't
+    /// backend answered 401 to Bot Mode's credential; `tokenNotFound` when Bot Mode signs in by
+    /// itself and the backend's page carried no session token. An address that didn't answer,
+    /// or a backend that only failed some other way, is retried as before. An address that isn't
     /// Hermes at all keeps its own error, which already stops the retries.
-    public static func after(_ check: BackendCheck, signInRefused: Bool) -> BotModeStop? {
+    public static func after(_ check: BackendCheck, signInRefused: Bool, tokenNotFound: Bool = false) -> BotModeStop? {
         switch check {
         case .apiServer: .wrongServer
         case .notHermes: nil
         case .unsupported: .refused
-        case .backend: signInRefused ? .refused : nil
+        case .backend(let signIns, _):
+            if signInRefused { .refused } else if tokenNotFound, signIns.contains(.automatic) { .tokenWithheld } else { nil }
         case .unreachable: nil
         }
     }

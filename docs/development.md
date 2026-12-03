@@ -307,7 +307,15 @@ python3 Tools/mock-hermes/backend.py --port 19119 --password pw   # gated: admin
 python3 Tools/mock-hermes/backend.py --port 19119 --password pw --webapp-gateway 0123456789abcdef
 python3 Tools/mock-hermes/backend.py --port 19119 --auth-providers session-token
 python3 Tools/mock-hermes/backend.py --port 19119 --api-server-only
+python3 Tools/mock-hermes/backend.py --port 19119 --withhold-token unbuilt --token <t>
 ```
+
+`--withhold-token page|unbuilt|stale` answers like a gateway's Webapp from Hermes 0.23 on:
+`/api/status` says no sign-in is needed, but the start page carries no session token (`page`),
+answers 404 "The Webapp is not built" (`unbuilt`) or 503 with Hermes's "is unavailable" page for a
+bundle `hermes update` couldn't rebuild (`stale`), so Automatic finds none and Bot Mode stops and asks for it
+(`docs/setup.md` §4.1). With `--token <t>`, Session token `<t>` in Edit Gateway still signs in;
+`-HERMES_BOOTSTRAP_BACKEND_TOKEN <t>` (Debug only) adds the gateway signed in that way.
 
 `--auth-providers` sets the sign-ins `/api/status` lists, comma-separated: `session-token` alone
 gates the backend behind `--token` with no password (Edit Gateway offers only Session token),

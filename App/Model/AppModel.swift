@@ -802,7 +802,12 @@ final class AppModel {
             if status.authRequired {
                 throw HermesError.server(status: 401, code: nil, message: String(localized: "This backend needs a sign-in. Choose “Username & password”."))
             }
-            _ = try await client.discoverSessionToken()
+            do {
+                _ = try await client.discoverSessionToken()
+            } catch BackendClient.Failure.tokenNotFound {
+                // A gateway's Webapp keeps its token to itself (`docs/setup.md` §4.1).
+                throw HermesError.server(status: 401, code: BotModeStop.tokenWithheldCode, message: BotModeStop.tokenWithheldSteps)
+            }
         case .token:
             if !token.isEmpty {
                 await client.useSessionToken(token)
@@ -850,8 +855,12 @@ final class AppModel {
         // A signed-in Bot Mode (`HERMES_BOOTSTRAP_BACKEND_PASSWORD`, user admin): the mock started
         // with `--password`, which is what Hermes lets drive the app's browser (`docs/web.md` §6).
         let password = value("HERMES_BOOTSTRAP_BACKEND_PASSWORD")
+        // Or a pasted session token (`HERMES_BOOTSTRAP_BACKEND_TOKEN`), as a gateway's Webapp needs
+        // (`docs/setup.md` §4.1), for a gateway added on this launch.
+        let token = value("HERMES_BOOTSTRAP_BACKEND_TOKEN")
         func link(_ url: URL) -> BackendLink {
-            password == nil ? BackendLink(url: url, signIn: .automatic) : BackendLink(url: url, signIn: .password, username: "admin")
+            if password != nil { return BackendLink(url: url, signIn: .password, username: "admin") }
+            return BackendLink(url: url, signIn: token == nil ? .automatic : .token)
         }
         defer {
             if let password, let first = bots.first, first.backend?.signIn == .password, backendCredential(for: first) == nil {
@@ -892,7 +901,7 @@ final class AppModel {
         }
         _ = try? addBot(
             name: value("HERMES_BOOTSTRAP_NAME") ?? "Hermes", baseURL: url, apiKey: key, accent: .gold, backend: backend,
-            access: access, accessSecret: value("HERMES_BOOTSTRAP_ACCESS_SECRET"), certificate: certificate?.1, startsSetup: false
+            backendCredential: backend == nil ? nil : token.map(BackendCredential.sessionToken), access: access, accessSecret: value("HERMES_BOOTSTRAP_ACCESS_SECRET"), certificate: certificate?.1, startsSetup: false
         )
     }
     #endif

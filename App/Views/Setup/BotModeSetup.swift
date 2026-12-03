@@ -83,7 +83,7 @@ extension BotWorkspace {
     /// Settings' line for a gateway whose backend refused Bot Mode's sign-in, in place of its
     /// address; nil otherwise (`docs/setup.md` §4.1).
     var botModeStopLine: String? {
-        roster?.stop == .refused ? String(localized: "Bot Mode can't sign in") : nil
+        roster?.stop == .refused || roster?.stop == .tokenWithheld ? String(localized: "Bot Mode can't sign in") : nil
     }
 }
 
