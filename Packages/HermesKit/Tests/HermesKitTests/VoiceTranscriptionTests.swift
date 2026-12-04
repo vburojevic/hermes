@@ -12,6 +12,7 @@ struct VoiceTranscriptionTests {
     @Test func aGatewayThatDidntAnswerIsAskedAgain() {
         let away: [any Error] = [
             HermesError.unreachable(host: "mac.local", reason: .cannotConnect),
+            HermesError.unreachable(host: "mac.tail0c7d3.ts.net", reason: .nameNotFound),
             HermesError.gatewayRestarting,
             BackendClient.Failure.http(503, nil),
             BackendClient.Failure.http(504, "Gateway Timeout"),

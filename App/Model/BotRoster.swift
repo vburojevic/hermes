@@ -771,7 +771,7 @@ final class BotRoster {
             // A setting, not the network: say which.
             state = .failed(HermesError.unreachable(host: link.url.host() ?? "", reason: blocked.reason).errorDescription ?? "")
         } else {
-            state = .failed(Self.describe(error))
+            state = .failed(Self.describe(error, host: link.url.host()))
         }
         scheduleReconnect()
     }
@@ -847,11 +847,14 @@ final class BotRoster {
         return false
     }
 
-    nonisolated static func describe(_ error: any Error) -> String {
+    /// `host` is the backend's, named in what reaching it failed with; without one it's "the
+    /// Hermes backend".
+    nonisolated static func describe(_ error: any Error, host: String? = nil) -> String {
         if let error = error as? HermesError { return error.errorDescription ?? "" }
         if let error = error as? any LocalizedError, let description = error.errorDescription { return description }
         if let error = error as? URLError {
-            return HermesError.from(urlError: error, host: "the Hermes backend").errorDescription ?? error.localizedDescription
+            let host = host.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "the Hermes backend")
+            return HermesError.from(urlError: error, host: host).errorDescription ?? error.localizedDescription
         }
         let nsError = error as NSError
         if nsError.domain == NSPOSIXErrorDomain || nsError.domain == "kNWErrorDomainPOSIX" {
@@ -1708,7 +1711,7 @@ final class BotRoster {
                 updateBusy { $0.timedOut(ticket) }
                 if isBusy, busySince == nil { busySince = .now }
             } else if !hasLoaded {
-                state = .failed(Self.describe(error))
+                state = .failed(Self.describe(error, host: link.url.host()))
             }
         }
     }

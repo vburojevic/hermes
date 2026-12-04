@@ -20,6 +20,9 @@ public enum HermesError: Error, Sendable, Equatable, LocalizedError {
 
     public enum Reason: Sendable, Equatable {
         case cannotConnect, timedOut, offline, connectionLost, insecure, tls, other(String)
+        /// The host's name couldn't be looked up on this device, so nothing was tried: a typo, or
+        /// a resolver that isn't there (Tailscale connected without its MagicDNS resolver).
+        case nameNotFound
         /// A setting on this device is in the way, not the network or the gateway.
         case mobileDataOff, wifiOff, localNetworkDenied
     }
@@ -50,6 +53,7 @@ public enum HermesError: Error, Sendable, Equatable, LocalizedError {
             case .connectionLost: "The connection to \(host) was lost."
             case .insecure: "This connection must use HTTPS."
             case .tls: "A secure connection to \(host) couldn't be established. Check its TLS certificate."
+            case .nameNotFound: "This device can't find \(host)."
             case .cannotConnect, .other: "Can't reach Hermes at \(host)."
             case .mobileDataOff: "Mobile Data is off for Hermes."
             case .wifiOff: "Wi-Fi is off for Hermes."
@@ -115,6 +119,10 @@ public enum HermesError: Error, Sendable, Equatable, LocalizedError {
             Self.isTailnet(host)
                 ? "This is a Tailscale address: turn on Tailscale on this device, and check that the computer running Hermes is awake."
                 : "Make sure `hermes gateway` is running with API_SERVER_ENABLED=true, and that API_SERVER_HOST allows connections from this device."
+        case .unreachable(let host, .nameNotFound):
+            Self.isTailnet(host)
+                ? "Tailscale can't look up tailnet names on this device. In the Tailscale menu, turn Use Tailscale DNS settings off and on again, or reconnect Tailscale."
+                : "Check the spelling of the address, and that this device's network can look up names."
         case .unreachable(_, .mobileDataOff):
             "Turn on Mobile Data for Hermes in Settings, or join Wi-Fi."
         case .unreachable(_, .wifiOff):
@@ -214,7 +222,8 @@ public enum HermesError: Error, Sendable, Equatable, LocalizedError {
         case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
              .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot:
             .tls
-        case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .badServerResponse: .cannotConnect
+        case .cannotFindHost, .dnsLookupFailed: .nameNotFound
+        case .cannotConnectToHost, .badServerResponse: .cannotConnect
         default: .other(urlError.localizedDescription)
         }
         return .unreachable(host: host, reason: reason)
