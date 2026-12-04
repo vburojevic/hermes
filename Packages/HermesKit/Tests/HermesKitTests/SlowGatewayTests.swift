@@ -23,6 +23,14 @@ struct LivenessTests {
         #expect(refused == .unreachable(.unreachable(host: "mac", reason: .cannotConnect)))
     }
 
+    /// A name that can't be looked up never reached a machine: unreachable, never busy.
+    @Test(arguments: [URLError.Code.cannotFindHost, .dnsLookupFailed])
+    func aNameThatCantBeFoundIsUnreachable(code: URLError.Code) {
+        let missing = GatewayLiveness.after(URLError(code), connection: .none, host: "mac.tail0c7d3.ts.net")
+        #expect(missing == .unreachable(.unreachable(host: "mac.tail0c7d3.ts.net", reason: .nameNotFound)))
+        #expect(!missing.isThere)
+    }
+
     /// A process too starved to accept: the kernel still completes the handshake into its backlog.
     @Test func aListenerThatNeverAnswersIsBusy() async throws {
         let listener = try SilentListener()
@@ -172,6 +180,7 @@ struct SendFailureTests {
     @Test func anHTTPSendWithItsKeyGoesAgainOnABusyOrAwayGateway() {
         #expect(SendFailure.overHTTP(HermesError.unreachable(host: "mac", reason: .timedOut)) == .sendAgain)
         #expect(SendFailure.overHTTP(HermesError.unreachable(host: "mac", reason: .cannotConnect)) == .sendAgain)
+        #expect(SendFailure.overHTTP(HermesError.unreachable(host: "mac", reason: .nameNotFound)) == .sendAgain)
         #expect(SendFailure.overHTTP(HermesError.server(status: 503, code: "gateway_draining", message: nil)) == .sendAgain)
         #expect(SendFailure.overHTTP(HermesError.server(status: 429, code: "rate_limit_exceeded", message: nil)) == .sendAgain)
         #expect(SendFailure.overHTTP(HermesError.rateLimited) == .sendAgain)

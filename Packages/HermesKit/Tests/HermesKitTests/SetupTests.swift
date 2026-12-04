@@ -284,6 +284,18 @@ struct GatewaySetupTests {
         var noDriver = facts()
         noDriver.groupDriver = false
         #expect(GatewaySetup.groupChats(noDriver).state == .notSetUp)
+        // A check that failed says nothing about the driver: neither Not set up nor Ready.
+        var unanswered = facts()
+        unanswered.groupDriver = nil
+        unanswered.botCount = 2
+        #expect(GatewaySetup.groupChats(unanswered).state == .unknown)
+        // An older Hermes without group chats: Not set up, with the update.
+        var older = facts()
+        older.groupDriver = false
+        older.groupsMissing = true
+        let olderStatus = GatewaySetup.groupChats(older)
+        #expect(olderStatus.state == .notSetUp)
+        #expect(olderStatus.steps == [.updateHermes])
         var oneBot = facts()
         oneBot.groupDriver = true
         oneBot.botCount = 1

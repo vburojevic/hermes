@@ -357,6 +357,14 @@ an iPad scene in the background) stops until one does.
   other apps backs off to every 60 s and reconnects at once when it comes to the front. With no
   network at all there are no attempts: the route coming back connects. For the first 20 s after a
   drop the app says "Reconnecting…", not offline.
+- **A name this device can't look up** (`URLError` `.cannotFindHost`, `.dnsLookupFailed`) says
+  so, apart from a gateway that refused the connection (`HermesError.Reason.nameNotFound`): "This
+  device can't find <host>.", for the gateway and the Bots alike (the Bots name the backend's own
+  host). For a tailnet name the fix is Tailscale's resolver, not Tailscale itself: Tailscale can be
+  connected while macOS has no MagicDNS resolver (`scutil --dns` lists no tailnet domain), so the
+  suggestion is to turn Use Tailscale DNS settings off and on in the Tailscale menu, or reconnect
+  Tailscale. Any other name: check its spelling and this device's network. It keeps retrying, as a
+  refused connection does: the resolver can come back by itself.
 - A change of network route (`NWPathMonitor`) reconnects at once, or probes an open socket, which
   often dies silently on the old route. Coming to the front probes the socket unless it was heard
   from in the last 12 s.
@@ -417,6 +425,12 @@ an iPad scene in the background) stops until one does.
 - With the mock backend on `--slow-history 15`, a fresh install opening Ops and sending "marathon"
   at once (`-HERMES_SEND_HERE "marathon please" -HERMES_SEND_HERE_AFTER 6`): about 15 s later
   Ops's history is above the message while the reply still works, and it stays when the reply ends.
+- A gateway at a name that can't be found
+  (`-HERMES_BOOTSTRAP_URL https://hermes-gateway.invalid:18642`,
+  `-HERMES_BOOTSTRAP_BACKEND https://hermes-backend.invalid:19119`; `https`, because plain `http`
+  to a name off the local network stops at "This connection must use HTTPS." first) says "This
+  device can't find hermes-gateway.invalid." and the Bots "This device can't find
+  hermes-backend.invalid.", never "Can't reach Hermes".
 - With the gateway unreachable, Talk says so, offers Try Again, and keeps what was said as
   the chat's draft.
 

@@ -17,6 +17,10 @@ Hermes's answers, so each "not set up" state in Settings → Setup can be seen a
 - GET /api/curator: `enabled` follows `curator.enabled`; POST /api/curator/run refuses while off
   with Hermes's words.
 - groups.capabilities: `driver: false` when the room service didn't start.
+- groups.capabilities and groups.list failing for a while, then answering: a busy gateway's
+  handler error (-32000 "handler error: …", tui_gateway/rpc_dispatch.py) and a room store error
+  (5110, `_room_method` in tui_gateway/methods_groups.py).
+- groups.* answering -32601 "unknown method", like a Hermes from before group chats.
 - GET /api/memory: the active provider can be one that isn't set up (`needs_config`).
 - connectors.list: `available: false` while `tools.connectors.enabled` is off, or while signed in
   to Nous without apps in the plan.
@@ -31,6 +35,9 @@ memory-provider, search-index, delivery-failed, missed-run, apps-off, apps-not-i
 update-fails (exit 1 on a merge conflict), update-owes (a partial run: a plugin to reinstall),
 update-refused (Hermes runs from the desktop app bundle), update-slow (the same run over 36 s, for
 screenshots under load). The update-* states imply `update`.
+groups-check-fails and groups-list-fails (groups.capabilities, groups.list fail for the first
+GROUP_FAILS_FOR seconds after the states are set, then answer as usual), groups-missing (every
+groups.* method answers -32601 "unknown method", like a Hermes from before group chats).
 throttled (macOS runs the gateway and dashboard as background jobs; `/app-push host`, push.py),
 throttled-here (the same on this very Mac: the report carries this Mac's machine id and plists in
 build/mock-launch-agents, so the Mac app's Run at Full Priority edits those with
@@ -54,7 +61,12 @@ STATES = set()
 ALL_STATES = {"board-off", "board-missing", "tidying-off", "tidying-paused", "turn-isolation", "no-driver",
               "gateway-stopped", "update", "docker", "memory-provider", "search-index", "delivery-failed", "missed-run",
               "apps-off", "apps-not-included", "update-fails", "update-owes", "update-refused", "update-slow",
-              "throttled", "throttled-here", "priority-here", "host-linux", "push-old"}
+              "throttled", "throttled-here", "priority-here", "host-linux", "push-old",
+              "groups-check-fails", "groups-list-fails", "groups-missing"}
+# How long groups-check-fails and groups-list-fails last: a roster poll's connect read and the
+# polls after it fail, then the gateway answers again.
+GROUP_FAILS_FOR = 30
+GROUP_FAILS_UNTIL = [0.0]
 BRIEF = {}  # the morning briefing as seeded, to put back
 
 # What a PUT changed, over the states' defaults.
@@ -120,6 +132,7 @@ def set_states(states):
     with LOCK:
         STATES.clear()
         STATES.update(s for s in states if s in ALL_STATES)
+        GROUP_FAILS_UNTIL[0] = time.time() + GROUP_FAILS_FOR
         CONFIG.clear()
         UPDATE.update(action_id=None, started=None, version="0.21.6")
         if B.get("MOCK_RESET_PRIORITY"):
@@ -312,14 +325,51 @@ def install(backend_globals, gateway_module, states=()):
     methods = B["METHODS"]
     capabilities = methods.get("groups.capabilities")
 
+    def group_read_fails(state):
+        return state in STATES and time.time() < GROUP_FAILS_UNTIL[0]
+
+    def log_group_read(method, outcome):
+        # Each read, while a group state is on, so a run shows what the app asked and when.
+        if STATES & {"no-driver", "groups-check-fails", "groups-list-fails", "groups-missing"}:
+            print(f"[setup] {time.strftime('%H:%M:%S')} {method} {outcome}", flush=True)
+
     def groups_capabilities(params):
+        if group_read_fails("groups-check-fails"):
+            log_group_read("groups.capabilities", "failed -32000")
+            raise B["RPCError"](-32000, "handler error: database is locked")
         answer = dict(capabilities(params))
         if "no-driver" in STATES:
             answer["driver"] = False
+        log_group_read("groups.capabilities", f"answered driver={answer.get('driver')}")
         return answer
 
     if capabilities:
         methods["groups.capabilities"] = groups_capabilities
+
+    groups_list = methods.get("groups.list")
+
+    def groups_list_failing(params):
+        if group_read_fails("groups-list-fails"):
+            log_group_read("groups.list", "failed 5110")
+            raise B["RPCError"](5110, "database is locked")
+        answer = groups_list(params)
+        log_group_read("groups.list", f"answered {len(answer.get('rooms') or [])} rooms")
+        return answer
+
+    if groups_list:
+        methods["groups.list"] = groups_list_failing
+
+    # A Hermes from before group chats: no groups.* method at all (tui_gateway/rpc_dispatch.py).
+    def without_groups(method, handler):
+        def answer(params):
+            if "groups-missing" in STATES:
+                log_group_read(method, "failed -32601")
+                raise B["RPCError"](-32601, f"unknown method: {method}")
+            return handler(params)
+        return answer
+
+    for method in [m for m in methods if m.startswith("groups.")]:
+        methods[method] = without_groups(method, methods[method])
 
     # Apps: off in config, or signed in to Nous without them in the plan (tools/connectors).
     connectors = methods.get("connectors.list")

@@ -1028,6 +1028,14 @@ through `PUT /api/config`, which the mock deep-merges like Hermes. `-HERMES_SETT
 YES|<feature id>` opens Settings → Setup, or one feature's page there (with `-HERMES_OPEN settings`
 on iPhone and iPad).
 
+Group chat reads that fail for a while (`setup.py`, [bots-groups-skills.md](bots-groups-skills.md)
+§2): `groups-check-fails` refuses `groups.capabilities` with a busy gateway's `-32000 "handler
+error: …"`, and `groups-list-fails` refuses `groups.list` with the room store's 5110, for 30 s
+after the states are set; then both answer as usual. Set them just before launching the app, so
+its connect read and the first roster polls fail. `groups-missing` answers every `groups.*` method
+with -32601 "unknown method", like a Hermes from before group chats. While a group state or
+`no-driver` is on, the mock prints each group read as `[setup] <time> <method> <outcome>`.
+
 On the Mac, a window on another Space takes no input from outside (cua-driver refuses it, and
 bringing the app forward would take over the screen). `-HERMES_MAC_DRIVE "<steps>"` drives the
 Debug app from inside instead: `wait <s>`, `press <toolbar item>` (a Settings tab), `tap <x> <y>`

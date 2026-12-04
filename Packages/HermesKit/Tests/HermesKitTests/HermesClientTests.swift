@@ -300,6 +300,43 @@ struct HermesClientTests {
         #expect(HermesError.isLocalNetwork(host) == isLocal)
     }
 
+    /// A name that can't be looked up is told apart from a gateway that refused the connection.
+    @Test(arguments: [
+        (URLError.Code.cannotFindHost, HermesError.Reason.nameNotFound),
+        (.dnsLookupFailed, .nameNotFound),
+        (.cannotConnectToHost, .cannotConnect),
+        (.badServerResponse, .cannotConnect),
+    ])
+    func connectFailuresMapToTheirReason(code: URLError.Code, reason: HermesError.Reason) {
+        #expect(HermesError.from(urlError: URLError(code), host: "mac.example.com") == .unreachable(host: "mac.example.com", reason: reason))
+    }
+
+    @Test func aNameThatCantBeFoundSaysSo() {
+        let error = HermesError.unreachable(host: "hermes-gateway.invalid", reason: .nameNotFound)
+        #expect(error.errorDescription == "This device can't find hermes-gateway.invalid.")
+        #expect(error.isTransient)
+        #expect(!error.isTimeout)
+        #expect(HermesError.unreachable(host: "mac", reason: .cannotConnect).errorDescription == "Can't reach Hermes at mac.")
+    }
+
+    /// On a tailnet the name is Tailscale's to look up (MagicDNS): Tailscale is on, its resolver
+    /// isn't, so the fix is Tailscale's DNS setting, not turning Tailscale on.
+    @Test(arguments: [
+        ("mac.tail0c7d3.ts.net", true),
+        ("hermes-mini.tail0c7d3.ts.net", true),
+        ("hermes.example.com", false),
+        ("hermes-gateway.invalid", false),
+    ])
+    func aNameThatCantBeFoundSuggestsItsFix(host: String, isTailnet: Bool) {
+        let suggestion = HermesError.unreachable(host: host, reason: .nameNotFound).recoverySuggestion ?? ""
+        if isTailnet {
+            #expect(suggestion == "Tailscale can't look up tailnet names on this device. In the Tailscale menu, turn Use Tailscale DNS settings off and on again, or reconnect Tailscale.")
+        } else {
+            #expect(suggestion == "Check the spelling of the address, and that this device's network can look up names.")
+        }
+        #expect(!suggestion.contains("turn on Tailscale"))
+    }
+
     /// A setting in the way says which, and where to change it.
     @Test func settingsInTheWayAreNamed() {
         #expect(HermesError.unreachable(host: "mac", reason: .mobileDataOff).errorDescription == "Mobile Data is off for Hermes.")
