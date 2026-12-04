@@ -113,7 +113,7 @@ struct ChatScreen: View {
         isWide && conversation.isKnownEmpty
     }
 
-    var body: some View {
+    private var chatBaseBody: some View {
         ZStack {
             Theme.canvas.ignoresSafeArea()
             CeilingMarker(ceiling: $ceiling)
@@ -265,6 +265,10 @@ struct ChatScreen: View {
             composerFocused = false
             showsPermissions = false
         }
+    }
+
+    var body: some View {
+        chatBaseBody
         .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
             // A chat that can't send pictures doesn't take them (the composer's own drop says so).
             guard conversation.supportsImages else { return false }

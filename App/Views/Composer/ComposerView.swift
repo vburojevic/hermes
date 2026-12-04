@@ -128,9 +128,7 @@ struct ComposerView: View {
         }
     }
 
-    var body: some View {
-        // Matched once per update: it walks every skill and command.
-        let sections = slashSections
+    private func composerCoreBody(sections: [SlashMenu.Section]) -> some View {
         VStack(spacing: 8) {
             if !sections.isEmpty {
                 SlashMenu(
@@ -183,6 +181,10 @@ struct ComposerView: View {
             .ignoresSafeArea()
         }
         #endif
+    }
+
+    private func composerBaseBody(sections: [SlashMenu.Section]) -> some View {
+        composerCoreBody(sections: sections)
         // The words land at the caret as they're heard, the newest lighter (`docs/voice.md` §5).
         .onChange(of: dictation.transcript) {
             guard dictation.isActive else { return }
@@ -289,6 +291,12 @@ struct ComposerView: View {
             await attachFiles(paths.split(separator: "|").map { URL(filePath: String($0)) })
         }
         #endif
+    }
+
+    var body: some View {
+        // Matched once per update: it walks every skill and command.
+        let sections = slashSections
+        composerBaseBody(sections: sections)
         .task(id: pathToken) {
             guard let token = pathToken else {
                 pathItems = []

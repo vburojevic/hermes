@@ -4391,18 +4391,23 @@ final class ConversationModel: Identifiable {
     /// tenth of the Mac's main thread while it wrote (`docs/chat.md` §3). The new words fade in
     /// along the line either way. Anything else that changes the turn redraws it at once.
     private func applyToLive(_ event: SequencedTurnEvent) {
-        guard case .textDelta = event.event, liveStorage?.turn.state == .streaming else {
+        let isStreamDelta: Bool
+        switch event.event {
+        case .textDelta, .reasoning: isStreamDelta = true
+        default: isStreamDelta = false
+        }
+        guard isStreamDelta, liveStorage?.turn.state == .streaming else {
             live?.apply(event)
             return
         }
         liveStorage?.apply(event)
         liveVersion &+= 1
-        syncDerivedState()
         guard wordsRedraw == nil else { return }
         wordsRedraw = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(66))
             guard let self, !Task.isCancelled else { return }
             wordsRedraw = nil
+            syncDerivedState()
             withMutation(keyPath: \.live) {}
         }
     }

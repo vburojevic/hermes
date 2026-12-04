@@ -725,11 +725,9 @@ final class BotRoster {
         if let failure = error as? BackendClient.Failure {
             switch failure {
             case .signInRequired, .invalidCredentials:
-                if link.signIn != .automatic {
-                    // A sign-in that was refused once is refused every time.
-                    stopTrying(.refused)
-                    return
-                }
+                // A sign-in that was refused once is refused every time (including automatic links).
+                stopTrying(.refused)
+                return
             case .tokenNotFound, .notHermes:
                 state = .failed(failure.errorDescription ?? "")
                 return
