@@ -41,7 +41,9 @@ struct ComposerView: View {
     @State private var panelWidth: CGFloat = 360
     /// A press too short to be a message: "Hold to record" shows in the field for a moment.
     @State private var showsHoldHint = false
-    @State private var recordingFailure: String?
+    @State private var recordingFailure: Problem?
+    /// A finished recording that couldn't be kept: Try Again keeps and sends it.
+    @State private var unkeptRecording: VoiceRecorder.Recording?
     @State private var sentVoiceMessages = 0
     @State private var attachError: String?
     @State private var slashSelection: SlashChoice.ID?
@@ -198,11 +200,8 @@ struct ComposerView: View {
         } message: {
             Text(attachError ?? "")
         }
-        .alert("Can't Send the Voice Message", isPresented: Binding(get: { recordingFailure != nil }, set: { if !$0 { recordingFailure = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(recordingFailure ?? "")
-        }
+        // `docs/errors.md` §9.3: what went wrong with the voice message, why, and Try Again.
+        .modifier(VoiceMessageAlert(failure: $recordingFailure, onRetry: retryRecording, onDismiss: { unkeptRecording = nil }))
         .sensoryFeedback(.success, trigger: sentVoiceMessages)
         .onChange(of: recorder.phase) { _, phase in
             // Locked, in Review or gone: the finger no longer drives the recording.
@@ -516,7 +515,7 @@ struct ComposerView: View {
                         DictationRow(dictation: dictation, onCancel: cancelDictation, onDone: finishDictation, onLanguage: restartDictation)
                             .transition(.opacity.animation(reduceMotion ? nil : Theme.snappy))
                     } else if let failure = dictation.failure {
-                        DictationFailureRow(message: failure, onRetry: startDictation, onDismiss: dictation.dismissFailure)
+                        DictationFailureRow(problem: failure, onRetry: startDictation, onDismiss: dictation.dismissFailure)
                             .transition(.opacity.animation(reduceMotion ? nil : Theme.snappy))
                     } else {
                         controls
@@ -670,7 +669,7 @@ struct ComposerView: View {
                 hold: hold,
                 cancelDistance: panelWidth / 2,
                 onDictate: startDictation,
-                onRecord: startRecording,
+                onRecord: { startRecording() },
                 onSend: sendRecording,
                 onCancel: deleteRecording,
                 onLock: { recorder.lock() }
@@ -952,12 +951,12 @@ struct ComposerView: View {
 
     // MARK: Voice messages
 
-    private func startRecording() {
+    private func startRecording(locked: Bool = false) {
         if dictation.isActive { finishDictation() }
         focused.wrappedValue = false
         recorder.contextualStrings = SpeechVocabulary.words(workspace: workspace, conversation: conversation)
         Task {
-            if await !recorder.start() { showsMicrophoneDenied = true }
+            if await !recorder.start(locked: locked) { showsMicrophoneDenied = true }
         }
     }
 
@@ -988,16 +987,34 @@ struct ComposerView: View {
             let transcript = recording.transcript
             if transcript.isEmpty, !conversation.usesGateway {
                 try? FileManager.default.removeItem(at: recording.file)
-                recordingFailure = String(localized: "No words were heard in it, and this chat can only send words. Try again, or type.")
+                recordingFailure = .messageNoWords
                 return
             }
-            do {
-                let kept = try VoiceMessageStore.keep(recording.file, as: VoiceMessageFile.name())
-                conversation.sendVoiceMessage(transcript: transcript, recording: kept)
-                sentVoiceMessages += 1
-            } catch {
-                recordingFailure = error.localizedDescription
-            }
+            keepAndSend(recording)
+        }
+    }
+
+    /// Keeps the recording in the chat's store and sends it. When it can't be kept, the recording
+    /// stays for Try Again (`docs/errors.md` §9.3, `voice.messageKeep`).
+    private func keepAndSend(_ recording: VoiceRecorder.Recording) {
+        do {
+            let kept = try VoiceMessageStore.keep(recording.file, as: VoiceMessageFile.name())
+            unkeptRecording = nil
+            conversation.sendVoiceMessage(transcript: recording.transcript, recording: kept)
+            sentVoiceMessages += 1
+        } catch {
+            unkeptRecording = recording
+            recordingFailure = .messageKeep(error)
+        }
+    }
+
+    /// Try Again on the voice message alert: keep the recording again, or start a new one
+    /// hands-free, since no finger is holding the button.
+    private func retryRecording(_ problem: Problem) {
+        if problem.id == "voice.messageKeep", let recording = unkeptRecording {
+            keepAndSend(recording)
+        } else {
+            startRecording(locked: true)
         }
     }
 
@@ -1408,13 +1425,51 @@ private struct DictationRow: View {
     }
 }
 
-/// Dictation couldn't start or stopped with an error: what happened, Try Again and close.
+/// The voice message alert (`docs/errors.md` §9.3): its own modifier, so the composer's long
+/// modifier chain stays within what the type checker can solve in time.
+private struct VoiceMessageAlert: ViewModifier {
+    @Binding var failure: Problem?
+    let onRetry: (Problem) -> Void
+    let onDismiss: () -> Void
+
+    private var isPresented: Binding<Bool> {
+        Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })
+    }
+
+    func body(content: Content) -> some View {
+        content.alert(failure?.headline ?? "", isPresented: isPresented, presenting: failure) { problem in
+            if problem.actions.contains(.tryAgain) {
+                Button("Try Again") { onRetry(problem) }
+            }
+            Button("OK", role: .cancel, action: onDismiss)
+        } message: { problem in
+            Text(Self.message(for: problem))
+        }
+    }
+
+    /// The cause, the fix and the fallback, one after another.
+    private static func message(for problem: Problem) -> String {
+        var parts: [String] = []
+        if let cause = problem.cause { parts.append(cause) }
+        parts += problem.fix
+        if let fallback = problem.fallback { parts.append(fallback) }
+        return parts.joined(separator: " ")
+    }
+}
+
+/// Dictation couldn't start or stopped with an error: what happened and why (`docs/errors.md`
+/// §9.3), Try Again when trying again can help, and close.
 private struct DictationFailureRow: View {
-    let message: String
+    let problem: Problem
     let onRetry: () -> Void
     let onDismiss: () -> Void
 
     @Environment(\.composerSizing) private var sizing
+
+    /// The cause, or the fix when the row has no cause ("Talking is the input.").
+    private var reason: String? {
+        problem.cause ?? problem.fix.first
+    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -1422,15 +1477,26 @@ private struct DictationFailureRow: View {
                 .composerGlyph(13, weight: .semibold)
                 .foregroundStyle(Theme.warning)
                 .accessibilityHidden(true)
-            Text(message)
-                .font(.footnote)
-                .foregroundStyle(Theme.secondaryText)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Try Again", action: onRetry)
-                .font(.footnote.weight(.semibold))
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.primaryText)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(problem.headline)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                if let reason {
+                    Text(reason)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.secondaryText)
+                }
+            }
+            .lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            // A call holding the microphone won't let go on a retry; Talk is the input then.
+            if problem.actions.contains(.tryAgain) {
+                Button("Try Again", action: onRetry)
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.primaryText)
+            }
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .composerGlyph(12, weight: .semibold)

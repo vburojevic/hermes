@@ -54,7 +54,7 @@ public final class RFBDecoder: @unchecked Sendable {
         case .version:
             guard buffer.count >= 12 else { return nil }
             let version = String(decoding: take(12), as: UTF8.self)
-            guard version.hasPrefix("RFB ") else { return fail("Not a VNC server.") }
+            guard version.hasPrefix("RFB ") else { return fail(String(localized: "Not a VNC server.")) }
             stage = .securityTypes
             return [.send(Data("RFB 003.008\n".utf8))]
         case .securityTypes:

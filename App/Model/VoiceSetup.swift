@@ -23,8 +23,8 @@ final class VoiceSetup {
     /// Bots' statuses and facts, by profile, once checked.
     private(set) var botStatuses: [String: [SetupStatus]] = [:]
     private(set) var botFacts: [String: VoiceFacts] = [:]
-    /// A fix that didn't take: Hermes's words, for an alert.
-    var fixError: String?
+    /// A fix that didn't take, for an alert (`docs/errors.md` §9.4).
+    var fixError: Problem?
     @ObservationIgnored private var checkedAt: Date?
     @ObservationIgnored private weak var workspace: BotWorkspace?
     /// When the gateway's voice last failed, by profile ("" for the gateway's own).
@@ -53,6 +53,15 @@ final class VoiceSetup {
         UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
         #else
         "Mac"
+        #endif
+    }
+
+    /// This device, for the voice problems' "this iPad" (HermesKit can't tell an iPad itself).
+    static var deviceKind: ClientApp.Device {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad ? .ipad : .iphone
+        #else
+        .mac
         #endif
     }
 
@@ -85,6 +94,8 @@ final class VoiceSetup {
     /// Asks the gateway again: its own profile, and the Bots already shown.
     func checkSetup() async {
         checkedAt = .now
+        // Check Again starts a "Hey Hermes" that failed again, as its own Try Again does.
+        if HeyHermes.shared.problem != nil { HeyHermes.shared.update(workspace: workspace, retry: true) }
         await check(profile: nil)
         for profile in botStatuses.keys { await check(profile: profile) }
     }
@@ -124,17 +135,15 @@ final class VoiceSetup {
     /// Live transcription on (`stt.streaming: true`, `PUT /api/config`), on the person's tap.
     func turnOnLiveTranscription(profile: String?) async {
         guard let backend = workspace?.roster?.backendClient else {
-            fixError = String(localized: "Bot Mode isn't connected, so the app can't change this setting.")
+            fixError = changeProblem(nil)
             return
         }
         do {
             try await backend.updateConfig(.object(["stt": .object(["streaming": .bool(true)])]), profile: profile == gatewayProfile ? nil : profile)
             transcriptionFailures[profile ?? ""] = nil
-        } catch BackendClient.Failure.http(_, let detail?) where !detail.isEmpty {
-            fixError = detail
         } catch {
             Self.logger.error("turning on live transcription failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
-            fixError = String(localized: "The gateway didn't take the change. Check that Bot Mode is connected and try again.")
+            fixError = changeProblem(error)
         }
         await check(profile: profile)
     }
@@ -150,12 +159,40 @@ final class VoiceSetup {
     /// Saves a provider key in the profile's `.env` (`PUT /api/env`): typed by the person, sent
     /// once, kept nowhere and never logged.
     func saveKey(_ name: String, value: String, profile: String?) async throws {
-        guard let backend = workspace?.roster?.backendClient else { throw URLError(.notConnectedToInternet) }
+        guard let backend = workspace?.roster?.backendClient else { throw NotConnected() }
         try await backend.setEnv(key: name, value: value, profile: profile == gatewayProfile ? nil : profile)
         failures[profile ?? ""] = nil
         transcriptionFailures[profile ?? ""] = nil
         await check(profile: profile)
     }
+
+    /// Why a change didn't take (`docs/errors.md` §9.4): no Bot Mode, the gateway down (nothing
+    /// was sent), or Hermes's own reason. `error` is nil, or `NotConnected`, when nothing was sent
+    /// because Bot Mode isn't connected.
+    func changeProblem(_ error: (any Error)?) -> Problem {
+        guard let workspace, let roster = workspace.roster, workspace.bot.backend != nil else { return .settingNoBotMode() }
+        let context = problemContext
+        guard let error, !(error is NotConnected) else {
+            // Bot Mode is set up: what stopped it says why, otherwise the gateway is down.
+            switch roster.stop {
+            case .refused?: return .settingNoBotMode(cause: Problem.of(BackendClient.Failure.signInRequired, in: context))
+            case .tokenWithheld?: return .settingNoBotMode(cause: Problem.of(BackendClient.Failure.tokenNotFound, in: context))
+            case .wrongServer?: return .settingNoBotMode(cause: Problem.of(BackendClient.Failure.notHermes, in: context))
+            case nil: return .settingOffline(gateway: workspace.bot.name)
+            }
+        }
+        if Problem.of(error, in: context).family == .connection { return .settingOffline(gateway: workspace.bot.name) }
+        return .settingRefused(error, in: context)
+    }
+
+    /// Where Bot Mode's errors come from, so their causes name the gateway.
+    private var problemContext: Problem.Context {
+        guard let workspace, let backend = workspace.bot.backend else { return Problem.Context(place: .backend, device: Self.deviceKind) }
+        return Problem.Context(backend.url, place: .backend, name: workspace.bot.name, device: Self.deviceKind)
+    }
+
+    /// Nothing was sent: Bot Mode isn't connected.
+    struct NotConnected: Error {}
 
     // MARK: Internals
 
@@ -213,13 +250,23 @@ final class VoiceSetup {
             if profile == nil, TalkPreferences.heyHermes {
                 facts.wantsWake = true
                 facts.wakePause = HeyHermes.shared.pauseReason
+                if case .failed(let cause) = HeyHermes.shared.state { facts.wakeFailure = cause }
                 let params: [String: JSONValue] = ["surface": .string("gui"), "client_capture": .bool(true)]
-                facts.wake = (try? await roster.request("wake.status", params, timeout: .seconds(20))).map(WakeState.init(status:))
+                do {
+                    facts.wake = WakeState(status: try await roster.request("wake.status", params, timeout: .seconds(20)))
+                } catch where !Problem.isMissingMethod(error) {
+                    facts.wakeReadFailure = Problem.shortCause(of: Problem.of(error, in: problemContext))
+                } catch {}
             }
             if let profile { botFacts[profile] = facts } else { self.facts = facts }
             return VoiceSetupRules.statuses(facts, device: Self.device, profile: profile)
         } catch {
             Self.logger.error("voice setup: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
+            // Only a missing method blames the version (`docs/errors.md` §9.4).
+            guard Problem.isMissingMethod(error) else {
+                let cause = Problem.shortCause(of: Problem.of(error, in: problemContext))
+                return Self.unknown(profile: profile, reason: String(localized: "Couldn't read the gateway's voice. \(cause)"))
+            }
             return Self.unknown(profile: profile, reason: String(localized: "This gateway didn't say what voice it has. It may need a newer Hermes Agent."), update: true)
         }
     }

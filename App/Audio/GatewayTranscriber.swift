@@ -69,6 +69,8 @@ actor GatewayTranscriber: TalkTranscriber {
     private var waits = 0
     private var failures = 0
     private var gaveUp = false
+    /// The last turn the gateway couldn't turn into words, kept so Try Again can send it again.
+    private var lostTurn = LostTalkTurn()
 
     init(backend: BackendClient, profile: String?) {
         self.backend = backend
@@ -115,6 +117,7 @@ actor GatewayTranscriber: TalkTranscriber {
             switch outcome {
             case .final(let text)?:
                 failures = 0
+                lostTurn.heard(text)
                 words = text
             case .failed(let message)?:
                 words = await wholeTurn(failure: message)
@@ -289,13 +292,38 @@ actor GatewayTranscriber: TalkTranscriber {
         do {
             let words = try await backend.transcribe(WAVFile.make(pcm: turnAudio, sampleRate: Self.sampleRate), mimeType: "audio/wav", profile: profile)
             failures = 0
+            lostTurn.forget()
             return words
         } catch {
             Self.logger.error("whole-turn transcription failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
             failures += 1
+            lostTurn.lost(turnAudio, refusal: error, stream: failure)
             if failures >= 2 { giveUp(reason) }
             return ""
         }
+    }
+
+    /// Why the last turn's words were lost, while its audio is kept to try again.
+    var lostReason: String? { lostTurn.reason }
+
+    /// Sends the lost turn's audio whole again. Its words, or nil when it failed again, with the
+    /// new reason kept for the next try.
+    func retryLost() async -> String? {
+        guard let audio = lostTurn.audio else { return nil }
+        do {
+            let words = try await backend.transcribe(WAVFile.make(pcm: audio, sampleRate: Self.sampleRate), mimeType: "audio/wav", profile: profile)
+            lostTurn.forget()
+            return words.trimmingCharacters(in: .whitespacesAndNewlines)
+        } catch {
+            Self.logger.error("retried transcription failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
+            lostTurn.lost(audio, refusal: error)
+            return nil
+        }
+    }
+
+    /// Lets the lost turn go: the person moved on.
+    func forgetLost() {
+        lostTurn.forget()
     }
 
     private func giveUp(_ reason: String) {

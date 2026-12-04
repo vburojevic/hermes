@@ -76,6 +76,9 @@ final class HermesVoiceEngine {
     var onVoiceFellBack: ((String) -> Void)?
     /// The gateway couldn't transcribe and the device took over, with Hermes's reason.
     var onTranscriptionFellBack: ((String) -> Void)?
+    /// A turn's words were lost on the gateway, with why (`voice.transcribeLost`). Its audio is
+    /// kept: `retryLostTurn()` sends it again.
+    var onTranscriptionLost: ((String) -> Void)?
     /// A phone call or Siri took the audio (true) or gave it back (false).
     var onInterruption: ((Bool) -> Void)?
     /// Muted or unmuted, from the call or the system (Realtime follows).
@@ -85,6 +88,8 @@ final class HermesVoiceEngine {
 
     @ObservationIgnored private var lease: AudioLease?
     @ObservationIgnored private var input: (any TalkTranscriber)?
+    /// The gateway transcriber holding a lost turn's audio, kept past a fall back to the device.
+    @ObservationIgnored private var lostTurnHolder: GatewayTranscriber?
     @ObservationIgnored private var contextualStrings: [String] = []
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var ears = TalkEars()
@@ -200,7 +205,7 @@ final class HermesVoiceEngine {
         } catch {
             guard attempt == generation else { return false }
             await stop()
-            state = .failed(error.localizedDescription)
+            state = .failed(Problem.voiceCause(error, device: VoiceSetup.deviceKind))
             return false
         }
     }
@@ -254,12 +259,13 @@ final class HermesVoiceEngine {
             guard attempt == generation else { return }
             downloadProgress = nil
             await stop()
-            state = .failed(error.localizedDescription)
+            state = .failed(Problem.voiceCause(error, device: VoiceSetup.deviceKind))
         }
     }
 
     private var deviceConfiguration: SpeechInput.Configuration {
-        SpeechInput.Configuration(model: .conversation, locale: TalkPreferences.language ?? .current, contextualStrings: contextualStrings)
+        SpeechInput.Configuration(
+            model: .conversation, locale: TalkPreferences.language ?? .current, contextualStrings: contextualStrings, device: VoiceSetup.deviceKind)
     }
 
     /// The device's speech model, downloaded if it must be (the progress shows on the call).
@@ -298,12 +304,13 @@ final class HermesVoiceEngine {
         } catch {
             guard attempt == generation else { return }
             downloadProgress = nil
-            state = .failed(error.localizedDescription)
+            state = .failed(Problem.voiceCause(error, device: VoiceSetup.deviceKind))
         }
     }
 
     func stop() async {
         generation += 1
+        lostTurnHolder = nil
         if let cueChain { lease?.graph.removePlayer(cueChain) }
         cueChain = nil
         tasks.forEach { $0.cancel() }
@@ -518,7 +525,42 @@ final class HermesVoiceEngine {
         ears.turnEnded(at: ProcessInfo.processInfo.systemUptime, sent: !words.isEmpty)
         heardFinal = ""
         heardVolatile = ""
-        guard !words.isEmpty else { return }
+        guard !words.isEmpty else {
+            // An empty turn is a cough, unless the gateway lost its words: then say so and keep
+            // the audio, never send nothing.
+            if let gateway = input as? GatewayTranscriber, let reason = await gateway.lostReason {
+                lostTurnHolder = gateway
+                onTranscriptionLost?(reason)
+            }
+            return
+        }
+        lostTurnHolder = nil
         onTurn?(words, endedAt)
+    }
+
+    /// Sends the lost turn's audio to the gateway again: its words go out as the turn, or the new
+    /// reason comes back through `onTranscriptionLost`.
+    func retryLostTurn() {
+        guard let gateway = lostTurnHolder else { return }
+        let attempt = generation
+        Task { [weak self] in
+            let words = await gateway.retryLost()
+            guard let self, attempt == self.generation, self.lostTurnHolder === gateway else { return }
+            if let words {
+                self.lostTurnHolder = nil
+                // No words back means nothing was said: nothing is sent.
+                guard !words.isEmpty else { return }
+                self.onTurn?(words, ProcessInfo.processInfo.systemUptime)
+            } else if let reason = await gateway.lostReason {
+                self.onTranscriptionLost?(reason)
+            }
+        }
+    }
+
+    /// Lets a lost turn go (the person dismissed it or spoke again).
+    func forgetLostTurn() {
+        guard let gateway = lostTurnHolder else { return }
+        lostTurnHolder = nil
+        Task { await gateway.forgetLost() }
     }
 }

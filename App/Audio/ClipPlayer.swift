@@ -19,8 +19,8 @@ final class ClipPlayer {
     /// Seconds into the clip.
     private(set) var position: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
-    /// What went wrong playing the last clip, in a sentence.
-    private(set) var failure: (id: String, message: String)?
+    /// Why the last clip didn't play (`docs/errors.md` §9.3, `voice.clipPlay`).
+    private(set) var failure: (id: String, problem: Problem)?
     /// The shared speed (`ListenSpeedSetting`), which a playing clip follows as it changes.
     var rate: Double { ListenSpeedSetting.shared.rate }
 
@@ -73,7 +73,7 @@ final class ClipPlayer {
             try begin(at: position)
         } catch {
             Self.logger.error("clip didn't play: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
-            failure = (id, String(localized: "Can't play this audio."))
+            failure = (id, Problem.clipPlay(error))
             stop()
         }
     }
