@@ -1187,11 +1187,12 @@ final class BotWorkspace: Identifiable {
 
     /// What this device says about a failure to reach the gateway: Mobile Data or Wi-Fi off for
     /// the app, or no local network access for a gateway on the local network (TN3179). Each
-    /// looks like an unreachable host otherwise.
+    /// looks like an unreachable host otherwise, or like a name that can't be found (a `.local`
+    /// name is looked up on the local network).
     private func explained(_ failure: HermesError, endpoint: URL) async -> HermesError {
         guard case .unreachable(let host, let reason) = failure else { return failure }
         switch reason {
-        case .offline, .cannotConnect, .timedOut, .other:
+        case .offline, .cannotConnect, .nameNotFound, .timedOut, .other:
             if let blocked = route?.blocked { return .unreachable(host: host, reason: blocked.reason) }
             if await LocalNetworkAccess.isDenied(for: endpoint) { return .unreachable(host: host, reason: .localNetworkDenied) }
             return failure
