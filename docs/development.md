@@ -1147,7 +1147,11 @@ drafts, and the Bot Screen over RFB (`display.*`, `WS /api/display/ws`) with the
 the start so a Bot Chat with no Inspector tabs has one to open from its ··· menu. Its chat
 "Pricing card" has two versions of an HTML artifact. In a chat, "… sign-up" or "… beta" writes the
 page, starts `npm run dev`, opens it in the Preview and drives it (`preview.act`, `preview.read`);
-"pricing" adds an artifact version; "terminal" reads the Terminal. Mock-only: `POST
+"pricing" adds an artifact version; "terminal" reads the Terminal; "unreadable" answers with a link
+to the project's `config.yaml` (the Inspector opens it and gets Hermes's 403) and a picture that
+isn't there (a 404), for the file errors in [errors.md](errors.md) §10.2 and §10.3
+(`-HERMES_INSPECTOR_FILE config.yaml` opens that file in the chat's Inspector with no click,
+`-HERMES_INSPECTOR_FILE_AFTER <s>` later). Mock-only: `POST
 /api/mock/inspector/screen {action: evict|stop|start}` (close codes 4000 and 4001; Start Screen
 in the app is `display.start`), `{action: uninstall|install|unsupported|supported}` (the Screen's
 setup states, [setup.md](setup.md) §4.21), `GET …/screen/keys` (the keys the screen received

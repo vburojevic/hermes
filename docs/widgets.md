@@ -394,7 +394,9 @@ the card.
 ### 9.2 When it doesn't open
 
 Each page that can't show its picture or video says why (`MediaStateView`), in the viewer and in
-the File tab alike:
+the File tab alike. Each state is the app's shared problem card (`Problem.media`,
+docs/errors.md §10.2), so a refusal, a failed load and a missing file read like every other
+failure in the app, and the card keeps the problem the person saw while Try Again runs:
 
 - **Gone** (404): "This picture is gone" or "This video is gone", "<name> isn't on the gateway
   anymore. Ask Hermes to send it again."
@@ -405,11 +407,14 @@ the File tab alike:
   has no size cap (§9.3).
 - **Not allowed** (403): "Hermes doesn't share this file", "The gateway keeps files like this one
   private, so the app can't open it."
-- **Couldn't load:** "Couldn't load this picture", "Can't reach Hermes at <host>.", with Try
-  Again; a video that stops coming reads "Couldn't play this video", with Try Again, which
-  carries on from where it stopped. A web picture or video names its own server instead of
-  Hermes: "Can't reach <host>. Try again later." and "Couldn't stream it from <host>. Try again
-  later." The gateway has no part in fetching them.
+- **Couldn't load:** "Couldn't load this picture" with the real cause and Try Again: "Can't
+  reach Hermes at <host>." when the gateway is out of reach, "<gateway> failed to send it (502)."
+  for a server error, the key's fix when Hermes turns the key down (401), and "This file isn't
+  a picture this app can show. Ask Hermes to send it as a PNG or JPEG." when it doesn't decode;
+  a video that stops coming reads "Couldn't play this video", with Try Again, which carries on
+  from where it stopped. A web picture or video names its own server instead of Hermes: "Can't
+  reach <host>. Try again later." and "Couldn't stream it from <host>. Try again later." The
+  gateway has no part in fetching them.
 - **Bot Mode isn't linked:** a file on the gateway needs Bot Mode (docs/setup.md §4.1); the state
   links it in Edit Gateway and has Check Again.
 - **Unloadable:** an address the app doesn't read (plain http, another scheme) shows the

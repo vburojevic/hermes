@@ -12,7 +12,8 @@ final class FileTreeModel {
     private(set) var children: [String: [WorkspaceEntry]] = [:]
     var expanded: Set<String> = []
     private(set) var loading: Set<String> = []
-    private(set) var errors: [String: String] = [:]
+    /// Why a folder didn't list, by its path (`docs/errors.md` §10.3 insp.filesRoot).
+    private(set) var problems: [String: Problem] = [:]
     private(set) var git: GitWorkingTree?
     /// The repository the root is in, for matching git's relative paths.
     private(set) var repoRoot: String?
@@ -52,10 +53,10 @@ final class FileTreeModel {
         defer { loading.remove(path) }
         do {
             let listing = try await backend.listFolder(path, profile: inspector?.profile)
-            if let error = listing.error { errors[path] = error } else { errors[path] = nil }
+            problems[path] = listing.error.map { Problem.folderList(message: $0, folder: ProjectPath.lastComponent(path)) }
             children[path] = listing.entries.filter { !Self.hidden.contains($0.name) }
         } catch {
-            errors[path] = error.localizedDescription
+            problems[path] = Problem.folderList(error, folder: ProjectPath.lastComponent(path), in: inspector?.problemContext ?? Problem.Context(place: .backend))
         }
     }
 
@@ -121,8 +122,10 @@ final class FileEditorModel {
     private(set) var isBinary = false
     private(set) var isLoading = false
     private(set) var isSaving = false
-    private(set) var loadError: String?
-    var saveError: String?
+    /// Why the text didn't load (`docs/errors.md` §10.3 insp.fileOpen).
+    private(set) var loadProblem: Problem?
+    /// Why Save didn't write the file; the edit stays (insp.fileSave).
+    var saveProblem: Problem?
     var conflict: Conflict?
     private(set) var hasLoaded = false
     /// The editor's caret line (1-based), for the status line.
@@ -162,10 +165,10 @@ final class FileEditorModel {
             isBinary = file.binary
             original = file.text
             text = file.text
-            loadError = nil
+            loadProblem = nil
             hasLoaded = true
         } catch {
-            loadError = Self.describe(error)
+            loadProblem = Problem.fileOpen(error, in: context)
         }
     }
 
@@ -185,11 +188,11 @@ final class FileEditorModel {
             try await backend.writeText(path, content: text, profile: inspector?.profile)
             original = text
             conflict = nil
-            saveError = nil
+            saveProblem = nil
             savedOnce = true
             inspector?.fileSaved(path)
         } catch {
-            saveError = Self.describe(error)
+            saveProblem = Problem.fileSave(error, in: context)
         }
     }
 
@@ -212,15 +215,5 @@ final class FileEditorModel {
         await load()
     }
 
-    static func describe(_ error: any Error) -> String {
-        if let error = error as? HermesError {
-            switch error {
-            case .requestTooLarge, .server(413, _, _): return String(localized: "This file is too big to open here.")
-            case .server(415, _, _): return String(localized: "This file isn't text.")
-            case .server(_, _, let message?) where !message.isEmpty: return message
-            default: break
-            }
-        }
-        return error.localizedDescription
-    }
+    private var context: Problem.Context { inspector?.problemContext ?? Problem.Context(place: .backend) }
 }

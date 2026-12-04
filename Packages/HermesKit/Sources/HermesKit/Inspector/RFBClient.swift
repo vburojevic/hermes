@@ -66,7 +66,7 @@ public final class RFBDecoder: @unchecked Sendable {
             }
             guard buffer.count >= 1 + Int(count) else { return nil }
             let types = Array(take(1 + Int(count)).dropFirst())
-            guard types.contains(1) else { return fail("The screen asks for a password this app doesn't send.") }
+            guard types.contains(1) else { return fail(String(localized: "The screen asks for a password this app doesn't send.")) }
             stage = .securityResult
             return [.send(Data([1]))]
         case .securityResult:
@@ -125,7 +125,7 @@ public final class RFBDecoder: @unchecked Sendable {
                     height = h
                     events.append(.resized(width: w, height: h))
                 default:
-                    return fail("The screen sent an encoding this app didn't ask for.")
+                    return fail(String(localized: "The screen sent an encoding this app didn't ask for."))
                 }
             }
             _ = take(offset)
@@ -147,14 +147,14 @@ public final class RFBDecoder: @unchecked Sendable {
             let text = take(Int(length))
             return [.clipboard(String(data: text, encoding: .isoLatin1) ?? "")]
         default:
-            return fail("The screen sent a message this app doesn't know.")
+            return fail(String(localized: "The screen sent a message this app doesn't know."))
         }
     }
 
     private func fail(_ reason: String) -> [RFBEvent] {
         stage = .failed
         buffer.removeAll()
-        return [.failed(reason.isEmpty ? "The screen closed the connection." : reason)]
+        return [.failed(reason.isEmpty ? String(localized: "The screen closed the connection.") : reason)]
     }
 
     private func take(_ count: Int) -> Data {

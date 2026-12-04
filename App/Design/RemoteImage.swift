@@ -1,11 +1,11 @@
 import HermesKit
 import SwiftUI
 
-/// Where a remote picture is: still loading, shown, or failed.
+/// Where a remote picture is: still loading, shown, or failed, with the error that says why.
 enum RemoteImagePhase {
     case empty
     case success(Image)
-    case failure
+    case failure(any Error)
 
     var image: Image? {
         if case .success(let image) = self { image } else { nil }
@@ -37,7 +37,7 @@ struct RemoteImage<Content: View>: View {
                     }
                 } catch {
                     guard !Task.isCancelled else { return }
-                    withTransaction(transaction) { phase = .failure }
+                    withTransaction(transaction) { phase = .failure(error) }
                 }
             }
     }

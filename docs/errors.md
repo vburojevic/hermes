@@ -894,6 +894,15 @@ the Inspector's Files, Changes, Preview, Bot Screen and Terminal tabs ([chat.md]
 | `file.pdfAttach` | CM 5724-5726 | Attaching a PDF's text fails | Nothing | (none) | None | **Yes**: `catch {}` | "Couldn't read the text in “\(name)”." |
 | `file.dropRefused` | `ChatScreen.swift:259-264`; `AttachmentLoader` (`ComposerView.swift:1609-1610`) | A drop into a chat that can't take pictures, or of a non-image file, or a load that fails | Nothing | (none) | None | **Yes**: the drop is refused silently | The same "Can't Attach" alert as picking: `file.noPictures`, `file.notText`, `file.unreadable` |
 
+Each target above has its builder in `Problem+Files.swift` (`Problem.attach…`, `modelNoPictures`,
+`attachMessage` for the alert's lines, `fileReason` for the cause), tested in
+`ProblemFilesTests`. The alert and the drop still build their own strings, because the send path
+belongs to the composer's own change: `ComposerView.swift:170`, `:196` (`attachPickFailed`), `:156`,
+`:178`, `:886`, `:901-905` (`attachPicture`), `:875` (`attachNoPictures`), `:910`
+(`attachNotText`), `:915-918` and `FileAttachment.swift:51-53` (`attachTooLarge`,
+`attachUnreadable`, `attachNotDownloaded`), `:1082` (`modelNoPictures`), CM 5724-5726
+(`attachPDFText`) and `ChatScreen.swift:259-264` (the drop).
+
 ### 10.2 Pictures, video and links
 
 | ID | Source | When | Surfaces | Current copy | Fix shown | Cause lost | Target |
@@ -916,6 +925,17 @@ the Inspector's Files, Changes, Preview, Bot Screen and Terminal tabs ([chat.md]
 | `media.artifactSave` | `ArtifactViews.swift:321-333`, `:155-162` | Saving an artifact to the gateway fails | Inline text styled like success | describe(error), e.g. "This file is too big to open here." for a 413 | None | Reads like success; a 413 says "open" | Error styling; "This file is too big to save on \(gateway)." |
 | `link.blocked` | `MarkdownView.swift:43-49`; `TurnExtras` 347, 396; `BoardParts` 264, 319; `MemoryEditViews` 371 | A link with a scheme other than web or mail | Nothing; the tap does nothing | (none) | None | **Yes** | A short note at the tap: "Hermes doesn't open \(scheme) links from chats." Never opens it |
 | `link.browserCancelled` | `BrowserController.swift:731` | The in-app browser goes to a non-web scheme | Nothing | (none) | None | **Yes** | The same note in the browser |
+
+Where these render now: the media viewer, the Inspector's picture and video files and the widget
+pages show `Problem.media` (built from `MediaProblem` and the error) in a `ProblemCard`
+(`MediaViewerChrome.swift` `MediaStateView`, `FileMediaView.swift`, `MediaPages.swift`,
+`MediaStreamLoader.swift`); a reply's picture shows `Problem.inlinePicture` or `inlineBlocked` as
+its short note (`MarkdownView.swift`, `ReferenceContext.swift`); a failed save to Photos or a Mac
+export shows `photoSave` or `export` in an alert (`MediaViewerChrome.swift` `SaveProblemAlert`); a
+refused link in a reply shows `linkBlocked` in an alert (`MarkdownView.swift`). Still to wire:
+`linkBlocked` in `TurnExtras` 347, 396, `BoardParts` 264, 319 and `MemoryEditViews` 371;
+`link.browserCancelled` in `BrowserController.swift:731`; Set Up Bot Mode on
+`media.referenceNoBotMode` (`ReferenceContext.swift:272`).
 
 ### 10.3 The Inspector
 
@@ -950,6 +970,16 @@ the Inspector's Files, Changes, Preview, Bot Screen and Terminal tabs ([chat.md]
 | `insp.screenSilent` | `ScreenController.swift:74-78` | A status read fails, or there's no roster | Nothing | (none) | None | **Yes** | The §7.2 roster cause in the setup message |
 | `insp.screenSetup` | `BotScreenSetup.swift:29`, `:41-43`, `:54` | Not Linux, not running, missing packages | Setup | (per case) | Start Screen / steps | No | Unchanged |
 | `insp.processStop` | CM 2656-2668; `BackgroundProcess.swift:274-277` | Stopping a process fails | The row goes back to Running | (none) | None | **Yes** | As §8.5 `process.stopSilent` |
+
+Where these render now: every row with a target above builds its `Problem` in the model
+(`FileModels.swift` `folderList`, `fileOpen`, `fileSave`; `ChangesModel.swift` `changesLoad`,
+`changesDiff`, `changesShip`; `PreviewController.swift` `previewBadAddress`, `previewLoad`;
+`InspectorModel.swift` `previewRestart`; `ScreenController.swift` `screenStart`, `screenLease`,
+`screenClosed`, `screenCloseCode`) and shows it through `HeldProblemCard`, a `ProblemCard` that
+keeps the Problem the person saw (`FileTabViews.swift`, `ChangesTabView.swift`,
+`PreviewTabView.swift`, `InspectorTabs.swift`, `ArtifactViews.swift`). `RFBClient`'s reasons are
+localized. A failed screen status is logged, and the connect that follows says why.
+`insp.referenceUnreadable` and `insp.processStop` are unchanged.
 
 ## 11. Plugins
 
@@ -1295,10 +1325,10 @@ Line numbers are as in the family sections. Rows that a family table already cov
 | `VoiceRecorder.swift:230`, `:323-325`, `:338-340`, `:398-400`, `:529-532` | Starting the transcriber, preparing speech, joining and encoding fail with a log line | The recording is kept; the composer says what failed (§9.3) |
 | `VoiceSetup.swift:187`, `:189`, `:211`, `:217`; `BotVoiceModel.swift:118`, `:126`, `:145` | Voice setup and a Bot's voice reads fail quietly | Read as `setup.flattened` (§14); a failed save says so |
 | `ComposerView.swift:150`, `:156`, `:178`, `:886`, `:901-905`, `:1597-1617`; `ChatScreen.swift:259-264` | Image loads and decodes fail, the picker's cap drops extras, and a refused drop shows nothing | "\(count) files weren't added" with each reason (§10.1) |
-| `MarkdownView.swift:43-49`; `TurnExtras` `:347`, `:396`; `BoardParts` `:264`, `:319`; `MemoryEditViews` `:371` | A link `WebLink` refuses is dropped with no word | A refused link opens nothing and says "Hermes doesn't open \(scheme) links" (§10 `link.blocked`) |
+| `MarkdownView.swift:43-49`; `TurnExtras` `:347`, `:396`; `BoardParts` `:264`, `:319`; `MemoryEditViews` `:371` | A link `WebLink` refuses is dropped with no word | A refused link opens nothing and says "Hermes doesn't open \(scheme) links" (§10 `link.blocked`). Done in `MarkdownView`; the others still drop it |
 | `BrowserController.swift:368`, `:731` | A browser load error and a cancel are swallowed | The browser shows the page's error (§10.2) |
-| `MediaViewerChrome.swift:272`, `:292-296`, `:327-329` | A failed save to Photos, and the Mac export's result, are dropped | §10 `media.photoFailed` |
-| `FileModels.swift:49-59`, `:62-66`; `ChangesModel.swift:116-118`, `:127`, `:152`; `InspectorModel.swift:876`; `ScreenController.swift:74-78`; `ReferenceContext.swift:274`, `:293` | A subfolder that doesn't list, the git status, a diff, a preview restart and the screen status fail quietly; an empty diff reads as "no changes" | The Inspector marks what didn't load (§10.3); a diff that failed never reads as "no changes" |
+| `MediaViewerChrome.swift:272`, `:292-296`, `:327-329` | A failed save to Photos, and the Mac export's result, are dropped | §10 `media.photoFailed`. Done: `photoSave` and `export` in an alert |
+| `FileModels.swift:49-59`, `:62-66`; `ChangesModel.swift:116-118`, `:127`, `:152`; `InspectorModel.swift:876`; `ScreenController.swift:74-78`; `ReferenceContext.swift:274`, `:293` | A subfolder that doesn't list, the git status, a diff, a preview restart and the screen status fail quietly; an empty diff reads as "no changes" | The Inspector marks what didn't load (§10.3); a diff that failed never reads as "no changes". Done: a subfolder, a diff, a preview restart and a reply's gateway picture say why; the screen status is logged. The git letters and a missing roster stay quiet |
 
 ### 15.4 Plugins, connections and setup
 
@@ -1398,6 +1428,9 @@ or at `~/.hermes`.
 | Socket drops, stalls and stuck turns (§7, §8) | `POST /api/mock/drop-sockets`, `freeze-sockets`, `stall`, `starve`, `runs-down`, `restart-gateway` and `-HERMES_STUCK_TURN` (development.md). |
 | A failed turn, a slow one, approvals (§8) | Words in the message: "fail", "slow", "approve", "batch", "helpers" (development.md). |
 | A refused attachment (§10) | A file whose name has `refuseupload`, attached with `-HERMES_ATTACH`. |
+| A picture or video that won't open (§10.2) | In a Bot chat, "widget media refused" (gone, too large, private, not a video, another host) and "widget missing image" (development.md). |
+| An inline picture that fails and an Inspector file Hermes keeps private (§10.2 `media.inlineUnavailable`, §10.3 `insp.fileOpen`) | In a Bot Mode chat in the Hermes Site project, "unreadable": its picture is a 404, and its `config.yaml` link opens in the Inspector and gets Hermes's 403. |
+| The Inspector's Screen, Preview and Changes failures (§10.3) | `POST /api/mock/inspector/screen` (`evict`, `stop`, `uninstall`), `…/dev {running: false}` and `…/gh` on `backend.py` (development.md). |
 | Plugins missing, old or refused (§11, §13) | `Tools/mock-hermes/app_plugins.py`, `plugin_hub.py`, `push.py` and `widgets.py` scenarios (development.md). |
 | Setup states (§14) | `POST /api/mock/onboarding` and `-HERMES_SETUP` (development.md); `setup.py` answers each setup read. |
 

@@ -13,6 +13,7 @@
 		0255BA676231B67BE5885A2B /* HermesMacSupport in Frameworks */ = {isa = PBXBuildFile; productRef = 0CCEEDE69065A76C92D5F1E8 /* HermesMacSupport */; };
 		056E0C03632F60A159C949FA /* BoardChatNote.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A80281BFE3580AB2A5C2537 /* BoardChatNote.swift */; };
 		0598875A55C228D94C09934D /* PluginProfilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34C884FE6D52DB3AA7608E2F /* PluginProfilesView.swift */; };
+		0650A6E2A97E398D11E6C32D /* FileProblemsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE62B7B21B4E0878DEC59D0C /* FileProblemsUITests.swift */; };
 		06519A331E1BA2BA15CC4984 /* SearchPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62249440A00899D4CBDCB679 /* SearchPalette.swift */; };
 		068B76484A7240440B1A6B94 /* ConnectionLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 928671F9F911923EE7DFCB7A /* ConnectionLog.swift */; };
 		07919B72CFAF8F20469DE035 /* ProblemPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2142A57A0CE397B66E6DF76E /* ProblemPresenter.swift */; };
@@ -238,6 +239,7 @@
 		9F4C47DBBD5A0B366A6CF0A3 /* AppPluginsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99B3D9308E0995E2D5E1E98E /* AppPluginsViews.swift */; };
 		9F61AC902A037236AC8E8ADB /* InspectorTabWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B4F3531DAC5AE58784937A6 /* InspectorTabWindow.swift */; };
 		9FF54BE0CE75AF82E99371BE /* FollowUpComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4058AA35167E5C90F3C57FE2 /* FollowUpComposer.swift */; };
+		A0E9F08190155E4A3A2463D7 /* HeldProblemCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 583613E23FB398599C126F39 /* HeldProblemCard.swift */; };
 		A15456F7B17E325EFB6FA50C /* NotificationSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9056EA027A87EF84EE487D10 /* NotificationSettingsView.swift */; };
 		A275110BA20BAC934B08D438 /* ProblemRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C72B3839CC392C397BBB4BD /* ProblemRow.swift */; };
 		A37442CB11F0646DFDE70BE0 /* ModelPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DC4B53D1793821CF9E229CD /* ModelPicker.swift */; };
@@ -529,6 +531,7 @@
 		572A5A2921FA90F3AEB29401 /* MediaPages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaPages.swift; sourceTree = "<group>"; };
 		57E18902E6043BEB1E947E79 /* FileMediaView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileMediaView.swift; sourceTree = "<group>"; };
 		58216F3283638D4CA643E82E /* HermesMarkPath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HermesMarkPath.swift; sourceTree = "<group>"; };
+		583613E23FB398599C126F39 /* HeldProblemCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeldProblemCard.swift; sourceTree = "<group>"; };
 		586A0BAE9D4272606905DC02 /* PasswordsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasswordsView.swift; sourceTree = "<group>"; };
 		5A0D396632008CFC1877E9DA /* RealtimeTalk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RealtimeTalk.swift; sourceTree = "<group>"; };
 		5AD058ADB356A208621CD0AE /* BrowserSignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserSignIn.swift; sourceTree = "<group>"; };
@@ -707,6 +710,7 @@
 		DBBC6486B55526761B70853C /* FolderPickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderPickerSheet.swift; sourceTree = "<group>"; };
 		DDCAA78C61AB4467E72E5E0F /* Motion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Motion.swift; sourceTree = "<group>"; };
 		DE480A0097C12F38535C11E8 /* TasksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TasksView.swift; sourceTree = "<group>"; };
+		DE62B7B21B4E0878DEC59D0C /* FileProblemsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileProblemsUITests.swift; sourceTree = "<group>"; };
 		DE747DB99EB241BB0E0625DC /* SlashCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlashCatalog.swift; sourceTree = "<group>"; };
 		DFD0B0B2832EFE9469121EE5 /* WindowMiniaturize.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowMiniaturize.swift; sourceTree = "<group>"; };
 		DFF762D074CAEA5B49F439C4 /* PairingCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingCode.swift; sourceTree = "<group>"; };
@@ -1155,6 +1159,7 @@
 			isa = PBXGroup;
 			children = (
 				1340EB92F1226DE9CC0AA9E2 /* .claude */,
+				DE62B7B21B4E0878DEC59D0C /* FileProblemsUITests.swift */,
 				7E0BDA8AE672244126A2D971 /* GatewaySwitcherUITests.swift */,
 				AB3193E2885FA09B362EE20E /* GroupChatUITests.swift */,
 				046D1E4B59DB7D9451678644 /* InboxUITests.swift */,
@@ -1354,6 +1359,7 @@
 				C8037ADEB48C6AD7870A4F59 /* CodeTextView.swift */,
 				57E18902E6043BEB1E947E79 /* FileMediaView.swift */,
 				884108F1CD8A0CE7EB026AD8 /* FileTabViews.swift */,
+				583613E23FB398599C126F39 /* HeldProblemCard.swift */,
 				49754DAF3A39AF8263328677 /* InspectorPanel.swift */,
 				65B9564D89AC2C89465B2578 /* InspectorPresentation.swift */,
 				D653945E90FC55FB10625D6D /* InspectorTabs.swift */,
@@ -1827,6 +1833,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				0650A6E2A97E398D11E6C32D /* FileProblemsUITests.swift in Sources */,
 				D456CC48B7297D0F3E7E80ED /* GatewaySwitcherUITests.swift in Sources */,
 				9A2F067D09B16596D72E8EB0 /* GroupChatUITests.swift in Sources */,
 				B6089EF266E89EED286C7A33 /* InboxUITests.swift in Sources */,
@@ -1943,6 +1950,7 @@
 				FE26A19C9F37BA1B8A977638 /* GroupScreens.swift in Sources */,
 				B98A7582422D2F7261D16F37 /* HangDiagnostics.swift in Sources */,
 				FEB34AA3C7C582017E097F99 /* HangLog.swift in Sources */,
+				A0E9F08190155E4A3A2463D7 /* HeldProblemCard.swift in Sources */,
 				3C04DD66FC877F5AC8B10430 /* HelperStore.swift in Sources */,
 				E79510F625EB13E171B3BBB9 /* HelperViews.swift in Sources */,
 				16A2BC537714783B9752A13E /* HermesApp.swift in Sources */,
