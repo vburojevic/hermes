@@ -4012,10 +4012,12 @@ final class ConversationModel: Identifiable {
         }
     }
 
-    /// A request that certainly never reached the gateway (refused at connect, no network).
+    /// A request that certainly never reached the gateway (refused at connect, a name that
+    /// couldn't be looked up, no network).
     nonisolated static func neverReached(_ error: any Error) -> Bool {
         switch error {
-        case HermesError.unreachable(_, .cannotConnect), HermesError.unreachable(_, .offline):
+        case HermesError.unreachable(_, .cannotConnect), HermesError.unreachable(_, .nameNotFound),
+             HermesError.unreachable(_, .offline):
             true
         case let error as URLError:
             [.cannotConnectToHost, .cannotFindHost, .notConnectedToInternet, .dnsLookupFailed].contains(error.code)
