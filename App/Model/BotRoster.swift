@@ -595,13 +595,15 @@ final class BotRoster {
                 stopTrying(.refused)
                 return
             }
-            // The gateway's API server refuses every Bot Mode request alike: one look at what
-            // answers there, then say so and stop, rather than retry it every 15 seconds. Another
-            // server keeps the usual retry, with its error (`docs/setup.md` §4.1).
+            // The gateway's API server refuses every Bot Mode request alike, and a gateway's
+            // Webapp never hands out its session token: one look at what answers there, then say
+            // so and stop, rather than retry it every 15 seconds. Another server keeps the usual
+            // retry, with its error (`docs/setup.md` §4.1).
             if Self.mayBeWrongServer(error) {
                 let check = try? await client.check()
                 guard isCurrent() else { return }
-                if let check, let stop = BotModeStop.after(check, signInRefused: false) {
+                let tokenNotFound = (error as? BackendClient.Failure) == .tokenNotFound
+                if let check, let stop = BotModeStop.after(check, signInRefused: false, tokenNotFound: tokenNotFound) {
                     endPause()
                     stopTrying(stop)
                     return
@@ -644,6 +646,8 @@ final class BotRoster {
             state = .signInRequired(BackendClient.Failure.signInRequired.errorDescription)
         case .wrongServer:
             state = .failed(BotModeWarning.stopped(.wrongServer(address: address))?.body ?? "")
+        case .tokenWithheld:
+            state = .signInRequired(BotModeStop.tokenWithheldSteps)
         }
         for conversation in allConversations {
             conversation.botChatWaitsForSignIn()
@@ -1454,6 +1458,32 @@ final class BotRoster {
     func submitPrompt(_ submit: PromptSubmitContract, timeout: Duration = .seconds(60)) async throws -> JSONValue {
         let socket = try await liveSocket()
         return try await socket.request("prompt.submit", submit.params(sessionAuthority: await socket.sessionAuthority), timeout: timeout)
+    }
+
+    func allowsPromptPhotos(_ count: Int) async throws -> Bool {
+        if count <= PromptSubmitContract.authorityPhotoLimit { return true }
+        let socket = try await liveSocket()
+        return PromptSubmitContract.allowsPhotoCount(count, sessionAuthority: await socket.sessionAuthority)
+    }
+
+    /// Stops a Bot Chat's running turn and says how Hermes took it (`BotStopOutcome`). `generation`
+    /// names the turn's execution, asked only of the session authority; it throws
+    /// `CancellationError` when the turn ended before it was named, and so does this.
+    func interruptPrompt(sessionID: String, profile: String?, generation: () async throws -> Int?) async throws -> BotStopOutcome {
+        var authority = false
+        do {
+            let socket = try await liveSocket()
+            authority = await socket.sessionAuthority
+            let target = authority ? try await generation() : nil
+            authority = try await socket.interrupt(sessionID: sessionID, profile: profile, generation: target)
+            return BotStopOutcome(authority: authority, error: nil)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            let failure = GatewaySocket.failureLogFields(error)
+            ConnectionLog.logger.notice("chat: a stop wasn't taken (\(failure.domain, privacy: .public) \(failure.code, privacy: .public))")
+            return BotStopOutcome(authority: authority, error: error)
+        }
     }
 
     /// The shared socket, once it can carry a request.

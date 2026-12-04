@@ -426,7 +426,7 @@ final class PushCenter {
             gatewayStates[id] = .needsBackend
             return
         }
-        if roster.stop == .refused {
+        if roster.stop == .refused || roster.stop == .tokenWithheld {
             // Bot Mode waits for the person to sign in again; push can't reach the plugin until then.
             gatewayStates[id] = .needsSignIn
             return

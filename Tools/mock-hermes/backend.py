@@ -157,6 +157,7 @@ PENDING = {}       # srq id -> {"event": Event, "result": dict | None, "sid": st
 CURRENT = threading.local()  # .peer: the socket whose request a METHODS handler is answering
 CLIENTS = set()    # connected WebSocket peers
 DROP = {"settle": 0, "refuse_until": 0.0}  # /api/mock/drop-sockets: resumes answered 4009, sockets refused
+REFUSE_PHOTOS = {"left": 0}  # /api/mock/refuse-photos: the next `count` photos refused as Hermes refuses one
 HISTORY_DOWN = {"until": 0.0, "status": 502}  # /api/mock/history-down: stored chats' messages refused meanwhile
 # /api/mock/rotate-token: signed-in calls the session token alone no longer gets through.
 # `blips` refuses that many more with the right token; `refuse` refuses every token from now on.
@@ -649,8 +650,12 @@ def emit(sid, kind, payload):
             runtime["inflight"]["assistant"] += str(payload.get("text") or "")
         event = {"type": kind, "session_id": sid, "seq": runtime["seq"], "payload": payload}
         if CONFIG.get("session_authority"):
-            # gateway/session_events.py@v0.23.4:81: the authority stamps each frame with its session's epoch.
+            # gateway/session_events.py@v0.23.4:81: the authority stamps each frame with its session's epoch,
+            # and with the execution stamp of the turn it last claimed (session_authority.py@v0.23.4:1240-1252
+            # `_stamp_claim`), which stays on the session's frames until the next claim replaces it.
             event["replay_epoch"] = runtime["epoch"]
+            if runtime.get("generation"):
+                event.update(authority_epoch=1, execution_generation=runtime["generation"])
         # Like Hermes' replay ring (tui_gateway/event_replay.py): 512 events or 4 MiB a session, oldest out
         # first, and a watermark of the newest one evicted, so a client that missed it hears `truncated`.
         frozen = {"type": kind, "session_id": sid, "payload": payload}
@@ -1045,12 +1050,12 @@ def check_redirect(sid):
         raise Redirected(text)
 
 
-def busy_submit(sid, text, queued):
+def busy_submit(sid, text, queued, attachments=None):
     """Hermes' _handle_busy_submit: a client queue drain (`queued: true`) and anything with images is held
     for the next turn; plain text follows display.busy_input_mode (steer, interrupt → redirect, queue)."""
     with LOCK:
         runtime = RUNTIME[sid]
-        images = runtime.pop("attached_images", [])
+        images = runtime.pop("attached_images", []) if attachments is None else attachments
         media = len(images)
         mode = "queue" if queued or media else BUSY["mode"]
         if mode == "steer":
@@ -1060,7 +1065,7 @@ def busy_submit(sid, text, queued):
             redirect_or_steer(runtime, text)
             return {"status": "redirected"}
         queue = runtime.setdefault("queue", [])
-        if not media and len(queue) == 1 and not queue[0]["media"]:
+        if attachments is None and not media and len(queue) == 1 and not queue[0]["media"]:
             # `_enqueue_prompt`: words join a text-only head while nothing waits behind it, one turn.
             head = queue[0]
             head["text"] = f"{head['text']}\n\n{text}"
@@ -2434,8 +2439,11 @@ LEGACY_SUBMIT_KEYS = {
     "rebind_survivor_row_ids",
 }
 # Methods the authority has no handler for, answered -32601 (session_controls.py@v0.23.4:403).
-AUTHORITY_UNKNOWN = {"session.title"}
+AUTHORITY_UNKNOWN = {"session.title", "image.detach", "pdf.attach"}
 ADMISSIONS = {}  # (stored chat, submission id) -> the receipt it was admitted with
+# Bot -> {staged path: type}. Hermes stages a photo in the Bot's own image cache (session_images.py@v0.23.4:19),
+# so it outlives the runtime that staged it: a chat resumed into a new runtime can still send it.
+STAGED_IMAGES = {}
 
 
 def install_authority_dispatch():
@@ -2473,7 +2481,7 @@ def install_authority_dispatch():
 def submit_refusal(params):
     """The refusal Hermes gives a `prompt.submit` with keys it doesn't take, or None."""
     if CONFIG.get("session_authority"):
-        problem = set(params) - AUTHORITY_SUBMIT_KEYS
+        problem = set(params) - AUTHORITY_SUBMIT_KEYS - {"profile"}
         request_id = params.get("submission_id") or params.get("input_id")
         if problem or not isinstance(request_id, str) or not request_id:
             return RPCError(4001, "invalid_params", {"reason": "invalid_params"})
@@ -2545,6 +2553,20 @@ def method_session_list(params):
         return {"sessions": [session_ref(s) for s in mine[:limit]]}
 
 
+def queue_snapshot(runtime):
+    """What a resume says waits on the chat. The session authority lists every admission not yet
+    settled, the running turn's (`started`) first, then each held message (`queued`), one each and
+    never joined (gateway/session_controls.py@v0.23.4:777 `pending`, session_authority.py
+    `_pending_receipt`). Older gateways name only the head of their queue (`queued`)."""
+    queue = runtime.get("queue", [])
+    if CONFIG.get("session_authority"):
+        running = [runtime.get("inflight") or {}] if runtime.get("running") else []
+        return {"pending": [{"status": "started", "text": entry.get("user", ""), "steering": False}
+                            for entry in running]
+                + [{"status": "queued", "text": entry["text"], "steering": False} for entry in queue]}
+    return {"queued": {"user": queue[0]["text"]} if queue else None}
+
+
 def method_session_resume(params):
     stored = params.get("session_id") or ""
     profile = (params.get("profile") or "default").strip() or "default"
@@ -2566,6 +2588,7 @@ def method_session_resume(params):
             raise RPCError(4009, "session disconnect interrupt settling")
         omit = bool(params.get("omit_messages"))
         return {"session_id": sid, "resumed": stored, "message_count": len(session["messages"]),
+                **queue_snapshot(runtime),
                 "messages": [] if omit else session["messages"], "messages_omitted": omit,
                 "info": {"model": PROFILES[profile]["model"], "running": runtime["running"]},
                 **live_turn(runtime), "running": runtime["running"], "session_key": stored,
@@ -2573,8 +2596,7 @@ def method_session_resume(params):
                 "open_requests": open_requests(sid),
                 **({"execution_generation": runtime.get("generation", 0), "prompts": open_prompts(sid),
                     "replay_epoch": runtime["epoch"], "last_sequence": runtime["seq"]}
-                   if CONFIG.get("session_authority") else {}),
-                "queued": {"user": runtime["queue"][0]["text"]} if runtime.get("queue") else None}
+                   if CONFIG.get("session_authority") else {})}
 
 
 def retire_undrained_queue_rows(rows):
@@ -2759,6 +2781,21 @@ def method_prompt_submit(params):
     return admit_prompt(params, submit_prompt)
 
 
+def check_authority_scope(params, runtime):
+    """Whether this socket holds the chat, on the session authority. A `profile` routes the frame to
+    that Bot's own connection (gateway/session_controls.py@v0.23.4:344-358 `_sibling_for`), one
+    nobody serves is refused `profile_mismatch` (:231), and the gateway's own home is the same as no
+    profile. A connection holds only the chats it created or resumed, so a chat resumed for another
+    Bot than the one named is refused `permission_denied` (:899)."""
+    if not CONFIG.get("session_authority"):
+        return
+    wanted = params.get("profile") or "default"
+    if wanted not in PROFILES:
+        raise RPCError(4001, "profile_mismatch", {"reason": "profile_mismatch"})
+    if wanted != runtime["profile"] or getattr(CURRENT, "peer", None) not in runtime["peers"]:
+        raise RPCError(4001, "permission_denied", {"reason": "permission_denied"})
+
+
 def admit_prompt(params, run):
     """The socket's `prompt.submit` contract around `run(sid, runtime, params)`, for every chat kind."""
     authority = CONFIG.get("session_authority")
@@ -2774,15 +2811,13 @@ def admit_prompt(params, run):
             # gateway/session_controls.py@v0.23.4:899: a socket holds only the chats it created or
             # resumed (`subscriptions`), so a reconnected one holds none until it resumes.
             with LOCK:
-                subscribed = getattr(CURRENT, "peer", None) in runtime["peers"]
-            if not subscribed:
-                raise RPCError(4001, "permission_denied", {"reason": "permission_denied"})
+                check_authority_scope(params, runtime)
             refusal = submit_refusal(params)
             if refusal is not None:
                 raise refusal
     except RPCError as error:
         # The id the app has to send again after it resumes, so a run's log shows it came back.
-        print(f"[backend] prompt.submit id={short_id(params.get('submission_id') or '-')} refused {error.code} {error}", flush=True)
+        print(f"[backend] prompt.submit id={short_id(params.get('submission_id') or '-')} for {params.get('profile') or 'no profile'} refused {error.code} {error}", flush=True)
         raise
     if not authority:
         return run(sid, runtime, params)
@@ -2807,7 +2842,9 @@ def admit_prompt(params, run):
             "outcome": None, "authority_epoch": 1, "execution_generation": None,
         }
         ADMISSIONS[key] = receipt
-    print(f"[backend] prompt.submit id={short_id(request_id)} admitted {receipt['status']}", flush=True)
+    photos = [pathlib.PurePosixPath(ref["path"]).name for ref in params.get("attachments") or []]
+    print(f"[backend] prompt.submit id={short_id(request_id)} admitted {receipt['status']} in {runtime['stored']} "
+          f"({runtime['profile']}): text {(params.get('text') or '')[:40]!r}, photos {photos}", flush=True)
     return receipt
 
 
@@ -2835,30 +2872,80 @@ def submit_prompt(sid, runtime, params):
             emit(sid, "error", {"message": hold_refusal(runtime["stored"])})
         threading.Thread(target=refuse, daemon=True).start()
         return {"status": "streaming"}
+    attachments = prompt_attachments(runtime, params)
     with LOCK:
-        busy = runtime["running"]
-    if busy:
-        return busy_submit(sid, text, bool(params.get("queued")))
+        if runtime["running"]:
+            return busy_submit(sid, text, bool(params.get("queued")), attachments)
     if CONFIG.get("agent_build"):
         # Hermes builds a chat's agent before it takes the prompt (tui_gateway `_announce_built_agent`
         # announces it with session.info, still idle), and on a loaded Mac that takes seconds: the
         # submit is answered, and the turn runs, only after.
         emit(sid, "session.info", {"running": False, "model": PROFILES[runtime["profile"]]["model"]})
         time.sleep(CONFIG["agent_build"])
-    start_turn(sid, text, run_turn)
+    with LOCK:
+        if attachments is not None:
+            runtime["held_images"] = attachments
+        start_turn(sid, text, run_turn)
     return {"status": "streaming"}
 
 
-def method_session_interrupt(params):
-    """Hermes's `session.interrupt` (`session_lifecycle.py`): the turn stops, unread steers go, and the
-    whole queue held for the next turn is purged: nothing in it runs."""
-    sid, runtime = runtime_for(params)
+def prompt_attachments(runtime, params):
+    if not CONFIG.get("session_authority"):
+        return None
+    # Hermes's `admit_attachments` (`gateway/session_ingress_media.py`@v0.23.4:150-175): absent or null
+    # names none; a list holds 1 to 10 photos, each named by a photo type and the path of a file in the
+    # Bot's image cache, which only `image.attach_bytes` puts there. The runtime that staged it doesn't matter.
+    refs = params.get("attachments")
+    if refs is None:
+        return []
     with LOCK:
-        runtime["interrupt"] = True
-        runtime["queue"] = []
-        runtime.pop("steers", None)
+        staged = set(STAGED_IMAGES.get(runtime["profile"], {}))
+    if (not isinstance(refs, list) or not refs or len(refs) > 10
+            or any(not isinstance(ref, dict) or set(ref) != {"path", "mime"} or not isinstance(ref["path"], str)
+                   or ref["mime"] not in IMAGE_MIMES.values() or ref["path"] not in staged for ref in refs)):
+        raise RPCError(4001, "invalid_params", {"reason": "invalid_params"})
+    return [ref["path"] for ref in refs]
+
+
+def method_session_interrupt(params):
+    """`session.interrupt`. The legacy dispatcher (tui_gateway/methods_session_interrupt.py@v0.23.4:81-117)
+    stops the turn, drops unread steers and purges the whole queue held for the next turn: nothing in it
+    runs. The session authority stops one turn, named by its `execution_generation`, and keeps the queue:
+    its drain runs the next held message after the stopped turn settles (session_authority.py@v0.23.4
+    `interrupt`, :979-1006)."""
+    authority = CONFIG.get("session_authority")
+    if authority:
+        authority_interrupt_refusal(params)
+    sid, runtime = runtime_for(params)
+    generation = params.get("execution_generation")
+    with LOCK:
+        if authority:
+            # A profile names its Bot's own authority (session_controls.py@v0.23.4:205-230 `_sibling_for`):
+            # one nobody serves is `profile_mismatch`, and a chat another Bot holds isn't there (`not_found`).
+            wanted = params.get("profile") or "default"
+            if wanted not in PROFILES:
+                raise RPCError(4001, "profile_mismatch", {"reason": "profile_mismatch"})
+            if wanted != runtime["profile"]:
+                raise RPCError(4001, "not_found", {"reason": "not_found"})
+            # :982-983: a Stop for any other turn than the one the session last claimed, or one that
+            # names none, is refused, and the running turn goes on.
+            if generation != runtime.get("generation", 0):
+                print(f"[backend] session.interrupt {runtime['stored']} refused stale_generation: "
+                      f"asked {generation!r}, running {runtime.get('generation', 0)}", flush=True)
+                # A bare `AuthorityRefusal('stale_generation')`, so its data is the reason alone
+                # (session_controls.py@v0.23.4:23-38 `_refusal_data`).
+                raise RPCError(4001, "stale_generation", {"reason": "stale_generation"})
+            running = runtime["running"]
+        if not authority or running:
+            runtime["interrupt"] = True
+        if not authority:
+            runtime["queue"] = []
+            runtime.pop("steers", None)
+        held = len(runtime.get("queue", []))
         cancelled = [(rid, e) for rid, e in PENDING.items() if e["sid"] == sid]
         prompts = [e for e in PROMPTS.values() if e["sid"] == sid]
+    print(f"[backend] session.interrupt {runtime['stored']} generation {generation!r}: "
+          f"{'stopped the turn' if runtime['interrupt'] else 'nothing running'}, {held} held message(s) kept", flush=True)
     for entry in prompts:
         entry["event"].set()  # its waiter announces it `<kind>.settled`
     for rid, entry in cancelled:
@@ -2866,7 +2953,29 @@ def method_session_interrupt(params):
         # Each open request is withdrawn under its own method (`server_requests.cancel`). An approval gets
         # no `approval.cancelled` here: withdrawing the request already took it off Hermes's queue.
         emit(sid, "request.cancel", {"id": rid, "method": entry["frame"]["method"], "reason": "interrupted"})
+    if authority:
+        # `asdict(SessionHandle)` (gateway/session_contract.py@v0.23.4:27-33).
+        with LOCK:
+            return {"ref": {"profile_id": runtime["profile"], "session_id": runtime["stored"]},
+                    "instance_id": EPOCH, "authority_epoch": 1, "revision": runtime["seq"],
+                    "execution_generation": runtime.get("generation", 0),
+                    "execution_state": "running" if runtime["running"] else "idle"}
     return {"status": "interrupted"}
+
+
+def authority_interrupt_refusal(params):
+    """The canonical contract's closed key set (tui_gateway/contracts/canonical_sessions.py@v0.23.4:360,
+    `CanonicalControlParams`): an unknown key, or a generation that isn't a whole number, is refused before
+    the handler runs (session_controls.py@v0.23.4:369-373). A missing generation reaches the handler,
+    which refuses it `stale_generation`."""
+    allowed = {"session_id", "execution_generation", "profile"}
+    fields = sorted(key for key in params if key not in allowed)
+    generation = params.get("execution_generation")
+    if "execution_generation" in params and (type(generation) is not int and not (
+            type(generation) is float and generation.is_integer())):
+        fields.append("execution_generation")
+    if fields:
+        raise RPCError(4001, "invalid_params", {"reason": "invalid_params", "fields": fields})
 
 
 def method_session_compress(params):
@@ -2924,17 +3033,71 @@ def authority_events_since(sid, runtime, params):
                 "count": len(frames), "open_requests": open_requests(sid)}
 
 
+ATTACH_BYTES_MAX = 25 * 1024 * 1024
+IMAGE_MIMES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+               ".webp": "image/webp"}
+IMAGE_MAGIC = ((b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"GIF87a", ".gif"),
+               (b"GIF89a", ".gif"), (b"BM", ".bmp"))
+
+
+def authority_attach_bytes(runtime, params):
+    """gateway/session_images.py@v0.23.4 `attach_bytes`: the photo is only staged in the Bot's image
+    cache, for the prompt that names it (`attachments`), never attached to whatever comes next. Every
+    refusal is 4001 `invalid_params`: a key it doesn't take or a value that isn't text (:9-12), bytes
+    that don't decode, none at all or more than 25 MB (:27-33, tui_gateway/prompt_attachments.py
+    `_b64_payload`), and a type other than PNG, JPEG, GIF or WebP (:34-39). A chat this socket doesn't
+    hold is refused `permission_denied`."""
+    def refuse():
+        raise RPCError(4001, "invalid_params", {"reason": "invalid_params"})
+    if (set(params) - {"session_id", "profile", "content_base64", "data", "filename", "ext"}
+            or any(not isinstance(value, str) for value in params.values())):
+        refuse()
+    # Like a submit, only on a chat this socket created or resumed, for the Bot it names (:13-17).
+    with LOCK:
+        check_authority_scope(params, runtime)
+        refused = REFUSE_PHOTOS["left"] > 0
+        REFUSE_PHOTOS["left"] = max(0, REFUSE_PHOTOS["left"] - 1)
+    if refused:
+        print("[backend] image.attach_bytes refused invalid_params (/api/mock/refuse-photos)", flush=True)
+        refuse()
+    raw = (params.get("content_base64") or params.get("data") or "").strip()
+    if match := re.match(r"^data:image/[a-zA-Z0-9.+-]*;base64,(.*)$", raw, re.DOTALL):
+        raw = match.group(1)
+    raw = re.sub(r"\s+", "", raw)
+    if len(raw) > 4 * ((ATTACH_BYTES_MAX + 2) // 3):
+        refuse()
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except ValueError:
+        refuse()
+    if not data or len(data) > ATTACH_BYTES_MAX:
+        refuse()
+    # tui_gateway/prompt_attachments.py `_sniff_image_ext`: the name's extension, else the bytes.
+    hint = params.get("ext", "").strip().lower().lstrip(".")
+    named = params.get("filename") or (f"x.{hint}" if hint else "")
+    ext = pathlib.PurePosixPath(named).suffix.lower() if named else ""
+    if not ext:
+        head = data[:16]
+        ext = ".webp" if head.startswith(b"RIFF") and head[8:12] == b"WEBP" else next(
+            (found for magic, found in IMAGE_MAGIC if head.startswith(magic)), ".png")
+    mime = IMAGE_MIMES.get(ext)
+    if mime is None:
+        refuse()
+    with LOCK:
+        path = f"{PROFILES[runtime['profile']]['path']}/cache/images/upload_{uuid.uuid4().hex[:8]}{ext}"
+        STAGED_IMAGES.setdefault(runtime["profile"], {})[path] = mime
+    name = pathlib.PurePosixPath(path).name
+    print(f"[backend] image.attach_bytes staged {name} ({mime}, {len(data)} bytes) in {runtime['stored']}", flush=True)
+    return {"attached": True, "path": path, "mime": mime, "name": name, "count": 1, "remainder": "",
+            "text": f"[User attached image: {name}]", "bytes": len(data)}
+
+
 def method_image_attach_bytes(params):
     """Staged for whichever prompt comes next on the chat (Hermes's `attached_images`): a refused
     prompt leaves them for the next one, until `image.detach` takes them back by path."""
     sid, runtime = runtime_for(params)
     if CONFIG.get("session_authority"):
-        # gateway/session_images.py@v0.23.4 `attach_bytes`: like a submit, only on a chat this
-        # socket created or resumed.
-        with LOCK:
-            subscribed = getattr(CURRENT, "peer", None) in runtime["peers"]
-        if not subscribed:
-            raise RPCError(4001, "permission_denied", {"reason": "permission_denied"})
+        return authority_attach_bytes(runtime, params)
     path = f"/home/user/.hermes/images/upload_{uuid.uuid4().hex[:8]}.png"
     with LOCK:
         runtime.setdefault("attached_images", []).append(path)
@@ -3083,6 +3246,23 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
+    def send_bundle_unavailable(self, status, message):
+        """hermes_cli/web_server_dashboard.py@v0.23.6 `_bundle_unavailable`: the JSON error for API
+        clients, a "Hermes is unavailable" page for anything that accepts text/html."""
+        if "text/html" not in self.headers.get("Accept", ""):
+            return self.send_json(status, {"error": message})
+        from html import escape
+        data = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Hermes is unavailable</title>'
+                f"</head><body><h1>Hermes is unavailable</h1><p>{escape(message)}</p>"
+                "<p>Ask whoever runs this Hermes host to run that command, then reload this page.</p>"
+                "</body></html>").encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
     def cookies(self):
         jar = {}
         for part in (self.headers.get("Cookie") or "").split(";"):
@@ -3196,8 +3376,23 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             if ROTATION["log"]:
                 print("[backend] start page read", flush=True)
+            withheld = CONFIG.get("withhold_token")
+            if withheld:
+                print(f"[backend] start page read, token withheld ({withheld})", flush=True)
+            if withheld in ("unbuilt", "stale"):
+                # hermes_cli/web_server_dashboard.py@v0.23.6 `_serve_index`: no Webapp bundle (404),
+                # or one `hermes update` couldn't rebuild (503, gateway/webapp_listener.py NOT_REBUILT).
+                return self.send_bundle_unavailable(*({
+                    "unbuilt": (404, "The Webapp is not built. Run: hermes webapp"),
+                    "stale": (503, "The Webapp is not built for this version of Hermes: hermes update could "
+                                   "not rebuild it. Run hermes webapp to rebuild it."),
+                }[withheld]))
             gated = CONFIG["password"] or CONFIG.get("auth_providers")
-            html = INDEX.format(token=json.dumps("" if gated else CONFIG["token"])).encode()
+            html = INDEX.format(token=json.dumps("" if gated else CONFIG["token"]))
+            if withheld:
+                # The withheld page has no assignment at all (`token_js = ""`).
+                html = re.sub(r"window\.__HERMES_SESSION_TOKEN__=[^;]*;", "", html)
+            html = html.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(html)))
@@ -3507,7 +3702,9 @@ class Handler(BaseHTTPRequestHandler):
                 running = [sid for sid, runtime in RUNTIME.items() if runtime["running"] and not runtime.get("dead")
                            and (not profile or runtime["profile"] == profile)]
             for sid in running:
-                method_session_interrupt({"session_id": sid})
+                runtime = RUNTIME[sid]
+                method_session_interrupt({"session_id": sid, "profile": runtime["profile"],
+                                          "execution_generation": runtime.get("generation", 0)})
             deadline = time.time() + float(body.get("seconds") or 15)
             while True:
                 with LOCK:
@@ -3518,6 +3715,19 @@ class Handler(BaseHTTPRequestHandler):
             if left:
                 return self.send_json(504, {"detail": "Turns still running", "running": left})
             return self.send_json(200, {"ok": True, "stopped": len(running)})
+        if url.path == "/api/mock/queue-elsewhere":
+            # Mock-only: another device's Send Next while a Bot's turn runs (`prompt.submit {queued: true}`).
+            # Hermes holds it for the next turn; Stop on the session authority keeps it (UI tests of Stop).
+            profile = body.get("profile") or "default"
+            with LOCK:
+                running = [sid for sid, runtime in RUNTIME.items() if runtime["running"] and not runtime.get("dead")
+                           and runtime["profile"] == profile]
+            if not running:
+                return self.send_json(404, {"detail": "Nothing running"})
+            answer = busy_submit(running[0], body.get("text") or "queued after Stop", True)
+            print(f"[backend] queue-elsewhere {RUNTIME[running[0]]['stored']} ({profile}): {answer['status']}, "
+                  f"{len(RUNTIME[running[0]].get('queue', []))} held", flush=True)
+            return self.send_json(200, {"ok": True, **answer})
         if url.path == "/api/mock/answer-elsewhere":
             # Mock-only: another device answers the newest open request (of `method`, if given) the way
             # Hermes settles it: no event to the clients still showing its card (`RequestSync`).
@@ -3641,6 +3851,12 @@ class Handler(BaseHTTPRequestHandler):
             done = bool(stored) and own_chat(stored, body.get("mode") or "forward", float(body.get("seconds") or 20),
                                              float(body.get("ack") or 0))
             return self.send_json(200 if done else 404, {"ok": done})
+        if url.path == "/api/mock/refuse-photos":
+            # Mock-only: the next `count` photos are refused 4001 `invalid_params`, as Hermes refuses one too
+            # large or of another type, which the app (a JPEG of at most 1600 px) never sends itself.
+            with LOCK:
+                REFUSE_PHOTOS["left"] = max(0, int(body.get("count") or 1))
+            return self.send_json(200, {"ok": True})
         if url.path == "/api/mock/limit":
             # Mock-only: Hermes at its chat limit for `seconds`: every new prompt is refused.
             LIMIT.update(until=time.time() + float(body.get("seconds") or 30), active=int(body.get("active") or 3),
@@ -3804,6 +4020,12 @@ def main():
     parser.add_argument("--webapp-gateway", metavar="ID", type=webapp_gateway_id,
                         help="with --password: sign in as the gateway's Webapp does (0.23.0 on), cookies "
                              "named `<name>_<ID>` (16 lowercase hex) and a `hermes_webapp_signin` binding")
+    parser.add_argument("--withhold-token", choices=["page", "unbuilt", "stale"],
+                        help="serve Bot Mode as the gateway's own Webapp listener does (Hermes 0.23 on, "
+                             "gateway/run_api.py@v0.23.6 `withhold_session_token`): ungated, but GET / never "
+                             "carries the session token (page: the page without it; unbuilt: the 404 of a "
+                             "Webapp not built yet; stale: the 503 of one `hermes update` couldn't rebuild). "
+                             "--token still signs in, in the session header and on the socket")
     parser.add_argument("--hermes-version", default="0.21.6",
                         help="the version /api/status reports; before 0.23.1 the socket closes on a message over 16 MiB")
     parser.add_argument("--session-authority", action="store_true",
@@ -3904,6 +4126,7 @@ def main():
         parser.error("--webapp-gateway needs --password")
     WEBAPP["gateway"] = args.webapp_gateway
     CONFIG["api_server_only"] = args.api_server_only
+    CONFIG["withhold_token"] = args.withhold_token
     CONFIG["gateway_key"] = args.gateway_key
     if args.auth_providers:
         CONFIG["auth_providers"] = [name.strip() for name in args.auth_providers.split(",") if name.strip()]
@@ -4088,6 +4311,8 @@ def main():
     mode = f"gated (admin / {args.password})" if args.password else f"ungated (token {CONFIG['token']})"
     if args.webapp_gateway:
         mode += f", the gateway's Webapp {args.webapp_gateway}"
+    if args.withhold_token:
+        mode += f", token withheld from GET / ({args.withhold_token})"
     if args.api_server_only:
         mode = f"the gateway's API server only (key {args.gateway_key})"
     elif args.auth_providers:

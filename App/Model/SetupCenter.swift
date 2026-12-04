@@ -110,7 +110,7 @@ final class SetupCenter {
         switch roster.stop {
         case .refused?: return .refused(address: roster.link.displayAddress)
         case .wrongServer?: return .wrongServer(address: roster.link.displayAddress)
-        case nil: break
+        case .tokenWithheld?, nil: break
         }
         switch roster.state {
         case .online: return .online

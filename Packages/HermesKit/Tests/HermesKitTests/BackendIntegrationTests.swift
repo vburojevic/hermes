@@ -102,7 +102,14 @@ struct BackendIntegrationTests {
         let runtime = try #require(resumed["session_id"]?.stringValue)
 
         let messages = await socket.messages()
-        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "What's new?", queued: false), on: socket)
+        let prompt = PromptSubmitContract(sessionID: runtime, text: "What's new?", queued: false, profile: "writer")
+        if await socket.sessionAuthority {
+            let unscoped = await #expect(throws: GatewayRPCError.self) {
+                try await submit(PromptSubmitContract(sessionID: runtime, text: prompt.text), on: socket)
+            }
+            #expect(unscoped?.refusalReason == "permission_denied")
+        }
+        _ = try await submit(prompt, on: socket)
         var live = LiveTurn(id: "t", sessionID: runtime)
         var settled = false
         for await message in messages {
@@ -133,7 +140,7 @@ struct BackendIntegrationTests {
         let created = try await socket.request("session.create", ["profile": .string("writer"), "title": .string("scratch")])
         let runtime = try #require(created["session_id"]?.stringValue)
         let messages = await socket.messages()
-        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "What's new?", queued: false), on: socket)
+        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "What's new?", queued: false, profile: "writer"), on: socket)
         var cursor = ReplayCursor()
         var seen: [Int] = []
         for await message in messages {
@@ -178,6 +185,118 @@ struct BackendIntegrationTests {
         }
     }
 
+    /// On the session authority a staged photo goes only with the prompt that names it
+    /// (`gateway/session_ingress_media.py` `admit_attachments`), so a message held behind a running
+    /// turn keeps its own photo, and the turn already running never takes it. It needs the mock
+    /// started as 0.23.4.
+    @Test(.timeLimit(.minutes(1))) func authorityQueueKeepsThePhotoWithItsOwnPrompt() async throws {
+        let (_, socket) = try await connect()
+        defer { Task { await socket.close() } }
+        guard await socket.sessionAuthority else {
+            Issue.record("The mock backend runs without the session authority: start it with --hermes-version 0.23.4 --session-authority")
+            return
+        }
+        let created = try await socket.request("session.create", [
+            "profile": .string("default"), "title": .string("Media scratch"), "hidden": .bool(true),
+        ])
+        let stored = try #require(created["stored_session_id"]?.stringValue)
+        let runtime = try #require(created["session_id"]?.stringValue)
+        let events = await socket.messages()
+        var iterator = events.makeAsyncIterator()
+        let upload = try await socket.request("image.attach_bytes", [
+            "session_id": .string(runtime), "filename": .string("photo.jpg"), "content_base64": .string("/9j/"),
+        ])
+        var images = StagedImages()
+        images.staged(upload)
+        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "slow: no media"), on: socket)
+        while let message = await iterator.next() {
+            guard case .frame(.event(let event)) = message, event.sessionID == runtime, event.type == "message.start" else { continue }
+            break
+        }
+        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "queued media", images: images), on: socket)
+        let waiting = try await socket.request("session.resume", ["session_id": .string(stored)])
+        #expect(waiting["queued"] == nil)
+        #expect(GatewayQueue.queuedPrompt(in: waiting) == "queued media")
+        var completed = 0
+        while let message = await iterator.next() {
+            guard case .frame(.event(let event)) = message, event.sessionID == runtime, event.type == "message.complete" else { continue }
+            completed += 1
+            if completed == 2 { break }
+        }
+        #expect(completed == 2)
+        let snapshot = try await socket.request("session.resume", ["session_id": .string(stored)])
+        guard case .array(let rows)? = snapshot["messages"] else { Issue.record("No stored rows"); return }
+        let content = rows.compactMap { $0["content"]?.stringValue }
+        let path = try #require(upload["path"]?.stringValue)
+        #expect(content.contains("slow: no media"))
+        #expect(content.contains { $0.contains("queued media") && $0.contains(path) })
+    }
+
+    /// On the session authority Stop names the running turn's execution and Hermes keeps its queue
+    /// (`gateway/session_authority.py` `interrupt`): a Stop naming none, or another turn, is refused
+    /// and the turn goes on; the one naming it stops that turn, and the message queued behind it
+    /// still runs, as the next execution. It needs the mock started as 0.23.4.
+    @Test(.timeLimit(.minutes(1))) func authorityStopFencesTheGenerationAndKeepsQueuedWork() async throws {
+        let (_, socket) = try await connect()
+        defer { Task { await socket.close() } }
+        guard await socket.sessionAuthority else {
+            Issue.record("The mock backend runs without the session authority: start it with --hermes-version 0.23.4 --session-authority")
+            return
+        }
+        let created = try await socket.request("session.create", [
+            "profile": .string("default"), "title": .string("Stop scratch"), "hidden": .bool(true),
+        ])
+        let stored = try #require(created["stored_session_id"]?.stringValue)
+        let runtime = try #require(created["session_id"]?.stringValue)
+        let events = await socket.messages()
+        var iterator = events.makeAsyncIterator()
+        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "marathon before Stop"), on: socket)
+        var started: GatewayEvent?
+        while let message = await iterator.next() {
+            guard case .frame(.event(let event)) = message, event.sessionID == runtime, event.type == "message.start" else { continue }
+            started = event
+            break
+        }
+        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "queued after Stop"), on: socket)
+        let waiting = try await socket.request("session.resume", ["session_id": .string(stored), "omit_messages": .bool(true)])
+        #expect(GatewayQueue.queuedPrompt(in: waiting) == "queued after Stop")
+
+        // The Stop the app sent before: the session alone names no execution.
+        let bare = await #expect(throws: GatewayRPCError.self) {
+            try await socket.request("session.interrupt", ["session_id": .string(runtime)])
+        }
+        #expect(bare?.refusalReason == "stale_generation")
+        let generation = try #require(started?.executionGeneration)
+        #expect(waiting["execution_generation"]?.truncatedIntValue == generation)
+        let stale = await #expect(throws: GatewayRPCError.self) {
+            try await socket.interrupt(sessionID: runtime, profile: nil, generation: generation - 1)
+        }
+        #expect(stale?.refusalReason == "stale_generation")
+        let nobody = await #expect(throws: GatewayRPCError.self) {
+            try await socket.interrupt(sessionID: runtime, profile: "nobody", generation: generation)
+        }
+        #expect(nobody?.refusalReason == "profile_mismatch")
+
+        #expect(try await socket.interrupt(sessionID: runtime, profile: "default", generation: generation))
+        var endings: [String] = []
+        var next: GatewayEvent?
+        while let message = await iterator.next() {
+            guard case .frame(.event(let event)) = message, event.sessionID == runtime else { continue }
+            if event.type == "message.start" { next = event }
+            guard event.type == "message.complete", let status = event.payload["status"]?.stringValue else { continue }
+            endings.append(status)
+            if endings.count == 2 { break }
+        }
+        #expect(endings == ["interrupted", "complete"])
+        #expect(next?.executionGeneration == generation + 1)
+        let snapshot = try await socket.request("session.resume", ["session_id": .string(stored)])
+        guard case .array(let rows)? = snapshot["messages"] else { Issue.record("No stored rows"); return }
+        let users = rows.filter { $0["role"]?.stringValue == "user" }.compactMap { $0["content"]?.stringValue }
+        #expect(users.first == "marathon before Stop")
+        #expect(users.contains("queued after Stop"))
+        #expect(rows.last?["role"]?.stringValue == "assistant")
+    }
+
     /// The chat is a Bot's (the writer's profile), so the backend runs the turn and asks for the
     /// approval itself, here as the server request gateways before Hermes Agent 0.23 send ("older"
     /// in the message asks the mock for that shape when it runs as 0.23).
@@ -187,7 +306,7 @@ struct BackendIntegrationTests {
         let created = try await socket.request("session.create", ["profile": .string("writer"), "title": .string("scratch")])
         let runtime = try #require(created["session_id"]?.stringValue)
         let messages = await socket.messages()
-        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "please approve the older cleanup", queued: false), on: socket)
+        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "please approve the older cleanup", queued: false, profile: "writer"), on: socket)
         var answer = ""
         for await message in messages {
             switch message {
@@ -221,7 +340,7 @@ struct BackendIntegrationTests {
         let created = try await socket.request("session.create", ["profile": .string("writer"), "title": .string("scratch")])
         let runtime = try #require(created["session_id"]?.stringValue)
         let messages = await socket.messages()
-        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "please approve the cleanup", queued: false), on: socket)
+        _ = try await submit(PromptSubmitContract(sessionID: runtime, text: "please approve the cleanup", queued: false, profile: "writer"), on: socket)
         var book = SessionPrompts()
         var sent: SessionPromptCall?
         var answer = ""
@@ -264,7 +383,7 @@ struct BackendIntegrationTests {
 
         func ask(_ text: String, answer: JSONValue) async throws {
             let messages = await socket.messages()
-            _ = try await submit(PromptSubmitContract(sessionID: runtime, text: text, queued: false), on: socket)
+            _ = try await submit(PromptSubmitContract(sessionID: runtime, text: text, queued: false, profile: "writer"), on: socket)
             var book = SessionPrompts()
             for await message in messages {
                 switch message {
@@ -665,5 +784,32 @@ struct BackendRotationIntegrationTests {
         }
         #expect(await client.isRefused)
         #expect(await client.credential == before)
+    }
+}
+
+/// A gateway's Webapp, as Hermes 0.23 serves it: the mock started with `--withhold-token page` (a
+/// start page without the token) or `--withhold-token unbuilt` (a 404 while the page isn't built),
+/// given as `HERMES_MOCK_BACKEND_WITHHELD`, with its `--token` as `HERMES_MOCK_BACKEND_TOKEN`.
+@Suite("Mock backend with a withheld token",
+       .enabled(if: ProcessInfo.processInfo.environment["HERMES_MOCK_BACKEND_WITHHELD"] != nil))
+struct BackendWithheldTokenIntegrationTests {
+    private var baseURL: URL { URL(string: ProcessInfo.processInfo.environment["HERMES_MOCK_BACKEND_WITHHELD"]!)! }
+
+    @Test func signingInByItselfFindsNoTokenAndBotModeStops() async throws {
+        let client = BackendClient(baseURL: baseURL, credential: nil)
+        await #expect(throws: BackendClient.Failure.tokenNotFound) {
+            try await client.discoverSessionToken()
+        }
+        let check = try await client.check()
+        #expect(BotModeStop.after(check, signInRefused: false, tokenNotFound: true) == .tokenWithheld)
+    }
+
+    @Test func thePastedTokenStillSignsIn() async throws {
+        let token = try #require(ProcessInfo.processInfo.environment["HERMES_MOCK_BACKEND_TOKEN"])
+        let client = BackendClient(baseURL: baseURL, credential: .sessionToken(token))
+        let socket = GatewaySocket(url: try await client.gatewaySocketURL())
+        try await socket.connect()
+        defer { Task { await socket.close() } }
+        #expect(!(try await socket.request("profiles.list")["profiles"].items.isEmpty))
     }
 }

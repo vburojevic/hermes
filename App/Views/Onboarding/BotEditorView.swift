@@ -700,9 +700,11 @@ struct BotEditorView: View {
                         } catch where Self.refusesSignIn(error) {
                             save = BotModeSave(link: typed, typedToken: backendToken, check: check, signInRefused: true)
                         } catch {
+                            // A withheld token's steps are the whole fix: `hermes serve` is beside the point.
+                            let withheld = if case HermesError.server(_, BotModeStop.tokenWithheldCode?, _) = error { true } else { false }
                             phase = .failed(
                                 String(localized: "Bot Mode: \(BotRoster.describe(error))"),
-                                suggestion: String(localized: "Check that `hermes serve` (or Hermes Desktop) is running and reachable at \(backendURL.absoluteString).")
+                                suggestion: withheld ? nil : String(localized: "Check that `hermes serve` (or Hermes Desktop) is running and reachable at \(backendURL.absoluteString).")
                             )
                             return
                         }

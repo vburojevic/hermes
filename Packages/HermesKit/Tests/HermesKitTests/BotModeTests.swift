@@ -63,6 +63,19 @@ struct BackendClientTests {
         #expect(BackendClient.sessionToken(inHTML: "<html>login</html>") == nil)
     }
 
+    /// A gateway's Webapp answers 404 or 503 with this page when it can't serve its own; a
+    /// proxy's 503 has no reason, so it stays a busy answer.
+    @Test func readsTheReasonOnHermesUnavailablePage() {
+        let page = "<!doctype html><html lang=\"en\"><head><title>Hermes is unavailable</title></head><body>"
+            + "<h1>Hermes is unavailable</h1><p>The Webapp is not built for this version of Hermes: hermes "
+            + "update couldn&#x27;t rebuild it &amp; more.</p><p>Ask whoever runs this Hermes host to run "
+            + "that command, then reload this page.</p></body></html>"
+        #expect(BackendClient.unavailableReason(inPage: page)
+            == "The Webapp is not built for this version of Hermes: hermes update couldn't rebuild it & more.")
+        #expect(BackendClient.unavailableReason(inPage: "<html><body><h1>503 Service Unavailable</h1></body></html>") == nil)
+        #expect(BackendClient.unavailableReason(inPage: "<h1>Hermes is unavailable</h1><p></p>") == nil)
+    }
+
     @Test func statusDecoding() throws {
         let status = BackendStatus(json: try #require(JSONValue.parse(#"{"version":"0.21.6","auth_required":true,"auth_providers":["basic",{"name":"oidc"}],"install_id":"i-1"}"#)))
         #expect(status.version == "0.21.6")
