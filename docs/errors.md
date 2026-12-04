@@ -312,9 +312,9 @@ not `127.0.0.1`), and `API_SERVER_PORT` matching the port in the gateway's addre
 | `conn.unreachableHost` (new) | "\(host) can't be reached from this \(device)" | "There's no route to it: the network or a firewall blocks it." For a tailnet address: "Tailscale is off on this \(device), or the computer running Hermes is offline in Tailscale." | Tailnet: "Turn on Tailscale here and check the computer shows as connected in Tailscale." Other: "Join the same network as the gateway." | Check Again, Copy Details | `chk.tcp`, `chk.tailscale`, `chk.path` |
 | `conn.timeout` | "\(host) didn't answer in time" | "The computer may be asleep, or a firewall is dropping the connection." | "Wake the computer running Hermes, and keep it from sleeping while you use the app." Tailnet: "Check Tailscale is on, on both devices." | Try Again, Copy Details | `chk.tcp`, `chk.tailscale` |
 | `conn.lost` | "The connection to \(host) dropped" | The network changed or the gateway restarted | "Hermes reconnects by itself. Your chat is safe on the gateway." | Try Again | `chk.path` |
-| `conn.tls` | "\(host)'s certificate isn't trusted" (untrusted, unknown root), "\(host)'s certificate has expired", "\(host)'s certificate isn't valid yet" | The named certificate problem | Expired: "Renew the certificate on the server in front of Hermes." Untrusted: "Install the certificate's root on this \(device), or use the gateway's Tailscale https address, which has a trusted certificate." Not yet valid: "Check the date and time on this \(device)." | Check Again, Copy Details | `chk.tls`, `chk.access` |
-| `conn.insecure` | (retired while arbitrary loads are allowed) | | | | |
-| `conn.other` | "Couldn't connect to \(host)" | The URLError's own meaning, in the app's words | Depends on the code; never the gateway fix unless `chk.tcp` failed | Check Again, Copy Details (with the code) | The ladder |
+| `conn.tls` | "\(host)'s certificate isn't trusted" (untrusted, unknown root), "\(host)'s certificate has expired", "\(host)'s certificate isn't valid yet" | The named certificate problem | Expired: "Renew the certificate on the server in front of Hermes." Untrusted: "Install the certificate's root on this \(device), or use the gateway's Tailscale https address, which has a trusted certificate." Not yet valid: "Check the date and time on this \(device)." A failed handshake (`.secureConnectionFailed`) reads its Secure Transport code, then the peer trust (`chk.tls`); when neither names a certificate problem: "Couldn't make a secure connection to \(host)", cause "The secure connection (TLS) failed before Hermes answered.", fix "Check the certificate and TLS settings on the server in front of Hermes, or use the gateway's Tailscale https address." | Check Again, Copy Details | `chk.tls`, `chk.access` |
+| `conn.insecure` | "Couldn't connect to \(host)" (rare while arbitrary loads are allowed) | "This connection must use HTTPS." | "Use the gateway's https address in Edit Gateway." | Edit Gateway…, Copy Details | |
+| `conn.other` | "Couldn't connect to \(host)" | The URLError's own meaning, in the app's words (the table below) | Depends on the code (the table below); never the gateway fix unless `chk.tcp` failed | Check Again, Copy Details (with the code); Edit Gateway… where the fix is there | The ladder |
 | `conn.badResponse` | "Something other than Hermes answered at \(host)" | "It didn't answer like a web server: the port may belong to another service." | "Check the port in Edit Gateway. Hermes's API server listens on API_SERVER_PORT, 8642 unless changed." | Edit Gateway…, Copy Details | `chk.identity` |
 | `conn.notHermes` | "\(host) isn't a Hermes gateway" | "A web server answered on port \(port), not Hermes." Backend port: "That's Hermes's Bot Mode backend. The gateway's API server is on another port." | "Check the address and port in Edit Gateway." | Edit Gateway…, Copy Details | `chk.identity`, `chk.http` |
 | `conn.redirect` | "\(host) sent the app to another address" | "It redirects to \(target)." For http to https on the same host: "It wants a secure connection." | Same host, https: "Use https:// in the gateway's address." with Use HTTPS. Another host: "Use \(target host) as the gateway's address, if you trust it." | Use HTTPS / Edit Gateway…, Copy Details | `chk.http`, `chk.access` |
@@ -336,6 +336,23 @@ not `127.0.0.1`), and `API_SERVER_PORT` matching the port in the gateway's addre
 | `conn.welcomeOther` | "Another app is using port \(port)" | "\(process) is answering there, not Hermes Agent." | "Quit \(process), or set API_SERVER_PORT to another port and restart Hermes Agent." | Look Again | `chk.identity` |
 | `conn.welcomeNoKey` | "Hermes Agent on this Mac has no API key" | Or: "The app couldn't read Hermes Agent's settings file." | "Set API_SERVER_KEY in Hermes's .env file, run `hermes gateway restart`, then Look Again." | Look Again, Copy Details | `chk.key` |
 | `conn.welcomeAlert` | The row for the cause, with its fix | | | | The ladder |
+
+`conn.other` by code: the cause and fix for each URLError code that has no row of its own.
+
+| Code | Cause | Fix |
+|---|---|---|
+| `.cancelled` | "The request stopped before it finished." | "Try again." |
+| `.badURL`, `.unsupportedURL` | "The address isn't one the app can open." | "Check the address in Edit Gateway. It starts with http:// or https://." |
+| `.httpTooManyRedirects`, `.redirectToNonExistentLocation` | "\(host) sent the app on to another address it couldn't follow." | "Use the address Hermes answers at in Edit Gateway, not one that forwards to it." |
+| `.cannotParseResponse`, `.cannotDecodeRawData`, `.cannotDecodeContentData`, `.zeroByteResource`, `.resourceUnavailable` | "\(host) answered with something the app couldn't read." | "Check Again. If it keeps happening, check the proxy in front of Hermes." |
+| `.userAuthenticationRequired`, `.userCancelledAuthentication` | "\(host) asked for a sign-in the app couldn't give." | "Set up the proxy's sign-in in Edit Gateway → Access." |
+| `.clientCertificateRequired`, `.clientCertificateRejected` | "\(host) wants a client certificate this \(device) didn't send." | "Import the certificate you were given in Edit Gateway → Access." |
+| `.dataLengthExceedsMaximum` | "The answer was larger than the app accepts." | "Try again with less, such as a smaller file." |
+| `.callIsActive` | "A phone call is using this \(device)'s mobile connection." | "Try again after the call, or join Wi-Fi." |
+| `.backgroundSession*` | "The system stopped the app's background connection." | "Open Hermes and try again." |
+| `.requestBodyStreamExhausted` | "What the app was sending couldn't be sent again." | "Try again." |
+| `.cannotCreateFile` and the other file codes | "The app couldn't save what it downloaded." | "Free up space on this \(device) and try again." |
+| Anything else | "The system reported an error the app has no explanation for yet." | "Check Again. If it keeps happening, copy the details into a bug report." |
 
 ### 5.3 Status words
 
@@ -1377,6 +1394,7 @@ or at `~/.hermes`.
 | A key Hermes refuses (`key.rejected`) | Start `server.py` with one `--key`, pair with another. |
 | An access gateway (`access.*`) | `Tools/mock-hermes/access_gateway.py` in front of the mock; `mtls_proxy.py` for a client certificate. |
 | Bot Mode sign-in, refusals and the wrong server (§7) | `backend.py` with `HERMES_MOCK_BACKEND_PASSWORD` or the session-token flags (development.md); point Bot Mode at the gateway's port for `bot.wrongServer`. |
+| Refusals, proxy pages, slow answers and socket closes (§5, §7) | `POST /api/mock/fail` on `server.py` or `backend.py`: a status with or without a reason (401, 403, 404, 502, 503), an HTML page (`conn.notHermes`, `bot.notHermes`), `slow` seconds, and `close` 4401 or 4403 for `bot.close4401` and `bot.close4403` (development.md). |
 | Socket drops, stalls and stuck turns (§7, §8) | `POST /api/mock/drop-sockets`, `freeze-sockets`, `stall`, `starve`, `runs-down`, `restart-gateway` and `-HERMES_STUCK_TURN` (development.md). |
 | A failed turn, a slow one, approvals (§8) | Words in the message: "fail", "slow", "approve", "batch", "helpers" (development.md). |
 | A refused attachment (§10) | A file whose name has `refuseupload`, attached with `-HERMES_ATTACH`. |

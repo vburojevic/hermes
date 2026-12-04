@@ -436,6 +436,18 @@ right token, a passing hiccup, and `{"refuse": true}` refuses every token from t
 backend that never takes the sign-in (`false` lifts it). Once the route is used, the mock logs
 each start page read and each refused call by path, never the token, so a refusal's cost can be
 counted ([setup.md](setup.md) §4.1).
+`POST /api/mock/fail {status, reason, message, page, slow, close, seconds}` on either mock makes
+it answer every request with a failure from the error catalog ([errors.md](errors.md) §17.1)
+until `seconds` pass, or until `{}` puts it back; `/api/mock/*` always answers. 401 refuses the
+key on the gateway and the session token or sign-in on the backend, whose sockets then close
+4401; the health check and `/api/status` still answer. 403, 404, 502 and 503 come with Hermes's
+error body when there's a `reason` or `message` (`"reason": "gateway_draining"` is a gateway
+restart, and on the backend the text becomes `detail`), and without one as a Hermes without the
+route (404) or a proxy that gave up (no body). `"page": true` answers with a web server's HTML
+page instead, as when something other than Hermes holds the port, and `"slow": 40` holds every
+answer that long first, alone or before the failure. On the backend `"close": 4403` (or 4401,
+1011…) closes the open sockets with that code and every new one right after it opens. A name
+that doesn't resolve needs no switch: point the app at `hermes-mock.invalid`.
 `--token-flush SECONDS` on either mock holds each chat-list read (`GET /api/sessions`) that long
 while any run is under way, as Hermes does while it writes a running reply's token counts
 (`flush_for_read`, up to 5 s): the person's own turns then slow the chat list, which must never

@@ -162,7 +162,7 @@ struct SendFailureTests {
 
     @Test func aLostAnswerIsLookedForBeforeAnythingGoesAgain() {
         #expect(SendFailure.overSocket(GatewaySocket.Failure.timedOut(method: "prompt.submit")) == .mayHaveArrived)
-        #expect(SendFailure.overSocket(GatewaySocket.Failure.closed("Lost the connection to the Hermes backend.")) == .mayHaveArrived)
+        #expect(SendFailure.overSocket(GatewaySocket.Failure.lost("mac-studio.local")) == .mayHaveArrived)
         #expect(SendFailure.overSocket(URLError(.networkConnectionLost)) == .mayHaveArrived)
     }
 

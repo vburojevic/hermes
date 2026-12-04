@@ -1192,7 +1192,7 @@ final class BotWorkspace: Identifiable {
     private func explained(_ failure: HermesError, endpoint: URL) async -> HermesError {
         guard case .unreachable(let host, let reason) = failure else { return failure }
         switch reason {
-        case .offline, .cannotConnect, .nameNotFound, .timedOut, .other:
+        case .offline, .cannotConnect, .noRoute, .nameNotFound, .timedOut, .other:
             if let blocked = route?.blocked { return .unreachable(host: host, reason: blocked.reason) }
             if await LocalNetworkAccess.isDenied(for: endpoint) { return .unreachable(host: host, reason: .localNetworkDenied) }
             return failure

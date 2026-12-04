@@ -154,14 +154,41 @@ public actor GatewaySocket {
 
         public var errorDescription: String? {
             switch self {
-            case .notConnected: "Not connected to the Hermes backend."
-            case .handshakeTimedOut: "The Hermes backend didn't answer. Check the address and that `hermes serve` is running."
+            case .notConnected: "Not connected to Bot Mode's backend."
+            case .handshakeTimedOut: "Bot Mode's backend didn't answer. Check the address and that `hermes serve` is running."
             case .missingExecutionGeneration: "Hermes hasn't identified the running turn yet."
             case .closed(let reason): reason
             case .timedOut(let method): "Hermes didn't answer \(method) in time."
             }
         }
+
+        /// Why a socket closed, for `Problem` (`docs/errors.md` §7.2): the backend refused the
+        /// sign-in (4401) or this device's host or origin (4403), or the link dropped. Nil for a
+        /// reason this socket didn't write.
+        public enum CloseKind: Sendable, Equatable { case signInRefused, originRefused, lost }
+
+        public var closeKind: CloseKind? {
+            guard case .closed(let reason) = self else { return nil }
+            if reason.hasSuffix(Self.signInRefusedTail) { return .signInRefused }
+            if reason.hasSuffix(Self.originRefusedTail) { return .originRefused }
+            if reason.hasPrefix("Lost the connection to ") || reason.hasPrefix("Disconnected from ") { return .lost }
+            return nil
+        }
+
+        // The app reads a refused sign-in by "sign-in" in the reason (`BotRoster`), so the 4401
+        // words keep it.
+        static let signInRefusedTail = " refused Bot Mode's sign-in. Sign in again in Edit Gateway."
+        static let originRefusedTail = " didn't allow this device's connection (its host or origin)."
+
+        /// The reasons this socket closes with, each naming the backend's real host.
+        static func signInRefused(_ host: String) -> Failure { .closed(host + signInRefusedTail) }
+        static func originRefused(_ host: String) -> Failure { .closed(host + originRefusedTail) }
+        static func lost(_ host: String) -> Failure { .closed("Lost the connection to \(host).") }
+        static func disconnected(_ host: String) -> Failure { .closed("Disconnected from \(host).") }
     }
+
+    /// The backend's host as the reasons name it.
+    nonisolated var hostWord: String { url.host().flatMap { $0.isEmpty ? nil : $0 } ?? "Bot Mode's backend" }
 
     /// What a log may say about a failure: its domain and code, never its text, which can carry a
     /// URL or Hermes's own words. A refusal's code is Hermes's, not the bridged error's.
@@ -230,7 +257,7 @@ public actor GatewaySocket {
     /// (without `client.capabilities` approvals are never delivered).
     public func connect() async throws {
         guard task == nil else { return }
-        guard !isFinished else { throw Failure.closed("Disconnected from the Hermes backend.") }
+        guard !isFinished else { throw Failure.disconnected(hostWord) }
         var upgrade = URLRequest(url: url)
         upgrade.timeoutInterval = 15
         GatewayAccessRegistry.shared.prepare(&upgrade)
@@ -288,7 +315,7 @@ public actor GatewaySocket {
         let (stream, continuation) = AsyncStream<Message>.makeStream(bufferingPolicy: .unbounded)
         guard task != nil else {
             // Already closed: say so at once rather than leaving the caller waiting forever.
-            continuation.yield(.closed(Failure.closed("Disconnected from the Hermes backend.")))
+            continuation.yield(.closed(Failure.disconnected(hostWord)))
             continuation.finish()
             return stream
         }
@@ -462,8 +489,8 @@ public actor GatewaySocket {
         guard let task else { return error }
         if let refused = AccessRefusal.refused(task, error: error) { return refused }
         switch task.closeCode.rawValue {
-        case 4401: return Failure.closed("The Hermes backend rejected the sign-in. Sign in again in Settings.")
-        case 4403: return Failure.closed("The Hermes backend refused this connection (host or origin not allowed).")
+        case 4401: return Failure.signInRefused(hostWord)
+        case 4403: return Failure.originRefused(hostWord)
         default: return error
         }
     }
@@ -522,7 +549,7 @@ public actor GatewaySocket {
                 }
                 if await self.isStale() {
                     if await self.waitsOutStall() { continue }
-                    await self.shutdown(error: Failure.closed("Lost the connection to the Hermes backend."))
+                    await self.shutdown(error: Failure.lost(self.hostWord))
                     return
                 }
                 // Recent traffic (a roster poll, a streaming turn) already proves the link.
@@ -584,7 +611,7 @@ public actor GatewaySocket {
         if answered {
             heard()
         } else if closesOnFailure {
-            shutdown(error: Failure.closed("Lost the connection to the Hermes backend."))
+            shutdown(error: Failure.lost(hostWord))
         }
         return answered
     }
@@ -615,7 +642,7 @@ public actor GatewaySocket {
         task = nil
         receiveTask?.cancel()
         receiveTask = nil
-        let failure = error ?? Failure.closed("Disconnected from the Hermes backend.")
+        let failure = error ?? Failure.disconnected(hostWord)
         readyContinuation?.resume(throwing: failure)
         readyContinuation = nil
         for continuation in pending.values {

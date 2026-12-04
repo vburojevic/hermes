@@ -4016,8 +4016,8 @@ final class ConversationModel: Identifiable {
     /// couldn't be looked up, no network).
     nonisolated static func neverReached(_ error: any Error) -> Bool {
         switch error {
-        case HermesError.unreachable(_, .cannotConnect), HermesError.unreachable(_, .nameNotFound),
-             HermesError.unreachable(_, .offline):
+        case HermesError.unreachable(_, .cannotConnect), HermesError.unreachable(_, .noRoute),
+             HermesError.unreachable(_, .nameNotFound), HermesError.unreachable(_, .offline):
             true
         case let error as URLError:
             [.cannotConnectToHost, .cannotFindHost, .notConnectedToInternet, .dnsLookupFailed].contains(error.code)

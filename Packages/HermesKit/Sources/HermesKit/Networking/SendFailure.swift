@@ -47,7 +47,7 @@ public enum SendFailure: Equatable, Sendable {
             switch error {
             // A setting on this device, or a certificate: the person fixes it, waiting won't.
             case .unreachable(_, .localNetworkDenied), .unreachable(_, .mobileDataOff), .unreachable(_, .wifiOff),
-                 .unreachable(_, .tls), .unreachable(_, .insecure):
+                 .unreachable(_, .tls), .unreachable(_, .certificate), .unreachable(_, .insecure):
                 return .refused
             case .unreachable, .rateLimited, .gatewayRestarting:
                 return .sendAgain
