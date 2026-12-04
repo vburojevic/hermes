@@ -80,6 +80,11 @@ Until the graph arrives the page shows a card of placeholder rows (`SkeletonRows
   curator card sit beside it. On the Mac, pushed pages carry their own large title, since the main
   window hides toolbar titles. In iPad portrait (`ipadLearnedPortrait`) the page is one column:
   the map first, the selected skill under it, then the story, New This Week and tidying.
+- **iPhone Duo in book pose** (the inner display in landscape, the fold running down the page):
+  the map ends where the fold starts and the story starts where it ends, so nothing sits on the
+  fold. That happens only while the sidebar is hidden: each side needs at least 320 pt beside its
+  24 pt margin, and with the sidebar showing the fold sits too close to the page's leading edge,
+  so the page keeps the layout above. Flat, in tabletop and on other devices it keeps it too.
 - On iPhone and iPad the … menu has Tidying, Tidy Up Now and Refresh.
 - A skill, the map or Tidying opens on top of the page, and back returns to it. Skills and Memory
   open this page with a push of their own, so the pages it opens are pushed one at a time by item,

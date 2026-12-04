@@ -598,9 +598,8 @@ struct MediaBody: View {
     }
 
     private var grid: some View {
-        let columns = typeSize.isAccessibilitySize ? [GridItem(.flexible())] : [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)]
         let shown = Array(model.items.prefix(MediaViewing.gridShows))
-        return LazyVGrid(columns: columns, spacing: 4) {
+        return WidgetGrid(columns: typeSize.isAccessibilitySize ? 1 : 2, spacing: 4, anchor: .center) {
             ForEach(Array(shown.enumerated()), id: \.offset) { index, item in
                 let more = index == MediaViewing.gridShows - 1 ? model.items.count - MediaViewing.gridShows : 0
                 tile(item, index: index, maxHeight: 140, more: max(more, 0))
@@ -1441,20 +1440,15 @@ struct FlightBody: View {
             }
             if !facts.isEmpty {
                 Divider().overlay(Theme.hairline)
-                let columns = typeSize.isAccessibilitySize ? 2 : min(facts.count, 4)
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                    ForEach(Array(stride(from: 0, to: facts.count, by: columns)), id: \.self) { start in
-                        GridRow {
-                            ForEach(Array(facts[start..<min(start + columns, facts.count)].enumerated()), id: \.offset) { _, fact in
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(fact.label.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(Theme.secondaryText)
-                                    Text(fact.value).font(WidgetFont.valueSmall.monospacedDigit())
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel("\(fact.label), \(fact.value)")
-                            }
+                WidgetGrid(columns: typeSize.isAccessibilitySize ? 2 : min(facts.count, 4), spacing: 12, rowSpacing: 8) {
+                    ForEach(Array(facts.enumerated()), id: \.offset) { _, fact in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(fact.label.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(Theme.secondaryText)
+                            Text(fact.value).font(WidgetFont.valueSmall.monospacedDigit())
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(fact.label), \(fact.value)")
                     }
                 }
             }
@@ -1660,8 +1654,7 @@ struct PassBody: View {
     }
 
     private var fieldsRow: some View {
-        let columns = typeSize.isAccessibilitySize ? 2 : min(max(model.fields.count, 1), 4)
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: columns), alignment: .leading, spacing: 10) {
+        WidgetGrid(columns: typeSize.isAccessibilitySize ? 2 : min(max(model.fields.count, 1), 4), spacing: 8, rowSpacing: 10) {
             ForEach(Array(model.fields.enumerated()), id: \.offset) { _, field in
                 let changed = field.state == .warning || field.state == .critical
                 VStack(alignment: .leading, spacing: 2) {

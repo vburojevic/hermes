@@ -8,6 +8,8 @@ struct AllProjectsView: View {
 
     @State private var adding: Set<String> = []
     @State private var error: String?
+    /// Where the iPhone Duo's fold crosses the card grid, if it does.
+    @State private var foldGrid = FoldLayout.Grid(width: 0, divisions: [])
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if !os(macOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -71,10 +73,21 @@ struct AllProjectsView: View {
         #endif
     }
 
+    /// Beside the iPhone Duo's fold, wherever it falls in the grid (the sidebar moves it off
+    /// the middle), the cards' columns from `FoldLayout.Grid`: an even count, none on the fold
+    /// (`docs/widgets.md` §9). `nil` everywhere else.
+    private var foldColumns: [ClosedRange<CGFloat>]? {
+        guard !stacksCards, foldGrid.crossing != nil else { return nil }
+        return foldGrid.columns(fitting: 230, spacing: 14)
+    }
+
     private var gridColumns: [GridItem] {
-        stacksCards
-            ? [GridItem(.flexible(), spacing: 14)]
-            : [GridItem(.adaptive(minimum: 230, maximum: 340), spacing: 14)]
+        if stacksCards { return [GridItem(.flexible(), spacing: 14)] }
+        guard let spans = foldColumns else { return [GridItem(.adaptive(minimum: 230, maximum: 340), spacing: 14)] }
+        return spans.indices.map { index in
+            let next = spans.indices.contains(index + 1) ? spans[index + 1].lowerBound - spans[index].upperBound : 14
+            return GridItem(.fixed(spans[index].upperBound - spans[index].lowerBound), spacing: next)
+        }
     }
 
     /// The Mac and iPad (`macAllProjects`, `ipadAllProjects*`): a grid of project cards, then the
@@ -103,6 +116,10 @@ struct AllProjectsView: View {
                         }
                     }
                 }
+                // The columns can start past the fold; the grid's width is measured outside them.
+                .padding(.leading, foldColumns?.first?.lowerBound ?? 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(FoldGridReader(grid: $foldGrid))
                 .padding(.top, 6)
                 if !projects.suggestedRepos.isEmpty {
                     foundOnCard

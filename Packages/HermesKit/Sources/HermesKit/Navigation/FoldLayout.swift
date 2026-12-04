@@ -133,4 +133,114 @@ public struct FoldLayout: Equatable, Sendable {
     private static func columnWidth(across room: CGFloat, count: Int, spacing: CGFloat) -> CGFloat {
         max(0, (room - spacing * CGFloat(count - 1)) / CGFloat(count))
     }
+
+    /// `count` columns of one width, `spacing` apart, across `width`, split either side of `fold`
+    /// (a range across the width) as `columns(count:spacing:)` describes. A fold without width, or
+    /// none, leaves even columns across the whole width.
+    fileprivate static func columnSpans(
+        width: CGFloat, fold: ClosedRange<CGFloat>?, count: Int, spacing: CGFloat
+    ) -> [ClosedRange<CGFloat>] {
+        guard count > 0 else { return [] }
+        guard let fold, fold.upperBound > fold.lowerBound else {
+            let column = columnWidth(across: width, count: count, spacing: spacing)
+            return (0..<count).map { index in
+                let x = CGFloat(index) * (column + spacing)
+                return x...(x + column)
+            }
+        }
+        let leadingCount = count / 2
+        let trailingCount = count - leadingCount
+        var column = columnWidth(across: width - fold.upperBound, count: trailingCount, spacing: spacing)
+        if leadingCount > 0 {
+            column = min(column, columnWidth(across: fold.lowerBound, count: leadingCount, spacing: spacing))
+        }
+        let leading = (0..<leadingCount).map { index in
+            let x = CGFloat(index) * (column + spacing)
+            return x...(x + column)
+        }
+        let trailing = (0..<trailingCount).map { index in
+            let fromEnd = CGFloat(trailingCount - index)
+            let x = width - fromEnd * column - (fromEnd - 1) * spacing
+            return x...(x + column)
+        }
+        return leading + trailing
+    }
+}
+
+extension FoldLayout {
+    /// A grid's columns beside the iPhone Duo's fold (`docs/widgets.md` §9): a widget's tiles, the
+    /// project cards. Apple's guidance asks for an even number of columns wherever a division
+    /// region is present, active or not, so nothing reflows as the Duo starts to fold; while it is
+    /// folded, the columns split either side of it, as `FoldLayout.columns` does for a screen.
+    ///
+    /// It is decided from the grid's width and the division regions over it, in the grid's own
+    /// coordinates (`reservedRegions(kind: .division, options: .includeInactive)`).
+    public struct Grid: Equatable, Sendable {
+        /// The grid's width.
+        public let width: CGFloat
+        /// Where the fold crosses the grid, along its width, clipped to it; `nil` when none runs
+        /// down it or it is near an edge (below). A flat Duo's fold has no width.
+        public let fold: ClosedRange<CGFloat>?
+        /// Where any fold running down the grid crosses it, near an edge or not, clipped to it:
+        /// what `columns(fitting:spacing:)` keeps cards off.
+        public let crossing: ClosedRange<CGFloat>?
+
+        /// - Parameters:
+        ///   - width: the grid's width.
+        ///   - divisions: the frames of the division regions, active or not, in the grid's
+        ///     coordinates. Only one running down the grid counts, and for `fold` only when its
+        ///     middle is at least a quarter of the width from either edge: closer, splitting a
+        ///     widget's columns at it would leave a sliver of a column on that side.
+        public init(width: CGFloat, divisions: [CGRect]) {
+            self.width = width
+            let margin = width / 4
+            let down = divisions.lazy
+                .map(\.standardized)
+                .filter { $0.height > $0.width && $0.midX > 0 && $0.midX < width }
+            crossing = down.map { max(0, $0.minX)...min(width, $0.maxX) }.first
+            fold = down
+                .filter { $0.midX >= margin && $0.midX <= width - margin }
+                .map { max(0, $0.minX)...min(width, $0.maxX) }
+                .first
+        }
+
+        /// Whether a fold runs down the grid, flat or folded.
+        public var isDivided: Bool { fold != nil }
+
+        /// The number of columns to show for `count`: one less when it is odd and a fold runs
+        /// down the grid, so the columns stay even and as wide as they were. One column stays one.
+        public func columnCount(preferring count: Int) -> Int {
+            guard isDivided, count > 1, count % 2 == 1 else { return count }
+            return count - 1
+        }
+
+        /// As many columns at least `minimum` wide, `spacing` apart, as fit, as ranges across the
+        /// width: the project cards. Without a fold they share the whole width. Beside one, flat
+        /// or folded and wherever it falls, each side takes as many as fit in the narrower side,
+        /// so the count stays even and no column crosses it; when the narrower side can't hold
+        /// one, the columns fill the wider side alone and the other stays empty. At least one.
+        public func columns(fitting minimum: CGFloat, spacing: CGFloat) -> [ClosedRange<CGFloat>] {
+            func fits(_ room: CGFloat) -> Int { Int(((room + spacing) / (minimum + spacing)).rounded(.down)) }
+            guard let crossing else {
+                return FoldLayout.columnSpans(width: width, fold: nil, count: max(1, fits(width)), spacing: spacing)
+            }
+            let leading = crossing.lowerBound
+            let trailing = width - crossing.upperBound
+            let perSide = min(fits(leading), fits(trailing))
+            if perSide > 0 {
+                return FoldLayout.columnSpans(width: width, fold: crossing, count: perSide * 2, spacing: spacing)
+            }
+            let room = max(leading, trailing)
+            let start = leading > trailing ? 0 : crossing.upperBound
+            return FoldLayout.columnSpans(width: room, fold: nil, count: max(1, fits(room)), spacing: spacing)
+                .map { ($0.lowerBound + start)...($0.upperBound + start) }
+        }
+
+        /// `count` columns of one width, `spacing` apart, as ranges across the width. Beside a
+        /// folded Duo's fold they split either side of it, the outer margins held and the gap at
+        /// the fold widened; otherwise they share the whole width evenly.
+        public func columns(count: Int, spacing: CGFloat) -> [ClosedRange<CGFloat>] {
+            FoldLayout.columnSpans(width: width, fold: fold, count: count, spacing: spacing)
+        }
+    }
 }

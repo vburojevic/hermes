@@ -99,7 +99,7 @@ struct StatusBody: View {
             if let evidence = item.evidence { EvidenceLine(evidence: evidence) }
             if let metrics = item.metrics, !metrics.isEmpty {
                 let columns = typeSize.isAccessibilitySize ? 2 : min(metrics.count, 4)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: columns), alignment: .leading, spacing: 8) {
+                WidgetGrid(columns: columns, spacing: 8) {
                     ForEach(Array(metrics.prefix(4).enumerated()), id: \.offset) { _, metric in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(metric.label).font(WidgetFont.caption).foregroundStyle(Theme.secondaryText)
