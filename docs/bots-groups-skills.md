@@ -279,8 +279,8 @@ side.
 
 | Action | Call | Notes |
 |---|---|---|
-| Feature check | `groups.capabilities` | Asked once. `driver: true` means rooms run on the gateway; a gateway without it isn't asked for rooms again on each poll. |
-| Rooms in the sidebar | `groups.list {limit: 100}` | `room_id`, `name`, `members`, `revision`, `updated_at`, `latest_seq`, `disbanded_at`. Disbanded rooms are left out. Refreshed with every roster poll. |
+| Feature check | `groups.capabilities` | Asked when Bot Mode connects, and on each roster poll until the gateway answers. `driver: true` means rooms run on the gateway. `driver: false` (or no `driver`) means they don't, and so does -32601 "unknown method" from a Hermes without group chats: no rooms show, and the app asks that gateway nothing more about rooms until Bot Mode reconnects. A check that fails any other way is no answer: the app keeps the last one, reads the rooms anyway, and Setup reads Can't check, "Hermes didn't answer about group chats.", until it does (`GroupRoomsAvailability`). |
+| Rooms in the sidebar | `groups.list {limit: 100}` | `room_id`, `name`, `members`, `revision`, `updated_at`, `latest_seq`, `disbanded_at`. Disbanded rooms are left out. Refreshed with every roster poll; a read that fails keeps the rooms already shown. |
 | New Group Chat → Create | `groups.create {room_id, name, members: [{member_id, profile, handle, display_name, target: {kind: "local", profile}}]}` | The app makes `room_id` (the name as a slug plus six random hex digits). `member_id` is the profile name, `handle` the Bot's mention tag, `display_name` its title. Hermes requires 2–6 members, unique handles, and refuses `all` and `everyone` as handles. The call is idempotent on `room_id`. |
 | Send (with @mentions, @all) | `groups.send {room_id, event_id, payload: {text, thread_id: "main"}}` | `event_id` is a fresh UUID, the idempotency key (Hermes appends a person's message once per id). `thread_id` is required. Members picked from the `@` menu are drawn as pills and sent as `@handle`. The message shows at once, with "Sending…" and after 1.5 s "Waiting for <Mac>…" under it, until the log has it; with the Bots away it waits for them, and a timeout or a dropped socket sends it again under the same `event_id`. Only a refusal puts it back in the field, and its menu has Don't Send meanwhile. |
 | Timeline | `groups.log` events | `message.user`; `message.member`; `turn.started`; `turn.settled` (with `passed: true`, "<Bot> passed"); `turn.failed` ("<Bot> couldn't reply · <error>"); `turn.cancelled`, `turn.deferred` and `turn.reassigned` (end the member's turn); `room.activity {status: "settled" \| "bounded" \| "stopped"}`; `room.renamed`. Events carry `round_index` (0–2), shown as "Round 2 of 3" dividers. |
@@ -389,6 +389,11 @@ Rescan (`skills.reload`).
   only when it was read with the app in front.
 - A group chat runs its rounds, shows passes, failures and the settled divider, takes an approval,
   stops the whole room, renames and deletes after confirmation.
+- Group chats show in the chat list once Bot Mode is connected, by the first roster poll after the
+  gateway answers, even when its first `groups.capabilities` and `groups.list` reads failed, on
+  iPhone, iPad and Mac. Mock: `POST /api/mock/setup {"states": ["groups-check-fails",
+  "groups-list-fails"]}` before launch. With `no-driver` or `groups-missing`, none show and the
+  check isn't repeated.
 - A group chat opens on its newest messages within about a second, with no scroll, for a long
   room and a short one, on iPhone, iPad and Mac. Its column stays centered on iPad as the sidebar
   folds, in both orientations, and on the Mac as the sidebar hides and comes back. Mock:
