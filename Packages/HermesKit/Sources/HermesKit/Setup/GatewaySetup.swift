@@ -86,6 +86,8 @@ public struct GatewaySetupFacts: Sendable, Equatable {
     public var curator: CuratorStatus?
     /// `groups.capabilities.driver`.
     public var groupDriver: Bool?
+    /// `groups.capabilities` answered "unknown method" (an older Hermes).
+    public var groupsMissing = false
     public var botCount = 0
     public var board: Board?
     /// `projects.list` answered "unknown method" (an older Hermes).
@@ -575,6 +577,13 @@ public enum GatewaySetup {
     public static func groupChats(_ facts: GatewaySetupFacts) -> SetupStatus {
         let title = String(localized: "Group Chats")
         guard facts.botModeOnline else { return needsBotMode(id: ID.groupChats, title: title, facts) }
+        if facts.groupsMissing {
+            return SetupStatus(
+                id: ID.groupChats, state: .notSetUp, title: title,
+                detail: String(localized: "This version of Hermes has no group chats."),
+                steps: [.updateHermes], docs: Docs.updating
+            )
+        }
         if facts.config?["dashboard"]?["turn_isolation"]?.boolValue == true {
             return SetupStatus(
                 id: ID.groupChats, state: .notSetUp, title: title,
@@ -584,7 +593,11 @@ public enum GatewaySetup {
                 docs: Docs.botMode
             )
         }
-        if facts.groupDriver == false {
+        // A failed check says nothing about the room service (`docs/bots-groups-skills.md` §2).
+        guard let driver = facts.groupDriver else {
+            return .unknown(id: ID.groupChats, title: title, reason: String(localized: "Hermes didn't answer about group chats."))
+        }
+        if !driver {
             return SetupStatus(
                 id: ID.groupChats, state: .notSetUp, title: title,
                 detail: String(localized: "Group chats aren't running on \(facts.gatewayName)."),

@@ -486,8 +486,10 @@ Needs Bot Mode, the room service (`groups.capabilities.driver`), at least two Bo
 `dashboard.turn_isolation` off: with it on, Hermes refuses members' turns (4121) and requeues them
 forever, so rooms never answer. Turn isolation on: Not set up, Turn Off Turn Isolation (after a
 confirmation that says what isolation is for) writes `dashboard.turn_isolation: false` with `PUT
-/api/config`; or `hermes config set dashboard.turn_isolation false`. No driver: Not set up,
-restart Hermes's backend. One Bot: Partly set up. Docs: `user-guide/bot-mode`.
+/api/config`; or `hermes config set dashboard.turn_isolation false`. An older Hermes without
+`groups.*` ("unknown method"): Not set up, update Hermes. No driver: Not set up, restart Hermes's
+backend. A check that failed: Can't check, "Hermes didn't answer about group chats.", never Not
+set up. One Bot: Partly set up. Docs: `user-guide/bot-mode`.
 
 ### 4.13 Notifications and the push plugin
 

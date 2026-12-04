@@ -14,12 +14,14 @@ import AppKit
 @Observable
 final class GroupRooms {
     private(set) var rooms: [GroupRoom] = []
-    /// The gateway runs rooms (`groups.capabilities.driver`).
-    private(set) var isAvailable = false
+    /// What the gateway said about rooms (`groups.capabilities.driver`), and what each roster poll
+    /// reads for them (`docs/bots-groups-skills.md` §2).
+    private(set) var availability = GroupRoomsAvailability()
+    /// The gateway runs rooms.
+    var isAvailable: Bool { availability.isAvailable }
     /// `dashboard.turn_isolation` is on: Hermes refuses members' turns (4121) and requeues them
     /// for ever, so rooms never answer (`docs/setup.md` §4.12).
     private(set) var turnIsolation = false
-    private(set) var isLoaded = false
     /// Members' messages since the person last looked, by room (`docs/inbox.md` §1). Hermes keeps
     /// no read mark for rooms, so this device does: the last event seen in each.
     private(set) var unreadCounts: [String: Int] = [:] {
@@ -60,20 +62,29 @@ final class GroupRooms {
 
     func refresh() async {
         guard let roster, roster.isConnected else { return }
-        if !isLoaded {
-            let capabilities = try? await roster.request("groups.capabilities")
-            isAvailable = capabilities?["driver"]?.boolValue ?? false
-            await checkTurnIsolation()
+        if availability.asksCapabilities {
+            // A check that fails is no answer: it's asked again on the next roster poll, and the
+            // rooms are read meanwhile. An older Hermes's "unknown method" is one.
+            let capabilities: Result<JSONValue, any Error>
+            do {
+                capabilities = .success(try await roster.request("groups.capabilities"))
+            } catch {
+                capabilities = .failure(error)
+            }
+            availability.capabilitiesRead(capabilities)
+            if case .success = capabilities { await checkTurnIsolation() }
         }
         // A gateway without group chats isn't asked for them on every roster poll.
-        guard isAvailable || !isLoaded else { return }
-        guard let result = try? await roster.request("groups.list", ["limit": .number(100)]),
-              case .array(let rows)? = result["rooms"] else {
-            isLoaded = true
-            return
+        var listed: [GroupRoom]?
+        if availability.readsList,
+           let result = try? await roster.request("groups.list", ["limit": .number(100)]),
+           case .array(let rows)? = result["rooms"] {
+            listed = rows.compactMap(GroupRoom.parse).filter { $0.disbandedAt == nil }
         }
-        rooms = rows.compactMap(GroupRoom.parse).filter { $0.disbandedAt == nil }
-        isLoaded = true
+        // A list read that fails keeps the rooms already shown.
+        let next = availability.rooms(shown: rooms, listed: listed)
+        if next != rooms { rooms = next }
+        guard listed != nil else { return }
         await countUnread()
         await readLines()
     }
@@ -81,7 +92,7 @@ final class GroupRooms {
     /// Bot Mode came back: ask again whether rooms run and turn isolation is on, so a room
     /// service that started late (or stopped) shows (`docs/setup.md` §4.12).
     func connected() {
-        isLoaded = false
+        availability.connected()
     }
 
     /// Reads `dashboard.turn_isolation` (`GET /api/config`): on first load, and as a room opens.
