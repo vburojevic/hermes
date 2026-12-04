@@ -86,6 +86,78 @@ final class ToolbarButtonsUITests: XCTestCase {
         try expectTheBoardBar(app, shot: "board-bar-landscape")
     }
 
+    /// A chat's bar has New Chat, by that name. On iPad the Inspector comes before it; down the
+    /// iPhone Duo's vertical bar New Chat is pinned at the top (`docs/chat.md` §4).
+    @MainActor
+    func testTheChatBarOffersNewChat() throws {
+        let app = launch(["-HERMES_SEND", "hello there"])
+        let sent = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'hello there'")).firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 60), "the chat didn't open")
+        try expectTheChatBar(app, shot: "chat-bar")
+    }
+
+    /// The same on an iPad turned to landscape, where the Inspector sits beside the chat.
+    @MainActor
+    func testTheChatBarInLandscapeOnIPad() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "an iPad's landscape window")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(["-HERMES_SEND", "hello there"])
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 60), "no window")
+        XCTAssertGreaterThan(window.frame.width, window.frame.height, "the iPad didn't turn to landscape")
+        let sent = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'hello there'")).firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 60), "the chat didn't open")
+        try expectTheChatBar(app, shot: "chat-bar-landscape")
+        // The Inspector is a Label for the vertical bar; across the top it keeps only its symbol,
+        // shut and open (ink) alike.
+        let inspector = app.buttons.matching(NSPredicate(format: "label IN {'Show Inspector', 'Hide Inspector'}")).firstMatch
+        let shut = inspector.label
+        XCTAssertLessThan(inspector.frame.width, 64, "the Inspector's title crowded the bar")
+        inspector.tap()
+        let toggled = app.buttons[shut == "Show Inspector" ? "Hide Inspector" : "Show Inspector"].firstMatch
+        XCTAssertTrue(toggled.waitForExistence(timeout: 10), "the Inspector didn't toggle")
+        XCTAssertLessThan(toggled.frame.width, 64, "the Inspector's title crowded the bar")
+        attachScreenshot(named: "chat-bar-landscape-inspector-toggled")
+    }
+
+    /// A Bot's chat keeps Routines, then More, by those names, across the top as before, and down
+    /// the vertical bar under the pinned New Chat. Only a narrow Mac window drops Routines.
+    @MainActor
+    func testTheBotChatBarKeepsRoutinesThenMore() throws {
+        let app = launch(["-HERMES_OPEN", "bot:researcher"])
+        XCTAssertTrue(app.buttons["botChatTitle"].waitForExistence(timeout: 60), "the Bot Chat didn't open")
+        let routines = app.buttons["chat.routines"].firstMatch
+        let more = app.buttons["chat.more"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 10), "no More in the Bot chat's bar")
+        XCTAssertEqual(more.label, "More")
+        attachScreenshot(named: "bot-chat-bar")
+        switch expectedBar {
+        case .compact, .regular:
+            XCTAssertTrue(routines.waitForExistence(timeout: 5), "no Routines in the bar across the top")
+            XCTAssertEqual(routines.label, "Routines")
+            try expectInBarOrder([routines, more], names: ["Routines", "More"])
+        case .vertical:
+            let newChat = app.buttons["chat.newChat"].firstMatch
+            XCTAssertTrue(newChat.waitForExistence(timeout: 5), "no New Chat pinned in the vertical bar")
+            XCTAssertTrue(routines.waitForExistence(timeout: 5), "no Routines in the vertical bar")
+            try expectInBarOrder([newChat, routines, more], names: ["New Chat", "Routines", "More"])
+        }
+    }
+
+    @MainActor
+    private func expectTheChatBar(_ app: XCUIApplication, shot: String) throws {
+        let newChat = app.buttons["chat.newChat"].firstMatch
+        XCTAssertTrue(newChat.waitForExistence(timeout: 30), "no New Chat in the chat's bar")
+        XCTAssertEqual(newChat.label, "New Chat")
+        attachScreenshot(named: shot)
+        if UIDevice.current.userInterfaceIdiom == .pad, expectedBar == .regular {
+            let inspector = app.buttons.matching(NSPredicate(format: "label IN {'Show Inspector', 'Hide Inspector'}")).firstMatch
+            XCTAssertTrue(inspector.waitForExistence(timeout: 5), "no Inspector in the iPad's bar")
+            try expectInBarOrder([inspector, newChat], names: ["Inspector", "New Chat"])
+        }
+    }
+
     @MainActor
     private func expectTheBoardBar(_ app: XCUIApplication, shot: String) throws {
         let newCard = app.buttons["New Card"].firstMatch

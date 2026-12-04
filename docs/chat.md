@@ -950,9 +950,24 @@ code with syntax colours, a language label and Copy, horizontal rules, and image
   outer display, and on the inner one except in portrait, the detail's bar runs down the side. A
   group chat's bar keeps Activity, then Group settings, as their symbols there; the Board pins
   New Card right under Back and adds Filter below it, which a compact horizontal bar leaves out.
+  A chat's bar pins New Chat right under Back in every chat, a Bot's chat included, then a Bot's
+  Routines, the Inspector, the Bot's cards and More
+  (`duoOuterChat`, `duoInnerLandscape`). When the bar runs short the group moves into the
+  system's More from the bottom up, the Bot's own More included, so one More shows; Back and New
+  Chat stay (`duoOuterLandscapeOverflow`). Each is a Label, so the bar shows its title.
   Sheets with Cancel and a confirm button put Cancel first, then the confirm button, each with its
   symbol. A sheet whose only button closes it keeps its horizontal bar. Everywhere else, and on
   the Mac, the bars look as they did.
+- **The Inspector by width** (`WindowLayout.inspectorPlacement`, `docs/inspector.md` §1). A
+  regular-width window wider than tall and at least 700 pt wide puts it beside the chat (an iPad
+  or the iPhone Duo's inner display in landscape); any other regular-width window opens it as a
+  centered form sheet (the same, in portrait), and a compact one as a sheet from the bottom that
+  rests at medium height (an iPhone, the Duo's outer display), full height at the accessibility
+  text sizes. The window's size decides, never the device or its orientation.
+- **The composer and the iPhone Duo's fold** (`bottomBarClearOfFold`, `docs/composer.md` §1).
+  Nothing in the chat's bottom bar crosses the fold: held as a book, the composer moves into one
+  half, and the jump pill follows it; in tabletop, the composer stays below the fold and its menus
+  stop at it. Held flat, and everywhere else, the composer spans the chat as before.
 - **A narrow Mac window** (`WindowLayout`, `screens/mac/narrow-window.elyx`). The window can be
   made as narrow as 480 pt (and 520 pt high). At 700 pt and wider everything is as above.
   - Under 700 pt the sidebar steps aside on its own; the window never resizes for it. The toolbar's
@@ -1225,8 +1240,8 @@ once when the chat's stored rows show the other turn ending.
   44 pt, so the row still fits, and the "Earlier messages" line wraps in full at the
   accessibility sizes.
 - A bar item shown as its symbol in the iPhone Duo's vertical bar still reads its word to
-  VoiceOver ("Activity", "Group settings", "New Card", "Show cards for", "Cancel", "Save"), the
-  same as in a horizontal bar (§4).
+  VoiceOver ("Activity", "Group settings", "New Card", "Show cards for", "Cancel", "Save", "New
+  Chat", "Routines", "More"), the same as in a horizontal bar (§4).
 - Not built yet: one VoiceOver container per turn with the steps summarised ("3 steps") and
   skipped by default.
 

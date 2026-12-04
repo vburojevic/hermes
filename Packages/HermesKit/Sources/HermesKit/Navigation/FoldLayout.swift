@@ -244,3 +244,73 @@ extension FoldLayout {
         }
     }
 }
+
+extension FoldLayout {
+    /// The Board's columns beside the iPhone Duo's fold (`docs/board.md` §2): one column of one
+    /// width in each side of it, the gap between them spanning the fold, so scrolling a page at a
+    /// time moves one column across and none ever rests on the fold.
+    public struct Pages: Equatable, Sendable {
+        /// Each column's width.
+        public let columnWidth: CGFloat
+        /// Room before the first column.
+        public let leadingInset: CGFloat
+        /// The gap between two columns.
+        public let spacing: CGFloat
+        /// Room after the last column, so it can scroll into its side.
+        public let trailingInset: CGFloat
+
+        public init(columnWidth: CGFloat, leadingInset: CGFloat, spacing: CGFloat, trailingInset: CGFloat) {
+            self.columnWidth = columnWidth
+            self.leadingInset = leadingInset
+            self.spacing = spacing
+            self.trailingInset = trailingInset
+        }
+
+        /// How far one page scrolls: from one column's start to the next one's.
+        public var step: CGFloat { columnWidth + spacing }
+
+        /// Where a scroll aimed at `proposed` comes to rest: the nearest whole page, kept inside
+        /// the content, so each side of the fold shows a whole column.
+        public func restingOffset(near proposed: CGFloat, contentWidth: CGFloat, viewportWidth: CGFloat) -> CGFloat {
+            let end = max(0, contentWidth - viewportWidth)
+            guard step > 0 else { return min(max(0, proposed), end) }
+            let page = (proposed / step).rounded() * step
+            return min(max(0, page), end)
+        }
+    }
+}
+
+extension FoldLayout.Grid {
+    /// The Board's columns beside a fold running down it (`docs/board.md` §2), or `nil` for
+    /// today's layout.
+    ///
+    /// When both sides hold a column at least `minimumColumnWidth` wide inside `margin` either
+    /// side, each takes one. When one side is too narrow, the columns fill the wider side alone
+    /// and the one before rests clear of the fold in the narrow side, as the project cards do.
+    /// Either way, flat or folded alike, so nothing reflows as the Duo starts to fold. A fold
+    /// that leaves neither side room for a column, or none, changes nothing.
+    public func pages(minimumColumnWidth: CGFloat, margin: CGFloat) -> FoldLayout.Pages? {
+        guard let crossing else { return nil }
+        let leading = crossing.lowerBound
+        let trailing = width - crossing.upperBound
+        let room = minimumColumnWidth + 2 * margin
+        if leading >= room, trailing >= room {
+            let column = min(leading, trailing) - 2 * margin
+            return FoldLayout.Pages(
+                columnWidth: column,
+                leadingInset: margin,
+                spacing: crossing.upperBound - column,
+                trailingInset: width - crossing.upperBound - margin - column
+            )
+        }
+        guard max(leading, trailing) >= room else { return nil }
+        let column = max(leading, trailing) - 2 * margin
+        let spacing = crossing.upperBound - crossing.lowerBound + 2 * margin
+        if trailing >= leading {
+            return FoldLayout.Pages(columnWidth: column, leadingInset: crossing.upperBound + margin,
+                                    spacing: spacing, trailingInset: margin)
+        }
+        return FoldLayout.Pages(columnWidth: column, leadingInset: margin,
+                                spacing: spacing, trailingInset: width - crossing.lowerBound + margin)
+    }
+}

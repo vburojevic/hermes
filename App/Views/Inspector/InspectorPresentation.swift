@@ -415,7 +415,13 @@ struct InspectorToolbarButton: View {
         Button {
             inspector.toggle()
         } label: {
+            // A Label, so the iPhone Duo's vertical bar and its More menu show the title
+            // (`docs/chat.md` §4); a horizontal bar still shows only the symbol.
+            #if os(macOS)
             Image(systemName: "sidebar.right")
+            #else
+            Label("Inspector", systemImage: "sidebar.right")
+            #endif
         }
         .modifier(OpenProminence(isOpen: inspector.isPresented))
         .accessibilityLabel(inspector.isPresented ? "Hide Inspector" : "Show Inspector")

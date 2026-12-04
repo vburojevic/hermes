@@ -23,6 +23,8 @@ struct BoardScreen: View {
     @State private var barIsVertical = false
     @State private var targetedColumn: String?
     @State private var edgeFades = BoardEdgeFades(leading: false, trailing: false)
+    /// Where the iPhone Duo's fold crosses the columns, if it does (`docs/board.md` §2).
+    @State private var foldGrid = FoldLayout.Grid(width: 0, divisions: [])
 
     private var model: BoardModel { workspace.board(for: projectID) }
     private var projects: ProjectsModel { workspace.projects }
@@ -43,7 +45,14 @@ struct BoardScreen: View {
     }
 
     private var columnWidth: CGFloat {
-        layout.columnWidth(isMac: isMac, width: size.width)
+        if let foldPages { return foldPages.columnWidth }
+        return layout.columnWidth(isMac: isMac, width: size.width)
+    }
+
+    /// The columns beside the iPhone Duo's fold, one either side of it, paging a column at a time
+    /// (`docs/board.md` §2); `nil` everywhere else, which keeps today's columns.
+    private var foldPages: FoldLayout.Pages? {
+        isMac ? nil : foldGrid.pages(minimumColumnWidth: BoardLayout.minimumColumnWidth, margin: 20)
     }
 
     /// The board has its workflow, so its columns can be drawn.
@@ -404,16 +413,19 @@ struct BoardScreen: View {
             if isReady {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal) {
-                        HStack(alignment: .top, spacing: 12) {
+                        HStack(alignment: .top, spacing: foldPages?.spacing ?? 12) {
                             ForEach(model.columns) { column in
                                 columnPanel(column)
                                     .id(column.key)
                             }
                         }
-                        .padding(.horizontal, 20)
+                        .padding(.leading, foldPages?.leadingInset ?? 20)
+                        .padding(.trailing, foldPages?.trailingInset ?? 20)
                         .padding(.bottom, 16)
                     }
                     .scrollIndicators(.automatic)
+                    .scrollTargetBehavior(BoardFoldPaging(pages: foldPages))
+                    .modifier(FoldGridReader(grid: $foldGrid))
                     .modifier(BoardEdgeFadeMask(isOn: isMac, fades: $edgeFades))
                     // The open card's column comes into view: after ⌘→ / ⌘← it follows the card.
                     .onChange(of: model.openCardID.flatMap(model.card)?.column) { _, key in
@@ -821,5 +833,18 @@ private struct BoardEdgeFadeMask: ViewModifier {
             .opacity(isOn ? 1 : 0)
             .background(Rectangle().opacity(isOn ? 0 : 1))
             .frame(width: BoardEdgeFades.width)
+    }
+}
+
+/// Beside the iPhone Duo's fold, a scroll of the Board's columns comes to rest on a whole page, so
+/// each side of the fold shows a whole column (`docs/board.md` §2). Without a fold it leaves the
+/// scroll where it would stop. Nonisolated: SwiftUI asks for the target off the main actor.
+nonisolated private struct BoardFoldPaging: ScrollTargetBehavior {
+    let pages: FoldLayout.Pages?
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        guard let pages else { return }
+        target.rect.origin.x = pages.restingOffset(near: target.rect.minX, contentWidth: context.contentSize.width,
+                                                   viewportWidth: context.containerSize.width)
     }
 }

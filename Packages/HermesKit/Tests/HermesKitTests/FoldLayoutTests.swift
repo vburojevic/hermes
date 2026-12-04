@@ -282,4 +282,81 @@ struct FoldLayoutTests {
         #expect(grid.crossing == nil)
         #expect(grid.columns(fitting: cardWidth, spacing: 14).count == 4)
     }
+
+    // MARK: Board columns
+
+    /// The Board's columns on the inner display in landscape: 951 pt wide, at least 255 pt each,
+    /// 20 pt in from either side of the fold.
+    private func boardPages(_ divisions: [CGRect], width: CGFloat = 951) -> FoldLayout.Pages? {
+        FoldLayout.Grid(width: width, divisions: divisions).pages(minimumColumnWidth: 255, margin: 20)
+    }
+
+    @Test func boardColumnsWithoutAFoldKeepTodaysLayout() {
+        // Every other iPhone, iPad and Mac, and the Duo's outer display.
+        #expect(boardPages([]) == nil)
+    }
+
+    @Test func boardColumnsTakeOneSideOfAFlatDuosFoldEach() {
+        // Flat, the fold has no width: two columns, one either side of the middle, paging by half.
+        let pages = boardPages([CGRect(x: 475.5, y: -200, width: 0, height: 900)])
+        #expect(pages == FoldLayout.Pages(columnWidth: 435.5, leadingInset: 20, spacing: 40, trailingInset: 20))
+        #expect(pages?.step == 475.5)
+    }
+
+    @Test func boardColumnsStayEitherSideOfAFoldedDuosFold() {
+        // Folded, the same two columns narrow to their sides and the gap spans the fold, so
+        // nothing reflows as the Duo starts to fold.
+        let fold = CGRect(x: 465, y: 0, width: 21, height: 669)
+        let pages = boardPages([fold])
+        #expect(pages == FoldLayout.Pages(columnWidth: 425, leadingInset: 20, spacing: 61, trailingInset: 20))
+        guard let pages else { return }
+        // Wherever a page rests, the column ending before the fold and the one after it sit 20 pt
+        // clear of it.
+        let starts = (0..<4).map { pages.leadingInset + CGFloat($0) * pages.step }
+        for offset in [0, pages.step, 2 * pages.step] {
+            let onScreen = starts.map { $0 - offset }.filter { $0 + pages.columnWidth > 0 && $0 < 951 }
+            #expect(onScreen == [20, 506])
+            #expect(onScreen.allSatisfy { $0 + pages.columnWidth <= fold.minX - 20 || $0 >= fold.maxX + 20 })
+        }
+    }
+
+    @Test func boardColumnsFillTheWiderSideBesideAnOffCenterFold() {
+        // Too little room for a column on one side: they fill the other, and the one before rests
+        // 20 pt clear of the fold in the narrow side.
+        let trailing = boardPages([CGRect(x: 200, y: 0, width: 21, height: 669)])
+        #expect(trailing == FoldLayout.Pages(columnWidth: 690, leadingInset: 241, spacing: 61, trailingInset: 20))
+        #expect(trailing.map { $0.leadingInset - $0.step + $0.columnWidth } == 180)
+        let leading = boardPages([CGRect(x: 800, y: 0, width: 21, height: 669)])
+        #expect(leading == FoldLayout.Pages(columnWidth: 760, leadingInset: 20, spacing: 61, trailingInset: 171))
+    }
+
+    @Test func boardColumnsKeepTheWiderSideAsTheDuoStartsToFold() {
+        // Flat, the same side holds the columns as folded, so nothing reflows.
+        let flat = boardPages([CGRect(x: 210.5, y: -200, width: 0, height: 900)])
+        #expect(flat == FoldLayout.Pages(columnWidth: 700.5, leadingInset: 230.5, spacing: 40, trailingInset: 20))
+    }
+
+    @Test func boardColumnsIgnoreAFoldThatLeavesNeitherSideRoom() {
+        // Neither side holds a column: today's layout.
+        #expect(boardPages([CGRect(x: 250, y: 0, width: 21, height: 669)], width: 521) == nil)
+    }
+
+    @Test func boardColumnsIgnoreAFoldAcrossTheBoard() {
+        // Tabletop: the fold runs across, so the Board's columns keep their layout.
+        #expect(boardPages([CGRect(x: -40, y: 465, width: 1100, height: 21)], width: 669) == nil)
+    }
+
+    @Test func aBoardScrollRestsOnAWholePage() {
+        // Four columns beside a folded Duo's fold: 1,923 pt of content in a 951 pt window, so
+        // the last page rests at 972, two steps in.
+        let pages = FoldLayout.Pages(columnWidth: 425, leadingInset: 20, spacing: 61, trailingInset: 20)
+        let content = pages.leadingInset + 4 * pages.columnWidth + 3 * pages.spacing + pages.trailingInset
+        #expect(content == 1923)
+        #expect(pages.restingOffset(near: 200, contentWidth: content, viewportWidth: 951) == 0)
+        #expect(pages.restingOffset(near: 300, contentWidth: content, viewportWidth: 951) == 486)
+        #expect(pages.restingOffset(near: 1500, contentWidth: content, viewportWidth: 951) == 972)
+        #expect(pages.restingOffset(near: -80, contentWidth: content, viewportWidth: 951) == 0)
+        // Content narrower than the window doesn't scroll.
+        #expect(pages.restingOffset(near: 300, contentWidth: 600, viewportWidth: 951) == 0)
+    }
 }
