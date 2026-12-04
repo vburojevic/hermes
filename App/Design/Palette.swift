@@ -19,6 +19,19 @@ nonisolated enum Palette {
         light: Color(.sRGB, red: 1, green: 1, blue: 1),
         dark: Color(.sRGB, red: 0, green: 0, blue: 0)
     )
+    /// Caution (errors: degraded and retrying), the glyph-legible system yellow. Orange `warning` stays for needs-you only.
+    static let caution = Color(
+        light: Color(.sRGB, red: 0.6431, green: 0.4706, blue: 0),
+        dark: Color(.sRGB, red: 1, green: 0.8392, blue: 0.0392),
+        increasedContrastLight: Color(.sRGB, red: 0.498, green: 0.3647, blue: 0),
+        increasedContrastDark: Color(.sRGB, red: 1, green: 0.8784, blue: 0.302)
+    )
+    static let cautionTint = Color(
+        light: Color(.sRGB, red: 0.6431, green: 0.4706, blue: 0, opacity: 0.1412),
+        dark: Color(.sRGB, red: 1, green: 0.8392, blue: 0.0392, opacity: 0.1608),
+        increasedContrastLight: Color(.sRGB, red: 0.498, green: 0.3647, blue: 0, opacity: 0.1608),
+        increasedContrastDark: Color(.sRGB, red: 1, green: 0.8784, blue: 0.302, opacity: 0.1608)
+    )
     /// Search fields, segmented tracks (tertiary system fill).
     static let controlFill = Color(
         light: Color(.sRGB, red: 0.4627, green: 0.4627, blue: 0.502, opacity: 0.1216),
@@ -118,7 +131,7 @@ nonisolated enum Palette {
         light: Color(.sRGB, red: 1, green: 1, blue: 1, opacity: 0.702),
         dark: Color(.sRGB, red: 0, green: 0, blue: 0, opacity: 0.702)
     )
-    /// Dims content behind modals.
+    /// Dims content behind modals and drawers.
     static let scrim = Color(
         light: Color(.sRGB, red: 0, green: 0, blue: 0, opacity: 0.3216),
         dark: Color(.sRGB, red: 0, green: 0, blue: 0, opacity: 0.502)
@@ -153,7 +166,7 @@ nonisolated enum Palette {
         dark: Color(.sRGB, red: 0.1725, green: 0.1725, blue: 0.1804),
         increasedContrastDark: Color(.sRGB, red: 0.2118, green: 0.2118, blue: 0.2196)
     )
-    /// The sidebar.
+    /// Sidebar and drawer.
     static let sidebar = Color(
         light: Color(.sRGB, red: 0.9647, green: 0.9647, blue: 0.9647),
         dark: Color(.sRGB, red: 0.0549, green: 0.0549, blue: 0.0549),

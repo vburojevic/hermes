@@ -77,7 +77,9 @@ struct HermesApp: App {
         WindowGroup(id: Self.mainWindow) {
             Group {
                 #if DEBUG
-                if let page = UserDefaults.standard.string(forKey: "HERMES_GALLERY") {
+                if let page = DebugLaunch.problem {
+                    ProblemGallery(page: page)
+                } else if let page = UserDefaults.standard.string(forKey: "HERMES_GALLERY") {
                     DesignGallery(page: page)
                 } else {
                     RootView()

@@ -448,6 +448,15 @@ page instead, as when something other than Hermes holds the port, and `"slow": 4
 answer that long first, alone or before the failure. On the backend `"close": 4403` (or 4401,
 1011…) closes the open sockets with that code and every new one right after it opens. A name
 that doesn't resolve needs no switch: point the app at `hermes-mock.invalid`.
+
+`-HERMES_PROBLEM <size>[:<id>]` opens the error views on a page of their own ([errors.md](errors.md)
+§2.1), with sample problems and a stand-in network, so nothing has to break: `card`, `screen`,
+`banner`, `row` (in a chat), `toast` or `all`. Check Again walks the checks again, 0.7 s a step,
+and lands on the same failure. The id picks the problem: `conn.dns` (the default), `conn.refused`,
+`conn.timeout`, `conn.offline`, `conn.localNetwork`, `key.rejected`, `bot.dns`, `conn.lost`,
+`chat.tooLarge` or `chat.rateLimited`. Without one, `banner` shows `bot.dns` and `key.rejected`,
+and `row` shows `conn.lost` and `chat.tooLarge`. `-HERMES_GALLERY_LOOK` sets the look.
+
 `--token-flush SECONDS` on either mock holds each chat-list read (`GET /api/sessions`) that long
 while any run is under way, as Hermes does while it writes a running reply's token counts
 (`flush_for_read`, up to 5 s): the person's own turns then slow the chat list, which must never
