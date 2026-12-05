@@ -270,7 +270,9 @@ public actor BackendClient {
     /// A WebSocket URL on this backend with the credential attached: the session token, or a
     /// one-time ticket (30 s, single use) minted with the login cookies.
     func socketURL(path: String, query: [URLQueryItem] = []) async throws -> URL {
-        var components = URLComponents(url: endpoint(path), resolvingAgainstBaseURL: false)!
+        guard var components = URLComponents(url: endpoint(path), resolvingAgainstBaseURL: false) else {
+            throw Failure.notHermes
+        }
         components.scheme = baseURL.scheme == "https" ? "wss" : "ws"
         switch credential {
         case .sessionToken(let token):
@@ -284,7 +286,10 @@ public actor BackendClient {
         case nil:
             throw Failure.signInRequired
         }
-        return components.url!
+        guard let url = components.url else {
+            throw Failure.notHermes
+        }
+        return url
     }
 
     /// A WebSocket on this backend (the audio routes, `docs/voice.md` §10), credential attached,

@@ -1108,7 +1108,9 @@ final class ConversationModel: Identifiable {
         if let pendingUser { rows.append(.user(pendingUser)) }
         rows += shownTurnReceipts
         // A live notice of finished work joins the line just before it, as the stored chat folds it.
-        rows = TranscriptBuilder.appending(redirectedParts, to: rows)
+        if !redirectedParts.isEmpty {
+            rows = TranscriptBuilder.appending(redirectedParts, to: rows)
+        }
         if let liveTurn { rows.append(.assistant(liveTurn)) }
         return rows
     }
@@ -1121,15 +1123,20 @@ final class ConversationModel: Identifiable {
         if let pendingUser { rows.append(.user(pendingUser)) }
         rows += shownTurnReceipts
         // A live notice of finished work joins the line just before it, as the stored chat folds it.
-        rows = TranscriptBuilder.appending(redirectedParts, to: rows)
+        if !redirectedParts.isEmpty {
+            rows = TranscriptBuilder.appending(redirectedParts, to: rows)
+        }
         if let liveOutline { rows.append(.assistant(liveOutline)) }
         return rows
     }
 
     /// The running turn's receipts as rows: an answered question shows in the reply instead
     /// (`liveTurn`), while there is one to show it in.
+    /// Reads `liveOutline` rather than `liveRow` so `listRows` stays unsubscribed from `\.live`
+    /// token-stream mutations.
     private var shownTurnReceipts: [TranscriptItem] {
-        guard liveRow != nil else { return turnReceipts }
+        guard !turnReceipts.isEmpty else { return [] }
+        guard liveOutline != nil else { return turnReceipts }
         return turnReceipts.filter { if case .notice(let notice) = $0 { notice.question == nil } else { true } }
     }
 
@@ -1214,7 +1221,8 @@ final class ConversationModel: Identifiable {
         // Not thinking before Hermes has the message (`delivery`).
         let mood: BotMood = working && deliveryNote == nil ? (live?.isUsingTool == true ? .working : .thinking) : .idle
         if mood != turnMood { turnMood = mood }
-        let replying = working && live?.turn.answer.isEmpty == false
+        let hasReplyText = live.map { !$0.pendingText.isEmpty || !$0.turn.answer.isEmpty } ?? false
+        let replying = working && hasReplyText
         if replying != isReplying { isReplying = replying }
         if working, isResting { isResting = false }
         if working != isWorking {
@@ -1257,6 +1265,14 @@ final class ConversationModel: Identifiable {
         if outline != liveOutline { liveOutline = outline }
         let plan = live?.turn.plan ?? []
         if plan != livePlan { livePlan = plan }
+    }
+
+    /// Safe to drop from the in-memory conversation cache when inactive: no running turn,
+    /// no queued or gateway-held follow-ups, no unsent draft, and no pending approval/user message.
+    var canEvictFromCache: Bool {
+        !isWorking && !isFinishing && live == nil && pendingUser == nil
+            && pendingApproval == nil && queue.isEmpty && gatewayHeld.isEmpty
+            && waitingOnGateway == 0 && !hasDraftText && attachments.isEmpty && files.isEmpty
     }
 
     var canSend: Bool {
@@ -4391,18 +4407,30 @@ final class ConversationModel: Identifiable {
     /// tenth of the Mac's main thread while it wrote (`docs/chat.md` §3). The new words fade in
     /// along the line either way. Anything else that changes the turn redraws it at once.
     private func applyToLive(_ event: SequencedTurnEvent) {
-        guard case .textDelta = event.event, liveStorage?.turn.state == .streaming else {
+        let isStreamDelta: Bool
+        switch event.event {
+        case .textDelta, .reasoning: isStreamDelta = true
+        default: isStreamDelta = false
+        }
+        guard isStreamDelta, liveStorage?.turn.state == .streaming else {
             live?.apply(event)
             return
         }
         liveStorage?.apply(event)
         liveVersion &+= 1
-        syncDerivedState()
         guard wordsRedraw == nil else { return }
         wordsRedraw = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(66))
             guard let self, !Task.isCancelled else { return }
             wordsRedraw = nil
+            // Pure text/reasoning deltas cannot change tools, approvals, file edits, outline or plan.
+            // Update only the two derived flags a text delta can affect, avoiding 15 Hz full scans.
+            if isWorking, !isReplying, liveStorage?.pendingText.isEmpty == false {
+                isReplying = true
+            }
+            if liveStatus != nil, connectionNote == nil, liveStorage?.status == nil {
+                liveStatus = nil
+            }
             withMutation(keyPath: \.live) {}
         }
     }

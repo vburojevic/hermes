@@ -301,6 +301,7 @@ private struct QueueRow: View {
     let conversation: ConversationModel
 
     @State private var isTargeted = false
+    @State private var hovering = false
 
     private var note: String? { item.note?.line(gateway: conversation.gatewayName) }
     private var heldLabel: String {
@@ -374,6 +375,35 @@ private struct QueueRow: View {
                     .foregroundStyle(Theme.tertiaryText)
                     .accessibilityHidden(true)
             }
+            HStack(spacing: 4) {
+                Button {
+                    conversation.editQueued(item)
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.secondaryText)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Edit")
+                .accessibilityLabel("Edit queued message")
+
+                Button {
+                    withAnimation(Theme.spring) {
+                        conversation.removeQueued(item)
+                    }
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.secondaryText)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Remove")
+                .accessibilityLabel("Remove queued message")
+            }
             Image(systemName: "line.3.horizontal")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Theme.placeholderText)
@@ -381,7 +411,8 @@ private struct QueueRow: View {
         }
         .padding(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 10))
         .frame(minHeight: 40)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(hovering ? Theme.rowHover : Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onHover { hovering = $0 }
         .overlay(alignment: .top) {
             // Where a dragged message lands.
             if isTargeted {

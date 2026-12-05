@@ -800,8 +800,8 @@ struct MainView: View {
             #if os(macOS)
             // ⌘K: the search palette over the window; a click outside closes it.
             .overlay(alignment: .top) {
-                if let router, router.showsSearchPalette {
-                    ZStack(alignment: .top) {
+                ZStack(alignment: .top) {
+                    if let router, router.showsSearchPalette {
                         Color.black.opacity(0.001)
                             .onTapGesture { router.showsSearchPalette = false }
                         SearchPalette(workspace: workspace, router: router)
@@ -809,8 +809,8 @@ struct MainView: View {
                             .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
                     }
                 }
+                .animation(.snappy(duration: 0.18), value: router?.showsSearchPalette)
             }
-            .animation(.snappy(duration: 0.18), value: router?.showsSearchPalette)
             #if DEBUG
             // `-HERMES_PALETTE <text>` opens ⌘K with it typed (screenshots).
             .task {
@@ -904,7 +904,10 @@ struct MainView: View {
         // kept the Mac's split view resizing it in a loop until AppKit gave up and crashed.
         .environment(\.windowWidth, windowWidth)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            windowWidth = width
+            // Only InspectorPresentation's maxPanelWidth reads windowWidth; quantizing avoids
+            // invalidating the entire split view on every pixel during window/panel animations.
+            let bucket = (width / 32).rounded() * 32
+            if bucket != windowWidth { windowWidth = bucket }
             #if os(macOS)
             router?.layout.resize(to: Double(width))
             #endif
@@ -1149,6 +1152,23 @@ struct DetailView: View {
         // Read so the screen is resolved again when the selection stays the same: the selected
         // row picked again, or what the window opened on once the gateway answers (`DetailPass`).
         let _ = workspace.detailPass
+        #if os(macOS)
+        ZStack {
+            // Keep ChatScreen alive across Chats ↔ Bots / Tasks / Skills switches so returning
+            // to a chat doesn't tear down and rebuild the transcript, composer, and toolbar.
+            ChatScreen(conversation: workspace.currentConversation, workspace: workspace, isActive: route == .chat)
+                .opacity(route == .chat ? 1 : 0)
+                .allowsHitTesting(route == .chat)
+                .accessibilityHidden(route != .chat)
+            if route != .chat {
+                secondaryRouteView
+            }
+        }
+        .sheet(item: $workspace.openedFile) { file in
+            GatewayFileSheet(file: file)
+                .environment(\.references, ReferenceContext(workspace: workspace))
+        }
+        #else
         Group {
             switch route {
             case .botsHome:
@@ -1193,7 +1213,45 @@ struct DetailView: View {
             GatewayFileSheet(file: file)
                 .environment(\.references, ReferenceContext(workspace: workspace))
         }
+        #endif
     }
+
+    #if os(macOS)
+    @ViewBuilder
+    private var secondaryRouteView: some View {
+        switch route {
+        case .botsHome:
+            if let roster = workspace.roster {
+                BotsHomeView(roster: roster, workspace: workspace)
+            }
+        case .tasks:
+            TasksView(workspace: workspace)
+        case .skills:
+            SkillsView(workspace: workspace)
+        case .group(let id):
+            if let rooms = workspace.roster?.groupRooms, let chat = rooms.chat(for: id) {
+                GroupChatScreen(chat: chat, rooms: rooms, workspace: workspace)
+                    .id(id)
+            } else {
+                StateMessage(symbol: "person.3", title: String(localized: "Group chat not found"), message: String(localized: "It may have been deleted on the gateway."))
+            }
+        case .project(let id), .board(let id), .projectChat(let id):
+            ProjectHomeView(workspace: workspace, projectID: id)
+                .navigationDestination(isPresented: boardShown(id)) {
+                    BoardScreen(workspace: workspace, projectID: id)
+                }
+                .navigationDestination(item: chatShown(id)) { conversationID in
+                    ChatScreen(conversation: workspace.loadedConversation(id: conversationID) ?? workspace.currentConversation,
+                               workspace: workspace)
+                }
+                .id(id)
+        case .allProjects:
+            AllProjectsView(workspace: workspace)
+        case .chat:
+            EmptyView()
+        }
+    }
+    #endif
 
     /// The project's Board is on show; going back from it shows the project.
     private func boardShown(_ id: String) -> Binding<Bool> {

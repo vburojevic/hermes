@@ -2,7 +2,9 @@ import Foundation
 import HermesKit
 import HermesPush
 import MediaPlayer
+#if canImport(NowPlaying)
 import NowPlaying
+#endif
 import Observation
 import SwiftUI
 
@@ -16,11 +18,13 @@ final class NowPlayingPublisher {
     private var targets: [(MPRemoteCommand, Any)] = []
 
     init(player: ListenPlayer) {
+        #if canImport(NowPlaying)
         if #available(iOS 27, macOS 27, *) {
             session = MediaSession(ListenMediaModel(player: player))
-        } else {
-            publishLegacy(player)
+            return
         }
+        #endif
+        publishLegacy(player)
     }
 
     func end() {
@@ -29,12 +33,19 @@ final class NowPlayingPublisher {
         watcher = nil
         for (command, target) in targets { command.removeTarget(target) }
         targets = []
+        #if canImport(NowPlaying)
         if #unavailable(iOS 27, macOS 27) {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             #if os(macOS)
             MPNowPlayingInfoCenter.default().playbackState = .stopped
             #endif
         }
+        #else
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        #if os(macOS)
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
+        #endif
+        #endif
     }
 
     // MARK: 26: MediaPlayer
@@ -106,6 +117,7 @@ final class NowPlayingPublisher {
     }
 }
 
+#if canImport(NowPlaying)
 /// What Listen shows in Now Playing on 27; the session watches it.
 @available(iOS 27, macOS 27, *)
 @MainActor
@@ -156,6 +168,7 @@ final class ListenMediaModel: MediaSessionRepresentable {
         ]
     }
 }
+#endif
 
 /// The Bot's face, still, as Now Playing artwork.
 @MainActor

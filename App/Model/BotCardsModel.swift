@@ -183,9 +183,21 @@ final class BotCardsModel {
         guard let client else { return }
         let first = !hasLoaded
         do {
-            async let workflowCall = client.boardWorkflow()
             let boards = try await client.boards()
-            let workflow = try await workflowCall
+            if boards.isEmpty {
+                sources = [:]
+                order = []
+                failedBoards = []
+                failedSlugs = []
+                rebuild()
+                hasLoaded = true
+                pendingBoards = 0
+                phase = .absent
+                skeletonTask?.cancel()
+                showsSkeleton = false
+                return
+            }
+            let workflow = try await client.boardWorkflow()
             self.workflow = workflow
             order = boards.map(\.slug)
             sources = sources.filter { order.contains($0.key) }
@@ -221,12 +233,19 @@ final class BotCardsModel {
             hasLoaded = true
             pendingBoards = 0
             await loadExtras(client)
-        } catch BackendClient.Failure.http(404, _) {
-            // No kanban plugin, or it's turned off: the Board isn't set up, so nothing shows.
+        } catch BackendClient.Failure.http(let status, _) where [401, 403, 404, 501, 503].contains(status) {
+            // No kanban plugin, turned off, or unavailable on this backend: hide quietly and stop polling.
             sources = [:]
             rebuild()
             hasLoaded = true
             phase = .absent
+            stop()
+        } catch BackendClient.Failure.signInRequired {
+            sources = [:]
+            rebuild()
+            hasLoaded = true
+            phase = .absent
+            stop()
         } catch is CancellationError {
         } catch {
             Self.log.notice("bot cards: \((error as NSError).domain, privacy: .public) \((error as NSError).code, privacy: .public)")
