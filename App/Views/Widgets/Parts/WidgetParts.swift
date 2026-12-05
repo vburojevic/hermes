@@ -329,3 +329,115 @@ struct WidgetBotFace: View {
 extension EnvironmentValues {
     @Entry var widgetFormatter = WidgetFormatter()
 }
+
+// MARK: - Grids
+
+/// A widget's grid of tiles or fields (`docs/widgets.md` §9): `columns` across, the cells in rows.
+/// Beside the iPhone Duo's fold, flat or folded, an odd count drops to the even one below it, and
+/// while the Duo is folded the columns split either side of the fold, the outer margins held
+/// (`FoldLayout.Grid`). Everywhere else it is the even grid it always was.
+struct WidgetGrid<Content: View>: View {
+    var columns: Int
+    var spacing: CGFloat
+    var rowSpacing: CGFloat?
+    /// Where a cell narrower or shorter than its slot sits in it.
+    var anchor: UnitPoint = .leading
+    @ViewBuilder var content: Content
+
+    @State private var grid = FoldLayout.Grid(width: 0, divisions: [])
+
+    var body: some View {
+        FoldGridLayout(columns: columns, spacing: spacing, rowSpacing: rowSpacing ?? spacing, anchor: anchor, grid: grid) {
+            content
+        }
+        .modifier(FoldGridReader(grid: $grid))
+    }
+}
+
+/// Rows of cells in the columns `FoldLayout.Grid` gives for the proposed width; a row is as tall as
+/// its tallest cell. Placement follows the proposed width, as `sizeThatFits` measured it, not the
+/// bounds rounded to the screen's pixels.
+nonisolated struct FoldGridLayout: Layout {
+    var columns: Int
+    var spacing: CGFloat
+    var rowSpacing: CGFloat
+    var anchor: UnitPoint
+    /// The grid as last measured; used only while the width still matches.
+    var grid: FoldLayout.Grid
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = self.width(proposal, subviews)
+        return CGSize(width: width, height: slots(width, subviews).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? bounds.width
+        for (subview, frame) in zip(subviews, slots(width, subviews).frames) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func width(_ proposal: ProposedViewSize, _ subviews: Subviews) -> CGFloat {
+        if let width = proposal.width, width.isFinite { return width }
+        let count = CGFloat(max(1, columns))
+        let widest = subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        return widest * count + spacing * (count - 1)
+    }
+
+    private func slots(_ width: CGFloat, _ subviews: Subviews) -> (frames: [CGRect], height: CGFloat) {
+        let grid = grid.width == width ? grid : FoldLayout.Grid(width: width, divisions: [])
+        let count = max(1, grid.columnCount(preferring: columns))
+        let spans = grid.columns(count: count, spacing: spacing)
+        var frames: [CGRect] = []
+        var y: CGFloat = 0
+        for start in stride(from: 0, to: subviews.count, by: count) {
+            let row = start..<min(start + count, subviews.count)
+            let sizes = row.map { index in
+                subviews[index].sizeThatFits(ProposedViewSize(width: spans[index - start].upperBound - spans[index - start].lowerBound, height: nil))
+            }
+            let height = sizes.map(\.height).max() ?? 0
+            for (offset, size) in sizes.enumerated() {
+                let span = spans[offset]
+                let slot = span.upperBound - span.lowerBound
+                let cellWidth = min(size.width, slot)
+                frames.append(CGRect(
+                    x: span.lowerBound + (slot - cellWidth) * anchor.x,
+                    y: y + (height - size.height) * anchor.y,
+                    width: cellWidth,
+                    height: size.height
+                ))
+            }
+            y += height + rowSpacing
+        }
+        return (frames, max(0, y - rowSpacing))
+    }
+}
+
+/// Measures where the fold crosses a grid: the division regions over it, active or not, in its own
+/// coordinates. Only the horizontal span is kept, so scrolling the grid past the fold changes
+/// nothing. Before iOS 27.1, and on the Mac, there is no fold and the grid stays as it was.
+struct FoldGridReader: ViewModifier {
+    @Binding var grid: FoldLayout.Grid
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 27.1, *) {
+            content.onGeometryChange(for: FoldLayout.Grid.self) { proxy in
+                // A flat Duo's fold asks for an even count but takes no room, so it is kept as a line.
+                let divisions = proxy.reservedRegions(kind: .division, options: .includeInactive).map { region in
+                    region.isActive ? region.frame : CGRect(x: region.frame.midX, y: region.frame.minY, width: 0, height: region.frame.height)
+                }
+                return FoldLayout.Grid(width: proxy.size.width, divisions: divisions)
+            } action: { newGrid in
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { grid = newGrid }
+            }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}

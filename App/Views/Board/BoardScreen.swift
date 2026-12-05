@@ -19,8 +19,12 @@ struct BoardScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @State private var size: CGSize = .zero
+    /// The bar runs down the side (the iPhone Duo's outer display), with room for Filter.
+    @State private var barIsVertical = false
     @State private var targetedColumn: String?
     @State private var edgeFades = BoardEdgeFades(leading: false, trailing: false)
+    /// Where the iPhone Duo's fold crosses the columns, if it does (`docs/board.md` §2).
+    @State private var foldGrid = FoldLayout.Grid(width: 0, divisions: [])
 
     private var model: BoardModel { workspace.board(for: projectID) }
     private var projects: ProjectsModel { workspace.projects }
@@ -41,7 +45,14 @@ struct BoardScreen: View {
     }
 
     private var columnWidth: CGFloat {
-        layout.columnWidth(isMac: isMac, width: size.width)
+        if let foldPages { return foldPages.columnWidth }
+        return layout.columnWidth(isMac: isMac, width: size.width)
+    }
+
+    /// The columns beside the iPhone Duo's fold, one either side of it, paging a column at a time
+    /// (`docs/board.md` §2); `nil` everywhere else, which keeps today's columns.
+    private var foldPages: FoldLayout.Pages? {
+        isMac ? nil : foldGrid.pages(minimumColumnWidth: BoardLayout.minimumColumnWidth, margin: 20)
     }
 
     /// The board has its workflow, so its columns can be drawn.
@@ -68,6 +79,7 @@ struct BoardScreen: View {
         .modifier(BoardCardPresentation(model: model, layout: layout,
                                         inspectorIdealWidth: BoardLayout.inspectorIdealWidth(isAccessibilitySize: dynamicTypeSize.isAccessibilitySize)))
         .toolbar { toolbar }
+        .readsVerticalBar($barIsVertical)
         #if os(macOS)
         .navigationTitle(String(localized: "\(model.projectName) Board"))
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -401,16 +413,19 @@ struct BoardScreen: View {
             if isReady {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal) {
-                        HStack(alignment: .top, spacing: 12) {
+                        HStack(alignment: .top, spacing: foldPages?.spacing ?? 12) {
                             ForEach(model.columns) { column in
                                 columnPanel(column)
                                     .id(column.key)
                             }
                         }
-                        .padding(.horizontal, 20)
+                        .padding(.leading, foldPages?.leadingInset ?? 20)
+                        .padding(.trailing, foldPages?.trailingInset ?? 20)
                         .padding(.bottom, 16)
                     }
                     .scrollIndicators(.automatic)
+                    .scrollTargetBehavior(BoardFoldPaging(pages: foldPages))
+                    .modifier(FoldGridReader(grid: $foldGrid))
                     .modifier(BoardEdgeFadeMask(isOn: isMac, fades: $edgeFades))
                     // The open card's column comes into view: after ⌘→ / ⌘← it follows the card.
                     .onChange(of: model.openCardID.flatMap(model.card)?.column) { _, key in
@@ -600,7 +615,7 @@ struct BoardScreen: View {
         #if os(macOS)
         ToolbarSpacer(.flexible)
         #endif
-        if !isCompact {
+        if WindowLayout.boardBarShowsFilter(isCompact: isCompact, barIsVertical: barIsVertical) {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Picker("Show", selection: Binding(get: { model.assigneeFilter }, set: { model.assigneeFilter = $0 })) {
@@ -615,7 +630,8 @@ struct BoardScreen: View {
                     Label(filterName, systemImage: "line.3.horizontal.decrease")
                         .labelStyle(.titleAndIcon)
                     #else
-                    Image(systemName: "line.3.horizontal.decrease")
+                    // A Label, so the vertical bar shows it; a horizontal bar shows the glyph.
+                    Label("Show cards for", systemImage: "line.3.horizontal.decrease")
                         .symbolVariant(model.assigneeFilter == nil ? .none : .circle.fill)
                     #endif
                 }
@@ -625,7 +641,9 @@ struct BoardScreen: View {
                 .disabled(!isReady)
             }
         }
-        ToolbarItem(placement: .primaryAction) {
+        // Pinned only in the vertical bar, right under Back, where it never moves into More. A bar
+        // across the top keeps it in Filter's capsule, as before.
+        ToolbarItem(placement: barIsVertical ? ToolbarItemPlacement.pinnedAction : .primaryAction) {
             #if os(macOS)
             Button("New Card", systemImage: "plus") { model.newCard = BoardModel.NewCardTarget() }
                 .labelStyle(.titleAndIcon)
@@ -637,6 +655,7 @@ struct BoardScreen: View {
                 .disabled(!model.isOnline || !isReady)
             #endif
         }
+        .keptInBar()
     }
 
     private var filterName: String {
@@ -814,5 +833,18 @@ private struct BoardEdgeFadeMask: ViewModifier {
             .opacity(isOn ? 1 : 0)
             .background(Rectangle().opacity(isOn ? 0 : 1))
             .frame(width: BoardEdgeFades.width)
+    }
+}
+
+/// Beside the iPhone Duo's fold, a scroll of the Board's columns comes to rest on a whole page, so
+/// each side of the fold shows a whole column (`docs/board.md` §2). Without a fold it leaves the
+/// scroll where it would stop. Nonisolated: SwiftUI asks for the target off the main actor.
+nonisolated private struct BoardFoldPaging: ScrollTargetBehavior {
+    let pages: FoldLayout.Pages?
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        guard let pages else { return }
+        target.rect.origin.x = pages.restingOffset(near: target.rect.minX, contentWidth: context.contentSize.width,
+                                                   viewportWidth: context.containerSize.width)
     }
 }

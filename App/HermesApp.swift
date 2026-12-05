@@ -309,10 +309,22 @@ struct HermesCommands: Commands {
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
             .disabled(workspace?.roster == nil)
+            #if os(iOS)
+            // Only where Hermes can have a second window (iPad, iPhone Duo), never on another
+            // iPhone, and through UIKit so a refusal has an answer (`docs/architecture.md`,
+            // "Windows and scenes").
+            if UIApplication.shared.supportsMultipleScenes {
+                Button("New Window") {
+                    WindowRouter.requestNewWindow(noticeIn: router)
+                }
+                .keyboardShortcut("n", modifiers: [.command, .option])
+            }
+            #else
             Button("New Window") {
                 openWindow(id: HermesApp.mainWindow)
             }
             .keyboardShortcut("n", modifiers: [.command, .option])
+            #endif
             Divider()
             Button("Open Quickly…") {
                 #if os(macOS)

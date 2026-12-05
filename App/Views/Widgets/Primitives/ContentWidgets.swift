@@ -818,7 +818,7 @@ struct FlashcardBody: View {
             (.again, String(localized: "Again"), card.intervals?.again), (.hard, String(localized: "Hard"), card.intervals?.hard),
             (.good, String(localized: "Good"), card.intervals?.good), (.easy, String(localized: "Easy"), card.intervals?.easy),
         ]
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+        return WidgetGrid(columns: 4, spacing: 6, anchor: .center) {
             ForEach(Array(ratings.enumerated()), id: \.offset) { number, entry in
                 Button {
                     context.host?.rate(card.id, entry.0, in: context.payload, total: model.cards.count)
@@ -987,7 +987,7 @@ struct StackBody: View {
     }
 
     private var grid: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10, alignment: .top), GridItem(.flexible(), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
+        WidgetGrid(columns: 2, spacing: 10, anchor: .topLeading) {
             ForEach(Array(model.children.enumerated()), id: \.offset) { _, item in child(item) }
         }
     }

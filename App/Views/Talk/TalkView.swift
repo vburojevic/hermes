@@ -7,20 +7,36 @@ import AVKit
 #endif
 
 /// Talk (`screens/iphone/talk.elyx`, `docs/voice.md` §4.3): the face in its rings, the state and
-/// what's being said, and the call controls. Full screen on iPhone and iPad portrait; the iPad
-/// landscape panel and the Mac window use `TalkPanel`.
+/// what's being said, and the call controls. Full screen wherever the window isn't regular-width
+/// and wider than tall; there, and on the Mac, `TalkPanel` floats instead (§4.5). A window too
+/// short to stack (the iPhone Duo's outer display, or an iPhone, on its side) puts the face in a
+/// column beside the words and the controls (design `duoOuterLandscapeTalk`), and the
+/// accessibility text sizes condense the call (`duoOuterTalkAx5`).
 struct TalkScreen: View {
     let session: any TalkDisplay
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @Environment(\.verticalSizeClass) private var heightClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showsTranscript = false
+    @State private var size = CGSize.zero
     @GestureState private var dragDown: CGFloat = 0
 
     private var center: TalkCenter { .shared }
     private var showsCard: Bool { session.card != nil && (session.phase == .speaking || session.phase == .listening) }
-    /// A smaller face when a card or an ask needs the room, so the words aren't cut to one line.
-    private var compactFigure: Bool {
+    /// A card or an ask needs the room, so the words aren't cut to one line.
+    private var needsRoom: Bool {
         session.phase == .approval || session.pendingRequest != nil && session.phase == .needsTyping || showsCard
+    }
+    private var arrangement: WindowLayout.TalkArrangement {
+        WindowLayout.talkArrangement(
+            width: size.width, height: size.height,
+            isRegularWidth: widthClass == .regular, isCompactHeight: heightClass == .compact
+        )
+    }
+    private var style: WindowLayout.TalkScreenStyle {
+        .init(arrangement: arrangement, needsRoom: needsRoom, isAccessibilitySize: typeSize.isAccessibilitySize)
     }
 
     var body: some View {
@@ -44,35 +60,25 @@ struct TalkScreen: View {
                 .font(.caption.monospacedDigit())
             }
             #endif
-            Spacer(minLength: 8)
-            TalkFigure(session: session, size: compactFigure ? 84 : 160)
-            TalkTexts(session: session, large: !compactFigure)
-                .padding(.horizontal, 32)
-                .padding(.top, compactFigure ? 14 : 26)
-            if session.isLoudRoom {
-                VoiceIsolationButton()
-                    .padding(.top, 12)
-                    .transition(.opacity)
+            if arrangement == .sideBySide {
+                HStack(spacing: 0) {
+                    TalkFigure(session: session, size: 84)
+                        .frame(width: 200)
+                        .frame(maxHeight: .infinity)
+                    VStack(spacing: 0) {
+                        call
+                    }
+                    .frame(maxWidth: 384)
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                Spacer(minLength: 8)
+                TalkFigure(session: session, size: style.compactFace ? 84 : 160)
+                call
             }
-            if let step = session.runningStep {
-                StepChip(title: step.title, since: step.since)
-                    .padding(.top, 36)
-                    .transition(.opacity)
-            }
-            Spacer(minLength: 12)
-            if showsCard, let card = session.card {
-                CallCard(markdown: card, speaker: session.speakerName)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 16)
-                    // Its height before the spacers': otherwise they share the room out with it.
-                    .layoutPriority(1)
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-            }
-            TalkBottom(session: session)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .background(Theme.canvas.ignoresSafeArea())
         .contentShape(Rectangle())
         // A tap anywhere stops the Bot, like talking over it.
@@ -94,6 +100,40 @@ struct TalkScreen: View {
             TalkTranscript(session: session)
         }
         .sensoryFeedback(.start, trigger: session.startedAt)
+    }
+
+    /// The words, what's running, a card and the controls: under the face, or beside it.
+    @ViewBuilder private var call: some View {
+        let beside = arrangement == .sideBySide
+        if beside { Spacer(minLength: 8) }
+        TalkTexts(
+            session: session, large: !style.compactFace, centered: !beside,
+            captionLines: style.captionLines, showsHint: style.showsHint
+        )
+        .padding(.horizontal, beside ? 10 : 32)
+        .padding(.top, beside ? 0 : style.compactFace ? 14 : 26)
+        if session.isLoudRoom {
+            VoiceIsolationButton()
+                .padding(.top, 12)
+                .transition(.opacity)
+        }
+        if let step = session.runningStep {
+            StepChip(title: step.title, since: step.since)
+                .padding(.top, beside ? 16 : 36)
+                .transition(.opacity)
+        }
+        Spacer(minLength: 12)
+        if showsCard, let card = session.card {
+            CallCard(markdown: card, speaker: session.speakerName)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 16)
+                // Its height before the spacers': otherwise they share the room out with it.
+                .layoutPriority(1)
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+        }
+        TalkBottom(session: session, showsLabels: style.showsButtonLabels)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
     }
 }
 
@@ -244,6 +284,9 @@ struct TalkTexts: View {
     let session: any TalkDisplay
     var large = true
     var centered = true
+    /// The lines the words keep, the latest ones; `nil` for as many as their size allows.
+    var captionLines: Int?
+    var showsHint = true
 
     var body: some View {
         VStack(spacing: 10) {
@@ -263,7 +306,9 @@ struct TalkTexts: View {
                 Text.caption(caption)
                     .font(large ? .title3 : .body)
                     .multilineTextAlignment(centered ? .center : .leading)
-                    .lineLimit(large ? 6 : 4)
+                    .lineLimit(captionLines ?? (large ? 6 : 4))
+                    // The latest words stay; Transcript has the rest.
+                    .truncationMode(captionLines == nil ? .tail : .head)
                     .contentTransition(.opacity)
                     .accessibilityAddTraits(.updatesFrequently)
             }
@@ -273,14 +318,14 @@ struct TalkTexts: View {
                     .multilineTextAlignment(centered ? .center : .leading)
                     .padding(.horizontal, 24)
             }
-            if let hint = session.hint {
+            if showsHint, let hint = session.hint {
                 Text(hint)
                     .font(.footnote)
                     .foregroundStyle(Theme.tertiaryText)
-                    .multilineTextAlignment(.center)
+                    .multilineTextAlignment(centered ? .center : .leading)
             }
         }
-        .frame(maxWidth: 520)
+        .frame(maxWidth: 520, alignment: centered ? .center : .leading)
         .accessibilityElement(children: .combine)
     }
 }
@@ -378,6 +423,7 @@ private nonisolated struct HuggingHeight: Layout {
 /// The controls, or what replaces them: the approval card, a request card, Open Settings, Try Again.
 private struct TalkBottom: View {
     let session: any TalkDisplay
+    var showsLabels = true
 
     var body: some View {
         switch session.phase {
@@ -408,7 +454,7 @@ private struct TalkBottom: View {
                 }
             }
         default:
-            CallControls(session: session)
+            CallControls(session: session, showsLabels: showsLabels)
         }
     }
 }
@@ -446,28 +492,32 @@ private struct ChoiceButtons: View {
 struct CallControls: View {
     let session: any TalkDisplay
     var compact = false
+    /// At the accessibility text sizes the labels give way; a long press shows each in the Large
+    /// Content Viewer and VoiceOver reads them as before (`docs/voice.md` §4.5).
+    var showsLabels = true
 
     var body: some View {
         HStack(spacing: compact ? 4 : 6) {
             CallButton(
                 symbol: session.isMuted ? "mic.slash.fill" : "mic.fill",
                 label: session.isMuted ? "Muted" : "Mute",
-                isOn: session.isMuted, compact: compact,
+                isOn: session.isMuted, compact: compact, showsLabel: showsLabels,
                 action: session.toggleMute
             )
             .accessibilityLabel(session.isMuted ? "Unmute" : "Mute")
             .keyboardShortcut(.space, modifiers: [])
             #if os(iOS)
-            RouteControl(session: session, compact: compact)
+            RouteControl(session: session, compact: compact, showsLabel: showsLabels)
             #endif
             if !compact {
-                CallButton(symbol: "keyboard", label: "Type", compact: compact) { TalkActions.type(session) }
+                CallButton(symbol: "keyboard", label: "Type", compact: compact, showsLabel: showsLabels) { TalkActions.type(session) }
                     .accessibilityHint("Minimises the call and puts the cursor in the field")
             }
             CallButton(symbol: session.showsCaptions ? "captions.bubble.fill" : "captions.bubble", label: "Captions",
-                       isOn: false, compact: compact) { session.showsCaptions.toggle() }
+                       isOn: false, compact: compact, showsLabel: showsLabels) { session.showsCaptions.toggle() }
                 .accessibilityValue(session.showsCaptions ? Text("On") : Text("Off"))
-            CallButton(symbol: "phone.down.fill", label: "End", tint: Theme.danger, compact: compact, action: TalkCenter.shared.end)
+            CallButton(symbol: "phone.down.fill", label: "End", tint: Theme.danger, compact: compact,
+                       showsLabel: showsLabels, action: TalkCenter.shared.end)
                 .accessibilityLabel("End call")
         }
         .padding(.top, compact ? 0 : 12)
@@ -496,6 +546,7 @@ struct CallButton: View {
     var isOn = false
     var tint: Color?
     var compact = false
+    var showsLabel = true
     let action: () -> Void
 
     private var diameter: CGFloat { compact ? 44 : 56 }
@@ -509,15 +560,18 @@ struct CallButton: View {
                     .frame(width: diameter, height: diameter)
                     .background(tint ?? (isOn ? Theme.ink : Theme.controlFill), in: Circle())
                     .contentTransition(.symbolEffect(.replace))
-                Text(label)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Theme.secondaryText)
-                    .lineLimit(1)
+                if showsLabel {
+                    Text(label)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                }
             }
             .frame(width: compact ? 54 : 64)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
+        .accessibilityShowsLargeContentViewer { Label(label, systemImage: symbol) }
         .accessibilityLabel(label)
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
@@ -529,6 +583,7 @@ struct CallButton: View {
 private struct RouteControl: View {
     let session: any TalkDisplay
     let compact: Bool
+    var showsLabel = true
 
     var body: some View {
         VStack(spacing: 6) {
@@ -542,12 +597,15 @@ private struct RouteControl: View {
                     .opacity(0.02)
             }
             .frame(width: compact ? 44 : 56, height: compact ? 44 : 56)
-            Text(name)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(Theme.secondaryText)
-                .lineLimit(1)
+            if showsLabel {
+                Text(name)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
+            }
         }
         .frame(width: compact ? 54 : 64)
+        .accessibilityShowsLargeContentViewer { Label(name, systemImage: symbol) }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Audio: \(name)")
         .accessibilityHint("Chooses where the call plays")
@@ -656,7 +714,9 @@ struct TalkPanel: View {
         .onTapGesture { if session.phase == .speaking { session.interrupt() } }
         .animation(reduceMotion ? .easeInOut(duration: 0.25) : Theme.spring, value: session.phase)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(session.speakerName)
+        // "Talking with Hermes, Listening" (design `duoInnerLandscapeTalk`).
+        .accessibilityLabel("Talking with \(session.speakerName)")
+        .accessibilityValue(session.status)
     }
 
     @ViewBuilder private var panelBottom: some View {

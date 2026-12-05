@@ -71,17 +71,29 @@ follows its behaviour where this doc is silent.
   - A tab dragged out of the strip and dropped outside any window, or **Open in New Window** from
     the strip's … menu, gets its own window (`InspectorTabWindow`). Closing that window puts the tab
     back in the chat's Inspector.
-- **iPad:**
-  - In landscape with a regular width of at least 700 pt, the panel sits beside the chat with the
-    same widths as on the Mac, and the sidebar hides while it's open (the toolbar's sidebar button
-    brings it back).
-  - In portrait and narrow windows it uses the iPhone sheet.
-- **iPhone** (and iPad portrait):
+- **iPad and the iPhone Duo's inner display** (`WindowLayout.inspectorPlacement`, decided by the
+  window's size and size class, never the device or its orientation):
+  - In a regular-width window wider than tall and at least 700 pt wide (landscape), the panel sits
+    beside the chat with the same widths as on the Mac, and the sidebar hides while it's open (the
+    toolbar's sidebar button brings it back).
+  - A column narrower than 585 pt (the Duo's inner display in landscape, where 60% of the window
+    gives it 570 pt) moves + from the tab row into the strip's … menu as New Tab, which opens the
+    same `openMenu` (`duoInnerInspector`). An iPad's column keeps its 600 pt and its +. The Mac
+    keeps + where it is.
+  - In any other regular-width window (portrait) it's a centered form sheet at full height
+    (`duoInnerPortraitInspectorSheet`): the tab strip on top, the tab's content in its card, the
+    chat dimmed behind it and no title bar. It's never a trailing sheet (`docs/design-to-swiftui.md`
+    §5).
+  - In a compact-width window (a Split View half) it uses the iPhone sheet.
+- **iPhone** (and the Duo's outer display):
   - A sheet with two heights. Medium (`inspectorSheet`) keeps the end of the chat and the composer
     in view and usable behind it; the sheet is glass and the tab's content sits in a solid card.
     Large (`inspectorChanges`) is full height on the sheet's solid fill, with a title bar.
+    At the accessibility text sizes it opens large (`duoOuterInspectorSheetAx5`), so the tabs and
+    their content have room, and the height the person picks isn't kept.
   - `inspectorPill` above the composer shows the current tab, an ink dot while Hermes uses it, and
-    "+N" for the others. Tapping it opens the sheet. It shows only while the chat has tabs and the
+    "+N" for the others. Tapping it opens the sheet (the form sheet in a regular-width portrait
+    window, which shows the pill too). It shows only while the chat has tabs and the
     sheet is closed. A Bot's Screen running on the gateway doesn't bring it up on its own (it may
     run for hours, Hermes not using it, and the pill would sit over every one of that Bot's chats);
     Open Screen in the Bot's ··· menu opens it (§2.6), and from then the Screen is a tab like any

@@ -312,13 +312,13 @@ struct MemoryProviderSetupSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button { dismiss() } label: { BarItemLabel("Cancel", systemImage: "xmark") }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if isSaving {
                         Spinner()
                     } else {
-                        Button("Save", action: save).disabled(form.map { !$0.isComplete(edits: edits) } ?? true)
+                        Button(action: save) { BarItemLabel("Save", systemImage: "checkmark") }.disabled(form.map { !$0.isComplete(edits: edits) } ?? true)
                     }
                 }
             }
@@ -441,11 +441,11 @@ struct MemoryProviderInstallSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(outcome == nil ? "Cancel" : "Done") { dismiss() }
+                    Button { dismiss() } label: { BarItemLabel(outcome == nil ? "Cancel" : "Done", systemImage: "xmark") }
                 }
                 if outcome == nil, let setup = form?.setup, setup.hasSteps, !setup.installed {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Install", action: install).disabled(isInstalling)
+                        Button(action: install) { BarItemLabel("Install", systemImage: "checkmark") }.disabled(isInstalling)
                     }
                 }
             }

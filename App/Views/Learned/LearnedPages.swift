@@ -306,13 +306,26 @@ struct LearnedPage: View {
             if geometry.size.width < geometry.size.height {
                 column(height: geometry.size.height)
             } else {
-                sideBySide(width: geometry.size.width)
+                sideBySide(width: geometry.size.width, fold: Self.bookFold(in: geometry))
             }
             #else
-            sideBySide(width: geometry.size.width)
+            sideBySide(width: geometry.size.width, fold: nil)
             #endif
         }
     }
+
+    #if os(iOS)
+    /// The iPhone Duo's fold when it runs down the page (book), in the page's own coordinates;
+    /// `nil` flat, in tabletop and on every other device.
+    private static func bookFold(in geometry: GeometryProxy) -> CGRect? {
+        guard #available(iOS 27.1, *) else { return nil }
+        let layout = FoldLayout(
+            size: geometry.size,
+            divisions: geometry.reservedRegions(kind: .division).map(\.frame)
+        )
+        return layout.split == .sideBySide ? layout.fold : nil
+    }
+    #endif
 
     private func column(height: CGFloat) -> some View {
         ScrollView {
@@ -332,9 +345,17 @@ struct LearnedPage: View {
         }
     }
 
-    private func sideBySide(width: CGFloat) -> some View {
-        let side = min(max(width * 0.36, 320), 460)
-        return HStack(alignment: .top, spacing: 20) {
+    private func sideBySide(width: CGFloat, fold: CGRect?) -> some View {
+        var side = min(max(width * 0.36, 320), 460)
+        var gap: CGFloat = 20
+        // Beside the iPhone Duo's fold the map ends where the fold starts and the story starts
+        // where it ends, one half each (docs/iphone-duo-design.md, book and tabletop), when both
+        // halves are wide enough for them.
+        if let fold, fold.minX - 24 >= 320, width - 24 - fold.maxX >= 320 {
+            side = width - 24 - fold.maxX
+            gap = fold.width
+        }
+        return HStack(alignment: .top, spacing: gap) {
             VStack(alignment: .leading, spacing: 14) {
                 #if os(macOS)
                 // The Mac draws its own large title (`macLearned`).

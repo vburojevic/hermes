@@ -88,6 +88,7 @@ private struct MediaViewerHost: ViewModifier {
             #if os(iOS)
             .fullScreenCover(item: $presenter.request) { request in
                 viewer(request)
+                    .coverContainer()
                     .modifier(ZoomFrom(id: request.transitionID, namespace: namespace, enabled: !reduceMotion))
             }
             #else

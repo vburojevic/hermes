@@ -76,6 +76,18 @@ so the keyboard moving doesn't redraw the composer), and the bar's height is nev
 chat's jump pill sits in the same room: while a menu leaves it none, it steps aside rather than
 rise over the top bar.
 
+On an iPhone Duo held partly folded, nothing under a screen crosses the fold (`fold.elyx`
+`duoBookChat`, `duoTabletopChat`; [iphone-duo-design.md](iphone-duo-design.md)). The screen reads
+the fold's reserved region (`reservedRegions(kind: .division)`) and `FoldLayout` decides from it and
+the screen's size, never from a midpoint. With the fold down the screen (book), the composer and the
+bars of a group chat, a helper's page and a Board card move into the trailing half, or the leading
+one when the trailing half is under 320 pt and the leading one is wider; the jump pill moves with
+them. With the fold across it (tabletop), the composer stays below the fold and its menus stop at
+the fold's lower edge, as they stop at the top bar. For a screen laid out in columns, `FoldLayout`
+splits them evenly either side, keeping the outer margins and widening the gap at the fold. The bar
+moves without animation and nothing follows the hinge. Held flat, before iOS 27.1, on other iPhones,
+iPad and the Mac, the bar spans the screen as above.
+
 The trailing button is the only tinted control:
 
 | Situation | Trailing button |
@@ -190,7 +202,11 @@ its states, audio and system integration, is in [voice.md](voice.md) §4.
   its own.
 - **A narrow Mac window** (under 700 pt, `macNarrow480`): the processes chip shows only its
   count and the project chip drops its branch, so Send keeps its place (`docs/chat.md` §4).
-- The slash and `@` menus follow the arrow keys, Tab and Escape, with key hints on iPad and Mac.
+- The slash and `@` menus follow the arrow keys, Tab and Escape. The slash menu's key hints
+  (Move, Choose, Complete · esc Close) show on the Mac, and on iPhone and iPad while a hardware
+  keyboard is connected (`GCKeyboard.coalesced`, `HardwareKeyboard`), on any display: the iPhone
+  Duo's outer and inner displays alike, never chosen by the device. With the on-screen keyboard
+  they are gone. VoiceOver skips the key line. A group chat's `@` menu has no key hints.
 - **Paste** (⌘V, Edit ▸ Paste, the field's edit menu): files copied in the Finder or the Files
   app attach as files (pictures among them as pictures); a copied picture attaches as a picture,
   even with its address alongside it (a browser's Copy Image); text goes into the field (pasted

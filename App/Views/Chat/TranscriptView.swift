@@ -486,6 +486,8 @@ struct TranscriptView: View {
                         if fits != pillFits { pillFits = fits }
                     }
                     .padding(.bottom, Self.pillGap)
+                    // Into the composer's half beside the iPhone Duo's fold (`docs/chat.md` §5).
+                    .clearOfFold()
                     .transition(reduceMotion ? .opacity : .offset(y: 12).combined(with: .scale(scale: 0.9)).combined(with: .opacity))
             }
         }

@@ -79,7 +79,7 @@ struct BoardCardDetailView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollEdgeEffectStyle(.soft, for: .bottom)
-        .safeAreaBar(edge: .bottom) { bottomBar(card, state: state) }
+        .bottomBarClearOfFold { bottomBar(card, state: state) }
         #if os(iOS)
         .navigationTitle(inInspector ? "" : card.title)
         .navigationBarTitleDisplayMode(.inline)

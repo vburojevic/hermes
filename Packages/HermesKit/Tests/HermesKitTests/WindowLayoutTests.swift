@@ -16,6 +16,13 @@ struct WindowLayoutTests {
         #expect(layout.docksSidebar)
     }
 
+    @Test func theBoardOffersFilterWhereItsBarHasRoom() {
+        #expect(WindowLayout.boardBarShowsFilter(isCompact: false, barIsVertical: false))
+        #expect(!WindowLayout.boardBarShowsFilter(isCompact: true, barIsVertical: false))
+        #expect(WindowLayout.boardBarShowsFilter(isCompact: true, barIsVertical: true))
+        #expect(WindowLayout.boardBarShowsFilter(isCompact: false, barIsVertical: true))
+    }
+
     @Test func theSidebarStepsAsideBelowSevenHundred() {
         #expect(layout(at: 700).docksSidebar)
         #expect(!layout(at: 700).isNarrow)
@@ -175,5 +182,138 @@ struct WindowLayoutTests {
         layout.toggleSidebar()
         layout.inspectorChanged(open: true)
         #expect(!layout.showsSidebarOver)
+    }
+
+    // MARK: Where the iPhone and iPad sidebar rests
+
+    @Test func aWindowTallerThanWideRestsWithTheSidebarAway() {
+        #expect(WindowLayout.restsSidebarHidden(width: 820, height: 1180))  // iPad, portrait
+        #expect(WindowLayout.restsSidebarHidden(width: 669, height: 951))  // iPhone Duo inner, portrait
+        #expect(WindowLayout.restsSidebarHidden(width: 1000, height: 1001))
+        #expect(!WindowLayout.restsSidebarHidden(width: 1000, height: 1000))
+        #expect(!WindowLayout.restsSidebarHidden(width: 1001, height: 1000))
+    }
+
+    @Test func aWideWindowUnderSevenHundredPointsRestsWithTheSidebarAway() {
+        #expect(WindowLayout.restsSidebarHidden(width: 699, height: 600))
+        #expect(!WindowLayout.restsSidebarHidden(width: 700, height: 600))
+        #expect(!WindowLayout.restsSidebarHidden(width: 700, height: 700))
+        #expect(WindowLayout.restsSidebarHidden(width: 700, height: 701))
+    }
+
+    @Test func aLandscapeWindowKeepsTheSidebarBesideTheDetail() {
+        #expect(!WindowLayout.restsSidebarHidden(width: 1180, height: 820))  // iPad, landscape
+        #expect(!WindowLayout.restsSidebarHidden(width: 951, height: 669))  // iPhone Duo inner, landscape
+        #expect(!WindowLayout.restsSidebarHidden(width: 1366, height: 1024))
+    }
+
+    // MARK: Where a call goes
+
+    private func talk(_ width: Double, _ height: Double, regularWidth: Bool, compactHeight: Bool)
+        -> WindowLayout.TalkArrangement {
+        WindowLayout.talkArrangement(width: width, height: height, isRegularWidth: regularWidth,
+                                     isCompactHeight: compactHeight)
+    }
+
+    @Test func aRegularWidthWindowWiderThanTallFloatsTheCall() {
+        #expect(talk(1180, 820, regularWidth: true, compactHeight: false) == .panel)  // iPad, landscape
+        #expect(talk(951, 669, regularWidth: true, compactHeight: false) == .panel)  // iPhone Duo inner, landscape
+        #expect(talk(956, 440, regularWidth: true, compactHeight: true) == .panel)  // a large iPhone, landscape
+    }
+
+    @Test func aTallWindowGivesTheCallTheWholeScreen() {
+        #expect(talk(820, 1180, regularWidth: true, compactHeight: false) == .stacked)  // iPad, portrait
+        #expect(talk(669, 951, regularWidth: true, compactHeight: false) == .stacked)  // iPhone Duo inner, portrait
+        #expect(talk(466, 678, regularWidth: false, compactHeight: false) == .stacked)  // iPhone Duo outer
+        #expect(talk(472, 669, regularWidth: false, compactHeight: false) == .stacked)  // a Split View half
+        #expect(talk(402, 874, regularWidth: false, compactHeight: false) == .stacked)  // iPhone
+        #expect(talk(1000, 1000, regularWidth: true, compactHeight: false) == .stacked)
+    }
+
+    @Test func aShortWindowPutsTheFaceBesideTheWords() {
+        #expect(talk(678, 466, regularWidth: false, compactHeight: true) == .sideBySide)  // iPhone Duo outer, landscape
+        #expect(talk(874, 402, regularWidth: false, compactHeight: true) == .sideBySide)  // iPhone, landscape
+    }
+
+    @Test func aWideCompactWidthWindowIsNotAPanel() {
+        // A compact-width window wider than tall (a narrow iPad window) stays full screen.
+        #expect(talk(700, 500, regularWidth: false, compactHeight: false) == .stacked)
+    }
+
+    @Test func theAccessibilitySizesCondenseTheFullScreenCall() {
+        let style = WindowLayout.TalkScreenStyle(arrangement: .stacked, needsRoom: false, isAccessibilitySize: true)
+        #expect(style == WindowLayout.TalkScreenStyle(compactFace: true, showsHint: false, captionLines: 2,
+                                                      showsButtonLabels: false))
+        let beside = WindowLayout.TalkScreenStyle(arrangement: .sideBySide, needsRoom: false, isAccessibilitySize: true)
+        #expect(beside.captionLines == 2)
+        #expect(!beside.showsButtonLabels)
+    }
+
+    @Test func theLargerTextSizesKeepTheWholeCall() {
+        let style = WindowLayout.TalkScreenStyle(arrangement: .stacked, needsRoom: false, isAccessibilitySize: false)
+        #expect(style == WindowLayout.TalkScreenStyle(compactFace: false, showsHint: true, captionLines: nil,
+                                                      showsButtonLabels: true))
+    }
+
+    @Test func theFaceBesideTheWordsIsAlwaysCompact() {
+        let style = WindowLayout.TalkScreenStyle(arrangement: .sideBySide, needsRoom: false, isAccessibilitySize: false)
+        #expect(style.compactFace)
+        #expect(style.showsHint)
+        #expect(style.showsButtonLabels)
+    }
+
+    @Test func aCardOrAnAskShrinksTheFace() {
+        #expect(WindowLayout.TalkScreenStyle(arrangement: .stacked, needsRoom: true, isAccessibilitySize: false).compactFace)
+    }
+
+    @Test func thePanelIsNotCondensed() {
+        let style = WindowLayout.TalkScreenStyle(arrangement: .panel, needsRoom: false, isAccessibilitySize: true)
+        #expect(style.showsButtonLabels)
+        #expect(style.captionLines == nil)
+    }
+
+    // MARK: Where the Inspector opens
+
+    private func inspector(_ width: Double, _ height: Double, regularWidth: Bool, accessibility: Bool = false)
+        -> WindowLayout.InspectorPlacement {
+        WindowLayout.inspectorPlacement(width: width, height: height, isRegularWidth: regularWidth,
+                                        isAccessibilitySize: accessibility)
+    }
+
+    @Test func aRegularWidthLandscapeWindowPutsTheInspectorBesideTheChat() {
+        #expect(inspector(1180, 820, regularWidth: true) == .column)  // iPad, landscape
+        #expect(inspector(951, 669, regularWidth: true) == .column)  // iPhone Duo inner, landscape
+        #expect(inspector(951, 669, regularWidth: true, accessibility: true) == .column)
+    }
+
+    @Test func aRegularWidthPortraitWindowCentersTheInspector() {
+        #expect(inspector(820, 1180, regularWidth: true) == .formSheet)  // iPad, portrait
+        #expect(inspector(669, 951, regularWidth: true) == .formSheet)  // iPhone Duo inner, portrait
+        #expect(inspector(699, 600, regularWidth: true) == .formSheet)  // under 700 pt
+        #expect(inspector(700, 600, regularWidth: true) == .column)
+    }
+
+    @Test func aCompactWidthWindowOpensTheInspectorFromTheBottom() {
+        #expect(inspector(466, 678, regularWidth: false) == .sheet(startsLarge: false))  // iPhone Duo outer
+        #expect(inspector(678, 466, regularWidth: false) == .sheet(startsLarge: false))  // iPhone Duo outer, landscape
+        #expect(inspector(472, 669, regularWidth: false) == .sheet(startsLarge: false))  // a Split View half
+        #expect(inspector(402, 874, regularWidth: false) == .sheet(startsLarge: false))  // iPhone
+    }
+
+    @Test func aNarrowInspectorColumnFoldsNewTabIntoMore() {
+        #expect(WindowLayout.inspectorFoldsNewTab(columnWidth: 951 * 0.6))  // iPhone Duo inner, landscape
+        #expect(WindowLayout.inspectorFoldsNewTab(columnWidth: 405))  // the design's Duo column
+        #expect(WindowLayout.inspectorFoldsNewTab(columnWidth: 380))  // the column's narrowest
+    }
+
+    @Test func anIPadInspectorColumnKeepsNewTabInTheBar() {
+        #expect(!WindowLayout.inspectorFoldsNewTab(columnWidth: 600))  // iPad, landscape
+        #expect(!WindowLayout.inspectorFoldsNewTab(columnWidth: 720))
+        #expect(!WindowLayout.inspectorFoldsNewTab(columnWidth: 0))  // not measured yet
+    }
+
+    @Test func theAccessibilitySizesOpenTheInspectorSheetAtFullHeight() {
+        #expect(inspector(466, 678, regularWidth: false, accessibility: true) == .sheet(startsLarge: true))
+        #expect(inspector(669, 951, regularWidth: true, accessibility: true) == .formSheet)
     }
 }

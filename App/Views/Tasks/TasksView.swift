@@ -506,7 +506,7 @@ struct NewTaskView: View {
                 Button("Cancel", systemImage: "xmark") { dismiss() }
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Create", action: save)
+                Button(action: save) { BarItemLabel("Create", systemImage: "checkmark") }
                     .buttonStyle(.glassProminent)
                     .tint(Theme.ink)
                     .disabled(!canSave)

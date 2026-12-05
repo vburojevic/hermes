@@ -127,6 +127,13 @@ tries the socket again. The socket stays open while any board or card view is on
   as a large sheet. At the accessibility text sizes the iPad keeps the portrait layout in both
   orientations, so a card never squeezes beside the inspector, and the counts move under the
   board's name and wrap (`ipadBoardAx5`).
+- **iPhone Duo, inner display:** the iPad Board. Where the fold runs down the board (the inner
+  display in landscape, held flat or as a book), the columns sit either side of it: each one
+  fills its half with 20 pt margins, so none crosses the fold, and the board rests on a whole
+  page each time it stops scrolling (`FoldLayout.Grid.pages`). Beside a fold off the middle, the
+  columns fill the wider side alone. The columns are the same flat and folded, so folding moves
+  nothing. A fold across the board (tabletop, or the inner display in portrait) and a fold that
+  leaves neither side 255 pt keep the iPad layout.
 - **Mac** (`macBoard`):
   - All columns side by side, scrolling sideways; the inspector on the right when a card is
     selected.

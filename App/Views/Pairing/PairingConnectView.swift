@@ -329,6 +329,9 @@ struct PairingConnectView: View {
                     .disabled(access.map { $0.problem(savedSecret: savedAccessSecret) != nil } ?? true)
                 }
             }
+            // Pair has no symbol in the design yet, so the sheet keeps Cancel and Pair together in
+            // a horizontal bar.
+            .keepsHorizontalBar()
         }
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 520)

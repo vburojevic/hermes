@@ -344,6 +344,9 @@ struct ModelPickerView: View {
                     .disabled(workspace.isRefreshingModels)
                 }
             }
+            // The design gives Refresh no title for the iPhone Duo's vertical bar, so the picker
+            // keeps its horizontal bar there (`docs/design-to-swiftui.md` §5).
+            .keepsHorizontalBar()
         }
         #if os(macOS)
         .frame(width: 380, height: 520)

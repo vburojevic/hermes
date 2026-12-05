@@ -1,9 +1,11 @@
 import HermesKit
 import SwiftUI
 
-/// Where the Inspector shows (`docs/inspector.md` §1): beside the chat on the Mac and iPad in
-/// landscape, a two-height sheet on iPhone and iPad in portrait. It also tells the model whether
-/// it's on screen, so Hermes's requests are answered only while the person can see them.
+/// Where the Inspector shows (`docs/inspector.md` §1): beside the chat on the Mac and in a
+/// regular-width window wider than tall, a centered sheet in any other regular-width window and a
+/// two-height sheet in a compact-width one (`WindowLayout.inspectorPlacement`). It also tells the
+/// model whether it's on screen, so Hermes's requests are answered only while the person can see
+/// them.
 struct InspectorPresentation: ViewModifier {
     let conversation: ConversationModel
     let workspace: BotWorkspace
@@ -20,8 +22,27 @@ struct InspectorPresentation: ViewModifier {
     /// the window's edge, with the panel over the chat beside it.
     @State private var overChat = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// The chat's size, for the sheet's placement; the column is the caller's call (`usesPanel`).
+    @State private var size = CGSize.zero
+    #endif
 
     private var inspector: InspectorModel { conversation.inspector }
+
+    #if os(iOS)
+    /// How the sheet shows where the Inspector isn't beside the chat: a window the column would
+    /// suit but the caller kept it from (the chat narrower than its window) gets the centered
+    /// sheet.
+    private var sheetPlacement: WindowLayout.InspectorPlacement {
+        let placement = WindowLayout.inspectorPlacement(
+            width: size.width, height: size.height, isRegularWidth: widthClass == .regular,
+            isAccessibilitySize: typeSize.isAccessibilitySize
+        )
+        return placement == .column ? .formSheet : placement
+    }
+    #endif
 
     private var maxPanelWidth: CGFloat {
         max(380, windowWidth > 0 ? windowWidth * 0.6 : 720)
@@ -71,8 +92,10 @@ struct InspectorPresentation: ViewModifier {
                 get: { !usesPanel && inspector.isPresented },
                 set: { if !usesPanel { inspector.isPresented = $0 } }
             )) {
-                InspectorSheet(inspector: inspector, conversation: conversation, workspace: workspace)
+                InspectorSheet(inspector: inspector, conversation: conversation, workspace: workspace,
+                               placement: sheetPlacement)
             }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
             #endif
             .onChange(of: usesPanel, initial: true) { _, panel in inspector.prefersPanel = panel }
             .onChange(of: inspector.isPresented, initial: true) { _, _ in syncPlacement() }
@@ -171,16 +194,21 @@ private struct PanelChrome: ViewModifier {
 #if os(iOS)
 /// The iPhone sheet (`inspectorSheet`, `inspectorChanges`, `inspectorOpen`): medium keeps the end
 /// of the chat and the composer in view and is glass, with the content in a solid card; large is
-/// full height with a title bar.
+/// full height with a title bar. At the accessibility text sizes it opens large
+/// (`duoOuterInspectorSheetAx5`). In a regular-width window it is a centered form sheet over the
+/// dimmed chat, its tabs on top and the content in the card (`duoInnerPortraitInspectorSheet`).
 private struct InspectorSheet: View {
     let inspector: InspectorModel
     let conversation: ConversationModel
     let workspace: BotWorkspace
+    let placement: WindowLayout.InspectorPlacement
 
     @State private var detent = PresentationDetent.medium
     @Environment(\.colorScheme) private var colorScheme
 
-    private var isLarge: Bool { detent == .large }
+    private var isForm: Bool { placement == .formSheet }
+    /// Full height with a title bar; the form sheet keeps the card and has no title bar.
+    private var isLarge: Bool { !isForm && detent == .large }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -214,13 +242,20 @@ private struct InspectorSheet: View {
             }
         }
         .environment(\.inspectorModel, nil)
-        .presentationDetents([.medium, .large], selection: $detent)
-        .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        .presentationDetents(isForm ? [.large] : [.medium, .large], selection: $detent)
+        .modifier(FormSizing(isForm: isForm))
+        .presentationBackgroundInteraction(isForm ? .disabled : .enabled(upThrough: .medium))
         .presentationContentInteraction(.resizes)
-        .presentationDragIndicator(.visible)
+        .presentationDragIndicator(isForm ? .hidden : .visible)
         .presentationBackground(isLarge ? AnyShapeStyle(Theme.sheetBackground) : AnyShapeStyle(.clear))
-        .onChange(of: detent) { _, new in inspector.sheetHeight = new == .large ? .large : .medium }
-        .onAppear { detent = inspector.sheetHeight == .large ? .large : .medium }
+        // Only the person's own drag is remembered: never the form sheet's height, nor the full
+        // height the accessibility sizes start at.
+        .onChange(of: detent) { _, new in
+            if !isForm, !startsLarge { inspector.sheetHeight = new == .large ? .large : .medium }
+        }
+        .onChange(of: placement, initial: true) { _, _ in
+            detent = isForm || startsLarge || inspector.sheetHeight == .large ? .large : .medium
+        }
         .onChange(of: colorScheme, initial: true) { _, scheme in inspector.isDark = scheme == .dark }
         .alert("Open Address", isPresented: Binding(get: { inspector.showsAddressPrompt }, set: { inspector.showsAddressPrompt = $0 })) {
             SheetAddressPrompt(inspector: inspector)
@@ -228,6 +263,8 @@ private struct InspectorSheet: View {
             Text("A page, a localhost port on \(inspector.gatewayMachineName), or a file on it.")
         }
     }
+
+    private var startsLarge: Bool { placement == .sheet(startsLarge: true) }
 
     private var header: some View {
         HStack {
@@ -262,6 +299,19 @@ private struct InspectorSheet: View {
         .padding(.horizontal, 14)
         .padding(.top, 14)
         .padding(.bottom, 10)
+    }
+}
+
+/// The centered form sheet in a regular-width window; a sheet from the bottom elsewhere.
+private struct FormSizing: ViewModifier {
+    let isForm: Bool
+
+    func body(content: Content) -> some View {
+        if isForm {
+            content.presentationSizing(.form)
+        } else {
+            content
+        }
     }
 }
 
@@ -365,7 +415,13 @@ struct InspectorToolbarButton: View {
         Button {
             inspector.toggle()
         } label: {
+            // A Label, so the iPhone Duo's vertical bar and its More menu show the title
+            // (`docs/chat.md` §4); a horizontal bar still shows only the symbol.
+            #if os(macOS)
             Image(systemName: "sidebar.right")
+            #else
+            Label("Inspector", systemImage: "sidebar.right")
+            #endif
         }
         .modifier(OpenProminence(isOpen: inspector.isPresented))
         .accessibilityLabel(inspector.isPresented ? "Hide Inspector" : "Show Inspector")
