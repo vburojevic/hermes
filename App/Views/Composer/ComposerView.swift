@@ -539,7 +539,7 @@ struct ComposerView: View {
         .glassEffect(.regular, in: .rect(cornerRadius: sizing.cornerRadius))
         .contentShape(RoundedRectangle(cornerRadius: sizing.cornerRadius, style: .continuous))
         .onTapGesture { if !recorder.isActive { focused.wrappedValue = true } }
-        .onGeometryChange(for: CGFloat.self, of: \.size.width) { panelWidth = $0 }
+        .onGeometryChange(for: CGFloat.self) { ($0.size.width / 48).rounded() * 48 } action: { panelWidth = $0 }
     }
 
     /// Short on room for the reply bar's quotes (`replyQuotesCapped`): an iPhone with the keyboard

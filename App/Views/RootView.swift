@@ -800,8 +800,8 @@ struct MainView: View {
             #if os(macOS)
             // ⌘K: the search palette over the window; a click outside closes it.
             .overlay(alignment: .top) {
-                if let router, router.showsSearchPalette {
-                    ZStack(alignment: .top) {
+                ZStack(alignment: .top) {
+                    if let router, router.showsSearchPalette {
                         Color.black.opacity(0.001)
                             .onTapGesture { router.showsSearchPalette = false }
                         SearchPalette(workspace: workspace, router: router)
@@ -809,8 +809,8 @@ struct MainView: View {
                             .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
                     }
                 }
+                .animation(.snappy(duration: 0.18), value: router?.showsSearchPalette)
             }
-            .animation(.snappy(duration: 0.18), value: router?.showsSearchPalette)
             #if DEBUG
             // `-HERMES_PALETTE <text>` opens ⌘K with it typed (screenshots).
             .task {
@@ -904,7 +904,10 @@ struct MainView: View {
         // kept the Mac's split view resizing it in a loop until AppKit gave up and crashed.
         .environment(\.windowWidth, windowWidth)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            windowWidth = width
+            // Only InspectorPresentation's maxPanelWidth reads windowWidth; quantizing avoids
+            // invalidating the entire split view on every pixel during window/panel animations.
+            let bucket = (width / 32).rounded() * 32
+            if bucket != windowWidth { windowWidth = bucket }
             #if os(macOS)
             router?.layout.resize(to: Double(width))
             #endif

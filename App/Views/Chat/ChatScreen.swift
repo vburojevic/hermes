@@ -134,15 +134,27 @@ struct ChatScreen: View {
                     .accessibilityHidden(true)
             }
         }
+        #if !os(macOS)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { chatLayerFrame = $0 }
         .animation(reduceMotion ? .easeOut(duration: 0.2) : .snappy(duration: 0.3), value: botCardsPanelIsOpen)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0; refitLift() }
+        #endif
+        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { height in
+            guard centersComposer else { return }
+            contentHeight = height
+            refitLift()
+        }
         // Clear of the iPhone Duo's fold: in book the composer moves into one half, in tabletop
         // it stays below the fold (`docs/chat.md` §5).
         .bottomBarClearOfFold(ceiling: ceiling) {
             bottomBar
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0; refitLift() }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { height in
+                    guard centersComposer else { return }
+                    barHeight = height
+                    refitLift()
+                }
+                #if !os(macOS)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { barTop = $0 }
+                #endif
         }
         .safeAreaBar(edge: .top) {
             VStack(spacing: 8) {
@@ -171,11 +183,13 @@ struct ChatScreen: View {
             .animation(.snappy(duration: 0.2), value: conversation.findText == nil)
             .animation(.easeOut(duration: 0.2), value: botCards?.isShown == true)
         }
+        #if !os(macOS)
         // The panel lies over the chat and never sizes it: a list taller than the room would
         // push the composer down, which would give the list more room. It lies over the bars
         // too, not in the content under them: the top bar draws its edge effect for a scroll
         // view below it, which with Increase Contrast was a grey band above the open list.
         .overlay { botCardsLayer }
+        #endif
         .onChange(of: conversation.draft) { closeBotCardsPanel() }
         .onChange(of: composerFocused) { _, focused in
             if focused { closeBotCardsPanel() }
@@ -230,7 +244,19 @@ struct ChatScreen: View {
         } message: { confirmation in
             Text(confirmation.message.isEmpty ? String(localized: "Hermes asks before switching to this model.") : confirmation.message)
         }
+        #if os(macOS)
+        // On macOS, screenSize is only consulted by BotCardsPlacement.resolve at the 824/948 pt
+        // breakpoints; bucketing prevents 60-120Hz ChatScreen invalidations while Sidebar or
+        // Inspector animates open/closed.
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            let w = proxy.size.width
+            return w >= 948 ? 948 : (w >= 824 ? 824 : 0)
+        } action: { bucket in
+            if screenSize.width != bucket { screenSize = CGSize(width: bucket, height: 0) }
+        }
+        #else
         .onGeometryChange(for: CGSize.self) { $0.size } action: { screenSize = $0 }
+        #endif
         // Steer from the inspector: the chat's composer takes the note.
         .onChange(of: conversation.helperSteerTarget) { _, target in
             if target != nil, isWide { composerFocused = true }
@@ -620,11 +646,15 @@ struct ChatScreen: View {
                     }
                     ComposerView(conversation: conversation, workspace: workspace, focused: $composerFocused, onVoiceMode: voiceModeAction)
                         .glassEffectID("composer", in: bottomGlass)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { height in
+                            guard centersComposer else { return }
+                            composerHeight = height
+                            refitLift()
+                        }
                     if centersComposer, !startsInProject {
                         centredChips
                             .padding(.top, 6)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height + 16 } action: { chipsHeight = $0 }
+                            .onGeometryChange(for: CGFloat.self) { ($0.size.height + 16).rounded() } action: { chipsHeight = $0; refitLift() }
                             .transition(ComposerView.rowAppears)
                     }
                 }
