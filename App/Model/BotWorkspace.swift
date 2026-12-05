@@ -511,6 +511,8 @@ final class BotWorkspace: Identifiable {
     private(set) var preferredEffort: ReasoningEffort?
 
     @ObservationIgnored private var conversations: [String: ConversationModel] = [:]
+    @ObservationIgnored private var conversationLRU: [String] = []
+    private static let maxCachedConversations = 12
     /// Chats with the person's own turn running (`ownTurnChanged`, `ownTurnCutOff`).
     @ObservationIgnored private var ownTurns = BusySignal.OwnTurns<ConversationModel>()
     @ObservationIgnored private var titleRefreshTasks: [String: Task<Void, Never>] = [:]
@@ -594,6 +596,7 @@ final class BotWorkspace: Identifiable {
         client = (apiKey?.isEmpty ?? true) ? nil : HermesClient(baseURL: bot.baseURL, apiKey: apiKey ?? "")
         conversations.values.forEach { $0.cancelAll() }
         conversations = [:]
+        conversationLRU.removeAll()
         closeSelection()
         draft = ConversationModel(workspace: self)
         hasFetchedSessions = false
@@ -673,13 +676,53 @@ final class BotWorkspace: Identifiable {
     }
 
     func conversation(forKey key: String) -> ConversationModel {
-        if let existing = conversations[key] { return existing }
+        if let existing = conversations[key] {
+            touchConversationLRU(key)
+            return existing
+        }
         // A waiting chat that's gone (sent, or deleted) has no chat to load under its key.
         if WaitingChat.isKey(key) { return draft }
         let session = allSessions.first { $0.stableID == key } ?? HermesSession(id: key)
         let conversation = ConversationModel(workspace: self, session: session)
         conversations[key] = conversation
+        touchConversationLRU(key)
+        evictInactiveConversationsIfNeeded(keeping: key)
         return conversation
+    }
+
+    private func touchConversationLRU(_ key: String) {
+        if let index = conversationLRU.firstIndex(of: key) {
+            conversationLRU.remove(at: index)
+        }
+        conversationLRU.append(key)
+    }
+
+    private func evictInactiveConversationsIfNeeded(keeping protectedKey: String) {
+        guard conversations.count > Self.maxCachedConversations else { return }
+        let activeKey: String? = if case .session(let k)? = selection { k } else { nil }
+        var index = 0
+        while conversations.count > Self.maxCachedConversations, index < conversationLRU.count {
+            let candidateKey = conversationLRU[index]
+            if candidateKey == protectedKey
+                || candidateKey == activeKey
+                || candidateKey == lastChatKey
+                || WaitingChat.isKey(candidateKey)
+            {
+                index += 1
+                continue
+            }
+            guard let model = conversations[candidateKey] else {
+                conversationLRU.remove(at: index)
+                continue
+            }
+            guard model.canEvictFromCache else {
+                index += 1
+                continue
+            }
+            model.cancelAll()
+            conversations.removeValue(forKey: candidateKey)
+            conversationLRU.remove(at: index)
+        }
     }
 
     /// The chats to keep current while the app is away: the one on screen, the Bots' own chats and
@@ -932,6 +975,9 @@ final class BotWorkspace: Identifiable {
         }
         conversations = conversations.filter { !WaitingChat.isKey($0.key) || $0.value !== conversation }
         conversations[session.stableID] = conversation
+        conversationLRU.removeAll { conversations[$0] == nil }
+        touchConversationLRU(session.stableID)
+        evictInactiveConversationsIfNeeded(keeping: session.stableID)
         // Filed under its session now: the background list no longer needs to hold it.
         backgroundChats.removeAll { $0 === conversation }
         if !allSessions.contains(where: { $0.stableID == session.stableID }) {

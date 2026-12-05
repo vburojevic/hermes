@@ -92,7 +92,7 @@ struct InflightNoticeTests {
     @Test func aFinishedDeliveryIsItsLineNotABubble() throws {
         let turn = InflightTurn(user: Self.completion("proc_1"), displayKind: "process_complete", startedAt: started)
         #expect(turn.userEntry(id: "live") == nil)
-        let notice = try #require(notice(turn))
+        let notice = try #require(self.notice(turn))
         #expect(notice.kind == "process_complete")
         guard case .process(let process)? = notice.work.first else { Issue.record("no process"); return }
         #expect(process.id == "proc_1")
@@ -124,7 +124,7 @@ struct InflightNoticeTests {
     @Test func aBatchIsOneLine() throws {
         let batch = "[IMPORTANT: 2 background processes completed. Treat these results as one batch and give one consolidated response; preserve failures and actionable results.]\n\n"
             + Self.completion("proc_1") + "\n\n" + Self.completion("proc_2", command: "npm run build", exit: 1)
-        let notice = try #require(notice(InflightTurn(user: batch, displayKind: "process_complete")))
+        let notice = try #require(self.notice(InflightTurn(user: batch, displayKind: "process_complete")))
         #expect(notice.work.count == 2)
         #expect(!notice.text.hasPrefix("[IMPORTANT"))
     }
@@ -140,7 +140,7 @@ struct InflightNoticeTests {
 
     @Test func helpersResultsAreTheirLine() throws {
         let single = "[ASYNC DELEGATION COMPLETE — deleg_2]\nA background subagent you dispatched earlier has finished.\n\nOriginal goal: Find the flaky test\nStatus: completed   API calls: 3   Duration: 40s\n--- RESULT ---\nIt's test_sync."
-        let notice = try #require(notice(InflightTurn(user: single, displayKind: "async_delegation_complete")))
+        let notice = try #require(self.notice(InflightTurn(user: single, displayKind: "async_delegation_complete")))
         #expect(notice.kind == "async_delegation_complete")
         #expect(notice.text == "Helper finished: Find the flaky test")
         #expect(InflightTurn(user: single).userEntry(id: "live") == nil)
