@@ -193,10 +193,12 @@ def rotate_token(body):
         return {"ok": True, "blips": ROTATION["blips"], "refuse": ROTATION["refuse"]}
 
 
-# `POST /api/mock/fail {status, reason, message, page, slow, close, seconds}`: the backend answers
-# every request with the failure the error catalog names (docs/errors.md §17.1), until `seconds`
-# pass (none: until the next `{}`). `/api/mock/*` always answers. See `failure_answer`.
-FAIL = {"status": 0, "reason": None, "message": None, "page": False, "slow": 0.0, "close": 0, "until": 0.0}
+# `POST /api/mock/fail {status, reason, message, page, slow, close, path, seconds}`: the backend
+# answers every request (or those under `path`) with the failure the error catalog names
+# (docs/errors.md §17.1), until `seconds` pass (none: until the next `{}`). `/api/mock/*` always
+# answers. See `failure_answer`.
+FAIL = {"status": 0, "reason": None, "message": None, "page": False, "slow": 0.0, "close": 0, "path": None,
+        "until": 0.0}
 CLOSE_REASONS = {4401: "unauthorized", 4403: "forbidden", 1011: "internal error", 1001: "going away"}
 
 
@@ -207,7 +209,7 @@ def configure_failure(body):
     with LOCK:
         FAIL.update(status=int(body.get("status") or 0), reason=body.get("reason"), message=body.get("message"),
                     page=bool(body.get("page")), slow=float(body.get("slow") or 0),
-                    close=int(body.get("close") or 0),
+                    close=int(body.get("close") or 0), path=body.get("path") or None,
                     until=time.time() + seconds if seconds else float("inf"))
         if not FAIL["status"] and not FAIL["slow"] and not FAIL["close"]:
             FAIL["until"] = 0.0
@@ -3365,11 +3367,12 @@ class Handler(BaseHTTPRequestHandler):
         - `page`: a web server's or proxy's HTML page instead, on every path: something other than
           Hermes on the port.
         - `slow`: every answer waits this long first; with no status, then answers as usual.
+        - `path`: only the requests under it fail (`/api/plugins/kanban/` for the Board alone).
         - `close`: sockets close with this code (4401, 4403, 1011…) right after they open, and the
           open ones close when it's switched on. Sockets are left to `close` and `authorized`.
         """
         fail = current_failure()
-        if not fail or path.startswith("/api/mock/"):
+        if not fail or path.startswith("/api/mock/") or (fail["path"] and not path.startswith(fail["path"])):
             return False
         if fail["slow"]:
             time.sleep(fail["slow"])

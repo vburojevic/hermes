@@ -111,6 +111,14 @@ public struct RefusedChange: Identifiable, Sendable, Equatable {
         message = undone ? "\(reason) \(String(localized: "It's back as it was."))" : reason
     }
 
+    /// The reason as Hermes said it, or the error's short cause when it said nothing
+    /// (`Problem.changeCause`).
+    public init(_ title: String, error: any Error, in context: Problem.Context, undone: Bool = true) {
+        self.title = title
+        let reason = Problem.changeCause(error, in: context)
+        message = undone ? "\(reason) \(String(localized: "It's back as it was."))" : reason
+    }
+
     public init(_ title: String, message: String) {
         self.title = title
         self.message = message

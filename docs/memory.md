@@ -147,9 +147,9 @@ at 1,200 characters. When the limits can't be read, the defaults above apply.
 - **Empty** (`memoryEmpty`): what memory is, and Tell Hermes Something. **Off** (`memoryOff`, both
   stores off): Turn On Memory, which turns both on. One store off says so in its tab.
 - **Not available** (`memoryUnavailable`): "Turn on Bot Mode for <gateway>", "<gateway> is
-  offline", or "Couldn't read memory" with the reason and Try Again (⌘R on the Mac, from the
-  Chat menu). All three are the one warning card Learned and Skills use too; the options below
-  show dimmed.
+  offline", or "Couldn't read memory" with the short cause, never raw system text, and Try Again
+  (errors.md §14.5 `memory.load`; ⌘R on the Mac, from the Chat menu). All three are the one
+  warning card Learned and Skills use too; the options below show dimmed.
 - **Notice** (`memoryNotice`): what a save replaced, or a reset, as one passing note of Liquid
   Glass at the foot of the page. It stays 4 seconds, a tap dismisses it, and VoiceOver reads it.
 - **iPad:** in landscape (regular width, 900 pt and wider) both stores sit side by side and the

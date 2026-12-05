@@ -28,6 +28,109 @@ public struct WindowLayout: Equatable, Sendable {
 
     public init() {}
 
+    /// Where an iPhone or iPad split view's sidebar rests when nothing else hides it
+    /// (`docs/design-to-swiftui.md` §6): put away when the window is taller than wide (an iPad,
+    /// or the iPhone Duo's inner display, in portrait) or under 700 pt wide, so the detail runs
+    /// full width and the system's sidebar button brings it back; beside the detail otherwise.
+    /// Decided by the window's size alone, never by the device or its orientation.
+    public static func restsSidebarHidden(width: Double, height: Double) -> Bool {
+        width < height || width < sidebarCutoff
+    }
+
+    /// Whether the Board's bar offers Filter (`docs/design-to-swiftui.md` §6): a regular-width bar
+    /// has room for it, a compact horizontal bar keeps New Card alone, and the iPhone Duo's
+    /// vertical bar, compact as it is, has room down the side.
+    public static func boardBarShowsFilter(isCompact: Bool, barIsVertical: Bool) -> Bool {
+        !isCompact || barIsVertical
+    }
+
+    /// How a call lays itself out on an iPhone or iPad (`docs/voice.md` §4.5).
+    public enum TalkArrangement: Equatable, Sendable {
+        /// A floating panel over the app, which stays usable under it.
+        case panel
+        /// Full screen: the face above the words, the controls at the bottom.
+        case stacked
+        /// Full screen in a short window: the compact face in its own column, the words and the
+        /// controls beside it.
+        case sideBySide
+    }
+
+    /// Where a call goes, from the window's size and size classes, never the device or its
+    /// orientation: a panel in a regular-width window wider than tall (an iPad, or the iPhone Duo's
+    /// inner display, in landscape), the face beside the words in a compact-height window (an
+    /// iPhone, or the Duo's outer display, in landscape), full screen otherwise.
+    public static func talkArrangement(width: Double, height: Double, isRegularWidth: Bool,
+                                       isCompactHeight: Bool) -> TalkArrangement {
+        if isRegularWidth && width > height { return .panel }
+        return isCompactHeight ? .sideBySide : .stacked
+    }
+
+    /// What full-screen Talk keeps at the accessibility text sizes (`docs/voice.md` §4.5): the
+    /// compact face, two whole lines of the latest words and no hint, so the words and the
+    /// controls still fit; the controls keep their size and drop their labels, which the Large
+    /// Content Viewer shows instead.
+    public struct TalkScreenStyle: Equatable, Sendable {
+        public var compactFace: Bool
+        public var showsHint: Bool
+        /// How many lines of the words show; `nil` leaves the screen's own limit.
+        public var captionLines: Int?
+        public var showsButtonLabels: Bool
+
+        public init(compactFace: Bool, showsHint: Bool, captionLines: Int?, showsButtonLabels: Bool) {
+            self.compactFace = compactFace
+            self.showsHint = showsHint
+            self.captionLines = captionLines
+            self.showsButtonLabels = showsButtonLabels
+        }
+
+        /// - Parameters:
+        ///   - arrangement: where the call is.
+        ///   - needsRoom: a card or an ask shares the screen, which shrinks the face at any size.
+        ///   - isAccessibilitySize: the text is at one of the accessibility sizes.
+        public init(arrangement: TalkArrangement, needsRoom: Bool, isAccessibilitySize: Bool) {
+            let condensed = isAccessibilitySize && arrangement != .panel
+            self.init(
+                compactFace: needsRoom || condensed || arrangement == .sideBySide,
+                showsHint: !condensed,
+                captionLines: condensed ? 2 : nil,
+                showsButtonLabels: !condensed
+            )
+        }
+    }
+
+    /// Where the Inspector opens on an iPhone or iPad (`docs/inspector.md` §1).
+    public enum InspectorPlacement: Equatable, Sendable {
+        /// A column beside the chat.
+        case column
+        /// A centered form sheet at its full height.
+        case formSheet
+        /// A sheet from the bottom that rests at medium height, so the chat stays readable above
+        /// it; it starts at its full height at the accessibility text sizes.
+        case sheet(startsLarge: Bool)
+    }
+
+    /// The Inspector beside the chat in a regular-width window wider than tall and at least 700 pt
+    /// wide (an iPad, or the iPhone Duo's inner display, in landscape); a centered form sheet in
+    /// any other regular-width window (the same, in portrait); a sheet from the bottom in a
+    /// compact-width one (an iPhone, the Duo's outer display, a Split View half).
+    public static func inspectorPlacement(width: Double, height: Double, isRegularWidth: Bool,
+                                          isAccessibilitySize: Bool) -> InspectorPlacement {
+        guard isRegularWidth else { return .sheet(startsLarge: isAccessibilitySize) }
+        return width > height && width >= sidebarCutoff ? .column : .formSheet
+    }
+
+    /// Narrower than this, the Inspector's column folds + into its … menu.
+    public static let inspectorColumnFoldsNewTabBelow = 585.0
+
+    /// Whether the Inspector's column on an iPhone or iPad moves + from its tab row into the …
+    /// menu as New Tab (`docs/inspector.md` §1, design `duoInnerInspector`): the column is
+    /// narrower than its ideal 600 pt, as on the iPhone Duo's inner display in landscape, where
+    /// 60% of a 951 pt window gives it 570 pt and the design 405 pt, so the tabs keep their room.
+    /// An iPad's column in landscape keeps its 600 pt and its +. An unmeasured column keeps +.
+    public static func inspectorFoldsNewTab(columnWidth: Double) -> Bool {
+        columnWidth > 0 && columnWidth < inspectorColumnFoldsNewTabBelow
+    }
+
     /// Too narrow for the sidebar beside the chat. An unmeasured window counts as wide.
     public var isNarrow: Bool { width > 0 && width < Self.sidebarCutoff }
 

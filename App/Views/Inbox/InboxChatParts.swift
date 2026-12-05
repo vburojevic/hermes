@@ -430,12 +430,14 @@ struct ChooseQuoteSheet: View {
                 #endif
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { dismiss() }
+                        Button { dismiss() } label: { BarItemLabel("Cancel", systemImage: "xmark") }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Reply") {
+                        Button {
                             onReply(chosen.isEmpty ? text : chosen)
                             dismiss()
+                        } label: {
+                            BarItemLabel("Reply", systemImage: "arrowshape.turn.up.left")
                         }
                     }
                 }
@@ -476,12 +478,14 @@ struct SelectTextSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Done") { dismiss() }
+                        Button { dismiss() } label: { BarItemLabel("Done", systemImage: "xmark") }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(chosen.isEmpty ? "Copy All" : "Copy") {
+                        Button {
                             Pasteboard.copy(chosen.isEmpty ? words : chosen)
                             dismiss()
+                        } label: {
+                            BarItemLabel(chosen.isEmpty ? "Copy All" : "Copy", systemImage: "doc.on.doc")
                         }
                     }
                 }

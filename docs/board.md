@@ -127,6 +127,13 @@ tries the socket again. The socket stays open while any board or card view is on
   as a large sheet. At the accessibility text sizes the iPad keeps the portrait layout in both
   orientations, so a card never squeezes beside the inspector, and the counts move under the
   board's name and wrap (`ipadBoardAx5`).
+- **iPhone Duo, inner display:** the iPad Board. Where the fold runs down the board (the inner
+  display in landscape, held flat or as a book), the columns sit either side of it: each one
+  fills its half with 20 pt margins, so none crosses the fold, and the board rests on a whole
+  page each time it stops scrolling (`FoldLayout.Grid.pages`). Beside a fold off the middle, the
+  columns fill the wider side alone. The columns are the same flat and folded, so folding moves
+  nothing. A fold across the board (tabletop, or the inner display in portrait) and a fold that
+  leaves neither side 255 pt keep the iPad layout.
 - **Mac** (`macBoard`):
   - All columns side by side, scrolling sideways; the inspector on the right when a card is
     selected.
@@ -174,9 +181,12 @@ tries the socket again. The socket stays open while any board or card view is on
 - Delete… asks in an alert ("Delete Card" or Cancel) before anything is sent.
 - **States:** while the board loads, its title and header stay and the columns show skeleton
   cards under "Loading cards"; on iPhone the title stays large. A board with no cards keeps its
-  columns and says "No cards yet" once, over them. Not set up, Bot Mode off and a failed load show
-  their message in place of the columns (§8). Once the board has loaded, a lost connection keeps
-  the cards and polling brings them back when the gateway answers again.
+  columns and says "No cards yet" once, over them. Not set up and Bot Mode off show their message
+  in place of the columns (§8). A failed load shows "Couldn't load cards" there, with the short
+  cause, its fix and Try Again, never raw system text (errors.md §14.5 `board.load`). A Bot's own
+  board keeps its short pill; the cause is its help and VoiceOver hint, and Copy Details is in its
+  context menu. Once the board has loaded, a lost connection keeps the cards and polling brings
+  them back when the gateway answers again.
 
 ## 3. A card
 

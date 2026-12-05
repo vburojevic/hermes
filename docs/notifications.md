@@ -532,7 +532,8 @@ Rules:
 - Hermes Agent 0.23 refuses an answer with a reason: `already_resolved` (answered elsewhere or
   timed out) is "Already answered"; `stale_generation` (the turn that asked ended or moved on) is
   "Hermes stopped waiting · The turn on Home Server ended before your answer got there."; any other
-  refusal is the quiet failure notification with Hermes's words as its body.
+  refusal is the quiet failure notification "Home Server didn't take your answer" with Hermes's
+  words as its body.
 - **Reply…** on a reply or a message sends a new message: a chat's as a new run on the API server
   (`POST /v1/runs`), a Bot Chat's with `session.resume` in the Bot's profile and `prompt.submit`, a
   room's with `groups.send`. Which of the first two is decided by the chat, as a tap is: a chat
@@ -557,11 +558,20 @@ Rules:
 - On the Mac, answers from its own notifications go straight back through the chat's live
   connection (`MacNotifier.handle`): Allow Once and Deny answer the approval card, a choice or a
   typed answer answers the question, and Reply… sends a message.
-- Only a failure leaves a notification, a quiet one: "Couldn't reach Home Server · Open Hermes to
-  answer.", "Already answered" when the request settled first, or one of the refusals above.
+- Only a failure leaves a notification, a quiet one, worded by the `push.answerFailed` and
+  `push.notSent` rows (docs/errors.md §13.2):
+  - An answer that never left the device: "Your answer didn't go out · Home Server didn't get it.
+    Open Hermes to answer." It never says "Already answered".
+  - Anything else that stopped it: "Your answer didn't go out" (or "Your reply didn't go out")
+    with the short cause, such as "Home Server is offline." or "Bot Mode needs you to sign in
+    again.", then "Open Hermes to answer."
+  - A gateway this device no longer knows, or a Live Activity that no longer names one: "Hermes on
+    this iPhone isn't connected to Home Server." A notice that needs Bot Mode on a gateway with
+    none linked says so.
+  - "Already answered" only when Hermes no longer had the request pending, and the refusals above.
 - Answering in the background needs the gateway reachable from the device (the same network,
-  Tailscale and so on). If it isn't, the failure notification says so; the app shows its offline
-  banner when opened.
+  Tailscale and so on). If it isn't, the failure notification gives that cause; the app shows its
+  offline banner when opened.
 
 ## 4. Live Activity and Dynamic Island
 

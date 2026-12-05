@@ -104,7 +104,8 @@ struct NotificationSettingsView: View {
                     if push.preferences.liveActivity, !ActivityAuthorizationInfo().areActivitiesEnabled {
                         Text("Live Activities are off for Hermes in iOS Settings, so none show.")
                     } else if let error = push.activityError {
-                        Text("The last Live Activity didn't start: \(error)")
+                        Text(error.text)
+                            .contextMenu { Button("Copy Details") { Pasteboard.copy(error.detail.text) } }
                     }
                     if let settings = URL(string: UIApplication.openNotificationSettingsURLString) {
                         Link("Notification Settings", destination: settings)
@@ -280,6 +281,12 @@ struct GatewayPushRow: View {
                 Text(detail)
                     .font(.footnote)
                     .foregroundStyle(Theme.secondaryText)
+                    .contextMenu {
+                        // Apple's domain and code when it gave no push address (§13.1).
+                        if case .notRegistered = state, let error = PushCenter.shared.tokenError {
+                            Button("Copy Details") { Pasteboard.copy(error.detail.text) }
+                        }
+                    }
             }
         }
     }
@@ -383,7 +390,7 @@ struct GatewayPushDetail: View {
     @State private var confirmingOff = false
 
     enum TestState: Equatable {
-        case idle, sending, sent, failed(String)
+        case idle, sending, sent, failed(String), needsBotMode
     }
 
     private var push: PushCenter { .shared }
@@ -409,7 +416,7 @@ struct GatewayPushDetail: View {
                         switch testing {
                         case .sending: ProgressView().controlSize(.small)
                         case .sent: Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.success)
-                        case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+                        case .failed, .needsBotMode: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
                         case .idle: EmptyView()
                         }
                     }
@@ -417,6 +424,11 @@ struct GatewayPushDetail: View {
                 .disabled(testing == .sending)
                 if case .failed(let message) = testing {
                     Text(message).font(.footnote).foregroundStyle(Theme.secondaryText)
+                } else if testing == .needsBotMode, let workspace = app.workspaces[bot.id] {
+                    // The test goes through the plugin, which Hermes reaches over Bot Mode (§13.1).
+                    Text("The test didn't go out: it goes through Bot Mode, which isn't linked for \(bot.name).")
+                        .font(.footnote).foregroundStyle(Theme.secondaryText)
+                    BotModeLinkButton(workspace: workspace)
                 }
             }
             Section {
@@ -447,7 +459,11 @@ struct GatewayPushDetail: View {
     }
 
     private func sendTest() {
-        guard let roster = app.workspaces[bot.id]?.roster else { return }
+        guard let workspace = app.workspaces[bot.id] else { return }
+        guard let roster = workspace.roster else {
+            testing = .needsBotMode
+            return
+        }
         testing = .sending
         let deviceID = push.shared.deviceID
         Task {
@@ -455,7 +471,7 @@ struct GatewayPushDetail: View {
                 try await AppPushClient { try await roster.request($0, $1) }.test(deviceID: deviceID)
                 testing = .sent
             } catch {
-                testing = .failed(error.localizedDescription)
+                testing = .failed(Problem.pushTestFailed(error, in: workspace.problemContext(for: error)))
             }
         }
     }

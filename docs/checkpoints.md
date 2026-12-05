@@ -161,6 +161,9 @@ so their split is approximate; a stat path shortened to `.../tail` can't be rest
   (`_container_checkpoint_refusal`). The timeline shows that reason; Undo is hidden.
 - **Gateway offline:** Undo and Restore are disabled; the timeline shows the last loaded list,
   dimmed, with "<gateway> is offline. This is the last list; restoring waits until it's back."
+- **List didn't load:** "Couldn't load checkpoints" with the cause: Hermes's words for a refusal,
+  "Hermes is still working. You can undo when it stops." while it's busy, otherwise the short
+  cause and its fix, and Try Again (errors.md §14.5 `ckpt.load`).
 
 ## 5. Accessibility
 

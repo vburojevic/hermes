@@ -304,6 +304,18 @@ widgets.
   one line (`Collections.details`), and a table reflows into blocks. Only a code snippet keeps
   its lines and scrolls sideways inside its well; output and logs wrap (`Things.code`).
 - **Surfaces:** cards are `surface`, never glass; an unresolved alert is tinted by its severity.
+- **Grids** (a metric's and a stack's grid layout, a status item's metrics, a media card's
+  pictures, a flight's facts, a pass's fields, a choice's times, a control's scenes, a
+  flashcard's rating tiles) are
+  `WidgetGrid`: columns of one width that stay even. Beside the iPhone Duo's fold (its division
+  region, folded or flat) an odd count drops by one, and while the Duo is partly folded the
+  columns split either side of the fold, keeping the card's outer edges and widening the middle
+  gap to the fold's width (`FoldLayout.Grid`). A fold within a quarter of the card's width from
+  its edge, or running across it, is ignored.
+  The All Projects cards follow the fold wherever it falls, sidebar or not: each side takes as
+  many 230 pt cards as fit in the narrower side, so the count stays even and no card crosses it,
+  and when one side can't hold a card they all go in the other. Tables, comparisons, a calendar's
+  month, a status board and the loading skeletons keep their columns.
 - **Pictures** (`media`, a guide step's `image`, a flashcard's `media`): one from the gateway's
   own address shows by itself; one from anywhere else waits for "Tap to load from <host>". One
   the Bot keeps on its gateway (`hermes-file:<path>`) is read through the backend
@@ -473,6 +485,9 @@ only as long as the view that streams it.
 - **The flag:** widgets are on for a gateway when the `widget` tool is in its tool list: `GET
   /v1/toolsets` (`data[].tools`), or the socket's `tools.list` in Bot Mode. It's checked on every
   connect. There is no installer here: the app's plugin installation covers `hermes-app-widgets`.
+  Only a list that answered without the tool means the plugin is missing. When neither list could
+  be read, Setup says "Couldn't check widgets on <Bot>" with the cause and Check Again
+  (`widget.readFailed`, [errors.md](errors.md) §13.3), never that the plugin isn't installed.
 - **Marking the app's chats:** Hermes can't tell the app's sessions from Desktop's or any OpenAI
   client's by platform, so before a chat's first prompt over the socket the app runs
   `/app-widgets session {"session_id": <runtime id>, "stored_session_id": <stored id>}`

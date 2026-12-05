@@ -281,6 +281,12 @@ since Connect sends the key only to the process Hermes recorded.
 Build with another bundle id (`PRODUCT_BUNDLE_IDENTIFIER=co.caffeinatedcode.hermes.welcome`) to
 see the Mac welcome with no gateways.
 
+New Window on iPhone, iPad and iPhone Duo ([architecture.md](architecture.md), "Windows and
+scenes"): `-HERMES_NEW_WINDOW YES` runs New Window 3 s after launch, as ⌥⌘N does, and logs whether
+the command shows on that device (`New Window command shown: true|false`); a device that can't
+have a second window answers with the refusal notice. `-HERMES_NEW_WINDOW openedHere` shows the
+"Opened in this window" notice, which no iOS request reaches yet.
+
 Pasting on a simulator, whose clipboard only takes text from the command line:
 `-HERMES_PASTEBOARD image:<path>|link:<path>|file:<path>` puts that file on the clipboard (`link:`
 adds the picture's address as text, as Safari's Copy Image does; `file:` copies it as the Files
@@ -436,7 +442,7 @@ right token, a passing hiccup, and `{"refuse": true}` refuses every token from t
 backend that never takes the sign-in (`false` lifts it). Once the route is used, the mock logs
 each start page read and each refused call by path, never the token, so a refusal's cost can be
 counted ([setup.md](setup.md) §4.1).
-`POST /api/mock/fail {status, reason, message, page, slow, close, seconds}` on either mock makes
+`POST /api/mock/fail {status, reason, message, page, slow, close, path, seconds}` on either mock makes
 it answer every request with a failure from the error catalog ([errors.md](errors.md) §17.1)
 until `seconds` pass, or until `{}` puts it back; `/api/mock/*` always answers. 401 refuses the
 key on the gateway and the session token or sign-in on the backend, whose sockets then close
@@ -447,7 +453,10 @@ route (404) or a proxy that gave up (no body). `"page": true` answers with a web
 page instead, as when something other than Hermes holds the port, and `"slow": 40` holds every
 answer that long first, alone or before the failure. On the backend `"close": 4403` (or 4401,
 1011…) closes the open sockets with that code and every new one right after it opens. A name
-that doesn't resolve needs no switch: point the app at `hermes-mock.invalid`.
+that doesn't resolve needs no switch: point the app at `hermes-mock.invalid`. On either mock,
+`"path"` fails only the paths that start with it, so the app stays connected and only that read
+fails: `"/api/jobs"` on the gateway for Tasks' "Couldn't load tasks" (errors.md §14.4),
+`"/api/plugins/kanban/"` on the backend for the Board's "Couldn't load cards" (§14.5).
 
 `-HERMES_PROBLEM <size>[:<id>]` opens the error views on a page of their own ([errors.md](errors.md)
 §2.1), with sample problems and a stand-in network, so nothing has to break: `card`, `screen`,
@@ -586,6 +595,11 @@ refused the same way (`message.start`, then `error`), as the notice of a finishe
 after launch, as a tap would, and `-HERMES_PUSH_OPEN chatreply:<profile>:<session>` one about that
 chat, tagged with that profile, 8 s after launch (`chatreply:researcher:api_1760_welcome` is a chat
 the list holds; on the Mac it goes through what a click on the Mac's own notification runs).
+`-HERMES_PUSH_OPEN answer:<session>` denies an approval in that chat 8 s after launch, as Deny on
+its notification would: with the backend mock failing before launch (`{"status": 503, "close":
+1011}`), the notification that the answer didn't go out follows ([errors.md](errors.md) §13.2),
+the Debug log has its words (`push: answer failed:`), and an alert in the app shows its title and
+body, for a simulator or Mac that never draws the banner.
 `-HERMES_FACE_CANVAS YES` draws every Bot face instead of playing resting faces on layers
 ([bot-faces.md](bot-faces.md) §3), to compare the two. Live indicators ([chat.md](chat.md) §4a):
 "ponder" thinks for about 14 s before a word (the live line's "Thinking… · 12s"); in the group

@@ -23,6 +23,9 @@ final class WidgetStore {
     private(set) var isAvailable = false
     /// The tool list has answered once (`checkSupport`): until then a chat is marked anyway.
     @ObservationIgnored private var supportChecked = false
+    /// Why the last check couldn't read the tool list at all, so Setup says it couldn't check
+    /// rather than calling the plugin missing (`docs/errors.md` §13.3 `widget.readFailed`).
+    private(set) var checkFailure: Problem?
 
     /// The newest revision read of each widget, by id (stack children included).
     private(set) var results: [String: WidgetReader.Result] = [:]
@@ -140,6 +143,7 @@ final class WidgetStore {
     private func revisionArrived(_ id: String, from previous: WidgetPayload, to payload: WidgetPayload?) {
         // A newer revision settles what was waiting on the older one.
         local[id] = nil
+        unsent[id] = nil
         if let ticks = ticks[id], case .checklist(let old) = previous.content, case .checklist(let new)? = payload?.content {
             let rebased = ticks.rebased(from: old, to: new, rev: payload?.rev ?? previous.rev)
             self.ticks[id] = rebased.unsent.isEmpty ? nil : rebased
@@ -149,19 +153,41 @@ final class WidgetStore {
 
     // MARK: - Support
 
-    /// Looks for the `widget` tool in the gateway's tool list.
+    /// Looks for the `widget` tool in the gateway's tool list. Only a list that answered can say
+    /// the plugin is missing; when neither read answered, `checkFailure` says why.
     func checkSupport(client: HermesClient?, roster: BotRoster?) async {
         var found = false
-        if let toolsets = try? await client?.toolsets() {
-            found = toolsets.contains { $0.enabled != false && ($0.tools ?? []).contains(WidgetToolResult.widgetTool) }
+        var answered = false
+        var failure: (any Error)?
+        if let client {
+            do {
+                let toolsets = try await client.toolsets()
+                answered = true
+                found = toolsets.contains { $0.enabled != false && ($0.tools ?? []).contains(WidgetToolResult.widgetTool) }
+            } catch {
+                failure = error
+            }
         }
         if !found, let roster, roster.isConnected {
             let connections = ConnectionsClient(profile: workspace?.bot.profileName) { method, params in
                 try await roster.request(method, params)
             }
-            if let tools = try? await connections.toolsetTools() {
+            do {
+                let tools = try await connections.toolsetTools()
+                answered = true
                 found = tools.values.contains { $0.contains(WidgetToolResult.widgetTool) }
+            } catch {
+                failure = failure ?? error
             }
+        }
+        if Task.isCancelled { return }
+        let unread = found || answered ? nil : failure
+        if let unread, let workspace {
+            let detail = unread as NSError
+            Self.logger.notice("widgets: the tool list didn't read (\(detail.domain, privacy: .public) \(detail.code, privacy: .public))")
+            checkFailure = Problem.widgetCheckFailed(unread, bot: workspace.bot.name, in: workspace.problemContext(for: unread))
+        } else if checkFailure != nil {
+            checkFailure = nil
         }
         // A Bot's own profile can have the plugin when Hermes itself doesn't.
         if !found, workspace?.plugins.survey?.profilesRunning(.widgets).isEmpty == false { found = true }
@@ -227,7 +253,7 @@ final class WidgetStore {
     /// then sent like any other. Offline, it isn't sent at all (approvals don't queue).
     func sendSigned(_ answer: WidgetAnswer, title: String, via conversation: any WidgetAnswerSender) {
         guard conversation.canSendWidgetAnswer else {
-            noteNotSent(answer)
+            noteNotSent(answer, line: conversation.widgetNotSentLine)
             return
         }
         guard authorizing.insert(answer.widgetID).inserted else { return }
@@ -356,11 +382,23 @@ final class WidgetStore {
         mine.insert(answer.mid)
         WidgetCache.saveMine(mine, gateway: gatewayID)
         local[answer.widgetID] = .sending(action: answer.action, queued: queued)
+        unsent[answer.widgetID] = nil
     }
 
-    func noteNotSent(_ answer: WidgetAnswer) {
+    /// An answer that stayed on this device, with why (`docs/errors.md` §13.3 `widget.cantSend`);
+    /// Try Again sends the same answer through the card again.
+    func noteNotSent(_ answer: WidgetAnswer, line: String) {
         local[answer.widgetID] = .notSent(action: answer.action)
+        unsent[answer.widgetID] = Unsent(answer: answer, line: line)
     }
+
+    struct Unsent {
+        let answer: WidgetAnswer
+        let line: String
+    }
+
+    /// The answers the status line offers Try Again for, by widget.
+    private(set) var unsent: [String: Unsent] = [:]
 
     /// A message carrying an answer started a turn: the 60 s timer starts now.
     func noteEnteredTurn(_ text: String) {

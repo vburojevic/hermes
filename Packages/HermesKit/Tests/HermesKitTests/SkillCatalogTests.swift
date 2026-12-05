@@ -6,6 +6,8 @@ import Testing
 struct SkillCatalogTests {
     let home = URL(string: "http://127.0.0.1:18642")!
     let other = URL(string: "http://127.0.0.1:18643")!
+    let context = Problem.Context(host: "127.0.0.1", port: 18642, name: "Home", device: .mac)
+    var timedOut: Problem { Problem.skillsList(HermesError.unreachable(host: "127.0.0.1", reason: .timedOut), in: context) }
 
     @Test func readsOncePerAddress() {
         var catalog = SkillCatalog()
@@ -29,11 +31,11 @@ struct SkillCatalogTests {
     @Test func readsAgainAfterAFailure() {
         var catalog = SkillCatalog()
         catalog.received([Skill(name: "github-pr")], from: home)
-        catalog.failed(.invalidResponse("offline"), from: home)
+        catalog.failed(timedOut, in: context, from: home)
         // The list already shown stays; the next open asks again.
         #expect(catalog.skills.map(\.name) == ["github-pr"])
         #expect(catalog.needsLoad(from: home, isOnline: true))
-        catalog.failed(.invalidResponse("offline"), from: other)
+        catalog.failed(timedOut, in: context, from: other)
         #expect(catalog.skills.isEmpty)
         catalog.received([Skill(name: "arxiv")], from: other)
         #expect(catalog.failure == nil)
@@ -70,12 +72,12 @@ struct SkillCatalogTests {
     @Test func saysWhyThereAreNoSkills() {
         var catalog = SkillCatalog()
         #expect(catalog.shown(for: home, isLoading: false, isUnreachable: true) == .offline)
-        catalog.failed(.invalidResponse("timed out"), from: home)
-        #expect(catalog.shown(for: home, isLoading: false, isUnreachable: false) == .failed(.invalidResponse("timed out")))
+        catalog.failed(timedOut, in: context, from: home)
+        #expect(catalog.shown(for: home, isLoading: false, isUnreachable: false) == .failed(timedOut, context))
         #expect(catalog.shown(for: home, isLoading: false, isUnreachable: true) == .offline)
         // A list read before the failure stays, also while the gateway is away.
         catalog.received([Skill(name: "arxiv")], from: home)
-        catalog.failed(.invalidResponse("timed out"), from: home)
+        catalog.failed(timedOut, in: context, from: home)
         #expect(catalog.shown(for: home, isLoading: false, isUnreachable: false) == .list)
         #expect(catalog.shown(for: home, isLoading: false, isUnreachable: true) == .list)
     }

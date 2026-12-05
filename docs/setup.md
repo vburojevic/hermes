@@ -523,7 +523,9 @@ Partly set up, Hermes sends lists, numbers and choices as text; the row opens th
 to install it (`pluginReview`, [plugins.md](plugins.md) §2.1), or `hermes plugins install
 vburojevic/hermes-app-widgets --enable`. Missing, older or turned off in some Bots: Partly set up,
 with the plugins page's words, and the page lists each profile; an update that asks for more access
-shows its consent card there. [widgets.md](widgets.md) has the rest.
+shows its consent card there. A tool list that couldn't be read is Can't check, "Couldn't check
+widgets on <Bot>" with the cause ([errors.md](errors.md) §13.3), never Not set up.
+[widgets.md](widgets.md) has the rest.
 
 ### 4.15 Permissions on this device
 

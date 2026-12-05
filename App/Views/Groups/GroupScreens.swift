@@ -80,7 +80,7 @@ struct GroupChatScreen: View {
             CeilingMarker(ceiling: $ceiling)
             transcript
         }
-        .safeAreaBar(edge: .bottom) { bottomBar.environment(\.composerCeiling, ceiling) }
+        .bottomBarClearOfFold(ceiling: ceiling) { bottomBar }
         .toolbar { toolbar }
         #if os(macOS)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -214,6 +214,9 @@ struct GroupChatScreen: View {
             if !isAtEnd {
                 JumpPillView(pill: pill, activity: chat.isWorking ? .thinking : nil, face: pillFace, action: jump)
                     .padding(.bottom, 12)
+                    .frame(maxWidth: .infinity)
+                    // Beside the iPhone Duo's fold the pill moves with the composer.
+                    .clearOfFold()
                     .transition(reduceMotion ? .opacity : .offset(y: 12).combined(with: .scale(scale: 0.9)).combined(with: .opacity))
             }
         }
@@ -390,14 +393,13 @@ struct GroupChatScreen: View {
         #if os(macOS)
         .hidden(sidebarShowsOverChat)
         #endif
+        // Labels, so both join the iPhone Duo's vertical bar; a bar shows them as their symbols.
         ToolbarItem(placement: .primaryAction) {
-            Button { showsActivity = true } label: { Image(systemName: "person.3") }
-                .accessibilityLabel("Activity")
+            Button("Activity", systemImage: "person.3") { showsActivity = true }
                 .help("Activity")
         }
         ToolbarItem(placement: .primaryAction) {
-            Button { showsSettings = true } label: { Image(systemName: "gearshape") }
-                .accessibilityLabel("Group settings")
+            Button("Group settings", systemImage: "gearshape") { showsSettings = true }
                 .help("Group settings")
         }
     }
@@ -715,6 +717,7 @@ private struct GroupActivityView: View {
                     Button("Done") { dismiss() }
                 }
             }
+            .keepsHorizontalBar()
         }
         #if os(macOS)
         .frame(width: 380, height: 420)
@@ -803,13 +806,14 @@ struct NewGroupSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { onDone(nil) }
+                    Button { onDone(nil) } label: { BarItemLabel("Cancel", systemImage: "xmark") }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if isCreating {
                         Spinner()
                     } else {
-                        Button("Create", action: create).disabled(!canCreate)
+                        Button(action: create) { BarItemLabel("Create", systemImage: "checkmark") }
+                            .disabled(!canCreate)
                     }
                 }
             }
@@ -911,6 +915,7 @@ private struct GroupSettingsSheet: View {
                     Button("Done", action: save)
                 }
             }
+            .keepsHorizontalBar()
             .alert("Delete “\(chat.room.name)”?", isPresented: $confirmingDelete) {
                 Button("Cancel", role: .cancel) {}
                 Button("Delete", role: .destructive) {

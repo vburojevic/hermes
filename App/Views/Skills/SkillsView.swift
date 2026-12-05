@@ -223,8 +223,8 @@ struct SkillsView: View {
         case .empty:
             emptyMessage
                 .padding(.top, 60)
-        case .failed(let failure):
-            failedNotice(failure)
+        case .failed(let problem, let context):
+            failedNotice(problem, in: context)
         case .offline:
             offlineNotice
         case .list:
@@ -248,8 +248,8 @@ struct SkillsView: View {
         case .empty:
             emptyMessage
                 .padding(.top, 120)
-        case .failed(let failure):
-            failedNotice(failure)
+        case .failed(let problem, let context):
+            failedNotice(problem, in: context)
         case .offline:
             offlineNotice
         case .list:
@@ -263,11 +263,18 @@ struct SkillsView: View {
             .frame(maxWidth: .infinity)
     }
 
-    private func failedNotice(_ failure: HermesError) -> some View {
-        MemoryNotice(symbol: "exclamationmark.triangle", title: String(localized: "Couldn't list skills"),
-                     detail: String(localized: "This Hermes version couldn't list its skills. \(failure.errorDescription ?? "")")) {
-            Task { await workspace.loadSkills(force: true) }
+    /// `skill.list` (`docs/errors.md` §14.4): only a missing method blames the Hermes version.
+    private func failedNotice(_ problem: Problem, in context: Problem.Context) -> some View {
+        HeldProblemCard(problem: problem, context: context) { action in
+            if action.readsAgain {
+                Task { await workspace.loadSkills(force: true) }
+            } else if action.editsGateway {
+                router?.sheet = .editGateway(workspace.bot)
+            }
         }
+        .frame(maxWidth: 520)
+        .frame(maxWidth: .infinity)
+        .accessibilityIdentifier("skills.loadProblem")
     }
 
     private var offlineNotice: some View {

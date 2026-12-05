@@ -213,12 +213,12 @@ struct ChoiceBody: View {
     private var times: some View {
         let days = Dictionary(grouping: model.options.enumerated(), by: { entry in entry.element.at.flatMap { formatter.date($0) } ?? "" })
         let order = model.options.compactMap { $0.at.flatMap { formatter.date($0) } }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-        let columns = typeSize.isAccessibilitySize ? [GridItem(.flexible())] : Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+        let columns = typeSize.isAccessibilitySize ? 1 : 3
         return VStack(alignment: .leading, spacing: 10) {
             ForEach(order, id: \.self) { day in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(day).font(WidgetFont.label.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                    LazyVGrid(columns: columns, spacing: 6) {
+                    WidgetGrid(columns: columns, spacing: 6, anchor: .center) {
                         ForEach((days[day] ?? []).map(\.element), id: \.id) { option in
                             let picked = chosen.contains(option.id)
                             Button {
@@ -1241,7 +1241,7 @@ struct ControlBody: View {
     }
 
     private func scenes(_ control: HermesKit.ControlWidget.Control) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: min(max(control.options?.count ?? 1, 1), 4)), spacing: 6) {
+        WidgetGrid(columns: min(max(control.options?.count ?? 1, 1), 4), spacing: 6, anchor: .center) {
             ForEach(control.options ?? [], id: \.id) { option in
                 let active = shown(control)?.string == option.id
                 Button { set(control, .string(option.id)) } label: {

@@ -41,6 +41,8 @@ struct ChatScreen: View {
     @State private var dockScrolledByPerson = false
     /// The chat with its inspector, for choosing where the Team opens.
     @State private var screenSize: CGSize = .zero
+    /// Whether the chat's bar runs down the side, on the iPhone Duo (`docs/chat.md` §4).
+    @State private var barIsVertical = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Where the bottom bar begins in the window: the Bot's open cards end 12 pt above it.
     @State private var barTop: CGFloat?
@@ -58,13 +60,18 @@ struct ChatScreen: View {
         #endif
     }
 
-    /// The Inspector sits beside the chat on the Mac and iPad in landscape; iPhone and iPad in
-    /// portrait use its sheet (`docs/inspector.md` §1).
+    /// The Inspector sits beside the chat on the Mac, and on iPad and the iPhone Duo's inner
+    /// display where the window is wider than tall; elsewhere it opens as a sheet. The window's
+    /// size decides, never the device (`docs/inspector.md` §1, `WindowLayout.inspectorPlacement`).
     private var usesInspectorPanel: Bool {
         #if os(macOS)
         true
         #else
-        horizontalSizeClass == .regular && screenSize.width > screenSize.height && screenSize.width >= 700
+        WindowLayout.inspectorPlacement(
+            width: screenSize.width, height: screenSize.height,
+            isRegularWidth: horizontalSizeClass == .regular,
+            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+        ) == .column
         #endif
     }
 
@@ -130,9 +137,10 @@ struct ChatScreen: View {
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { chatLayerFrame = $0 }
         .animation(reduceMotion ? .easeOut(duration: 0.2) : .snappy(duration: 0.3), value: botCardsPanelIsOpen)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0; refitLift() }
-        .safeAreaBar(edge: .bottom) {
+        // Clear of the iPhone Duo's fold: in book the composer moves into one half, in tabletop
+        // it stays below the fold (`docs/chat.md` §5).
+        .bottomBarClearOfFold(ceiling: ceiling) {
             bottomBar
-                .environment(\.composerCeiling, ceiling)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0; refitLift() }
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { barTop = $0 }
         }
@@ -193,6 +201,7 @@ struct ChatScreen: View {
         // Outside the inspector column: inside it, iPad drops the chat's toolbar (model picker,
         // New Chat) even while the inspector is closed.
         .toolbar { toolbar }
+        .readsVerticalBar($barIsVertical)
         #endif
         // Review, Undo, the timeline and the off state (`docs/checkpoints.md`).
         .modifier(CheckpointSheets(model: conversation.checkpoints))
@@ -659,27 +668,61 @@ struct ChatScreen: View {
         ToolbarItem(placement: .principal) {
             chatTitle
         }
+        if barIsVertical {
+            verticalToolbar
+        } else {
+            inspectorToolbarItem
+            // Hiding a toolbar item needs iOS 26.4, so before it the item is left out.
+            if let groups = botCardsToolbarGroups {
+                ToolbarItem(placement: .primaryAction) {
+                    BotCardsToolbarButton(model: botCards, groups: groups)
+                }
+            }
+            if isBotChat, !windowIsNarrow {
+                ToolbarItem(placement: .primaryAction) {
+                    routinesButton
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                if isBotChat {
+                    botMenu
+                } else {
+                    newChatButton
+                }
+            }
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    /// The iPhone Duo's vertical bar, top to bottom (`docs/chat.md` §4): Back, New Chat pinned
+    /// right under it in every chat, then a Bot's Routines, the Inspector, the Bot's cards and
+    /// More. When the bar runs short, the group moves into the system's More from the bottom up,
+    /// the Bot's own More included, so one More shows; Back and New Chat stay.
+    @ToolbarContentBuilder
+    private var verticalToolbar: some ToolbarContent {
+        ToolbarItem(placement: .pinnedAction) {
+            newChatButton
+        }
+        .keptInBar()
+        if isBotChat {
+            ToolbarItem(placement: .primaryAction) {
+                routinesButton
+            }
+        }
         inspectorToolbarItem
-        // Hiding a toolbar item needs iOS 26.4, so before it the item is left out.
         if let groups = botCardsToolbarGroups {
             ToolbarItem(placement: .primaryAction) {
                 BotCardsToolbarButton(model: botCards, groups: groups)
             }
         }
-        if isBotChat, !windowIsNarrow {
+        if isBotChat {
             ToolbarItem(placement: .primaryAction) {
-                routinesButton
-            }
-        }
-        ToolbarItem(placement: .primaryAction) {
-            if isBotChat {
                 botMenu
-            } else {
-                newChatButton
             }
         }
-        #endif
     }
+    #endif
 
     private var isBotChat: Bool { roster != nil && conversation.botName != nil }
 
@@ -764,9 +807,16 @@ struct ChatScreen: View {
                 roster.routinesBot = name
             }
         } label: {
+            // A Label, so the iPhone Duo's vertical bar shows its title; a bar across the top
+            // shows the glyph, as before. The Mac keeps its glyph.
+            #if os(macOS)
             Image(systemName: "alarm")
+            #else
+            Label("Routines", systemImage: "alarm")
+            #endif
         }
         .accessibilityLabel("Routines")
+        .accessibilityIdentifier("chat.routines")
         .help("Routines")
     }
 
@@ -790,9 +840,14 @@ struct ChatScreen: View {
                 .disabled(conversation.isWorking || conversation.sessionID == nil)
             }
         } label: {
+            #if os(macOS)
             Image(systemName: "ellipsis")
+            #else
+            Label("More", systemImage: "ellipsis")
+            #endif
         }
         .accessibilityLabel("More")
+        .accessibilityIdentifier("chat.more")
     }
 
     /// The Inspector's button (Mac, iPad): ink while the panel is open.
@@ -809,10 +864,25 @@ struct ChatScreen: View {
         Button {
             workspace.startNewChat()
         } label: {
+            #if os(macOS)
             Image(systemName: "square.and.pencil")
+            #else
+            Label("New Chat", systemImage: "square.and.pencil")
+            #endif
         }
+        #if os(macOS)
         .accessibilityLabel("New chat")
+        #else
+        // As the design names it, and as the chat list's New Chat reads; the identifier tells
+        // the two apart.
+        .accessibilityLabel("New Chat")
+        .accessibilityIdentifier("chat.newChat")
+        #endif
+        #if os(macOS)
         .help("New chat (⌘N)")
+        #else
+        .help("New Chat (⌘N)")
+        #endif
         .disabled(conversation.isEmpty && conversation.sessionID == nil)
     }
 }

@@ -39,6 +39,7 @@ struct BrowserSettingsRow: View {
 /// browses, then what it's using now, then the advanced switches. Everything applies to new chats.
 struct BrowserSettingsView: View {
     let model: BrowserSettingsModel
+    @Environment(WindowRouter.self) private var router: WindowRouter?
     @State private var consenting = false
     @State private var choosingCloud = false
     /// The cloud provider when the provider sheet opened: only a save changes it.
@@ -122,10 +123,16 @@ struct BrowserSettingsView: View {
                     places(settings)
                     now(settings)
                     advanced(settings)
-                } else if let error = model.loadError {
+                } else if let failure = model.loadFailure {
                     Section {
-                        Text(error).foregroundStyle(Theme.secondaryText)
-                        Button("Try Again") { Task { await model.load() } }
+                        HeldProblemCard(problem: failure.problem, context: failure.context) { action in
+                            if action.readsAgain {
+                                Task { await model.load() }
+                            } else if action.editsGateway {
+                                router?.sheet = .editGateway(model.workspace.bot)
+                            }
+                        }
+                        .accessibilityIdentifier("browserSettings.loadProblem")
                     }
                 } else {
                     Section { SkeletonRows(count: 4) }

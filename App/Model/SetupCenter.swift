@@ -271,6 +271,11 @@ final class SetupCenter {
         guard workspace.connection.isOnline else {
             return .unknown(id: Self.widgetsID, title: title, reason: String(localized: "Can't reach \(workspace.bot.name) to ask."))
         }
+        // A tool list that didn't read says so with its cause: only a list that answered without
+        // the tool means the plugin is missing (`docs/errors.md` §13.3).
+        if let problem = workspace.widgets.checkFailure {
+            return .unknown(id: Self.widgetsID, title: title, reason: [problem.message, problem.cause].compactMap(\.self).joined(separator: " "))
+        }
         return SetupStatus(
             id: Self.widgetsID, state: .limited, title: title,
             detail: String(localized: "\(workspace.bot.name) doesn't have the Hermes app's widgets plugin."),

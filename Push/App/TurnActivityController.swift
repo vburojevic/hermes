@@ -163,7 +163,18 @@ final class TurnActivityController {
             )
             observeToken(of: activity, workspace: workspace, session: session)
         } catch {
-            center.recordActivityError(error)
+            center.recordActivityError(Self.refusal(error), error)
+        }
+    }
+
+    /// The short cause Settings shows for a Live Activity that didn't start (`docs/errors.md`
+    /// §13.1 `push.liveActivities`).
+    private static func refusal(_ error: any Error) -> Problem.ActivityRefusal {
+        switch error as? ActivityAuthorizationError {
+        case .denied?: .off
+        case .globalMaximumExceeded?, .targetMaximumExceeded?: .tooMany
+        case .visibility?: .inBackground
+        default: .other
         }
     }
 

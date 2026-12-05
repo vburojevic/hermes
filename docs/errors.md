@@ -1145,6 +1145,20 @@ the family:
 | `push.liveActivities` | `NotificationSettingsView.swift:104-110`; `PushCenter.swift:1113-1115`; `TurnActivityController.swift:165-166` | Live Activities are off, or the last one didn't start (iOS) | Section footer | "Live Activities are off for Hermes in iOS Settings, so none show." / "The last Live Activity didn't start: \(error)" | Notification Settings link | **Yes**: raw error | A short cause for `ActivityAuthorizationError` (off, too many, in the background) and Copy details |
 | `push.activityEnded` | `PushCenter+Conversations.swift:39` | A turn ended badly while a Live Activity showed it | Live Activity | "Didn't finish" | None | **Yes**: reason dropped | "Didn't finish: \(short cause)" from §8 |
 
+Where these render now: `push.checkFailed` keeps the plugin's own failure and turns any other
+error into the §5 or §7.2 short cause (`Problem.changeCause`), never Apple's text.
+`push.notRegistered` reads "Apple didn't give this device a push address." with a short cause
+from `Problem.pushAddressFailed` (a simulator, a build not signed for push, no network, or "Apple
+didn't say why."), and Copy Details on the row and in Settings. `push.liveActivities` says why
+the last one didn't start (`Problem.liveActivityFailed`: off, too many showing, Hermes in the
+background) with Copy Details. `push.testFailed` reads "The test didn't arrive." with the
+plugin's words or the short cause; with no Bot Mode it says the test goes through Bot Mode and
+offers Link Bot Mode. Tested in `ProblemAreasTests`.
+
+Not done: push follow-up node: `push.sheetClosed` (the 60 s give-up), `push.relay` (a missing
+field still reads ok), `push.timeSensitive`, `push.malformed` and `push.activityEnded`. Not
+changed here either: `push.refused` and `push.offline` on the row.
+
 ### 13.2 Notices and answers from a notification
 
 | ID | Source | When | Surfaces | Current copy | Fix shown | Cause lost | Target |
@@ -1157,6 +1171,14 @@ the family:
 | `push.answerInApp` | `PushResponder.swift:68-71`, `:366-371` | A card fill or a flagged command; a stale turn | Local notification; Allow opens the chat | "Answer in Hermes" / "Hermes stopped waiting" / "The turn on \(name) ended before your answer got there." | Open | No | Unchanged |
 | `push.answerFailed` | `PushResponder.swift:361`, `:372-377`, `:384`, `:389-417` | Hermes refused the answer, or the gateway is unknown, has no backend, is offline or needs sign-in | Local notification; silent for a Live Activity with no gateway; silent when posting fails | "Couldn't reach \(name)" + Hermes's words, or "Open Hermes to answer." | Open | **Yes**: a refusal reads as unreachable; every other cause is flattened; the name falls back to "Hermes" | Refused: "\(name) didn't take your answer" + its words. Otherwise the §5 or §7.2 short cause in the body ("\(name) is offline", "Bot Mode needs you to sign in again"). The Live Activity path reports too; a failed post is logged |
 
+Where these render now: `PushResponder.reportFailure` posts the row's headline and explanation
+from `Problem+Areas.swift`: `pushAnswerNotSent`, `answerRefused` with Hermes's words, `answerFailed`
+with the §5 or §7.2 short cause, `answerUnknownGateway` (also for a Live Activity whose gateway is
+gone) and `answerNoBotMode`. Only `.expired` and `.notPending` keep "Already answered". A post that
+fails is logged as domain and code. Tested in `ProblemAreasTests`.
+
+Not done: push follow-up node: `push.undecryptable`.
+
 ### 13.3 Widgets
 
 | ID | Source | When | Surfaces | Current copy | Fix shown | Cause lost | Target |
@@ -1165,7 +1187,7 @@ the family:
 | `widget.pluginGap` | `SetupCenter.swift:292-312` | The plugin needs a restart, is missing, older or off in some Bots, or its survey failed | Setup Notifications and Widgets | "Restart the gateway to finish" / "Missing in X" … / on `.failed`: Ready | Steps | **Yes** for `.failed` | As §11 `plugin.gapFailed` |
 | `widget.announce` | `AppWidgetsClient.swift:10-14`, `:47-104`; `ClientApp.swift:111-120`; `WidgetStore.swift:337-341` | Announcing the app to the plugin fails | Log only | (none) | None | **Yes** | A `LocalizedError`; the Setup Widgets row shows Partly set up with the cause |
 | `widget.signer` | `WidgetSigner.swift:53-81`; `WidgetStore.swift:228-252`; `WidgetView.swift:1079-1095` | No passcode, Face ID failed, or the signing key can't sign | Alert "Not sent"; the unsigned fallback is silent | "This needs Face ID, Touch ID or a passcode, and this device has none set up…" + the path / "Couldn't confirm it's you, so nothing was sent." | Open Settings | **Yes**: the `LAError` is dropped; an unsigned answer goes out silently | A short cause per `LAError` (locked out, not enrolled, passcode not set); an unsigned answer says "Sent without Face ID: this device's signing key is broken" in Setup |
-| `widget.cantSend` | `WidgetView.swift:616-650` | Any reason the answer can't go out | Status line | "Not sent: you're offline" | None | **Yes**: every reason reads as offline | "Not sent: \(short cause)" from the send failure, with Try Again |
+| `widget.cantSend` | `WidgetView.swift:616-650` | Any reason the answer can't go out | Status line | "Not sent: you're offline" | None | **Yes**: every reason reads as offline | "Not sent. \(short cause)" from the send failure, with Try Again |
 | `widget.status` | `WidgetView.swift:250`, `:264-284`, `:616-650` | No answer yet, queued, expired, stale, replied in the chat, replaced | Status line; banner; footer | "No answer from \(producer) yet" / "Queued · sends after the current turn" / "Expired at \(time) · nothing happened" / "Data from \(time), \(age). Refresh for the latest." | Try Again where offered | No | Unchanged |
 | `widget.resolution` | `WidgetView.swift:670-720` | The action failed or was rejected | Resolution line | `resolution.message` or "Failed" / "Rejected · nothing happened" | Retry; Undo | Raw producer text | Unchanged; "Failed" alone becomes "Failed: \(producer) gave no reason" |
 | `widget.missing` | `WidgetView.swift:932-963` | The payload can't load | Card | "Couldn't load this widget" / "\(alt) · Not available on this device" | Try Again | **Yes** | Adds why: not downloaded, offline, the gateway answered \(status) |
@@ -1173,6 +1195,18 @@ the family:
 | `widget.invalid` | `WidgetReader.swift:83-132`; `JSONSchemaValidator.swift:45`, `:96-235` | Validation fails | Reason section | "Shown as text: \(why)", where `why` is raw validator or JSON Schema wording, first failure only | Copy as Text | Developer wording shown to people | "\(producer) sent a widget this app can't draw, so it's shown as text." The validator's failures, all of them, go under Copy details |
 | `widget.unreadable` | `ReplyBody.swift:60-69` | A widget payload is cut off, isn't JSON or has no words | Text fallback in the reply | "Couldn't show this card." + reason "its payload couldn't be read" | None | No: the raw payload is hidden on purpose | Unchanged; Copy details carries the payload's size and first bytes |
 | `widget.irreversible` | `AskingWidgets.swift:756-765` | An asking widget's action can't be undone, or only until a time | Consequence line | "Can't be undone" / "Cancel until \(time), then it's final" | n/a | No | Unchanged |
+
+Where `widget.readFailed` renders now: `WidgetStore.checkFailure` holds `Problem.widgetCheckFailed`
+when neither tool list answered, and Setup's Widgets row says "Couldn't check widgets on \(bot)"
+with the cause instead of calling the plugin missing. Only a list that answered without the tool
+offers Install….
+
+`widget.cantSend` reads "Not sent. \(short cause)" from why the answer couldn't go (Bot Mode
+down or signed out, the gateway offline; `Problem.widgetNotSent`), in a chat and a group chat,
+and Try Again sends the same answer again. Tested in `ProblemAreasTests`.
+
+Not done: push follow-up node: `widget.signer`, `widget.missing` and `widget.unknownType`. Not
+changed here either: `widget.announce`, `widget.resolution` and `widget.invalid`.
 
 ## 14. Setup, Settings and other areas
 
@@ -1246,6 +1280,17 @@ the family:
 | `task.failed` | `GatewaySetup.swift:530-573`; `NoticePresentation.swift:70-71`; `RoutinesView.swift:286-288` | A task's last run failed or its results didn't arrive | Setup; notification; the task's runs | "\(name)'s last run didn't work: \(problem ?? "")" / "\(n) tasks' last runs didn't work." / "Failed"; a routine's row "Last run failed" | Steps | The reason only if Hermes sends it | The run's error first line everywhere it's shown, Open Runs on the notification |
 | `task.delivery` | `TasksView.swift:572-576` | The task ran but its result couldn't be delivered, or it missed its time | Task footer | "The task ran, but Hermes couldn't send its result to \(destination). Set that up on the gateway, or have the task deliver somewhere else." / "Hermes couldn't start the task when it was due. It tries again at the next run." | Words | The delivery error isn't shown | Adds Hermes's delivery error when it sends one |
 
+Where these render now: Tasks, routines, a routine's past runs, Skills and What Hermes Learned show
+`tasksLoad`, `routinesLoad`, `routineRunsLoad`, `skillsList` and `learnedLoad` in a
+`HeldProblemCard` with Try Again and, where the cause names it, Edit Gateway. `TasksModel` keeps the
+error as it came, so it is no longer wrapped as `invalidResponse`. A refresh that fails over a
+graph already shown stays quiet for now.
+
+A task change that fails (`task.change`: add, pause, resume, run now, delete) and an archive or
+edit in What Hermes Learned (`learned.change`) give Hermes's words when it refused and otherwise
+the short cause (`Problem.changeCause`), never a system error's text. Routines' changes keep the
+error's own description for now.
+
 ### 14.5 Projects, the Board, checkpoints and memory
 
 | ID | Source | When | Surfaces | Current copy | Fix shown | Cause lost | Target |
@@ -1263,6 +1308,23 @@ the family:
 | `memory.load` | `MemoryModel.swift:183`, `:234`; `MemoryView.swift:413-422`; `MacMemoryPane.swift:56` | No Bot Mode, the gateway is offline, or the read or an item change fails | `MemoryNotice`; item state | "Turn on Bot Mode for \(gateway)" + "Memory is read and edited over Bot Mode's connection." / "\(gateway) is offline" + "Memory shows when it's back." / "Couldn't read memory" + the raw error | Set Up Bot Mode; Retry | **Yes**: raw | "Couldn't read memory" + the short cause |
 | `memory.change` | `MemoryModel.swift:290`, `:293`, `:328`, `:354-463`; `MacMemoryPane.swift:286-292` | Forget, save, discard or a setting change is refused | `RefusedChange` alert; VoiceOver | "\(gateway) is offline. Your text is still here." (`:290`) / "An entry can't be empty. Use Forget This to remove it." (`:293`) / "Couldn't forget this" (`:354`) / "Couldn't save this" (`:373`, `:378`) / "Couldn't discard this" (`:393`) / "Couldn't change this setting" (`:432`) / "Couldn't change where memory lives" (`:446`) / "Couldn't reset memory" (`:463`), each + reason + " It's back as it was."; VoiceOver "Couldn't save the change. \(refusal)" (`:328`); Mac "Couldn't save the change" + refusal + the draft when the item is gone | None | No | Unchanged |
 
+Where these render now: the Board, a Bot's cards, memory (iPhone, iPad and the Mac pane),
+checkpoints and All Projects show `boardLoad`, `memoryLoad`, `checkpointsLoad` and `projectsLoad`
+in a `HeldProblemCard`. All Projects shows its card even when the first read fails, before
+Hermes has said whether it has projects; only a -32601 answer shows the setup message. A Bot's
+board that didn't load keeps its short pill, with the cause in its
+help and Copy details. A project change or a folder add that fails shows `projectChange` or
+`projectAddFolder` in its alert.
+
+A restore that fails (`ckpt.restore`) says what didn't happen, then Hermes's words or the short
+cause, and offers Try Again when it didn't reach Hermes or Hermes gave no reason. Memory's saves,
+forgets and setting changes (`memory.change`) give the short cause in place of a system error's
+text.
+
+In these areas, and in Passwords and the test notification, a change Bot Mode's socket dropped
+under names the drop ("The connection to \(name) dropped. Reconnecting…"), or that Bot Mode
+wasn't connected yet, never "Reconnecting…" alone (`Problem.areaCause`).
+
 ### 14.6 Passwords, the browser and the inbox
 
 | ID | Source | When | Surfaces | Current copy | Fix shown | Cause lost | Target |
@@ -1273,6 +1335,14 @@ the family:
 | `web.fillStep` | `WebSteps.swift:135-168`; `AssistantTurnView.swift:1323` | Hermes's fill or sign-in step in a chat fails or is declined | Tool step row | "Not filled." / "No code entered." / "Kept locked." / "Didn't sign in" + "\(manager) is locked." / "Finish signing in on your device." / "You're in control of the browser; Hermes is waiting." / "Passwords can't fill a page in this app's browser. It's your turn to sign in." / "The page changed before Hermes could fill it. Nothing was written." / "It has no site saved with it, so Hermes can't fill it anywhere." / other "Couldn't fill it." | Words | **Yes** for other: Hermes's `error` is dropped | Other adds the first line of Hermes's `error` |
 | `browser.failed` | `BrowserSettingsModel.swift:61`, `:109`, `:259-263` | Reading settings, opening a window or a change fails | Page error | "Couldn't read the browser settings from \(gatewayName)." / "Hermes couldn't open a window on \(gatewayName)." / 5031 "Hermes couldn't reach a browser window on \(gateway)." / "Hermes didn't change it: \(message)" / "Couldn't reach \(gateway). Nothing changed." | None | Partly | The first two add the short cause; the rest stay |
 | `inbox.sync` | `UnreadStore.swift:410-418`, `:605`, `:673-679` | Sharing a read mark, marking unread or reading a last line fails | None | (none) | Retries itself (read marks only) | **Yes**: silent | Mark Unread that fails puts the row back and says "Couldn't mark it unread" + the cause; read-mark sync failures stay silent with a log |
+
+Where these render now: Passwords (iPhone, iPad and the Mac pane) and the browser settings show
+`passwordsLoad` and `browserSettingsLoad` in a `HeldProblemCard`. An unlock that didn't reach the
+manager (`pw.unlock`) says "\(manager) didn't unlock." with the short cause; a refusal the app
+doesn't know reads "Hermes didn't unlock \(manager): \(first line)", never a wrong password. A
+source change that fails (`pw.failed`) gives the short cause.
+
+Not done: push follow-up node: `inbox.sync`'s Mark Unread, which still fails quietly.
 
 ## 15. Failures that show nothing
 
@@ -1367,6 +1437,13 @@ Line numbers are as in the family sections. Rows that a family table already cov
 | `PasswordsModel.swift:145`, `:173`; `BrowserSettingsModel.swift:63` | Two catches whose bodies drop the error, and a browser settings read | §14 `pw.failed` and `browser.failed` |
 | `UnreadStore.swift:410-418`, `:605`, `:673-679`, `:798`, `:808` | Read marks, Mark Unread and last lines fail quietly | §14 `inbox.sync` |
 | `Updater.swift:27` | Sparkle's errors never reach the app | §14 `mac.sparkle` |
+
+Of these, the answer from a notification, the widgets tool read, the Board's per-board reads,
+tasks, routines, Learned, memory, checkpoints, Passwords and the browser settings now keep their
+error and show it (§13.2, §13.3, §14.4 to §14.6). The rest of the list stays as it is.
+
+Not done: push follow-up node: the push and widget rows above (registration, relay, the Live
+Activity token, decryption, the signer and widget batches) and the inbox's Mark Unread.
 
 ## 16. Platform differences
 

@@ -55,7 +55,10 @@ struct CheckpointAlert: ViewModifier {
     @Bindable var model: CheckpointsModel
 
     func body(content: Content) -> some View {
-        content.alert(model.alert ?? "", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })) {
+        content.alert(model.alert ?? "", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.dismissAlert() } })) {
+            if let retry = model.alertRetry {
+                Button("Try Again") { Task { await retry() } }
+            }
             Button("OK", role: .cancel) {}
         }
     }
@@ -98,6 +101,7 @@ struct ReviewChangesSheet: View {
                     Button("Close", systemImage: "xmark") { dismiss() }
                 }
             }
+            .keepsHorizontalBar()
             .safeAreaBar(edge: .bottom) {
                 PairedSheetButtons(
                     secondary: String(localized: "Done"), onSecondary: { dismiss() },
@@ -541,9 +545,11 @@ struct CheckpointsTimelineList: View {
                 .padding(.top, 60)
         } else if model.list == nil {
             if let failure = model.loadFailure {
-                Label(failure, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(Theme.warning)
-                    .padding(.horizontal, 20)
+                HeldProblemCard(problem: failure.problem, context: failure.context) { action in
+                    if action.readsAgain { Task { await model.refresh(force: true) } }
+                }
+                .padding(.horizontal, 20)
+                .accessibilityIdentifier("checkpoints.loadProblem")
             } else if !model.isOnline {
                 Label("\(model.gatewayName) is offline.", systemImage: "wifi.slash")
                     .foregroundStyle(Theme.secondaryText)

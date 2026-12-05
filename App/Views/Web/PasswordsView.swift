@@ -40,6 +40,7 @@ struct PasswordsSettingsRow: View {
 /// there's room (an iPad in landscape), else a detail pushes in.
 struct PasswordsView: View {
     let model: PasswordsModel
+    @Environment(WindowRouter.self) private var router: WindowRouter?
     @State private var width: CGFloat = 0
     @State private var selection: VaultItem.ID?
     @State private var adding: VaultItem.Kind?
@@ -141,11 +142,15 @@ struct PasswordsView: View {
 
             if !model.hasLoaded {
                 Section {
-                    if let error = model.loadError {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(error).foregroundStyle(Theme.secondaryText)
-                            Button("Try Again") { Task { await model.load() } }
+                    if let failure = model.loadFailure {
+                        HeldProblemCard(problem: failure.problem, context: failure.context) { action in
+                            if action.readsAgain {
+                                Task { await model.load() }
+                            } else if action.editsGateway {
+                                router?.sheet = .editGateway(model.workspace.bot)
+                            }
                         }
+                        .accessibilityIdentifier("passwords.loadProblem")
                     } else if model.isOnline {
                         SkeletonRows(count: 3)
                     } else {

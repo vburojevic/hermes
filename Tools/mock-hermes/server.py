@@ -38,7 +38,8 @@ A starved Mac (starve.py): `--starve 5-30`, or `POST /api/mock/starve {"seconds"
 
 The error catalog's failures (docs/errors.md §17.1): `POST /api/mock/fail {"status": 401}`, 403,
 404, 502, 503 with or without `"reason": "gateway_draining"`, `"page": true` for something else on
-the port, `"slow": 40` for a gateway that answers too late; `{}` puts it back.
+the port, `"slow": 40` for a gateway that answers too late, `"path": "/api/jobs"` for those paths
+alone; `{}` puts it back.
 
 Tasks (/api/jobs): each job carries `model` (null for the gateway's default) and `live_execution`,
 the run under way, as cron/jobs.py list_jobs adds it. Run Now only marks the task due, as
@@ -665,10 +666,11 @@ RUN_CAPS = {"max_runs": 10, "queue_max": 32}
 # `POST /api/mock/runs-down {seconds}`: a run's status answers 502 for that long (a proxy in front
 # of a gateway too busy to answer) while the stored chats still read.
 RUNS_DOWN = {"until": 0.0}
-# `POST /api/mock/fail {status, reason, message, page, slow, seconds}`: the gateway answers every
-# request with the failure the error catalog names (docs/errors.md §17.1), until `seconds` pass
-# (none: until the next `{}`). `/api/mock/*` always answers. See `failure_answer`.
-FAIL = {"status": 0, "reason": None, "message": None, "page": False, "slow": 0.0, "until": 0.0}
+# `POST /api/mock/fail {status, reason, message, page, slow, seconds, path}`: the gateway answers
+# every request (or, with `path`, only those whose path starts with it) with the failure the error
+# catalog names (docs/errors.md §17.1), until `seconds` pass (none: until the next `{}`).
+# `/api/mock/*` always answers. See `failure_answer`.
+FAIL = {"status": 0, "reason": None, "message": None, "page": False, "slow": 0.0, "path": None, "until": 0.0}
 
 
 def configure_failure(body):
@@ -676,7 +678,7 @@ def configure_failure(body):
     seconds = float(body.get("seconds") or 0)
     with LOCK:
         FAIL.update(status=int(body.get("status") or 0), reason=body.get("reason"), message=body.get("message"),
-                    page=bool(body.get("page")), slow=float(body.get("slow") or 0),
+                    page=bool(body.get("page")), slow=float(body.get("slow") or 0), path=body.get("path") or None,
                     until=time.time() + seconds if seconds else float("inf"))
         if not FAIL["status"] and not FAIL["slow"]:
             FAIL["until"] = 0.0
@@ -1262,10 +1264,11 @@ class Handler(BaseHTTPRequestHandler):
         - `page`: a web server's or proxy's HTML page instead, on every path, health included:
           something other than Hermes on the port.
         - `slow`: every answer waits this long first; with no status, then answers as usual.
+        - `path`: only requests whose path starts with it fail (`/api/jobs`: Tasks alone).
         """
         with LOCK:
             fail = dict(FAIL) if time.time() < FAIL["until"] else None
-        if not fail or path.startswith("/api/mock/"):
+        if not fail or path.startswith("/api/mock/") or (fail["path"] and not path.startswith(fail["path"])):
             return False
         if fail["slow"]:
             time.sleep(fail["slow"])

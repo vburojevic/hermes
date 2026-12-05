@@ -433,6 +433,17 @@ final class BotWorkspace: Identifiable {
     /// Counts the turns that wrote a skill, so a Skills page on screen reads its list again.
     private(set) var skillsGeneration = 0
 
+    /// Where an error happened, for its `Problem` row (`docs/errors.md` §5, §7.2): Bot Mode's
+    /// backend for its own failures, the gateway for the rest.
+    func problemContext(for error: any Error) -> Problem.Context {
+        let device = VoiceSetup.deviceKind
+        let overBotMode = error is BackendClient.Failure || error is GatewaySocket.Failure || error is GatewayRPCError
+        if overBotMode, let backend = bot.backend {
+            return Problem.Context(backend.url, place: .backend, name: bot.name, device: device)
+        }
+        return Problem.Context(bot.baseURL, name: bot.name, device: device)
+    }
+
     /// Reads the skills when this gateway's list hasn't been read yet (or the last read failed),
     /// or always with `force` (pull to refresh).
     func loadSkills(force: Bool = false) async {
@@ -446,7 +457,8 @@ final class BotWorkspace: Identifiable {
         } catch {
             // Skills closed before the answer: the next open asks again.
             guard !Task.isCancelled else { return }
-            skillCatalog.failed(error as? HermesError ?? .invalidResponse(error.localizedDescription), from: address)
+            let context = problemContext(for: error)
+            skillCatalog.failed(Problem.skillsList(error, in: context), in: context, from: address)
         }
     }
 

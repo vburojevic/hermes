@@ -242,7 +242,7 @@ struct MemoryView: View {
                             .padding(16)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                } else if model.list == nil, model.isOnline, model.loadError == nil || model.isLoading {
+                } else if model.list == nil, model.isOnline, model.loadFailure == nil || model.isLoading {
                     // A failed read shows only its warning card; the rows come back while Try Again runs.
                     MemoryCard {
                         SkeletonRows(count: 3)
@@ -403,7 +403,7 @@ struct MemoryView: View {
     // MARK: Offline
 
     private var hasNotice: Bool {
-        model.needsBotMode || !model.isOnline || (model.loadError != nil && model.list == nil)
+        model.needsBotMode || !model.isOnline || model.loadProblem != nil
     }
 
     @ViewBuilder
@@ -415,11 +415,31 @@ struct MemoryView: View {
         } else if !model.isOnline {
             MemoryNotice(symbol: "wifi.slash", title: String(localized: "\(model.gatewayName) is offline"),
                          detail: String(localized: "Memory shows when it's back."))
-        } else if let error = model.loadError, model.list == nil {
-            MemoryNotice(symbol: "exclamationmark.triangle", title: String(localized: "Couldn't read memory"), detail: error) {
+        } else if let failure = model.loadProblem {
+            MemoryLoadProblem(model: model, problem: failure.problem, context: failure.context)
+        }
+    }
+}
+
+/// "Couldn't read memory" with its short cause and fix (`docs/errors.md` §14.5 `memory.load`),
+/// on the shared card. Try Again reads again, and ⌘R reaches it through the Chat menu.
+struct MemoryLoadProblem: View {
+    let model: MemoryModel
+    let problem: Problem
+    let context: Problem.Context
+
+    @Environment(WindowRouter.self) private var router: WindowRouter?
+
+    var body: some View {
+        HeldProblemCard(problem: problem, context: context) { action in
+            if action.readsAgain {
                 Task { await model.load() }
+            } else if action.editsGateway {
+                router?.sheet = .editGateway(model.workspace.bot)
             }
         }
+        .focusedSceneValue(\.tryAgain, TryAgainAction { Task { await model.load() } })
+        .accessibilityIdentifier("memory.loadProblem")
     }
 }
 

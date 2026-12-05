@@ -13,7 +13,8 @@ final class BrowserSettingsModel {
     private(set) var settings: BrowserSettings?
     private(set) var connection: BrowserConnection?
     private(set) var hasLoaded = false
-    private(set) var loadError: String?
+    /// Why the first read failed (`docs/errors.md` §14.6), with where it happened.
+    private(set) var loadFailure: (problem: Problem, context: Problem.Context)?
     /// What's being changed, for its row's spinner: a place's id, "engine", "fast", "private",
     /// "record", "blocklist".
     private(set) var busy: Set<String> = []
@@ -55,10 +56,11 @@ final class BrowserSettingsModel {
             let settings = BrowserSettings(config: try await config)
             self.settings = settings
             workspace.inAppBrowser.read(settings)
-            loadError = nil
+            loadFailure = nil
             hasLoaded = true
         } catch {
-            loadError = String(localized: "Couldn't read the browser settings from \(gatewayName).")
+            let context = workspace.problemContext(for: error)
+            loadFailure = (Problem.browserSettingsLoad(error, gateway: gatewayName, in: context), context)
         }
         connection = (try? await status).map(BrowserConnection.init(json:))
     }

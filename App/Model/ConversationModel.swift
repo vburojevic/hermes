@@ -7939,6 +7939,20 @@ extension ConversationModel {
     /// A message can go now, or wait for the gateway.
     var canSendWidgetAnswer: Bool { isReachable }
 
+    /// Why a widget's answer can't go now (`docs/errors.md` §13.3 `widget.cantSend`): what keeps
+    /// Bot Mode or the gateway down, never "you're offline" for every reason.
+    var widgetNotSentLine: String {
+        let overBotMode = isBotChat || usesGateway
+        let context = workspace.map { Problem.Context($0.bot.baseURL, name: $0.bot.name, device: VoiceSetup.deviceKind) } ?? Problem.Context()
+        if overBotMode {
+            return Problem.widgetNotSent(gatewayRoster?.state.problem, botMode: true, in: context)
+        }
+        if case .failed(let error)? = workspace?.connection, let workspace {
+            return Problem.widgetNotSent(Problem.of(error, in: workspace.problemContext(for: error)), botMode: false, in: context)
+        }
+        return Problem.widgetNotSent(nil, botMode: false, in: context)
+    }
+
     /// Sends a widget's answer as Send Next, whatever the follow-up setting, and never through the
     /// composer: the draft stays as it was (§5). Offline it isn't sent at all (batches wait in the
     /// store instead).
@@ -7946,7 +7960,7 @@ extension ConversationModel {
         var answer = answer
         if answer.device == nil { answer.device = Self.widgetDevice }
         guard isReachable else {
-            workspace?.widgets.noteNotSent(answer)
+            workspace?.widgets.noteNotSent(answer, line: widgetNotSentLine)
             return
         }
         sendWidgetMessage(answer.message, answer: answer)
@@ -7956,7 +7970,7 @@ extension ConversationModel {
     func resendWidgetAnswer(_ text: String) {
         guard let answer = WidgetAnswer.parse(text) else { return }
         guard isReachable else {
-            workspace?.widgets.noteNotSent(answer)
+            workspace?.widgets.noteNotSent(answer, line: widgetNotSentLine)
             return
         }
         sendWidgetMessage(text, answer: answer)

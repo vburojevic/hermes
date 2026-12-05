@@ -107,3 +107,46 @@ and other Bots' messages can all carry injected instructions, so:
   published address answers 301 to where its docs are hosted, and the Mac's updates (Sparkle, in
   `HermesMacSupport`), whose appcast and downloads GitHub serves from its release-asset host and
   which Sparkle trusts by their EdDSA signature, not by where they're hosted.
+
+## Windows and scenes
+
+Hermes has one main window (`WindowGroup(id: HermesApp.mainWindow)`). How many of it a person
+gets depends on the device, and only New Window ever asks for another
+(`SceneActivation` in HermesKit decides it, and its tests cover every way in):
+
+- **iPhone.** One window, and no New Window: the command shows only where
+  `UIApplication.supportsMultipleScenes` is true, which an iPhone without a second display never
+  is. That is a capability the system reports, not a check of the device model, so Hermes never
+  decides by idiom, orientation or screen. On the iPhone 17 Pro simulator (iOS 27.2) the command
+  is hidden, and a request made anyway is refused as not supported on the device.
+- **iPad.** As many windows as the person opens. New Window (⌥⌘N with a hardware keyboard) asks
+  UIKit for another main window (`UIApplication.activateSceneSession(for:errorHandler:)` with a
+  `.windowApplication` request), and the system places it. On the iPad Pro 13-inch simulator
+  (iOS 27.2) it opened full screen in front with a new chat, and the earlier window stayed in the
+  app switcher. That simulator granted every request; a refusal there would show the iPhone Duo
+  notice below until the design adds a line that names no device.
+- **iPhone Duo.** New Window shows on both displays. On the iPhone Duo simulator (iOS 27.1) the
+  system grants the request on both: folded or unfolded, the new window opens full screen in
+  front, and the earlier one stays in the app switcher; the unfolded display showed no two
+  windows side by side.
+  The system offers no signal before a request that a display can't take a window, so Hermes
+  asks and answers what comes back. If it refuses, Hermes stays in this window and says "Open
+  iPhone Duo to use a second window" for 4 s (`duoOuterNewWindow`, 12 pt above the composer, read
+  out by VoiceOver). A request that carries something to show would open it here instead and say
+  "Opened in this window" (`duoOuterOpenedHere`), but no iOS request carries content yet, so only
+  the debug flag shows that notice. Neither notice appears when the system grants the window. Not
+  verified on hardware.
+- **Mac.** `openWindow(id:)` as before: a Mac always has room for another window. The Inspector,
+  Talk and Settings windows exist only there. Not re-verified by the iPhone Duo work.
+
+SwiftUI's `openWindow` has no error on iOS, so a refused request would vanish without a word;
+that is why iOS goes through UIKit's request and its error handler, which maps
+`UISceneErrorDomain`'s codes to refused or unsupported and hops back to the main actor before
+showing the notice.
+
+Opening Hermes never adds a window. Launch and coming back from the background restore the window
+that was there, a link or a widget (which arrives as a `hermesapp://` link) opens in the window
+that's open, and a tapped notification opens in place through `PushCenter`. On the iPhone 17 Pro
+and iPad Pro 13-inch simulators (iOS 27.2) and the iPhone Duo simulator (iOS 27.1), launching,
+coming back, opening a link and opening a notification each left one window, and the system logged
+no new scene request.

@@ -1,17 +1,20 @@
 import HermesKit
 import SwiftUI
 
-/// Settings (`docs/settings.md` in the design project): on iPhone a grouped list in a sheet
-/// (`settings`), on iPad a page sheet with a sidebar and the selected page beside it
-/// (`ipadSettings`). The Mac has its own window (`MacSettingsView`).
+/// Settings (`docs/settings.md` in the design project): chosen by size class, never by the
+/// device. Regular both ways (iPad full screen, the iPhone Duo's inner display) is a page sheet
+/// with a sidebar and the selected page beside it (`ipadSettings`, `duoInnerPortraitSettings`);
+/// anywhere else (iPhone, the Duo's outer display, a narrow iPad window) a grouped list in a
+/// sheet (`settings`, `duoOuterSettings`). The Mac has its own window (`MacSettingsView`).
 struct SettingsView: View {
     #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
 
     var body: some View {
         #if os(iOS)
-        if UIDevice.current.userInterfaceIdiom == .pad, sizeClass == .regular {
+        if horizontalSizeClass == .regular, verticalSizeClass == .regular {
             SettingsSplitView()
         } else {
             SettingsList()
@@ -29,7 +32,7 @@ struct SettingsView: View {
     }
 }
 
-/// iPhone (and an iPad window too narrow for two columns): every section in one list, pages
+/// iPhone (and any window too narrow or too short for two columns): every section in one list, pages
 /// pushed in (`settings`, `settingsScrolled`, `settingsAX5`).
 private struct SettingsList: View {
     @Environment(AppModel.self) private var app

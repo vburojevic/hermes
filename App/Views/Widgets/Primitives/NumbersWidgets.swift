@@ -71,8 +71,7 @@ struct MetricBody: View {
     }
 
     private var grid: some View {
-        let columns = typeSize.isAccessibilitySize ? [GridItem(.flexible())] : [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
-        return LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+        WidgetGrid(columns: typeSize.isAccessibilitySize ? 1 : 2, spacing: 8) {
             ForEach(Array(model.items.enumerated()), id: \.offset) { _, item in
                 VStack(alignment: .leading, spacing: 4) {
                     cell(item, valueFont: WidgetFont.value)

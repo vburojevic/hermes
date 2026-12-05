@@ -275,8 +275,8 @@ final class NewChatComposerUITests: XCTestCase {
 
     @MainActor
     private func newChatFromToolbar(in app: XCUIApplication) throws {
-        let button = app.buttons["New chat"].firstMatch
-        XCTAssertTrue(button.waitForExistence(timeout: 15), "no New chat in the toolbar")
+        let button = app.buttons["chat.newChat"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 15), "no New Chat in the toolbar")
         button.tap()
         Thread.sleep(forTimeInterval: 1)
     }

@@ -55,7 +55,8 @@ final class PushCenter {
     private(set) var showPreviews: UNShowPreviewsSetting = .always
     private(set) var timeSensitive: UNNotificationSetting = .notSupported
     private(set) var deviceToken: String?
-    private(set) var tokenError: String?
+    /// Why Apple gave this device no push address, and its domain and code for Copy Details.
+    private(set) var tokenError: (text: String, detail: Problem.Detail)?
     private(set) var gatewayStates: [UUID: GatewayState] = [:]
     var preferences: PushPreferences {
         didSet {
@@ -78,8 +79,17 @@ final class PushCenter {
     var setupGateway: UUID?
     /// Settings → Notifications, from the system's "Hermes Notification Settings" link.
     var showSettings = false
-    /// Why the last Live Activity couldn't start (Settings shows it).
-    private(set) var activityError: String?
+    #if DEBUG
+    /// The words of a notice `-HERMES_PUSH_OPEN answer:` posted, shown in the app too, since a
+    /// simulator without a window never draws the banner (`docs/errors.md` §13.2).
+    var debugPosted: PostedWords?
+    struct PostedWords {
+        let title: String
+        let body: String
+    }
+    #endif
+    /// Why the last Live Activity couldn't start, and its domain and code (Settings shows it).
+    private(set) var activityError: (text: String, detail: Problem.Detail)?
     /// Chats the app is showing, by gateway: no banner for these (their card docks instead).
     private(set) var isActive = false
     /// A moment to ask came while the app wasn't in front: on iPhone a long reply or an
@@ -368,14 +378,14 @@ final class PushCenter {
     }
 
     func didFailToRegister(_ error: any Error) {
-        tokenError = error.localizedDescription
+        tokenError = Problem.pushAddressFailed(error)
     }
 
     /// Why this device isn't on a gateway's list, for its row.
     private var notRegisteredReason: String {
         if authorization == .notDetermined { return String(localized: "Notifications aren't on for Hermes yet: turn them on above.") }
         if !canNotify { return String(localized: "Notifications are off for Hermes on this device.") }
-        if let tokenError { return String(localized: "Apple didn't give this device a push address: \(tokenError)") }
+        if let tokenError { return tokenError.text }
         return String(localized: "Waiting for Apple to give this device a push address.")
     }
 
@@ -504,9 +514,14 @@ final class PushCenter {
             if stoppedMeanwhile(id) { return }
             gatewayStates[id] = .notInstalled
             retryLater(id)
-        } catch {
+        } catch let failure as AppPushClient.Failure {
             if stoppedMeanwhile(id) { return }
-            gatewayStates[id] = .failed(error.localizedDescription)
+            gatewayStates[id] = .failed(failure.localizedDescription)
+            retryLater(id)
+        } catch {
+            // A socket, timeout or URL error: its short cause, never the system's text (§13.1).
+            if stoppedMeanwhile(id) { return }
+            gatewayStates[id] = .failed(Problem.changeCause(error, in: workspace.problemContext(for: error)))
             retryLater(id)
         }
     }
@@ -1110,8 +1125,9 @@ final class PushCenter {
         return String(localized: "New Chat")
     }
 
-    func recordActivityError(_ error: any Error) {
-        activityError = error.localizedDescription
+    func recordActivityError(_ refusal: Problem.ActivityRefusal, _ error: any Error) {
+        let failure = error as NSError
+        activityError = (Problem.liveActivityFailed(refusal), Problem.Detail(domain: failure.domain, code: failure.code))
     }
 
     // MARK: - Faces

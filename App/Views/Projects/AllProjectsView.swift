@@ -7,8 +7,12 @@ struct AllProjectsView: View {
     let workspace: BotWorkspace
 
     @State private var adding: Set<String> = []
-    @State private var error: String?
+    /// Why adding a found folder failed, and the folder, for Try Again (`docs/errors.md` §14.5).
+    @State private var addFailure: (problem: Problem, repo: DiscoveredRepo)?
+    /// Where the iPhone Duo's fold crosses the card grid, if it does.
+    @State private var foldGrid = FoldLayout.Grid(width: 0, divisions: [])
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(WindowRouter.self) private var router: WindowRouter?
     #if !os(macOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -27,10 +31,16 @@ struct AllProjectsView: View {
                 async let found: Void = projects.loadDiscovered()
                 _ = await (tree, found)
             }
-            .alert("Couldn't add the folder", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            .alert(addFailure?.problem.headline ?? "", isPresented: Binding(get: { addFailure != nil }, set: { if !$0 { addFailure = nil } })) {
+                if let addFailure, addFailure.problem.actions.contains(.tryAgain) {
+                    Button("Try Again") { add(addFailure.repo) }
+                }
+                if let detail = addFailure?.problem.detail {
+                    Button("Copy Details") { Pasteboard.copy(detail.text) }
+                }
                 Button("OK", role: .cancel) {}
             } message: {
-                Text(error ?? "")
+                Text(addFailure?.problem.explanation ?? "")
             }
     }
 
@@ -39,14 +49,27 @@ struct AllProjectsView: View {
         // Projects run on Bot Mode and a Hermes that has them (`docs/setup.md` §4.9).
         if workspace.botModeIsDown {
             BotModeSetupMessage(workspace: workspace, feature: GatewaySetup.ID.projects, title: String(localized: "Projects"), symbol: "folder")
+        } else if projects.hasLoaded, projects.projectsByActivity.isEmpty, let error = projects.loadFailure {
+            // Why the projects didn't load, with its cause and fix (`docs/errors.md` §14.5). It comes
+            // before the setup message: a first read that fails hasn't learned yet whether Hermes
+            // has projects, so the screen says what failed rather than what to set up.
+            let context = workspace.problemContext(for: error)
+            ScrollView {
+                HeldProblemCard(problem: Problem.projectsLoad(error, in: context), context: context, size: .screen) { action in
+                    if action.readsAgain {
+                        Task { await projects.refresh() }
+                    } else if action.editsGateway {
+                        router?.sheet = .editGateway(workspace.bot)
+                    }
+                }
+                .frame(maxWidth: 520)
+                .padding(16)
+                .frame(maxWidth: .infinity)
+            }
+            .accessibilityIdentifier("projects.loadProblem")
         } else if projects.hasLoaded, !projects.isAvailable {
             SetupMessage(status: GatewaySetup.projects(workspace.setup.facts), symbol: "folder",
                          check: { await projects.refresh() })
-        } else if projects.hasLoaded, projects.projectsByActivity.isEmpty, let lastError = projects.lastError {
-            StateMessage(symbol: "folder", title: String(localized: "Projects aren't available"), message: lastError,
-                         actionTitle: String(localized: "Try Again")) {
-                Task { await projects.refresh() }
-            }
         } else {
             platformContent
         }
@@ -71,10 +94,21 @@ struct AllProjectsView: View {
         #endif
     }
 
+    /// Beside the iPhone Duo's fold, wherever it falls in the grid (the sidebar moves it off
+    /// the middle), the cards' columns from `FoldLayout.Grid`: an even count, none on the fold
+    /// (`docs/widgets.md` §9). `nil` everywhere else.
+    private var foldColumns: [ClosedRange<CGFloat>]? {
+        guard !stacksCards, foldGrid.crossing != nil else { return nil }
+        return foldGrid.columns(fitting: 230, spacing: 14)
+    }
+
     private var gridColumns: [GridItem] {
-        stacksCards
-            ? [GridItem(.flexible(), spacing: 14)]
-            : [GridItem(.adaptive(minimum: 230, maximum: 340), spacing: 14)]
+        if stacksCards { return [GridItem(.flexible(), spacing: 14)] }
+        guard let spans = foldColumns else { return [GridItem(.adaptive(minimum: 230, maximum: 340), spacing: 14)] }
+        return spans.indices.map { index in
+            let next = spans.indices.contains(index + 1) ? spans[index + 1].lowerBound - spans[index].upperBound : 14
+            return GridItem(.fixed(spans[index].upperBound - spans[index].lowerBound), spacing: next)
+        }
     }
 
     /// The Mac and iPad (`macAllProjects`, `ipadAllProjects*`): a grid of project cards, then the
@@ -103,6 +137,10 @@ struct AllProjectsView: View {
                         }
                     }
                 }
+                // The columns can start past the fold; the grid's width is measured outside them.
+                .padding(.leading, foldColumns?.first?.lowerBound ?? 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(FoldGridReader(grid: $foldGrid))
                 .padding(.top, 6)
                 if !projects.suggestedRepos.isEmpty {
                     foundOnCard
@@ -334,8 +372,9 @@ struct AllProjectsView: View {
             defer { adding.remove(repo.root) }
             do {
                 _ = try await projects.create(name: repo.label, folders: [repo.root], primary: repo.root, appearance: .suggested(for: repo.label), use: false)
+            } catch is CancellationError {
             } catch {
-                self.error = error.localizedDescription
+                addFailure = (Problem.projectAddFolder(error, folder: repo.label, in: workspace.problemContext(for: error)), repo)
             }
         }
     }
@@ -623,7 +662,7 @@ struct ArchivedProjectsView: View {
     }
 
     private func restore(_ project: HermesProject) {
-        Task { await projects.attempt { try await projects.archive(project.id, restore: true) } }
+        Task { await projects.attempt(String(localized: "restore"), project: project.id) { try await projects.archive(project.id, restore: true) } }
     }
 }
 

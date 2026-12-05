@@ -194,20 +194,26 @@ struct CallSummaryCard: View {
     }
 }
 
-/// Where the call shows (`docs/voice.md` §4.5): full screen on iPhone and iPad portrait, a floating
-/// panel on iPad landscape. On the Mac the call has its own window (`TalkWindow`).
+/// Where the call shows (`docs/voice.md` §4.5): a floating panel where the window is regular-width
+/// and wider than tall (iPad landscape, the iPhone Duo's inner display on its side), full screen
+/// everywhere else. Decided by the window's size (`WindowLayout.talkArrangement`), never the
+/// device. On the Mac the call has its own window (`TalkWindow`).
 struct TalkPresentation: ViewModifier {
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var isLandscape = false
+    @Environment(\.verticalSizeClass) private var heightClass
+    @State private var size = CGSize.zero
     private var center: TalkCenter { .shared }
     /// A call, or one waiting to start.
     private var hasCall: Bool { center.session != nil || center.pendingCall != nil }
 
     func body(content: Content) -> some View {
         #if os(iOS)
-        let usesPanel = sizeClass == .regular && isLandscape
+        let usesPanel = WindowLayout.talkArrangement(
+            width: size.width, height: size.height,
+            isRegularWidth: sizeClass == .regular, isCompactHeight: heightClass == .compact
+        ) == .panel
         content
-            .onGeometryChange(for: Bool.self) { $0.size.width > $0.size.height } action: { isLandscape = $0 }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
             .overlay(alignment: .topTrailing) {
                 if usesPanel, center.isExpanded {
                     Group {
@@ -227,11 +233,14 @@ struct TalkPresentation: ViewModifier {
                 get: { !usesPanel && hasCall && center.isExpanded },
                 set: { if !$0 { center.isExpanded = false } }
             )) {
-                if let session = center.session {
-                    TalkScreen(session: session)
-                } else if let call = center.pendingCall {
-                    PendingCallScreen(call: call)
+                Group {
+                    if let session = center.session {
+                        TalkScreen(session: session)
+                    } else if let call = center.pendingCall {
+                        PendingCallScreen(call: call)
+                    }
                 }
+                .coverContainer()
             }
             .animation(.snappy(duration: 0.22), value: !hasCall || !center.isExpanded)
             .modifier(PendingCallAnnouncer())

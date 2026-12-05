@@ -173,6 +173,19 @@ code field. The Mac reads the pasteboard when asked.
 - Half-height sheets (Connect, Activity, Permissions, the iPhone Inspector):
   `.presentationDetents` with a medium or custom height. The system insets them and makes them
   glass; the 8 pt inset and radius 46 in the designs are that system look.
+- Sheets keep the system's automatic placement on the iPhone Duo, never
+  `presentationPlacement(.trailing)`: a trailing sheet runs its bar down the side, and the designs
+  draw every sheet centered or from the bottom (`duoInnerSheet`). Apple's tech talks on the Duo
+  cover placement and the vertical bar at 111462 [03:43-04:15] and [14:37-14:51], 111466
+  [08:45-09:48] and 111461 [05:51-05:57].
+- A sheet whose bar item has no symbol in the design (the model picker's Refresh) keeps its
+  horizontal bar on the Duo's outer display with `keepsHorizontalBar()` (§6), rather than a
+  symbol made up in code. Each one is a design follow-up.
+- Full-screen covers (Talk, the media viewer, a pass code) wrap their content in
+  `coverContainer()`: a `NavigationStack` with no bar and a clear container background. Only
+  content inside a system container gets the Duo's side-bar insets, so the cover's background runs
+  full-bleed under the side bar and the home indicator while its controls stay in the safe area.
+  A cover that already holds its own stack (setup) and the system camera need nothing more.
 - Menus: `Menu` and `.contextMenu` with labelled buttons and SF Symbols. Destructive items use the
   destructive role.
 - Alerts: `.alert` and `.confirmationDialog`. "Always Allow" always goes through a confirmation
@@ -209,14 +222,43 @@ code field. The Mac reads the pasteboard when asked.
   where reading is hardest and needed a second place for the rest.
 - Not built yet: the toolbar shrinking while scrolling (frame `chatReplyMinimized`).
 - One `NavigationSplitView` (`MainView` in `RootView`; balanced, sidebar 240–380 pt, ideally 290)
-  on every platform. The sidebar floats as inset glass by default on the current SDK. iPad in
-  portrait, or a window under 700 pt, hides the sidebar so the detail runs full width: the
-  system's sidebar button brings it back beside the detail, and picking something puts it away.
+  on every platform. The sidebar floats as inset glass by default on the current SDK. A window
+  taller than wide or under 700 pt (an iPad, or the iPhone Duo's inner display, in portrait)
+  hides the sidebar so the detail runs full width (`WindowLayout.restsSidebarHidden`, decided by
+  size, never by the device): the system's sidebar button brings it back beside the detail, and
+  picking something puts it away.
   The Inspector beside a chat and the Board hide it the same way. In a compact width (iPhone,
   narrow iPad windows) it collapses to a stack: the chat list is the root and what is picked
   pushes over it (`preferredCompactColumn`, driven by `CompactNavigation` in HermesKit).
+- Settings on iPhone and iPad (`SettingsView`) is chosen by size class, never by the device: two
+  columns (`ipadSettings`) at a regular width and a regular height (iPad full screen, the iPhone
+  Duo's inner display), the grouped list (`settings`) anywhere else (iPhone, the Duo's outer
+  display, an iPhone in landscape, a narrow iPad window).
 - Detail-page actions float in a bottom bar (Task detail: Run Now, Pause) attached with
   `safeAreaBar(edge: .bottom)`.
+- The iPhone Duo's vertical bar (iOS 27.1, `App/Design/VerticalBar.swift`). On the outer
+  display, and on the inner one except in portrait, a detail column's bar and a sheet's run down
+  the side. Only items with a title and a symbol (a `Label`) join it, in this order: Back or
+  Cancel, the pinned item (`.topBarPinnedTrailing`, which `.pinnedAction` falls back to
+  `.primaryAction` from), then the rest; when it runs short, items go into More from the bottom
+  up, and those marked `keptInBar()` (`visibilityPriority(.high)`) go last.
+  - A text button's title is `BarItemLabel`: the word alone in a horizontal bar, as on iPhone,
+    iPad and Mac before, and word and symbol in the vertical bar (`toolbarVerticalEdge`). The
+    edge goes nil for a moment while the bar moves; nothing animates on it. VoiceOver reads the
+    word in both.
+  - Symbols are the design's, or the app's own for the same action: Cancel `xmark`, Save, Create
+    and Install `checkmark`, Reply `arrowshape.turn.up.left`, Copy `doc.on.doc`. A button with
+    neither (Pair) stays text and stays out of the vertical bar until the design names one.
+    The pairing access sheet keeps a horizontal bar (`keepsHorizontalBar()`), so Cancel and Pair
+    stay together.
+  - The Board pins New Card in the vertical bar (`.pinnedAction`, `keptInBar()`); a bar across
+    the top keeps it in Filter's capsule (`.primaryAction`), as before. Filter joins it where the
+    bar has room, a regular width or the vertical bar (`WindowLayout.boardBarShowsFilter`).
+  - A sheet whose only button closes it (Done, Close, Cancel) keeps its horizontal bar
+    (`keepsHorizontalBar()`, `toolbarVerticalBehavior(.disabled)`), as the design's Assign To,
+    Activity and Settings sheets do.
+  - Choose by the bar's edge or the window's size, never the device. No compression behavior is
+    set (`toolbarVerticalCompressionBehavior`): the design names none. The Mac keeps its toolbars.
 - Mac Settings: a page pushed inside a Settings tab (Setup's feature pages, Hermes's voice, a
   gateway's notifications, Browse All Apps…) carries `.settingsPage(back:)`. Its back button sits
   at the top of the page with ⌘[. The system one in the window's toolbar pushes the tab buttons

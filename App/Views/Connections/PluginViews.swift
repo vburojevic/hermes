@@ -545,6 +545,7 @@ struct PluginNotesSheet: View {
                     Button("Done", systemImage: "checkmark") { dismiss() }
                 }
             }
+            .keepsHorizontalBar()
         }
         #if os(iOS)
         .presentationDetents([.medium, .large])

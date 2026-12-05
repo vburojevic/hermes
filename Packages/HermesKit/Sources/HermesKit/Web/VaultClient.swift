@@ -1,4 +1,5 @@
 import Foundation
+import HermesPush
 
 /// Passwords over the gateway protocol (`docs/web.md` §1, `tui_gateway/methods_vault.py`). Every
 /// call names the profile whose vault it means. A master password and a draft's fields go into
@@ -83,8 +84,14 @@ public enum VaultCopy {
 
     /// An unlock that didn't work, in words. Hermes's own message (`<Manager> unlock failed: …`)
     /// is the manager CLI's, already scrubbed of the password.
-    public static func unlockFailure(_ error: any Error, manager: String, gatewayName: String) -> String {
-        guard let error = error as? GatewayRPCError else { return String(localized: "Couldn't reach \(gatewayName). Try again.") }
+    public static func unlockFailure(
+        _ error: any Error, manager: String, gatewayName: String, in context: Problem.Context? = nil
+    ) -> String {
+        guard let error = error as? GatewayRPCError else {
+            // The unlock never reached the manager: why, as the connection's short cause.
+            guard let context else { return String(localized: "Couldn't reach \(gatewayName). Try again.") }
+            return String(localized: "\(manager) didn't unlock. \(Problem.changeCause(error, in: context))")
+        }
         let message = error.message.lowercased()
         if message.contains("not logged in") || message.contains("not signed in") || message.contains("bw login") {
             return String(localized: "\(manager) isn't signed in on \(gatewayName) yet. Sign in once there, then unlock it here.")
@@ -98,7 +105,15 @@ public enum VaultCopy {
         if message.contains("not an enabled password manager") {
             return String(localized: "\(manager) is off or isn't on \(gatewayName).")
         }
-        return String(localized: "That password didn't unlock \(manager).")
+        if message.contains("master password") || message.contains("unauthorized") || message.contains("incorrect")
+            || message.contains("wrong password") || message.contains("invalid password") {
+            return String(localized: "That password didn't unlock \(manager).")
+        }
+        // A reason the app doesn't know is Hermes's, never read as a wrong password.
+        let words = VisibleText.of(Problem.firstLine(error.message))
+        return words.isEmpty
+            ? String(localized: "Hermes didn't unlock \(manager).")
+            : String(localized: "Hermes didn't unlock \(manager): \(words)")
     }
 
     /// A refused `vault.add`, in words where Hermes's reason is one the app knows.

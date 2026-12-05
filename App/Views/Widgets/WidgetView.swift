@@ -636,7 +636,20 @@ struct WidgetStatusLine: View {
                     .frame(minHeight: 32)
             }
         case .notSent:
-            note("wifi.slash", String(localized: "Not sent: you're offline"))
+            // Why it stayed here, and Try Again with the same answer (`docs/errors.md` §13.3).
+            let unsent = context.host?.store.unsent[context.payload.id]
+            HStack(spacing: 6) {
+                note("exclamationmark.circle", unsent?.line ?? String(localized: "Not sent"))
+                Spacer(minLength: 4)
+                if let unsent {
+                    Button("Try Again") { context.answer(unsent.answer) }
+                        .font(WidgetFont.label.weight(.semibold))
+                        .underline()
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Theme.primaryText)
+                        .frame(minHeight: 32)
+                }
+            }
         case .expired:
             let time = WidgetFormatter().time(context.payload.envelope.expiresAt ?? "") ?? ""
             note("hourglass", String(localized: "Expired at \(time) · nothing happened"))

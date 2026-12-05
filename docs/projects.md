@@ -217,9 +217,13 @@ first message is sent: a new worktree is made then, and the folder goes to `sess
   - Archive and Delete…, paired. Delete confirms with an alert ("The chats stay in Chats.").
   - Folder changes apply together on ✓: additions, then the new primary, then removals.
 - **When an action fails:** Archive, Restore, Delete and Add Folder, from a project's menu, the
-  Archived list, Delete's confirmation or the editor, show "Something went wrong" with Hermes's own
-  words (5061 is the gateway's generic failure). The editor stays open behind it, and nothing
-  moves in the sidebar or the lists.
+  Archived list, Delete's confirmation or the editor, say what didn't happen ("Couldn't archive
+  Site", "Couldn't add site") with the short cause: Hermes's own words for a refusal (5061 is the
+  gateway's generic failure), never raw system text, and Try Again (errors.md §14.5
+  `project.change`, `project.addFolder`). A Hermes without projects says "This version of Hermes
+  has no projects" with Update Hermes. The editor stays open behind it, and nothing moves in the
+  sidebar or the lists. All Projects that didn't load shows "Projects aren't available" with the
+  cause and Try Again.
 - Validation: a name is required. When the gateway refuses a primary folder that is already a
   project's (5063, "folder already belongs to project …"), the sheet says "That folder is already a
   project's primary folder. Open that project, or pick another folder." Other 5063 messages show as
