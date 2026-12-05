@@ -347,7 +347,10 @@ struct ChatScreen: View {
         .animation(.snappy(duration: 0.25), value: TalkCenter.shared.isExpanded)
         // While this chat is on screen its Inspector keeps its previews; switching away or
         // leaving cancels the task, and they're let go a while later.
-        .task(id: conversation.id) {
+        .task(id: visibilityTaskID) {
+            #if os(macOS)
+            guard isActive else { return }
+            #endif
             let inspector = conversation.inspector
             let shown = conversation
             inspector.chatOnScreen()
@@ -373,6 +376,16 @@ struct ChatScreen: View {
     }
 
     // MARK: Requests
+
+    /// Restarts the on-screen visibility task on macOS when `ChatScreen` moves behind another
+    /// detail route, pausing background polling and letting Inspector previews cool down.
+    private var visibilityTaskID: String {
+        #if os(macOS)
+        "\(conversation.id)-\(isActive)"
+        #else
+        conversation.id
+        #endif
+    }
 
     /// While typing on a phone, the card steps aside for the dock.
     private var docksWhileTyping: Bool {

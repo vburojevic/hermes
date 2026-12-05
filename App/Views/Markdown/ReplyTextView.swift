@@ -773,10 +773,10 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
             lastMeasuredHeight = height
             return height
         }
-        if lastResizeTime > 0, lastMeasuredWidth > 0,
-           CACurrentMediaTime() - lastResizeTime < 0.12,
-           abs(width - lastMeasuredWidth) < 160 {
-            scheduleSettle()
+        if (inLiveResize || (lastResizeTime > 0 && CACurrentMediaTime() - lastResizeTime < 0.12)),
+           lastMeasuredWidth > 0,
+           (inLiveResize || abs(width - lastMeasuredWidth) < 160) {
+            if !inLiveResize { scheduleSettle() }
             return lastMeasuredHeight
         }
         // Not rounded: a block has a fractional height, and SwiftUI stacks it as it is.
@@ -804,15 +804,21 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
             return
         }
         let now = CACurrentMediaTime()
-        let isRapid = appliedLayoutWidth > 0 && oldWidth > 0
-            && (now - lastResizeTime) < 0.12
-            && abs(newSize.width - appliedLayoutWidth) < 160
+        let isRapid = appliedLayoutWidth > 0 && oldWidth > 0 && (
+            inLiveResize
+            || ((now - lastResizeTime) < 0.12 && abs(newSize.width - appliedLayoutWidth) < 160)
+        )
         lastResizeTime = now
         if isRapid {
-            scheduleSettle()
+            if !inLiveResize { scheduleSettle() }
             return
         }
         applyLayout(forWidth: newSize.width)
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        settleNow()
     }
 
     private func applyLayout(forWidth width: CGFloat) {
@@ -829,21 +835,27 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
         if selectedRange().length > 0 { environment.values.selectionReply?.words.relocate() }
     }
 
+    private func settleNow() {
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
+        guard window != nil, bounds.width > 0 else { return }
+        lastResizeTime = 0
+        let width = bounds.width
+        if abs(width - appliedLayoutWidth) > 0.25 {
+            applyLayout(forWidth: width)
+        }
+        let exactHeight = height(for: width)
+        if abs(exactHeight - bounds.height) > 0.5 {
+            invalidateIntrinsicContentSize()
+            needsLayout = true
+            superview?.needsLayout = true
+        }
+    }
+
     private func scheduleSettle() {
         settleWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            guard let self, self.window != nil, self.bounds.width > 0 else { return }
-            self.lastResizeTime = 0
-            let width = self.bounds.width
-            if abs(width - self.appliedLayoutWidth) > 0.25 {
-                self.applyLayout(forWidth: width)
-            }
-            let exactHeight = self.height(for: width)
-            if abs(exactHeight - self.bounds.height) > 0.5 {
-                self.invalidateIntrinsicContentSize()
-                self.needsLayout = true
-                self.superview?.needsLayout = true
-            }
+            self?.settleNow()
         }
         settleWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.11, execute: item)
