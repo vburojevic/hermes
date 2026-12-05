@@ -98,6 +98,12 @@ inner display opens a second window. Launch, a notification, a link and a widget
 open window. The notice says "open" because Apple's Human Interface Guidelines do: "A hinge in the
 center lets people open and close the device."
 
+What the system does (seen on the iOS 27.1 simulator runtime, Xcode 27.2): the outer display grants
+the request. New Window opens a second view of the app there and the system shows its "2 Views
+Open" pill, so the notice never appears on the outer display; it shows only where the system
+refuses (`WindowRouter.requestNewWindow`, whose fallback runs on the error handler alone). The
+second view stays after the app quits until it is closed or the app is reinstalled.
+
 ## 5. Notes on the design files
 
 - `normalize`: `elyx normalize -w` on a `screens/duo` file falls back to syntax-only formatting
@@ -122,3 +128,61 @@ center lets people open and close the device."
 | 2 | Bars, the Board and Settings | `685f142`, `a13bb9d`, `0d5c710`, `7b8ebef`, `4447cab`, `f574f63`, `ed86d6c` |
 | 3 | Fold, sheets, covers and Inspector | `3c3aa24`, `d605786`, `15a8006`, `b58ecec`, `e5a77de`, `f543dfe` |
 | 4 | New Window and Talk | `af44828`, `38a9afd`, `1a0e573`, `8a4e485`, `bbb8382`, `bf641fd`, `315d6b1` |
+
+## 7. Testing on iPhone Duo
+
+`UITests/IPhoneDuoUITests.swift` opens the chat list, a Bot's chat, Settings, the Add Gateway
+sheet, New Window and Talk on the pose the simulator is in, and checks where the bars stand against
+§1 and §2. It reads the pose from the window's size (outer 466 × 678 pt, inner 669 × 951, a Split
+View half about 472 wide) and skips on any other device, so it can run in the whole UI test suite.
+
+- **What it needs.** Xcode 27.2 and the iOS 27.1 or later simulator runtime, with the
+  `iPhone Duo` device type. Make a simulator of your own (`xcrun simctl create "<name>"
+  com.apple.CoreSimulator.SimDeviceType.iPhone-Duo com.apple.CoreSimulator.SimRuntime.iOS-27-1`),
+  boot it by UDID and run the mock (`python3 -I Tools/mock-hermes/backend.py --port 19119
+  --gateway-port 18642`; other ports go to `xcodebuild` as `HERMES_MOCK_GATEWAY=` and
+  `HERMES_MOCK_BACKEND=`).
+- **Running it.** Build once with `build-for-testing`, then run
+  `-only-testing:HermesUITests/IPhoneDuoUITests` with `test-without-building` once per pose,
+  `-parallel-testing-enabled NO`. Set `TEST_RUNNER_HERMES_DUO_HINGE=<closed|open|tabletop>` to the
+  hinge `axe hinge read` gives. It names the screenshots the test attaches
+  (`duo-<display>-<hinge>-<portrait|landscape>-<screen>`) and picks the checks: the window's size
+  can't tell a partly folded inner display from a flat one, so a wrong name checks the wrong pose.
+- **Reaching each pose.** Fold and turn the simulator from the shell before each run: `axe hinge
+  set closed|open|tabletop --udid <UDID>` (or an angle, 0 to 180, checked with `axe hinge read`),
+  then `axe rotate left|right --udid <UDID>`, which turns a quarter from where it stands. Turn it
+  with the app open: the Home Screen stays upright, and the app keeps the turn when the test
+  launches it again. Setting
+  `XCUIDevice.shared.orientation` in a test doesn't turn the outer display in the simulator, so the
+  test never turns the device itself. Closed gives the outer display, open the inner display, and
+  partly folded gives tabletop upright and book turned. Never use Device Hub for a test run.
+- **What it records instead of failing.** These results go into the test's log, with a screenshot,
+  rather than failing it:
+  - The outer display: New Window, which the system grants there (§4), and the Add Gateway sheet,
+    which keeps its bar across the top where call 7 puts Cancel and Connect in the side bar. The
+    test checks both buttons can be tapped and writes where they sit.
+  - The inner display, either orientation: Settings, which call 4 wants in two columns but which
+    comes out one list in the sheet; the test writes how many columns it found. New Window, which
+    the iOS 27.1 runtime opens as a second full-screen view rather than Split View halves.
+  - Tabletop: Talk, which §3 splits at the fold but which stays one full screen with the face
+    across it; the test writes where the words, Mute and End call sit against the fold. A Bot's
+    chat, whose transcript §3 keeps above the fold but which runs across it; the test writes its
+    frame. The composer below the fold is checked.
+  - The book: the Add Gateway sheet, which §1 centers in the right half but which opens in the
+    leading half; the test writes which half it sits in. Settings, whose columns are written as on
+    the inner display, and whose Done is written where it ends up when it doesn't settle.
+  - A Split View half: the Add Gateway sheet, written as on the outer display. Arranging the two
+    views side by side takes a drag that neither `axe` nor XCUITest makes reliably, so the halves
+    are checked only when a run starts in Split View, arranged by hand on a device or by a person
+    on the simulator.
+- **Second views linger.** A second view New Window opened stays after the app quits, and its pill
+  covers later screenshots. Reinstall the app (`xcrun simctl uninstall`, then `install`) before a
+  run that should start from one view.
+- **Capturing each display.** `xcrun simctl io <UDID> screenshot` captures the inner display,
+  which is black while the device is closed. For the outer display, list the displays with
+  `xcrun simctl io <UDID> enumerate`, take the UUID of the one 1398 px wide, and pass it as
+  `--display=<UUID>`. A capture can come back black for a few minutes after boot; wait and take it
+  again. Check the window's size after every fold or turn before reading a screenshot.
+- **Appearance and text size.** `axe settings set --udid <UDID> --appearance dark
+  --text-size accessibility-extra-extra-extra-large --increase-contrast on` switches the simulator
+  for a run; `axe describe-ui --udid <UDID>` lists the VoiceOver labels on the display in use.
