@@ -664,12 +664,19 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
     /// The same text laid out away from the view. A text view sizes its container to its own
     /// frame, so SwiftUI's question (how tall at this width) is answered here.
     private let measure = ReplyMeasure()
+    /// Coalesces rapid width changes (NSSplitView/Inspector collapse animations, live window drag)
+    /// so TextKit 2 doesn't re-layout every message at 60–120 Hz.
+    private var appliedLayoutWidth: CGFloat = 0
+    private var lastMeasuredWidth: CGFloat = 0
+    private var lastMeasuredHeight: CGFloat = 0
+    private var lastResizeTime: CFTimeInterval = 0
+    private var settleWorkItem: DispatchWorkItem?
 
     init(reply: ReplyText) {
         self.reply = reply
         let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
-        container.widthTracksTextView = true
+        container.widthTracksTextView = false
         container.heightTracksTextView = false
         layout.textContainer = container
         layout.delegate = fragments
@@ -730,10 +737,20 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
             text.addAttribute(.attachment, value: attachment, range: range)
         }
         heights = [:]
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
+        appliedLayoutWidth = 0
+        lastMeasuredWidth = 0
+        lastMeasuredHeight = 0
+        lastResizeTime = 0
         textStorage?.setAttributedString(text)
         measure.load(text)
         setSelectedRange(NSRange(location: 0, length: 0))
-        placeBlocks()
+        if bounds.width > 0 {
+            applyLayout(forWidth: bounds.width)
+        } else {
+            placeBlocks()
+        }
     }
 
     /// The top of the first line: a heading keeps its space above itself, and an empty fence
@@ -745,15 +762,29 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
     // MARK: Size
 
     func height(for width: CGFloat) -> CGFloat {
-        if let height = heights[width] { return height }
+        if let height = heights[width] {
+            lastMeasuredWidth = width
+            lastMeasuredHeight = height
+            return height
+        }
         if let height = reply.heights.height(at: width) {
             heights[width] = height
+            lastMeasuredWidth = width
+            lastMeasuredHeight = height
             return height
+        }
+        if lastResizeTime > 0, lastMeasuredWidth > 0,
+           CACurrentMediaTime() - lastResizeTime < 0.12,
+           abs(width - lastMeasuredWidth) < 160 {
+            scheduleSettle()
+            return lastMeasuredHeight
         }
         // Not rounded: a block has a fractional height, and SwiftUI stacks it as it is.
         let height = measure.height(for: width) + textContainerOrigin.y + reply.bottom
         heights[width] = height
         reply.heights.record(height, at: width)
+        lastMeasuredWidth = width
+        lastMeasuredHeight = height
         return height
     }
 
@@ -765,10 +796,65 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
+        let oldWidth = frame.size.width
         super.setFrameSize(newSize)
+        guard newSize.width > 0 else { return }
+        if abs(newSize.width - appliedLayoutWidth) <= 0.25 {
+            if selectedRange().length > 0 { environment.values.selectionReply?.words.relocate() }
+            return
+        }
+        let now = CACurrentMediaTime()
+        let isRapid = appliedLayoutWidth > 0 && oldWidth > 0
+            && (now - lastResizeTime) < 0.12
+            && abs(newSize.width - appliedLayoutWidth) < 160
+        lastResizeTime = now
+        if isRapid {
+            scheduleSettle()
+            return
+        }
+        applyLayout(forWidth: newSize.width)
+    }
+
+    private func applyLayout(forWidth width: CGFloat) {
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
+        if let container = textContainer, abs(container.size.width - width) > 0.25 {
+            container.size = CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+            layout.invalidateLayout(for: layout.documentRange)
+        }
+        appliedLayoutWidth = width
         measureBars()
         placeBlocks()
+        needsDisplay = true
         if selectedRange().length > 0 { environment.values.selectionReply?.words.relocate() }
+    }
+
+    private func scheduleSettle() {
+        settleWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.window != nil, self.bounds.width > 0 else { return }
+            self.lastResizeTime = 0
+            let width = self.bounds.width
+            if abs(width - self.appliedLayoutWidth) > 0.25 {
+                self.applyLayout(forWidth: width)
+            }
+            let exactHeight = self.height(for: width)
+            if abs(exactHeight - self.bounds.height) > 0.5 {
+                self.invalidateIntrinsicContentSize()
+                self.needsLayout = true
+                self.superview?.needsLayout = true
+            }
+        }
+        settleWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.11, execute: item)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            settleWorkItem?.cancel()
+            settleWorkItem = nil
+        }
+        super.viewWillMove(toWindow: newWindow)
     }
 
     // MARK: Quotes
