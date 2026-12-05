@@ -246,52 +246,60 @@ struct ComposerView: View {
         // <seconds>` after it appears (8): the "/" and "@" menus with the keyboard up, no taps.
         // Once per launch (`LaunchFlags`): a composer rebuilt (another chat, rotating to the split
         // layout) doesn't type it again. It's taken after the wait, by a composer still showing.
-        .task {
-            guard UserDefaults.standard.string(forKey: "HERMES_TYPE")?.isEmpty == false else { return }
-            let delay = UserDefaults.standard.string(forKey: "HERMES_TYPE_AFTER").flatMap(Double.init) ?? 8
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let text = LaunchFlags.take("HERMES_TYPE") else { return }
-            // Focused as a tap focuses it: the field's own focus alone was undone by the next
-            // update, which put the keyboard straight back down.
-            focused.wrappedValue = true
-            try? await Task.sleep(for: .milliseconds(300))
-            field.typeForTesting(text)
-        }
+        .task { await typeFromLaunchIfNeeded() }
         // `-HERMES_IME <script>` composes words as an input method does, `-HERMES_IME_AFTER
         // <seconds>` after the composer appears (8), redrawing it after every letter, and writes
         // the field after each step to `-HERMES_IME_LOG <path>` (docs/development.md). Once per
         // launch, as `-HERMES_TYPE`.
-        .task {
-            guard UserDefaults.standard.string(forKey: "HERMES_IME")?.isEmpty == false else { return }
-            let delay = UserDefaults.standard.string(forKey: "HERMES_IME_AFTER").flatMap(Double.init) ?? 8
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let script = LaunchFlags.take("HERMES_IME") else { return }
-            focused.wrappedValue = true
-            try? await Task.sleep(for: .milliseconds(300))
-            let log = await field.composeForTesting(script) {
-                imeRedraws += 1
-                try? await Task.sleep(for: .milliseconds(250))
-            }
-            log.forEach { print($0) }
-            if let path = UserDefaults.standard.string(forKey: "HERMES_IME_LOG") {
-                try? (log.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
-            }
-        }
+        .task { await composeIMEFromLaunchIfNeeded() }
         // `-HERMES_ATTACH <path>|<path>` attaches those files to the new chat once it's connected,
         // through the picker's own path, never the clipboard (docs/development.md).
-        .task(id: conversation.id) {
-            guard !Self.attachedFromLaunch, conversation === workspace.draft,
-                  let paths = UserDefaults.standard.string(forKey: "HERMES_ATTACH"), !paths.isEmpty else { return }
-            // Connected first, as a person would be: until then a chat can only take text files.
-            for _ in 0..<40 where workspace.roster?.isConnected == false {
-                try? await Task.sleep(for: .milliseconds(250))
-            }
-            guard !Task.isCancelled, !Self.attachedFromLaunch else { return }
-            Self.attachedFromLaunch = true
-            await attachFiles(paths.split(separator: "|").map { URL(filePath: String($0)) })
-        }
+        .task(id: conversation.id) { await attachFromLaunchIfNeeded() }
         #endif
     }
+
+    #if DEBUG
+    private func typeFromLaunchIfNeeded() async {
+        guard UserDefaults.standard.string(forKey: "HERMES_TYPE")?.isEmpty == false else { return }
+        let delay = UserDefaults.standard.string(forKey: "HERMES_TYPE_AFTER").flatMap(Double.init) ?? 8
+        try? await Task.sleep(for: .seconds(delay))
+        guard !Task.isCancelled, let text = LaunchFlags.take("HERMES_TYPE") else { return }
+        // Focused as a tap focuses it: the field's own focus alone was undone by the next
+        // update, which put the keyboard straight back down.
+        focused.wrappedValue = true
+        try? await Task.sleep(for: .milliseconds(300))
+        field.typeForTesting(text)
+    }
+
+    private func composeIMEFromLaunchIfNeeded() async {
+        guard UserDefaults.standard.string(forKey: "HERMES_IME")?.isEmpty == false else { return }
+        let delay = UserDefaults.standard.string(forKey: "HERMES_IME_AFTER").flatMap(Double.init) ?? 8
+        try? await Task.sleep(for: .seconds(delay))
+        guard !Task.isCancelled, let script = LaunchFlags.take("HERMES_IME") else { return }
+        focused.wrappedValue = true
+        try? await Task.sleep(for: .milliseconds(300))
+        let log = await field.composeForTesting(script) {
+            imeRedraws += 1
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        log.forEach { print($0) }
+        if let path = UserDefaults.standard.string(forKey: "HERMES_IME_LOG") {
+            try? (log.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        }
+    }
+
+    private func attachFromLaunchIfNeeded() async {
+        guard !Self.attachedFromLaunch, conversation === workspace.draft,
+              let paths = UserDefaults.standard.string(forKey: "HERMES_ATTACH"), !paths.isEmpty else { return }
+        // Connected first, as a person would be: until then a chat can only take text files.
+        for _ in 0..<40 where workspace.roster?.isConnected == false {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        guard !Task.isCancelled, !Self.attachedFromLaunch else { return }
+        Self.attachedFromLaunch = true
+        await attachFiles(paths.split(separator: "|").map { URL(filePath: String($0)) })
+    }
+    #endif
 
     var body: some View {
         // Matched once per update: it walks every skill and command.
