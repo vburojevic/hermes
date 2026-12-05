@@ -108,7 +108,7 @@ public enum HermesError: Error, Sendable, Equatable, LocalizedError {
 
     /// Whether sending it again right away can help: not for a chat Hermes no longer has, one only
     /// the gateway's own connection can take, or a message with more photos than Hermes takes
-    /// (`refusedBanner` then has no Try Again).
+    /// (`refusalRow` then has no Try Again).
     public var refusalOffersRetry: Bool {
         guard case .server(_, let code, _) = self else { return false }
         return code != "not_found" && code != "permission_denied" && code != Self.photoLimitCode

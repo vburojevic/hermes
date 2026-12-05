@@ -38,6 +38,7 @@ public struct Problem: Sendable, Equatable {
         case editGateway, editBackend, editSignIn, signIn, access
         case importCertificate, replaceCertificate, update, scanCode, copySteps, copyDetails
         case learnMore(WebPage)
+        case reload, sendAgain, stopAgain, newChatWithMessage, setUpBotMode, addKey, chooseProvider
 
         public var title: String {
             switch self {
@@ -57,6 +58,13 @@ public struct Problem: Sendable, Equatable {
             case .copySteps: String(localized: "Copy Steps")
             case .copyDetails: String(localized: "Copy Details")
             case .learnMore: String(localized: "Learn More")
+            case .reload: String(localized: "Reload")
+            case .sendAgain: String(localized: "Send Again")
+            case .stopAgain: String(localized: "Stop Again")
+            case .newChatWithMessage: String(localized: "New Chat with This Message")
+            case .setUpBotMode: String(localized: "Set Up Bot Mode…")
+            case .addKey: String(localized: "Add Key…")
+            case .chooseProvider: String(localized: "Choose a Provider…")
             }
         }
     }
@@ -259,8 +267,7 @@ extension Problem {
         case let error as AppPushClient.Failure: return of(error, in: context)
         case let error as AppWidgetsClient.Failure: return widgetRead(error, bot: context.nameWord)
         case let error as KeychainStore.Failure: return keychainRead(error, in: context)
-        case let error as FileRefusal:
-            return Problem("file.refused", .files, "§10.1", tone: .refusal, headline: error.errorDescription ?? error.message)
+        case let error as FileRefusal: return fileRefused(error)
         case let error as URLError:
             return of(HermesError.from(urlError: error, host: context.host ?? ""), in: context)
         case is CancellationError:

@@ -9,7 +9,7 @@ import SwiftUI
 final class ConversationModel: Identifiable {
     enum LoadState: Equatable {
         case idle, loading, loaded
-        case failed(HermesError)
+        case failed(Problem)
     }
 
     let id = UUID()
@@ -349,8 +349,8 @@ final class ConversationModel: Identifiable {
     var placement: ChatPlacement?
     /// Where the gateway says the chat runs (`session.info`): folder, branch and project.
     private(set) var liveWorkspace: LiveWorkspace?
-    /// A transient error shown above the composer.
-    var banner: HermesError?
+    /// A transient problem shown above the composer (`ProblemBanner`, `docs/errors.md` §8).
+    var banner: Problem?
 
     // MARK: Sending while Hermes works (docs/follow-ups.md)
 
@@ -421,6 +421,45 @@ final class ConversationModel: Identifiable {
         workspace?.bot.name ?? "Hermes"
     }
 
+    /// What a problem in this chat names (`docs/errors.md` §2): the gateway, or Bot Mode's
+    /// backend, by the gateway's name, on this device.
+    func problemContext(_ place: Problem.Context.Place = .gateway) -> Problem.Context {
+        guard let bot = workspace?.bot else { return Problem.Context(place: place, name: gatewayName, device: Self.device) }
+        if place == .backend, let link = bot.backend {
+            var context = Problem.Context(link.url, place: .backend, name: bot.name, device: Self.device)
+            context.signIn = link.signIn
+            return context
+        }
+        return Problem.Context(bot.baseURL, place: place, name: bot.name, device: Self.device)
+    }
+
+    /// An error from this chat as the row the person reads: Hermes's refusals keep Hermes's words,
+    /// the app's own sentences their own rows (`docs/errors.md` §8).
+    func problem(_ error: any Error, _ place: Problem.Context.Place = .gateway) -> Problem {
+        Problem.chat(error, in: problemContext(place))
+    }
+
+    /// Where Check Again walks the connection for a problem from `place`, with this gateway's
+    /// probes (`docs/errors.md` §3.1); nil without a gateway.
+    func connectionCheck(_ place: Problem.Context.Place) -> (url: URL, environment: ConnectionCheck.Environment)? {
+        guard let workspace else { return nil }
+        let bot = workspace.bot
+        if place == .backend {
+            guard let link = bot.backend, let roster = workspace.roster else { return nil }
+            return (link.url, .backend(roster.backendClient, signsIn: workspace.app?.backendCredential(for: bot) != nil))
+        }
+        return (bot.baseURL, .gateway(bot.baseURL, apiKey: workspace.app?.apiKey(for: bot)))
+    }
+
+    /// iPhone, iPad or Mac, for the words that name this device.
+    private static var device: ClientApp.Device {
+        #if os(macOS)
+        .mac
+        #else
+        UIDevice.current.userInterfaceIdiom == .pad ? .ipad : .iphone
+        #endif
+    }
+
     /// How stored messages were sent (the queue, a redirect, a steer sent after the reply), by row.
     @ObservationIgnored private var userCaptions: [String: FollowUpCaption] = [:]
     /// Captions for messages not stored yet, by their text (matched when the transcript reloads).
@@ -436,8 +475,8 @@ final class ConversationModel: Identifiable {
     /// What holds the chat while a message waits for it, in words for Up Next: a Bot answering
     /// another Bot, a routine's follow-up, or a terminal (`ChatHolder`).
     private(set) var chatHolder: ChatHolder?
-    /// A refusal the app can't wait out, above the composer (`refusedBanner`): Hermes's words and
-    /// Try Again. Never the red error banner (`docs/chat.md` §4d).
+    /// A refusal the app can't wait out, above the composer (`refusalRow`): Hermes's words and
+    /// the one action that can help. Never red (`docs/chat.md` §4d).
     var refusedNotice: RefusedNotice?
 
     /// What Up Next says it waits for, in its header (`UpNextWait`, `docs/follow-ups.md` §4).
@@ -711,6 +750,9 @@ final class ConversationModel: Identifiable {
     @ObservationIgnored private var needsReconcile = false
     /// False when the turn's fate on the gateway is unknown, so a retry could run it twice.
     @ObservationIgnored private var failureIsRetryable = true
+    /// The row a turn the app ended itself shows (`fail(_:)`); a run Hermes failed gets
+    /// `run.failed` with Hermes's words (`docs/chat.md` §2).
+    @ObservationIgnored private var failureProblem: Problem?
     @ObservationIgnored private var userImages: [String: [ImageAttachment]] = [:]
     @ObservationIgnored private let backgroundActivity = BackgroundActivity()
     @ObservationIgnored private var subscription: Task<Void, any Error>?
@@ -989,7 +1031,7 @@ final class ConversationModel: Identifiable {
             do {
                 try await workspace.fork(session)
             } catch {
-                banner = error as? HermesError
+                banner = problem(error)
             }
         }
     }
@@ -1369,9 +1411,9 @@ final class ConversationModel: Identifiable {
                     return
                 }
                 if items.isEmpty {
-                    loadState = .failed(error as? HermesError ?? .invalidResponse(error.localizedDescription))
+                    loadState = .failed(.loadFailed(problem(error)))
                 } else {
-                    banner = error as? HermesError
+                    banner = problem(error)
                 }
             }
         }
@@ -2304,10 +2346,10 @@ final class ConversationModel: Identifiable {
             animateRows { queue.insert(item, at: 0) }
             // Sending it again only repeats the refusal: the banner says what settles it, and the
             // row's Send stays the person's choice.
-            refusedNotice = RefusedNotice(line: refusal.line, heldItemID: item.id, offersRetry: false)
+            refusedNotice = RefusedNotice(problem: .refusal(refusal), heldItemID: item.id)
         case .checkTheChat, .tryAgain:
             // `.checkTheChat` only before the prompt left (it can't): handled with the turn above.
-            restoreDraft(text: text, images: images, files: files, error: HermesError.refused(refusal.line))
+            restoreDraft(text: text, images: images, files: files, error: Problem.refusal(refusal))
         }
     }
 
@@ -2912,11 +2954,11 @@ final class ConversationModel: Identifiable {
                     "idempotency_key": .string(UUID().uuidString),
                     "omit_messages": .bool(true),
                 ])
-                guard let stored = result["stored_session_id"]?.stringValue else { throw HermesError.invalidResponse("session.branch") }
+                guard let stored = result["stored_session_id"]?.stringValue else { throw Problem.undecodable(method: "session.branch") }
                 let parent = stableKey.flatMap { workspace?.session(forKey: $0) }
                 workspace?.openBranch(storedID: stored, title: result["title"]?.stringValue, from: parent, thenSend: text)
             } catch {
-                banner = (error as? GatewayRPCError).map { HermesError.invalidResponse($0.message) } ?? HermesError.botMode(error)
+                banner = problem(error, .backend)
                 if let text { draft = text }
             }
         }
@@ -3322,8 +3364,7 @@ final class ConversationModel: Identifiable {
                         gatewayHeld.release(item.line)
                         queue.append(held)
                     }
-                    let refusal = PromptSubmitContract.photoLimitRefusal
-                    refusedNotice = RefusedNotice(line: refusal.errorDescription ?? "", heldItemID: held.id, offersRetry: refusal.refusalOffersRetry)
+                    refusedNotice = RefusedNotice(problem: problem(PromptSubmitContract.photoLimitRefusal), heldItemID: held.id)
                     return
                 }
                 stagedOn = runtime
@@ -3419,7 +3460,7 @@ final class ConversationModel: Identifiable {
                 let id = result["task_id"]?.stringValue ?? UUID().uuidString
                 asides.append(Aside(id: id, question: text, answer: nil))
             } catch {
-                banner = HermesError.botMode(error)
+                banner = problem(error, .backend)
                 restoreUnsent(text)
             }
         }
@@ -3444,7 +3485,7 @@ final class ConversationModel: Identifiable {
                 if let id = record.taskID { backgroundPrompts[id] = prompt }
             } catch {
                 followUps.removeAll { $0.id == record.id }
-                banner = HermesError.botMode(error)
+                banner = problem(error, .backend)
                 restoreUnsent(prompt)
             }
         }
@@ -3700,7 +3741,7 @@ final class ConversationModel: Identifiable {
     /// (`model.save_key`, Bot Mode), for this chat's Bot. The key is never kept or logged here.
     func saveProviderKey(_ key: String, for problem: ProviderProblem) async throws {
         guard let roster = gatewayRoster, roster.isConnected, let slug = problem.provider else {
-            throw HermesError.invalidResponse(String(localized: "Bot Mode isn't connected, so the key can't go to \(gatewayName) from here."))
+            throw Problem.noBotModeKey(gateway: gatewayName, signIn: false, provider: problem.provider)
         }
         var params: [String: JSONValue] = ["slug": .string(slug), "api_key": .string(key)]
         if let profile = gatewayProfile { params["profile"] = .string(profile) }
@@ -3712,7 +3753,7 @@ final class ConversationModel: Identifiable {
     /// does for Nous. True once Hermes says it's approved.
     func signInToProvider(_ problem: ProviderProblem) async throws -> Bool {
         guard let roster = gatewayRoster, roster.isConnected, let provider = problem.provider else {
-            throw HermesError.invalidResponse(String(localized: "Bot Mode isn't connected, so the sign-in can't start from here."))
+            throw Problem.noBotModeKey(gateway: gatewayName, signIn: true, provider: problem.provider)
         }
         let flow = try await roster.startProviderSignIn(provider: provider, profile: gatewayProfile)
         Task { @MainActor in _ = await BrowserSignIn.shared.open(flow.url) }
@@ -3755,6 +3796,7 @@ final class ConversationModel: Identifiable {
         banner = nil
         refusedNotice = nil
         turnError = nil
+        failureProblem = nil
         unconfirmed = nil
         lastUserText = text
         workspace?.widgets.noteEnteredTurn(text)
@@ -3803,12 +3845,12 @@ final class ConversationModel: Identifiable {
     }
 
     /// The API server has no upload: readable files go inline after the message.
-    private static func inlined(_ text: String, files: [FileAttachment]) throws -> String {
+    private static func inlined(_ text: String, files: [FileAttachment], gateway: String) throws -> String {
         guard !files.isEmpty else { return text }
         var parts = text.isEmpty ? [] : [text]
         for file in files {
             guard let contents = file.inlineText else {
-                throw HermesError.invalidResponse(String(localized: "“\(file.name)” isn't text. Turn on Bot Mode to send other files"))
+                throw Problem.notText(file: file.name, gateway: gateway)
             }
             parts.append(AttachedFiles.inline(name: file.name, contents: contents))
         }
@@ -3822,7 +3864,7 @@ final class ConversationModel: Identifiable {
 
         let input: String
         do {
-            input = try Self.inlined(text, files: files)
+            input = try Self.inlined(text, files: files, gateway: gatewayName)
         } catch {
             restoreDraft(text: text, images: images, files: files, error: error)
             return
@@ -3888,7 +3930,7 @@ final class ConversationModel: Identifiable {
                 // Stopped while a send that may have reached Hermes was being asked for again: it may
                 // run there under its key, so it isn't given back to send twice. The chat says how it went.
                 failureIsRetryable = false
-                live?.markFailed(String(localized: "Stopped before Hermes answered. It may still have this message: reload to see."))
+                fail(.stoppedEarly)
                 endDelivery()
                 await finishTurn { try await self.fetchLatest($0) }
                 return
@@ -3903,9 +3945,9 @@ final class ConversationModel: Identifiable {
             } else if live?.runID == nil {
                 // Hermes had a send with this key already: the chat says how it went, never a retry.
                 failureIsRetryable = false
-                live?.markFailed(String(localized: "Couldn't tell whether Hermes got this message. Reload to see."))
+                fail(.unconfirmed(cause: problem(error)))
             } else {
-                live?.markFailed((error as? HermesError)?.errorDescription ?? error.localizedDescription)
+                fail(problem(error))
             }
         }
         endDelivery() // a stream that ended with no event never said
@@ -4196,7 +4238,7 @@ final class ConversationModel: Identifiable {
             applyTerminal(status)
         }
         if live?.isFinished == false {
-            live?.markFailed(String(localized: "The connection closed before Hermes finished."))
+            fail(.streamClosed(cause: nil))
         }
     }
 
@@ -4226,7 +4268,7 @@ final class ConversationModel: Identifiable {
         heldOver?.shown = Array(held.shown.dropLast()) + [.assistant(turn)]
         if let index = items.lastIndex(where: { $0.id == turn.id }) { items[index] = .assistant(turn) }
         failureIsRetryable = false
-        turnError = TurnFailure(message: message, canRetry: false)
+        turnError = TurnFailure(message: message, canRetry: false, problem: .heldNoReply, turnID: turn.id)
         recoverSoon()
     }
 
@@ -4308,7 +4350,7 @@ final class ConversationModel: Identifiable {
         heldOver?.shown = Array(held.shown.dropLast()) + [.assistant(lost)]
         animateRows { items[index] = .assistant(lost) }
         failureIsRetryable = false
-        turnError = TurnFailure(message: reason.line, canRetry: false)
+        turnError = TurnFailure(message: reason.line, canRetry: false, problem: .lost(reason), turnID: lost.id)
         announceSettledTurn(lost: true)
     }
 
@@ -4433,8 +4475,12 @@ final class ConversationModel: Identifiable {
             sessionID = newID
         }
         if case .failed(let message) = finished.turn.state {
-            turnError = TurnFailure(message: message, canRetry: failureIsRetryable, provider: finished.turn.providerProblem)
+            turnError = TurnFailure(
+                message: message, canRetry: failureIsRetryable,
+                problem: failureProblem ?? .runFailed(message, canRetry: failureIsRetryable),
+                turnID: finished.turn.id, provider: finished.turn.providerProblem)
         }
+        failureProblem = nil
         let stoppedByUser = wasStopping || finished.turn.state == .stopped
         let waitsForReply = !stoppedByUser && finished.turn.endedEmpty
         heldOver = nil // a turn before this one that never got its stored rows: too late to match
@@ -4855,7 +4901,15 @@ final class ConversationModel: Identifiable {
         saveOutbox()
     }
 
-    private func restoreDraft(text: String, images: [ImageAttachment], files: [FileAttachment], error: any Error) {
+    /// Ends the running turn with its row: the turn keeps the row's words, and the row shows under
+    /// it once the turn settles (`TurnFailure.problem`).
+    private func fail(_ problem: Problem) {
+        guard live?.isFinished == false else { return }
+        failureProblem = problem
+        live?.markFailed(problem.message)
+    }
+
+    private func restoreDraft(text: String, images: [ImageAttachment], files: [FileAttachment], error: any Error, place: Problem.Context.Place = .gateway) {
         endDelivery()
         pendingUser = nil
         live = nil
@@ -4877,11 +4931,13 @@ final class ConversationModel: Identifiable {
             animateRows { queue.insert(item, at: 0) }
         }
         // A stop pressed before the run started is not an error, and a refusal isn't a failure:
-        // it shows in Hermes's words, with Try Again (`refusedBanner`, `docs/chat.md` §4d).
-        if let refusal = error as? HermesError, refusal.isRefusal {
-            refusedNotice = RefusedNotice(line: refusal.errorDescription ?? "", heldItemID: heldID, offersRetry: refusal.refusalOffersRetry)
-        } else if !(error is CancellationError) {
-            banner = error as? HermesError ?? .invalidResponse(error.localizedDescription)
+        // it shows in Hermes's words, with Try Again where it helps (`refusalRow`, `docs/chat.md` §4d).
+        guard !(error is CancellationError) else { return }
+        let shown = problem(error, place)
+        if shown.tone == .refusal {
+            refusedNotice = RefusedNotice(problem: shown, heldItemID: heldID)
+        } else {
+            banner = shown
         }
     }
 
@@ -4900,6 +4956,29 @@ final class ConversationModel: Identifiable {
         } else {
             sendQueued(queue[index])
         }
+    }
+
+    /// New Chat with This Message, on a chat Hermes no longer has (`refuse.chatGone`,
+    /// `docs/chat.md` §4d): the message, held in Up Next or back in the field, moves with its
+    /// photos and files to a new chat's field, to send from there.
+    func moveDraftToNewChat() {
+        guard let workspace else { return }
+        var message = QueuedFollowUp(text: draft, images: attachments, files: files)
+        if let id = refusedNotice?.heldItemID, let held = queue.first(where: { $0.id == id }) {
+            message = held
+            removeQueued(held)
+        } else {
+            draft = ""
+            attachments = []
+            files = []
+        }
+        refusedNotice = nil
+        banner = nil
+        workspace.startNewChat()
+        let chat = workspace.draft!
+        chat.draft = message.text
+        chat.attachments = message.images
+        chat.files = message.files
     }
 
     // MARK: - Control
@@ -4993,7 +5072,7 @@ final class ConversationModel: Identifiable {
                 } catch let error as HermesError where error.isTransient && Date.now.timeIntervalSince(began) < 240 && self.live?.runID == runID {
                     try? await Task.sleep(for: .seconds(min(30, 2 << min(attempt, 4))))
                 } catch {
-                    banner = error as? HermesError
+                    banner = problem(error)
                     failed()
                     return
                 }
@@ -5184,9 +5263,9 @@ extension ConversationModel {
                 guard !Task.isCancelled, connected || roster.isConnected else { return }
                 if retriesQuietly(after: error) { return }
                 if items.isEmpty {
-                    loadState = .failed(HermesError.botMode(error))
+                    loadState = .failed(.loadFailed(problem(error, .backend)))
                 } else {
-                    banner = HermesError.botMode(error)
+                    banner = problem(error, .backend)
                 }
             }
         }
@@ -5206,7 +5285,7 @@ extension ConversationModel {
         // Without a socket the send waits for one and goes again (`runGatewayTurn`); one that's
         // there and keeps refusing gives the message back.
         guard gatewayRoster?.isConnected == true else { throw GatewaySocket.Failure.notConnected }
-        throw GatewayRPCError(code: -1, message: String(localized: "Hermes wouldn't open this chat just now. Try again in a moment."))
+        throw Problem.attach(gateway: gatewayName, cause: nil)
     }
 
     /// `session.resume`: registers this chat on the socket so its events reach us.
@@ -5326,7 +5405,7 @@ extension ConversationModel {
             "hidden": .bool(true), "follow_profile_config": .bool(true),
         ])
         guard let runtime = created["session_id"]?.stringValue else {
-            throw HermesError.invalidResponse("session.create")
+            throw Problem.undecodable(method: "session.create")
         }
         runtimeSessionID = runtime
         replayCursor = ReplayCursor()
@@ -5551,7 +5630,7 @@ extension ConversationModel {
                         // Its turn may still be running where this chat can't follow it: the card offers
                         // a reload, not a retry, and the chat reloads by itself until it's attached again.
                         failureIsRetryable = false
-                        live?.markFailed(String(localized: "Couldn't reconnect to this chat. Reload to see how it ended."))
+                        fail(.reattach(cause: nil))
                         await finishBotTurn()
                         recoverSoon()
                         return
@@ -5559,7 +5638,7 @@ extension ConversationModel {
                         // Hermes may still take it, so it isn't sent again by itself: the card says so
                         // and offers Send Again, and goes once the message shows up (`unconfirmed`).
                         failureIsRetryable = false
-                        live?.markFailed(String(localized: "Couldn't tell whether Hermes got this message. It may still show up; if it doesn't, send it again."))
+                        fail(.unconfirmed(cause: nil, mayResend: true))
                         await finishBotTurn()
                         unconfirmed = LostPrompt(knownNewestID: submitted.knownNewestID, sentAt: submitted.at)
                         turnError?.mayResend = true
@@ -5575,7 +5654,7 @@ extension ConversationModel {
                     endDelivery()
                     isBotTurnOpen = false
                     failureIsRetryable = false
-                    live?.markFailed(refusal.line)
+                    fail(Problem.refusal(refusal).offeringSendAgain)
                     await finishBotTurn()
                     unconfirmed = LostPrompt(knownNewestID: submitted.knownNewestID, sentAt: submitted.at)
                     turnError?.mayResend = true
@@ -5604,10 +5683,10 @@ extension ConversationModel {
                 }
                 if live?.runID == nil, !(live?.turn.steps.isEmpty == false) {
                     isBotTurnOpen = false
-                    restoreDraft(text: text, images: images, files: files, error: error is CancellationError ? error : HermesError.botMode(error))
+                    restoreDraft(text: text, images: images, files: files, error: error, place: .backend)
                     return
                 }
-                live?.markFailed(HermesError.botMode(error).errorDescription ?? "")
+                fail(problem(error, .backend))
                 endDelivery()
                 break sending
             }
@@ -5820,7 +5899,7 @@ extension ConversationModel {
         }
         let created = try await roster.request("session.create", params)
         guard let runtime = created["session_id"]?.stringValue, let stored = created["stored_session_id"]?.stringValue else {
-            throw HermesError.invalidResponse("session.create")
+            throw Problem.undecodable(method: "session.create")
         }
         runtimeSessionID = runtime
         replayCursor = ReplayCursor()
@@ -6346,7 +6425,7 @@ extension ConversationModel {
         }
         guard let roster = gatewayRoster else {
             // Nothing to send it on: the card stays to be answered.
-            banner = .invalidResponse(String(localized: "\(gatewayName) isn't connected, so that didn't go. Answer again when it's back."))
+            banner = .answerNotSent(gateway: gatewayName)
             return
         }
         moveCards { requests.removeAll { $0.id == request.id } }
@@ -6373,7 +6452,7 @@ extension ConversationModel {
                     return
                 }
                 if !requests.contains(where: { $0.id == request.id }) { moveCards { requests.append(request) } }
-                banner = .invalidResponse(String(localized: "\(gatewayName) isn't connected, so that didn't go. Answer again when it's back."))
+                banner = .answerNotSent(gateway: gatewayName)
             }
         case .connection:
             Task {
@@ -7005,13 +7084,13 @@ extension ConversationModel {
             case .refused(_, turnGoesOn: true):
                 guard sameSocket, self.live?.turn.id == turnID, self.isWorking else { return }
                 self.isStopping = false
-                banner = .server(status: 0, code: nil, message: String(localized: "\(gatewayName) didn't stop this. It's still running."))
+                banner = .stopFailed(gateway: gatewayName, reached: true)
                 return
             case .unanswered:
                 // The stop never got there, or its answer was lost: the turn may still be running,
                 // so it isn't shown as stopped (its events, or the next attach, say how it ends).
                 if self.live?.turn.id == turnID { self.isStopping = false }
-                banner = .server(status: 0, code: nil, message: String(localized: "Couldn't reach \(gatewayName) to stop this. It may still be running."))
+                banner = .stopFailed(gateway: gatewayName, reached: false)
                 return
             }
             try? await Task.sleep(for: .seconds(12))
@@ -7151,11 +7230,8 @@ extension ConversationModel {
     /// its id and generation. Answered elsewhere or in an ended generation settles the card
     /// quietly; an answer Hermes refused or never got raises the card again to be answered.
     private func answerSessionPrompt(_ id: String, with result: JSONValue, about summary: String, roster: BotRoster) {
-        // The banners show these sentences as written; `.invalidResponse` would wrap them as a reply
-        // the app doesn't understand.
-        let notConnected = String(localized: "\(gatewayName) isn't connected, so that didn't go. Answer again when it's back.")
         guard let runtime = runtimeSessionID, let call = sessionPrompts.answer(id, result: result, sessionID: runtime) else {
-            banner = .server(status: 0, code: nil, message: notConnected)
+            banner = .answerNotSent(gateway: gatewayName)
             return
         }
         Task {
@@ -7178,9 +7254,10 @@ extension ConversationModel {
                     addReceipt(String(localized: "Hermes stopped waiting before your answer got there · \(summary)"), symbol: "clock")
                 }
             case .refused(let message):
-                banner = .server(status: 0, code: nil, message: message)
+                // Hermes's own words, with invisible characters shown, never red (`docs/chat.md` §4d).
+                banner = problem(HermesError.refused(message), .backend)
             case .notSent:
-                banner = .server(status: 0, code: nil, message: notConnected)
+                banner = .answerNotSent(gateway: gatewayName)
             }
         }
     }
@@ -7290,7 +7367,7 @@ extension ConversationModel {
                 // message again could run it twice, so the card offers a reload, not a retry, and
                 // the chat reloads by itself until it shows how the turn ended.
                 failureIsRetryable = false
-                live?.markFailed(String(localized: "Couldn't reconnect to this chat. Reload to see how it ended."))
+                fail(.reattach(cause: nil))
                 settle()
                 recoverSoon()
             } else if running == false {
@@ -7541,6 +7618,10 @@ struct TurnFailure: Equatable {
     let message: String
     /// Whether sending the message again is safe (the failed run definitely stopped).
     let canRetry: Bool
+    /// The row under the turn (`runFailedRow`, `docs/chat.md` §2).
+    var problem: Problem
+    /// The turn it's about: its own footer leaves the failure to the row.
+    var turnID: String?
     /// The model provider's sign-in or key, or no provider at all (`docs/setup.md` §4.3).
     var provider: ProviderProblem?
     /// Hermes didn't confirm it got the message: the card offers Send Again, the person's choice

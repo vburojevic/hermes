@@ -137,8 +137,8 @@ Three levels, plus icon buttons.
   `role: .cancel`, the system draws the ✓ and ✕.
 - Mac alerts and Mac Settings use the native macOS button look; don't restyle them.
 - Minimum touch target 44 × 44 pt on iPhone and iPad even where the drawn shape is smaller (the 34
-  pt and 36 pt controls); give the label a larger frame and `contentShape`, as `ErrorBanner`'s ✕
-  does. Not met everywhere yet: `IconButtonStyle` defaults to 36 pt, and the Inspector's bars use
+  pt and 36 pt controls); give the label a larger frame and `contentShape`, as a chat problem's
+  Dismiss ✕ does. Not met everywhere yet: `IconButtonStyle` defaults to 36 pt, and the Inspector's bars use
   28–30 pt.
 
 ## 4. Inputs
@@ -327,7 +327,7 @@ state and banner components.
   setup state with the setup views (§12), not an error.
 - Connection problems: the banner under the toolbar (`ConnectionBanner`, `BotModeBanner`) with its
   one action (Retry, Edit Gateway), the sidebar's "Can't reach" state, and the composer's offline
-  state. Errors from a turn show as a glass `ErrorBanner` above the composer.
+  state. Errors from a turn show as a glass `ProblemBanner` above the composer.
 - Loading ([chat.md](chat.md) §4a):
   - **Agent activity** is one shimmering line of words, once per place: one `ShimmerText` view for
     the turn header, a row's activity line, the jump pill, `BotThinkingLine` and the background

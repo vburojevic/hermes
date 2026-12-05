@@ -27,6 +27,9 @@ struct AssistantTurnView: View, Equatable {
     var answersVoice: SpokenReply = .none
     /// Who asks its questions: "Hermes", or the Bot (`SettledQuestionView`).
     var asker = "Hermes"
+    /// The chat's failure row sits under this reply and says why once (`run.failed`,
+    /// `docs/chat.md` §2): the reply draws no failure line of its own.
+    var failureBelow = false
 
     enum SpokenReply: Equatable {
         case none, earlier, latest
@@ -41,7 +44,7 @@ struct AssistantTurnView: View, Equatable {
             && lhs.rowKey == rhs.rowKey && lhs.pendingSteers == rhs.pendingSteers
             && lhs.extraTeamIDs == rhs.extraTeamIDs && lhs.onBranch == rhs.onBranch
             && lhs.memoryContext == rhs.memoryContext && lhs.answersVoice == rhs.answersVoice
-            && lhs.asker == rhs.asker
+            && lhs.asker == rhs.asker && lhs.failureBelow == rhs.failureBelow
     }
 
     @Environment(\.helperStore) private var helperStore
@@ -96,7 +99,8 @@ struct AssistantTurnView: View, Equatable {
     /// §1), with what only the view knows.
     private var landingEnd: ReplyLanding? {
         turn.landing(stepsOpen: isExpanded, showsUsage: alwaysShowsUsage || showsUsage,
-                     showsCards: memoryContext != nil, isLatestOnBranch: onBranch?.isLatest == true)
+                     showsCards: memoryContext != nil, isLatestOnBranch: onBranch?.isLatest == true,
+                     failureBelow: failureBelow)
     }
 
     /// What the memory tool did during the turn (`memoryNote`).
@@ -359,8 +363,8 @@ struct AssistantTurnView: View, Equatable {
                 MessageActions(text: turn.copyableText, listen: listenReading, onBranch: onBranch) { replyMenu }
                     .environment(\.voiceOverLandingEnds, landingEnd == .actions)
             }
-        case .failed where turn.lostTrack:
-            // Its header says it, with Reload (`turnHeaderLost`).
+        case .failed where turn.lostTrack || failureBelow:
+            // Its header says it, with Reload (`turnHeaderLost`), or the failure row under it does.
             EmptyView()
         case .failed(let message):
             Label(message, systemImage: "exclamationmark.triangle")

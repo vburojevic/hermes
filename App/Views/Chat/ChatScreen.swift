@@ -489,14 +489,8 @@ struct ChatScreen: View {
             // An existing chat on its way: no greeting, no centred composer, and the chat's shape
             // if it takes a moment.
             ChatSkeleton()
-        case .failed(let error) where conversation.isEmpty:
-            StateMessage(
-                symbol: "exclamationmark.bubble",
-                title: String(localized: "Couldn't load this chat"),
-                message: error.errorDescription,
-                actionTitle: String(localized: "Try Again"),
-                action: conversation.reload
-            )
+        case .failed(let problem) where conversation.isEmpty:
+            ChatLoadProblem(problem: problem, conversation: conversation)
         default:
             if conversation.isEmpty, let roster, let name = conversation.botName {
                 if roster.hasLoaded || roster.state.isOnline {
@@ -577,11 +571,11 @@ struct ChatScreen: View {
             GlassEffectContainer(spacing: 10) {
                 VStack(spacing: 10) {
                     if let notice = conversation.refusedNotice {
-                        RefusedBanner(notice: notice, onRetry: conversation.retryRefused) { conversation.refusedNotice = nil }
+                        ChatRefusalNotice(notice: notice, conversation: conversation)
                             .glassEffectID("refused", in: bottomGlass)
                             .transition(ComposerView.rowAppears)
                     } else if let banner = conversation.banner {
-                        ErrorBanner(error: banner) { conversation.banner = nil }
+                        ChatProblemBanner(problem: banner, conversation: conversation)
                             .glassEffectID("banner", in: bottomGlass)
                             .transition(ComposerView.rowAppears)
                     }
@@ -1040,85 +1034,6 @@ struct ConnectionBanner: View {
     static func isDeviceSetting(_ error: HermesError) -> Bool {
         guard case .unreachable(_, let reason) = error else { return false }
         return reason == .localNetworkDenied || reason == .mobileDataOff || reason == .wifiOff
-    }
-}
-
-/// Hermes refused a message for a reason the app can't wait out (`refusedBanner`,
-/// `docs/chat.md` §4d): its words, never red, Try Again where sending again can help, and Dismiss.
-struct RefusedBanner: View {
-    let notice: RefusedNotice
-    let onRetry: () -> Void
-    let onDismiss: () -> Void
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "hand.raised")
-                .foregroundStyle(Theme.secondaryText)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Hermes didn't take this message")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.primaryText)
-                Text(notice.line)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            // Not where sending again can't help now (`refusedBannerSettle`).
-            if notice.offersRetry {
-                Button("Try Again", action: onRetry)
-                    .prominentGlassButton()
-                    .controlSize(.small)
-            }
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(Theme.secondaryText)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                    .padding(.vertical, -14)
-                    .padding(.trailing, -10)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .glassEffect(.regular, in: .rect(cornerRadius: 16))
-    }
-}
-
-/// A dismissible error above the composer.
-struct ErrorBanner: View {
-    let error: HermesError
-    let onDismiss: () -> Void
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "exclamationmark.circle.fill")
-                .foregroundStyle(Theme.danger)
-            Text(error.errorDescription ?? "")
-                .font(.footnote)
-                .foregroundStyle(Theme.primaryText)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(Theme.secondaryText)
-                    // 44pt to hit, without making the banner taller.
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                    .padding(.vertical, -14)
-                    .padding(.trailing, -10)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .glassEffect(.regular, in: .rect(cornerRadius: 16))
     }
 }
 

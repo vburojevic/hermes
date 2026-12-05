@@ -32,9 +32,9 @@ struct UpNextStateTests {
     }
 
     @Test func eachRowNoteIsPlainWords() {
-        #expect(UpNextNote.sendsNextInstead(.turnEnded).line(gateway: "Studio Mac") == "Hermes finished before reading it, so it sends next")
-        #expect(UpNextNote.sendsNextInstead(.notBack).line(gateway: "Studio Mac") == "Couldn't reach Studio Mac in time, so it sends next")
-        #expect(UpNextNote.clearedByStop.line(gateway: "Studio Mac") == "Stop cleared it from Studio Mac's queue before it ran")
+        #expect(UpNextNote.sendsNextInstead(.turnEnded).line(gateway: "Studio Mac") == "Hermes finished before reading it, so it sends next.")
+        #expect(UpNextNote.sendsNextInstead(.notBack).line(gateway: "Studio Mac") == "Couldn't reach Studio Mac in time, so it sends next.")
+        #expect(UpNextNote.clearedByStop.line(gateway: "Studio Mac") == "Stop cleared it from Studio Mac's queue before it ran.")
         #expect(UpNextNote.mayHaveArrived.line(gateway: "Studio Mac")?.contains("Check the chat") == true)
     }
 
@@ -43,7 +43,7 @@ struct UpNextStateTests {
         #expect(UpNextNote.refused(busy).line(gateway: "Studio Mac") == nil)
         // Only the gateway settles it: the banner has Hermes's sentence, the row says it briefly.
         let unresolved = SendRefusal(reason: .gatewayWorkUnresolved, message: "Session s has outcome-unknown work in the gateway's durable queue.")
-        #expect(UpNextNote.refused(unresolved).line(gateway: "Studio Mac") == "Not sent: only the gateway can settle this chat")
+        #expect(UpNextNote.refused(unresolved).line(gateway: "Studio Mac") == "Not sent: only the gateway can settle this chat.")
     }
 
     @Test func aRowsReasonIsKeptAcrossARelaunchButARefusalIsAskedAgain() {

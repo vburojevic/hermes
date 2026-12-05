@@ -228,14 +228,13 @@ enum FollowUpCaption: Equatable {
     }
 }
 
-/// A refusal shown above the composer (`refusedBanner`): Hermes's words, and the message Try Again
-/// sends from Up Next (nil: it's back in the field). `offersRetry` is false where sending again
-/// can't help now (`refusedBannerSettle`): only the gateway settles it, or Hermes no longer has the
-/// chat.
+/// A refusal shown above the composer (`refusalRow`, `ProblemRow`'s refusal style): its row,
+/// and the message Try Again sends from Up Next (nil: it's back in the field). The row offers Try
+/// Again only where sending again can help now (`refusalOffersRetry`): never where only the
+/// gateway settles it, or Hermes no longer has the chat.
 struct RefusedNotice: Equatable {
-    let line: String
+    let problem: Problem
     let heldItemID: UUID?
-    let offersRetry: Bool
 }
 
 /// One message waiting in the queue tray (Send Next).

@@ -88,15 +88,15 @@ public enum UpNextNote: Sendable, Equatable {
         case .sendsNextInstead(let reason):
             return reason.line(gateway: gateway)
         case .clearedByStop:
-            return "Stop cleared it from \(gateway)'s queue before it ran"
+            return String(localized: "Stop cleared it from \(gateway)'s queue before it ran.")
         case .droppedByGateway:
-            return "\(gateway) cleared it from its queue before it ran"
+            return String(localized: "\(gateway) cleared it from its queue before it ran.")
         case .mayHaveArrived:
-            return "Hermes may already have this. Check the chat before you send it."
+            return String(localized: "Hermes may already have this. Check the chat before you send it.")
         case .refused(let refusal):
             switch refusal.action {
             case .waitsForChat: return nil // the tray's hold note says it
-            case .settleOnGateway: return "Not sent: only the gateway can settle this chat"
+            case .settleOnGateway: return String(localized: "Not sent: only the gateway can settle this chat.")
             case .checkTheChat, .tryAgain: return refusal.line
             }
         }
@@ -151,14 +151,14 @@ public enum SendsNextReason: String, Sendable, Equatable {
 
     func line(gateway: String) -> String {
         switch self {
-        case .turnEnded: "Hermes finished before reading it, so it sends next"
-        case .turnStarting: "Hermes was still starting the reply, so it sends next"
-        case .waitsOnApproval: "Hermes is waiting for your approval, so it sends next"
-        case .runQueued: "Hermes hasn't started this reply yet, so it sends next"
-        case .turnBusy: "Hermes couldn't take it into this reply, so it sends next"
-        case .notBack: "Couldn't reach \(gateway) in time, so it sends next"
-        case .noAside: "Ask Aside needs a live chat, so it sends next"
-        case .noBackground: "Run in Background isn't available here, so it sends next"
+        case .turnEnded: String(localized: "Hermes finished before reading it, so it sends next.")
+        case .turnStarting: String(localized: "Hermes was still starting the reply, so it sends next.")
+        case .waitsOnApproval: String(localized: "Hermes is waiting for your approval, so it sends next.")
+        case .runQueued: String(localized: "Hermes hasn't started this reply yet, so it sends next.")
+        case .turnBusy: String(localized: "Hermes couldn't take it into this reply, so it sends next.")
+        case .notBack: String(localized: "Couldn't reach \(gateway) in time, so it sends next.")
+        case .noAside: String(localized: "Ask Aside needs a live chat, so it sends next.")
+        case .noBackground: String(localized: "Run in Background isn't available here, so it sends next.")
         }
     }
 
@@ -230,11 +230,11 @@ public enum UpNextWait: Sendable, Equatable {
 /// and what its queue held comes back in Up Next, which says so itself.
 public enum StopReceipt {
     public static func line(helpersStopped: Int, approvalDeclined: Bool) -> String? {
-        let helpers = helpersStopped == 1 ? "1 helper" : "\(helpersStopped) helpers"
+        let helpers = helpersStopped == 1 ? String(localized: "1 helper") : String(localized: "\(String(helpersStopped)) helpers")
         switch (helpersStopped > 0, approvalDeclined) {
-        case (true, true): return "Stop also stopped \(helpers) and declined the approval Hermes was waiting on."
-        case (true, false): return "Stop also stopped \(helpers)."
-        case (false, true): return "Stop also declined the approval Hermes was waiting on."
+        case (true, true): return String(localized: "Stop also stopped \(helpers) and declined the approval Hermes was waiting on.")
+        case (true, false): return String(localized: "Stop also stopped \(helpers).")
+        case (false, true): return String(localized: "Stop also declined the approval Hermes was waiting on.")
         case (false, false): return nil
         }
     }

@@ -178,7 +178,7 @@ struct GatewayHeldQueueTests {
 
     @Test func theirNoteSaysHermesClearedThemAndSurvivesARelaunch() {
         let note = UpNextNote.droppedByGateway
-        #expect(note.line(gateway: "Studio Mac") == "Studio Mac cleared it from its queue before it ran")
+        #expect(note.line(gateway: "Studio Mac") == "Studio Mac cleared it from its queue before it ran.")
         #expect(note.storedKey == "dropped")
         #expect(UpNextNote(storedKey: note.storedKey) == note)
         #expect(!note.sendsNext)
