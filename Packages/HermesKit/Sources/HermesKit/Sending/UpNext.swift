@@ -75,6 +75,9 @@ public enum UpNextNote: Sendable, Equatable {
     /// Kept from before a relaunch, or shown by the chat after a missed turn end: Hermes may
     /// already have it (in another form: mentions, files, skills), so it waits for the person.
     case mayHaveArrived
+    /// The gateway didn't hold it for the next turn, so it waits here and goes when the reply is
+    /// done; the cause in short (`docs/errors.md` §8.5 follow.holdSilent).
+    case keptOnDevice(cause: String)
 
     /// Went as the next message instead of the way it was sent.
     public var sendsNext: Bool {
@@ -93,6 +96,9 @@ public enum UpNextNote: Sendable, Equatable {
             return String(localized: "\(gateway) cleared it from its queue before it ran.")
         case .mayHaveArrived:
             return String(localized: "Hermes may already have this. Check the chat before you send it.")
+        case .keptOnDevice(let cause):
+            let kept = Problem.holdKept(gateway: gateway, cause: cause)
+            return ([kept.message] + [kept.explanation].compactMap { $0 }).joined(separator: " ")
         case .refused(let refusal):
             switch refusal.action {
             case .waitsForChat: return nil // the tray's hold note says it
@@ -110,7 +116,7 @@ public enum UpNextNote: Sendable, Equatable {
         case .clearedByStop: "cleared"
         case .droppedByGateway: "dropped"
         case .mayHaveArrived: "maybe"
-        case .refused: nil
+        case .refused, .keptOnDevice: nil
         }
     }
 

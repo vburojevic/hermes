@@ -25,6 +25,9 @@ public struct BackgroundProcess: Identifiable, Equatable, Sendable {
     public internal(set) var state: State
     /// Stop was asked: "Stopping…" until the list says it exited.
     public internal(set) var isStopping = false
+    /// Why the last Stop didn't go, in short (`docs/errors.md` §8.5 process.stopSilent), until
+    /// Stop is asked again or the process ends.
+    public internal(set) var stopFailure: String?
     public internal(set) var exitCode: Int?
     /// `exited`, `killed`, `lost`, `failed_start`.
     public internal(set) var completionReason: String?
@@ -89,23 +92,56 @@ public struct BackgroundProcess: Identifiable, Equatable, Sendable {
         output.errorText.map { ProcessOutput.plainWords($0, botName: botName) } ?? output.latestLine
     }
 
-    /// "Running · 3 min", "Stopping…", "Finished · 4 min", "Failed · exit 1", "Stopped · 12 min",
-    /// "Ended" (§4).
-    public func stateLabel(now: Date = .now) -> String {
+    /// "Running · 3 min", "Stopping…", "Didn't stop · …", "Finished · 4 min", "Failed · exit 1",
+    /// "Didn't start", "Lost when Studio restarted", "Stopped · 12 min", "Ended" (§4,
+    /// `docs/errors.md` §8.5 process.failed). `gateway` names the gateway a lost process ran on.
+    public func stateLabel(now: Date = .now, gateway: String? = nil) -> String {
         let time = duration(now: now).map(Self.durationText)
         switch state {
         case .running:
             if isStopping { return String(localized: "Stopping…") }
+            if let stopFailure { return String(localized: "Didn't stop · \(stopFailure)") }
             return time.map { String(localized: "Running · \($0)") } ?? String(localized: "Running")
         case .finished:
             return time.map { String(localized: "Finished · \($0)") } ?? String(localized: "Finished")
         case .failed:
+            switch completionReason {
+            case "failed_start": return String(localized: "Didn't start")
+            case "lost":
+                return gateway.map { String(localized: "Lost when \($0) restarted") } ?? String(localized: "Lost when the gateway restarted")
+            default: break
+            }
             if let exitCode, exitCode != 0 { return String(localized: "Failed · exit \(exitCode)") }
             return String(localized: "Failed")
         case .stopped:
             return time.map { String(localized: "Stopped · \($0)") } ?? String(localized: "Stopped")
         case .ended:
             return String(localized: "Ended")
+        }
+    }
+
+    /// Why it failed when it never ran to an exit, in short for the composer's chip: "Didn't
+    /// start", or "Lost" when the gateway restarted (`docs/errors.md` §8.5 process.failed). Nil
+    /// for any other failure, which the chip counts.
+    public var shortFailure: String? {
+        guard state == .failed else { return nil }
+        return switch completionReason {
+        case "failed_start": String(localized: "Didn't start")
+        case "lost": String(localized: "Lost")
+        default: nil
+        }
+    }
+
+    /// The same, as VoiceOver says it: "Docs site didn't start", "Docs site was lost when Studio
+    /// restarted".
+    public func spokenFailure(gateway: String? = nil) -> String? {
+        guard state == .failed else { return nil }
+        switch completionReason {
+        case "failed_start": return String(localized: "\(name) didn't start")
+        case "lost":
+            return gateway.map { String(localized: "\(name) was lost when \($0) restarted") }
+                ?? String(localized: "\(name) was lost when the gateway restarted")
+        default: return nil
         }
     }
 
@@ -246,6 +282,7 @@ public struct ProcessTracker: Equatable, Sendable {
         process.exitCode = code
         process.completionReason = reason
         process.isStopping = false
+        process.stopFailure = nil
         // Hermes writes 0 while it doesn't know yet (a failed start, the moment between exit and
         // its move to finished).
         if let exited = row["exited_at"]?.doubleValue, exited > 0 {
@@ -268,12 +305,15 @@ public struct ProcessTracker: Equatable, Sendable {
     public mutating func stopRequested(_ id: String) {
         guard let index = processes.firstIndex(where: { $0.id == id }), processes[index].isRunning else { return }
         processes[index].isStopping = true
+        processes[index].stopFailure = nil
     }
 
-    /// Stop couldn't be asked: back to running as it was.
-    public mutating func stopFailed(_ id: String) {
+    /// Stop couldn't be asked: back to running, saying why in short (`docs/errors.md` §8.5
+    /// process.stopSilent).
+    public mutating func stopFailed(_ id: String, cause: String? = nil) {
         guard let index = processes.firstIndex(where: { $0.id == id }) else { return }
         processes[index].isStopping = false
+        processes[index].stopFailure = processes[index].isRunning ? cause : nil
     }
 
     /// The call that started a process (a `terminal` step, `message_agent`), from a turn.
@@ -332,6 +372,12 @@ public enum ProcessChip: Equatable, Sendable {
     case finished(id: String, name: String)
     /// "1 failed", until the Terminal has shown it.
     case failed(count: Int)
+
+    /// The one process a "1 failed" chip stands for, so the chip can say why it failed.
+    public static func loneFailure(in processes: [BackgroundProcess]) -> BackgroundProcess? {
+        let failed = processes.filter { $0.state == .failed && !$0.seenFailure }
+        return failed.count == 1 ? failed[0] : nil
+    }
 
     /// How long a finished process shows in the chip.
     public static let finishedHold: TimeInterval = 4

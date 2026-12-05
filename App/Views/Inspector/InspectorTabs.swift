@@ -86,7 +86,7 @@ private struct ProcessList: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(running) { process in
-                        ProcessRow(process: process, botName: { conversation.botTitle($0) }) {
+                        ProcessRow(process: process, botName: { conversation.botTitle($0) }, gateway: conversation.gatewayName) {
                             conversation.stopProcess(process.id)
                         } open: {
                             withAnimation(.smooth(duration: 0.25)) { inspector.terminalOpenRow = process.id }
@@ -118,7 +118,7 @@ private struct ProcessList: View {
                         .padding(.bottom, 2)
                         .accessibilityAddTraits(.isHeader)
                         ForEach(finished) { process in
-                            ProcessRow(process: process, botName: { conversation.botTitle($0) }, stop: {}) {
+                            ProcessRow(process: process, botName: { conversation.botTitle($0) }, gateway: conversation.gatewayName, stop: {}) {
                                 inspector.terminalPage = process.id
                             }
                             .onAppear { conversation.markProcessSeen(process.id) }
@@ -146,6 +146,8 @@ private struct ProcessList: View {
 private struct ProcessRow: View {
     let process: BackgroundProcess
     let botName: (String) -> String?
+    /// The gateway it ran on, for "Lost when Studio restarted".
+    var gateway: String?
     let stop: () -> Void
     let open: () -> Void
 
@@ -213,6 +215,8 @@ private struct ProcessRow: View {
         case .running:
             if process.isStopping {
                 parts.append(String(localized: "Stopping…"))
+            } else if process.stopFailure != nil {
+                parts.append(process.stateLabel(now: now))
             } else if let time = process.duration(now: now) {
                 parts.append(String(localized: "Running \(BackgroundProcess.durationText(time))"))
             } else {
@@ -224,7 +228,7 @@ private struct ProcessRow: View {
             parts.append(process.finishedAt.map { String(localized: "Finished \(Formatting.relativePhrase($0, now: now))") } ?? String(localized: "Finished"))
             if let latest = process.latestLine(botName: botName) { parts.append(latest) }
         case .failed:
-            parts.append(process.stateLabel(now: now))
+            parts.append(process.stateLabel(now: now, gateway: gateway))
             if let latest = process.latestLine(botName: botName) { parts.append(latest) }
         case .stopped:
             parts.append(process.finishedAt.map { String(localized: "Stopped \(Formatting.relativePhrase($0, now: now))") } ?? String(localized: "Stopped"))
@@ -291,7 +295,7 @@ private struct ProcessPage: View {
             .buttonStyle(.borderless)
             .foregroundStyle(Theme.secondaryText)
             if let process {
-                ProcessHeader(process: process) { conversation.stopProcess(process.id) }
+                ProcessHeader(process: process, gateway: conversation.gatewayName) { conversation.stopProcess(process.id) }
                 OutputView(lines: process.output.lastLines(400))
                     .layoutPriority(1)
                 HStack(spacing: 8) {
@@ -327,6 +331,7 @@ private struct ProcessPage: View {
 /// `processHeader`: the state, the name and command, how long, where, pid, and Stop.
 private struct ProcessHeader: View {
     let process: BackgroundProcess
+    var gateway: String?
     let stop: () -> Void
 
     var body: some View {
@@ -368,7 +373,7 @@ private struct ProcessHeader: View {
 
     /// "Running 12 min · ~/Code/hermes-site · pid 48213", "Finished 9 min ago · exit 0".
     private func detail(now: Date) -> String {
-        var parts = [process.stateLabel(now: now)]
+        var parts = [process.stateLabel(now: now, gateway: gateway)]
         if let cwd = process.cwd { parts.append(ProcessNaming.shortenPaths(cwd)) }
         if process.isRunning, let pid = process.pid { parts.append("pid \(pid)") }
         if process.state == .finished, let code = process.exitCode { parts.append("exit \(code)") }

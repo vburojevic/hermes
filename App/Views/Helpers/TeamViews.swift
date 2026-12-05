@@ -214,9 +214,7 @@ struct TeamView: View {
         .toolbarTitleDisplayMode(style == .page ? .large : .inline)
         #endif
         .task { await store.loadStatus() }
-        .alert(store.message ?? "", isPresented: Binding(get: { store.message != nil }, set: { if !$0 { store.message = nil } })) {
-            Button("OK", role: .cancel) {}
-        }
+        .helperStopAlert(store)
     }
 
     private var pauseSwitch: some View {
@@ -439,9 +437,7 @@ struct HelperDetailView: View {
         } message: {
             Text("It has written files. What it wrote so far stays.")
         }
-        .alert(store.message ?? "", isPresented: Binding(get: { store.message != nil }, set: { if !$0 { store.message = nil } })) {
-            Button("OK", role: .cancel) {}
-        }
+        .helperStopAlert(store)
     }
 
     // MARK: Header
@@ -549,7 +545,7 @@ struct HelperDetailView: View {
         let number = team.number(of: helper)
         ForEach(store.notes[helperID] ?? []) { note in
             switch note.state {
-            case .missed:
+            case .missed, .notSent:
                 HelperMissedNoteCard(note: note, number: number, store: store, helperID: helperID)
             case .waiting:
                 FollowUpBubble(

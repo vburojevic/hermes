@@ -1422,17 +1422,19 @@ final class BotWorkspace: Identifiable {
         } catch is CancellationError {
         } catch {
             // The picker says so with Try Again, instead of "Loading models…" for ever.
-            modelOptionsError = error.localizedDescription
+            modelOptionsError = error
         }
     }
 
-    /// Why the last model list didn't load, while there's none to show.
-    private(set) var modelOptionsError: String?
+    /// Why the last model list didn't load, while there's none to show; the picker reads it as
+    /// its row (`docs/errors.md` §8.6 model.options), never as system text.
+    private(set) var modelOptionsError: (any Error)?
 
     /// Add Key… for a provider without one (`model.save_key`, over Bot Mode), then the models again.
     func saveProviderKey(_ key: String, slug: String) async throws {
         guard let roster, roster.isConnected else {
-            throw HermesError.invalidResponse(String(localized: "Bot Mode isn't connected, so the key can't go to \(bot.name) from here."))
+            // Said as Bot Mode being down, never as a response Hermes sent (`docs/errors.md` §8.6 model.keyOffline).
+            throw Problem.noBotModeKey(gateway: bot.name, signIn: false, provider: slug)
         }
         var params: [String: JSONValue] = ["slug": .string(slug), "api_key": .string(key)]
         if let profile = bot.profileName { params["profile"] = .string(profile) }

@@ -1195,6 +1195,14 @@ Hermes sends `MAX_CONCURRENT_SESSIONS` only when `max_concurrent_sessions` is se
 A message that waits for the chat goes again after 30 s, 1 and 2 minutes, then every 5, and at
 once when the chat's stored rows show the other turn ending.
 
+The rest of a chat fails the same way (`Problem+ChatRest`, `docs/errors.md` §8.4–§8.6). An answer
+to an approval or a question gets its receipt only once Hermes has it; until then the card comes
+back with "Hermes didn't get your answer" and the short cause, and Try Again answers that request
+by its id. A command that didn't run says "/name didn't run" with Hermes's words or the cause, never
+an empty card. A model or reasoning switch the gateway didn't take keeps what the chat had. A Stop
+on a helper or a background process that didn't go says why, and a note that didn't reach a helper
+says so instead of "finished". Hermes's own refusals keep its words and are never red.
+
 ## 5. Accessibility
 
 - The person's bubble reads as one element: "You:", then its skills ("Skill, github-pr-workflow"),

@@ -152,7 +152,10 @@ struct ProcessChipView: View {
             startedAt.map { "\(name) · \(BackgroundProcess.durationText(now.timeIntervalSince($0)))" } ?? name
         case .several(let count): String(localized: "\(count) running")
         case .finished(_, let name): name
-        case .failed(let count): String(localized: "\(count) failed")
+        case .failed(let count):
+            // A lone process that never ran to an exit says why, like a running one's time.
+            loneFailure.flatMap { process in process.shortFailure.map { "\(process.name) · \($0)" } }
+                ?? String(localized: "\(count) failed")
         }
     }
 
@@ -163,9 +166,14 @@ struct ProcessChipView: View {
         case .one(_, let name, _): String(localized: "\(name), running in the background")
         case .several(let count): String(localized: "\(count) background processes running")
         case .finished(_, let name): String(localized: "\(name) finished")
-        case .failed(let count): count == 1 ? String(localized: "1 background process failed") : String(localized: "\(count) background processes failed")
+        case .failed(let count):
+            loneFailure?.spokenFailure(gateway: conversation.gatewayName)
+                ?? (count == 1 ? String(localized: "1 background process failed") : String(localized: "\(count) background processes failed"))
         }
     }
+
+    /// The one process a "1 failed" chip stands for (`docs/errors.md` §8.5 process.failed).
+    private var loneFailure: BackgroundProcess? { ProcessChip.loneFailure(in: conversation.processes) }
 
     private func showTerminal() {
         conversation.inspector.openTerminal()

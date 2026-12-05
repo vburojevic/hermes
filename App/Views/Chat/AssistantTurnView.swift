@@ -1510,7 +1510,7 @@ private struct ProcessStepLine: View {
                     .contentTransition(.opacity)
             } else if let state {
                 ProcessStateGlyph(state: state)
-                Text(process?.stateLabel(now: now) ?? String(localized: "Ended"))
+                Text(process?.stateLabel(now: now, gateway: conversation?.gatewayName) ?? String(localized: "Ended"))
                     .font(.footnote)
                     .foregroundStyle(state == .failed ? Theme.danger : Theme.secondaryText)
                     .lineLimit(1)
@@ -1630,7 +1630,13 @@ private struct ProcessStepLine: View {
             case .running:
                 parts.append(process.isStopping ? String(localized: "stopping") : time.map { String(localized: "running for \($0)") } ?? String(localized: "running"))
             case .finished: parts.append(time.map { String(localized: "finished after \($0)") } ?? String(localized: "finished"))
-            case .failed: parts.append(process.exitCode.map { String(localized: "failed with exit code \($0)") } ?? String(localized: "failed"))
+            case .failed:
+                // "Didn't start" or "Lost when Studio restarted" before an exit code (§8.5 process.failed).
+                if process.shortFailure != nil {
+                    parts.append(process.stateLabel(gateway: conversation?.gatewayName))
+                } else {
+                    parts.append(process.exitCode.map { String(localized: "failed with exit code \($0)") } ?? String(localized: "failed"))
+                }
             case .stopped: parts.append(time.map { String(localized: "stopped after \($0)") } ?? String(localized: "stopped"))
             case .ended: parts.append(String(localized: "ended"))
             }

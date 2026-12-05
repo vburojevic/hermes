@@ -491,8 +491,17 @@ public actor GatewaySocket {
         switch task.closeCode.rawValue {
         case 4401: return Failure.signInRefused(hostWord)
         case 4403: return Failure.originRefused(hostWord)
-        default: return error
+        default: return Self.dropped(error, host: hostWord)
         }
+    }
+
+    /// Why the receive loop stopped when the backend didn't say: a network error keeps its own
+    /// words, and anything else (the system's socket errors, a plain close) is the socket's own
+    /// "lost the connection", so an answer or call it cut short names the drop rather than an
+    /// error `Problem` can't explain (`docs/errors.md` §7.2).
+    nonisolated static func dropped(_ error: any Error, host: String) -> any Error {
+        if error is URLError || error is Failure { return error }
+        return Failure.lost(host)
     }
 
     private func handle(_ frame: GatewayFrame) {

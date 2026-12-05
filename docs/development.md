@@ -746,7 +746,8 @@ mid-build (`terminal.close`); "trailhead" or "deploy log" sends a message to Ada
 JSON error and tails the deploy log; "background tasks" ends five checks and stores their
 completion notices as Hermes does (above). Output carries ANSI codes, `\r` progress and Hermes's CWD
 marker. `POST /api/mock/processes/exit {process, code, reason}` ends one (by id or a word of its
-command) with no event, `…/close {process}` sends `terminal.close`, `…/reset` forgets them, and
+command) with no event; `reason` `failed_start` or `lost` is one that didn't start or was lost when
+the gateway restarted. `…/close {process}` sends `terminal.close`, `…/reset` forgets them, and
 `…/deliveries {persist}` lists later `message_agent` deliveries with `persist_on_release` (Hermes
 with upstream #136220) or without (Hermes 0.22, the default), for Settings → Setup's Bot-to-Bot row.
 `-HERMES_SEND_HERE <text> -HERMES_SEND_HERE_ROUNDS 1` sends it once into the open chat.
@@ -875,9 +876,10 @@ It also has helpers (`Tools/mock-hermes/helpers.py`), shaped like Hermes' backgr
 message with "helpers" (or "swift 6") runs a team of four: one auditing for over a minute, one done
 in seconds, one timing out, one waiting for a free slot; "nested helpers" runs a lead with three
 sub-helpers; add "slowly" for screenshots. A steer containing "late" lands after the helper's last
-step (missed) and one containing "reject" is rejected. "Swift 6 readiness check" has a saved past
-run. Debug flags, after `-HERMES_SEND`: `-HERMES_HELPERS team|helper:<n>|steer:<n>|stop:<n>`,
-`-HERMES_HELPERS_AFTER <seconds>` and `-HERMES_HELPERS_NOTE <text>` (sends the steer).
+step (missed), one containing "reject" is rejected and one containing "drop" fails with an
+internal error (not sent). "Swift 6 readiness check" has a saved past run. Debug flags, after
+`-HERMES_SEND`: `-HERMES_HELPERS team|helper:<n>|steer:<n>|stop:<n>`, `-HERMES_HELPERS_AFTER <seconds>`
+and `-HERMES_HELPERS_NOTE <text>` (sends the steer).
 
 And Apps and Tools (`Tools/mock-hermes/connections.py`): GitHub with two accounts and 38 tools
 (one blocked by the organization), Gmail, Linear signed out, Slack; Notion, Google Calendar and

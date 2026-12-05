@@ -224,7 +224,9 @@ struct ChatProblemBanner: View {
         details = false
         switch action {
         case .tryAgain, .retry:
-            // The message is back in the field: it goes again. Otherwise the chat loads again.
+            // An answer, a setting or a command that didn't go goes again (`docs/errors.md` §8.4).
+            // Otherwise the message is back in the field and goes again, or the chat loads again.
+            if conversation.retryBanner() { return }
             if conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 conversation.reload()
             } else {
@@ -243,6 +245,36 @@ struct ChatProblemBanner: View {
         #else
         router?.sheet = .settings
         #endif
+    }
+}
+
+/// A command that didn't run, under its card (`docs/errors.md` §8.6): what went wrong, or
+/// Hermes's own words when it refused, never empty, with Try Again or the fix.
+struct ChatCommandProblem: View {
+    let problem: Problem
+    let entry: CommandEntry
+    let conversation: ConversationModel
+
+    @Environment(WindowRouter.self) private var router: WindowRouter?
+    @State private var presenter: ProblemPresenter?
+
+    var body: some View {
+        // A stack, not a Group, so the presenter below is made before there's anything to show.
+        ZStack {
+            if let presenter {
+                ProblemCard(presenter: presenter)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: problem, initial: true) { _, problem in
+            presenter?.stop()
+            presenter = conversation.presenter(for: problem) { action in
+                switch action {
+                case .tryAgain, .retry: conversation.retryCommand(entry)
+                default: _ = conversation.perform(action, router: router)
+                }
+            }
+        }
     }
 }
 

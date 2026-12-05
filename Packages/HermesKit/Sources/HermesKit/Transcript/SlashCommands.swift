@@ -156,7 +156,8 @@ public struct CommandEntry: Identifiable, Hashable, Sendable {
         case note(String)
         /// An info command's data, as label / value rows, or text when it doesn't parse.
         case result(rows: [Row], text: String?)
-        case failed(String)
+        /// What went wrong, or Hermes's own words when it refused (`docs/errors.md` §8.6).
+        case failed(Problem)
     }
 
     public struct Row: Hashable, Sendable {

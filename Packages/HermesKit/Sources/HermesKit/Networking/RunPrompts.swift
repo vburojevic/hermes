@@ -159,9 +159,9 @@ public struct RunPromptAnswer: Sendable, Hashable {
         guard case .server(let status, let code?, _) = error else { return error }
         switch code {
         case "stale_generation":
-            return .server(status: status, code: code, message: "This turn restarted on the gateway before your answer got there. Try again.")
+            return .server(status: status, code: code, message: String(localized: "This turn restarted on the gateway before your answer got there. Try again."))
         case "invalid_params":
-            return .server(status: status, code: code, message: "Hermes couldn't take that answer. Try again.")
+            return .server(status: status, code: code, message: String(localized: "Hermes couldn't take that answer. Try again."))
         default:
             return error
         }
@@ -435,8 +435,8 @@ public struct SessionPrompts: Sendable {
         switch refusal.refusalReason ?? refusal.message {
         case "stale_generation": return .stoppedWaiting
         case "already_resolved": return .answeredElsewhere
-        case "invalid_params": return .refused("Hermes couldn't take that answer. Try again.")
-        case "permission_denied": return .refused("Hermes didn't take that answer from this device. Open the chat again and answer it there.")
+        case "invalid_params": return .refused(String(localized: "Hermes couldn't take that answer. Try again."))
+        case "permission_denied": return .refused(String(localized: "Hermes didn't take that answer from this device. Open the chat again and answer it there."))
         default: return .refused(refusal.errorDescription ?? refusal.message)
         }
     }
@@ -578,5 +578,30 @@ public enum NotificationAnswer: Sendable, Hashable {
             guard let id = row["id"]?.stringValue, let method = row["method"]?.stringValue else { return nil }
             return GatewayTurnDecoder.approval(from: GatewayServerRequest(id: id, method: method, params: row["params"] ?? .object([:])))
         }.first { $0.requestID == requestID || $0.gatewayRequestID == requestID }
+    }
+}
+
+/// Answers given together, as Allow All on the batch card does, counted as each one lands: the
+/// one receipt names only those Hermes has (`docs/errors.md` §8.4 approve.apiFailed). The first
+/// landing opens a short window and the app flushes it once; a landing after that gets its own
+/// receipt. An answer that doesn't land is never counted: its card comes back with its banner.
+public struct LandedAnswers<Item: Sendable>: Sendable {
+    private var landed: [Item] = []
+    private var open = false
+
+    public init() {}
+
+    /// Counts an answer Hermes has. True when it opened the window, so the caller flushes later.
+    public mutating func land(_ item: Item) -> Bool {
+        landed.append(item)
+        guard !open else { return false }
+        open = true
+        return true
+    }
+
+    /// The answers that landed since the window opened, for one receipt; the window closes.
+    public mutating func flush() -> [Item] {
+        defer { landed = []; open = false }
+        return landed
     }
 }

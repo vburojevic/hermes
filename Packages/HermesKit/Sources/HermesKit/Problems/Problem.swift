@@ -254,6 +254,16 @@ extension Problem {
     }
 }
 
+/// Hashable so a row that holds one (a command card's failure, `CommandEntry`) stays Hashable:
+/// two problems hash alike when they say the same thing.
+extension Problem: Hashable {
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(headline)
+        hasher.combine(cause)
+    }
+}
+
 // MARK: - Mapping
 
 extension Problem {

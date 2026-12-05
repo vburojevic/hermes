@@ -245,3 +245,36 @@ private final class Counter: @unchecked Sendable {
         }
     }
 }
+
+/// Allow All writes one receipt for the answers that landed, never for one that didn't.
+@Suite("Landed answers")
+struct LandedAnswersTests {
+    @Test func aBatchReceiptCountsOnlyTheAnswersThatLanded() {
+        var batch = LandedAnswers<String>()
+        let opened = batch.land("a")
+        // "b" failed: its card is back, and it's never counted.
+        let reopened = batch.land("c")
+        let receipt = batch.flush()
+        #expect(opened)
+        #expect(!reopened)
+        #expect(receipt == ["a", "c"])
+    }
+
+    @Test func anAnswerThatLandsAfterTheReceiptGetsItsOwn() {
+        var batch = LandedAnswers<String>()
+        let first = batch.land("a")
+        let firstReceipt = batch.flush()
+        let second = batch.land("b")
+        let secondReceipt = batch.flush()
+        #expect(first)
+        #expect(firstReceipt == ["a"])
+        #expect(second)
+        #expect(secondReceipt == ["b"])
+    }
+
+    @Test func aBatchWhereNothingLandedHasNoReceipt() {
+        var batch = LandedAnswers<String>()
+        let receipt = batch.flush()
+        #expect(receipt.isEmpty)
+    }
+}
