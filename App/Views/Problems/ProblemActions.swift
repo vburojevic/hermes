@@ -9,17 +9,22 @@ struct ProblemActions: View {
 
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.problemIsNarrow) private var isNarrow
 
     var body: some View {
         let buttons = problem.buttons
         Group {
             #if os(macOS)
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                content(buttons)
+            if isNarrow {
+                VStack(spacing: 8) { content(buttons) }
+            } else {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    content(buttons)
+                }
             }
             #else
-            if typeSize.isAccessibilitySize {
+            if typeSize.isAccessibilitySize || isNarrow {
                 VStack(spacing: 10) { content(buttons) }
             } else {
                 HStack(spacing: 10) { content(buttons) }
@@ -63,7 +68,7 @@ struct ProblemActions: View {
     /// Check Again while it runs, in whichever place the button had.
     private var checking: some View {
         ProblemChecking(font: Self.font)
-            .frame(maxWidth: Self.fills ? .infinity : nil, minHeight: 36)
+            .frame(maxWidth: fills ? .infinity : nil, minHeight: 36)
             .padding(.horizontal, 12)
     }
 
@@ -79,8 +84,11 @@ struct ProblemActions: View {
         .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
         .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.85)
         .multilineTextAlignment(.center)
-        .frame(maxWidth: Self.fills ? .infinity : nil)
+        .frame(maxWidth: fills ? .infinity : nil)
     }
+
+    /// Stacked buttons share the column's width.
+    private var fills: Bool { Self.fills || isNarrow }
 
     private func run(_ action: Problem.Action) {
         if case .learnMore(let page) = action {

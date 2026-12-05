@@ -25,6 +25,10 @@ struct BotRosterSections: View {
         let visible = roster.visibleBots.filter { Self.matches($0, query) }
         let hidden = roster.hiddenBots.filter { Self.matches($0, query) }
         Group {
+            // Bots already listed stay; one quiet line above them says why they may be old.
+            if let problem = roster.staleProblem {
+                BotRefreshLine(roster: roster, problem: problem)
+            }
             let rooms = roster.groupRooms.rooms.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
             if !visible.isEmpty || !rooms.isEmpty {
                 SidebarSectionTitle(title: String(localized: "Your Bots"))
@@ -195,48 +199,69 @@ struct BotActions: View {
     }
 }
 
-/// Why Bot Mode isn't available right now, with the way out.
+/// Why Bot Mode isn't available right now, over a Bot's chat: the banner names it and offers
+/// its one fix, and Details opens the card with what Hermes checked (`docs/errors.md` §7.2).
 struct BotModeProblem: View {
     let roster: BotRoster
-    let message: String?
-    let needsSignIn: Bool
+    let problem: Problem
 
-    @Environment(AppModel.self) private var app
     @Environment(WindowRouter.self) private var router: WindowRouter?
-    #if os(macOS)
-    @Environment(\.openSettings) private var openSettings
-    #endif
+    @State private var opened = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(needsSignIn ? "Sign in to see your Bots" : "Bots are offline", systemImage: needsSignIn ? "person.badge.key" : "bolt.horizontal.circle")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Theme.primaryText)
-            if let message, !message.isEmpty {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                if needsSignIn {
-                    Button("Sign In…") {
-                        if let bot = app.bots.first(where: { $0.id == roster.botID }) {
-                            router?.sheet = .editGateway(bot)
-                        }
-                    }
-                } else {
-                    Button("Retry") {
-                        Task { await roster.reconnectNow() }
-                    }
+        ProblemHost(problem: problem, make: { problem in
+            roster.problemPresenter(for: problem) { action in
+                if let workspace = roster.workspace {
+                    router?.perform(action, for: workspace, botMode: true)
                 }
             }
-            .glassButton()
+        }) { presenter in
+            ProblemBanner(presenter: presenter) { opened = true }
+                .sheet(isPresented: $opened) {
+                    // Done (and Escape on Mac, where a sheet has no other way out) closes it.
+                    NavigationStack {
+                        ScrollView {
+                            ProblemCard(presenter: presenter).padding(20)
+                        }
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { opened = false }
+                                    .keyboardShortcut(.cancelAction)
+                            }
+                        }
+                    }
+                    #if os(macOS)
+                    .frame(minWidth: 480, minHeight: 420)
+                    #endif
+                    .presentationDetents([.large])
+                }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+/// The quiet line above Bots already listed when Bot Mode can't refresh them: the Bots stay, the
+/// line says why they may be old, and Retry reads them again (`docs/errors.md` §7.2
+/// `bot.refreshSilent`, `bot.loadedHidden`).
+struct BotRefreshLine: View {
+    let roster: BotRoster
+    let problem: Problem
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(Problem.botRefreshLine(problem))
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(Problem.Action.retry.title) {
+                Task { await roster.reconnectNow() }
+            }
+            .font(.footnote.weight(.semibold))
+            .cardButton()
             .controlSize(.small)
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
-        .padding(.vertical, 4)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
     }
 }

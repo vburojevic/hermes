@@ -113,18 +113,10 @@ final class SetupCenter {
 
     private var botMode: GatewaySetupFacts.BotMode {
         guard let workspace, workspace.bot.backend != nil, let roster = workspace.roster else { return .notLinked }
-        // Bot Mode stopped trying (`docs/setup.md` §4.1): say why, whatever the socket's last state.
-        switch roster.stop {
-        case .refused?: return .refused(address: roster.link.displayAddress)
-        case .wrongServer?: return .wrongServer(address: roster.link.displayAddress)
-        case .tokenWithheld?, nil: break
-        }
-        switch roster.state {
-        case .online: return .online
-        case .idle, .connecting: return .connecting
-        case .signInRequired: return .signInNeeded
-        case .failed(let message): return .unreachable(message)
-        }
+        // Bot Mode's problem, the one its own views show (`docs/setup.md` §4.1,
+        // `docs/errors.md` §7.2): a sign-in, a refusal, the wrong server or no answer.
+        if let problem = roster.state.problem { return .stopped(problem) }
+        return roster.state.isOnline ? .online : .connecting
     }
 
     /// Hermes on the gateway, in the order the page lists them.

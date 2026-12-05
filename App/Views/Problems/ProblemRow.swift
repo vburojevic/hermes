@@ -34,7 +34,7 @@ struct ProblemRow: View {
                         .foregroundStyle(Theme.danger)
                 }
                 .accessibilityAddTraits(.isHeader)
-                Text(Self.text(problem))
+                Text(problemCopy: Self.text(problem))
                     .font(.footnote)
                     .foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -81,7 +81,7 @@ struct ProblemRow: View {
                 Capsule()
                     .fill(Theme.hairline)
                     .frame(width: 3)
-                Text(Self.text(problem))
+                Text(problemCopy: Self.text(problem))
                     .font(.footnote)
                     .foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)

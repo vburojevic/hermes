@@ -52,6 +52,32 @@ final class BotWorkspace: Identifiable {
         if case .failed(let error) = connection { return error.accessRefusal }
         return nil
     }
+    /// The gateway's failure as the person reads it (`docs/errors.md` §5), named for this gateway
+    /// and this device.
+    var problem: Problem? {
+        guard case .failed(let error) = connection else { return nil }
+        return Problem.of(error, in: problemContext)
+    }
+    /// When the keeper tries the gateway again, while a failure it retries by itself shows
+    /// ("Can't reach · trying again in 8 s", `docs/errors.md` §5.3).
+    private(set) var retryAt: Date?
+
+    /// This gateway and this device, for the words of its problems: a VPN that's up turns a name
+    /// that can't be found into MagicDNS not answering.
+    var problemContext: Problem.Context {
+        var context = Problem.Context(bot.baseURL, name: bot.name, device: .current)
+        context.vpnUp = route?.vpnUp ?? false
+        return context
+    }
+
+    /// Drives an error view for this gateway: Check Again walks the connection ladder against its
+    /// address and key, and a ladder that finds nothing wrong connects again.
+    func problemPresenter(for problem: Problem, onAction: @escaping (Problem.Action) -> Void) -> ProblemPresenter {
+        ProblemPresenter(
+            problem: problem, url: bot.baseURL, context: problemContext,
+            environment: .gateway(bot.baseURL, apiKey: app?.apiKey(for: bot)), onAction: onAction,
+            onRecovered: { [weak self] in Task { await self?.connect() } })
+    }
     /// Decides `isBusy` from the signs and answers this workspace sees
     /// (`docs/connecting-and-voice.md` §3): the person's own turns are no sign, and busy clears by
     /// itself once answers are quick.
@@ -1196,6 +1222,8 @@ final class BotWorkspace: Identifiable {
             if let blocked = route?.blocked { return .unreachable(host: host, reason: blocked.reason) }
             if await LocalNetworkAccess.isDenied(for: endpoint) { return .unreachable(host: host, reason: .localNetworkDenied) }
             return failure
+        case .insecure:
+            return await failure.checkingName()
         default:
             return failure
         }
@@ -1256,7 +1284,13 @@ final class BotWorkspace: Identifiable {
             // It answered (an error, not a timeout or a proxy giving up): not busy. Kept rows don't
             // hide a first read that failed.
             if !BackendClient.isSlowAnswer(error) { updateBusy { $0.reset() } }
-            if !hasFetchedSessions { connection = .failed(failure) }
+            guard !hasFetchedSessions else { return }
+            // Explained as a failed connect is, so a list read on iPad's open sidebar doesn't
+            // replace the name lookup's answer with the raw refusal.
+            let endpoint = bot.baseURL
+            let explained = await explained(failure, endpoint: endpoint)
+            guard !hasFetchedSessions, bot.baseURL == endpoint else { return }
+            connection = .failed(explained)
         }
     }
 
@@ -1591,6 +1625,7 @@ final class BotWorkspace: Identifiable {
             var misses = 0
             while !Task.isCancelled {
                 guard let delay = self?.nextCheck(after: misses) else { return }
+                self?.noteRetry(in: delay)
                 try? await Task.sleep(for: .seconds(delay), tolerance: .seconds(delay * 0.1))
                 guard !Task.isCancelled, let self else { return }
                 switch self.connection {
@@ -1644,12 +1679,29 @@ final class BotWorkspace: Identifiable {
     /// rather than at the next health check, so the app says "Offline" before a send fails.
     func checkConnectionNow() {
         guard keeper != nil, connection.isOnline else { return }
-        Task { _ = await isStillOnline() }
+        Task {
+            guard await !isStillOnline(), keeper != nil else { return }
+            // The keeper is mid-wait on its health interval: start its backoff now, so the retry
+            // and its countdown come in seconds rather than at the end of that wait.
+            stopKeepingConnected()
+            keepConnected()
+        }
     }
 
     func stopKeepingConnected() {
         keeper?.cancel()
         keeper = nil
+        if retryAt != nil { retryAt = nil }
+    }
+
+    /// Only a failure the keeper retries by itself has a time to show; anything else clears it.
+    private func noteRetry(in delay: Double) {
+        let next: Date? = if case .failed(let error) = connection, error.keepsChecking, route?.isUp != false {
+            .now.addingTimeInterval(delay)
+        } else {
+            nil
+        }
+        if next != retryAt { retryAt = next }
     }
 
     /// Seconds until the next look: online or waiting on the person, the health interval; a

@@ -48,7 +48,7 @@ public actor ConnectionCheck {
         }
 
         public var status: Status
-        /// A VPN interface (a `utun`, such as Tailscale's) is up.
+        /// Tailscale is up: a `utun` holds a tailnet address (`TailscaleInterface`).
         public var vpnUp: Bool
 
         public init(status: Status, vpnUp: Bool = false) {
@@ -213,6 +213,15 @@ public actor ConnectionCheck {
         ["https", "wss"].contains(url.scheme?.lowercased() ?? "")
     }
 
+    /// Whether this device can't look the name up; an address never is.
+    static func cannotFind(_ host: String, resolve: @Sendable (String) async -> Resolution) async -> Bool {
+        guard !host.isEmpty, !isAddress(host) else { return false }
+        switch await resolve(host) {
+        case .addresses: return false
+        case .notFound, .timedOut: return true
+        }
+    }
+
     /// An IPv4 or IPv6 literal, which needs no lookup.
     static func isAddress(_ host: String) -> Bool {
         IPv4Address(host) != nil || IPv6Address(host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))) != nil
@@ -316,7 +325,7 @@ enum LiveProbes {
     }
 
     static func snapshot(of path: NWPath) -> ConnectionCheck.PathSnapshot {
-        let vpnUp = path.availableInterfaces.contains { $0.type == .other && $0.name.hasPrefix("utun") }
+        let vpnUp = TailscaleInterface.isUp()
         guard path.status != .satisfied else { return .init(status: .online, vpnUp: vpnUp) }
         let status: ConnectionCheck.PathSnapshot.Status = switch path.unsatisfiedReason {
         case .cellularDenied: .mobileDataOff
@@ -452,5 +461,21 @@ private extension Duration {
     var seconds: Double {
         let (whole, fraction) = components
         return Double(whole) + Double(fraction) / 1e18
+    }
+}
+
+extension HermesError {
+    /// App Transport Security refuses plain http to a name before looking it up, so a name that
+    /// doesn't exist (a tailnet name with Tailscale or MagicDNS off) would read as needing HTTPS.
+    /// This looks the name up, and one this device can't find becomes the failure to fix first
+    /// (`docs/errors.md` §5 conn.insecure).
+    public func checkingName() async -> HermesError {
+        await checkingName { await LiveProbes.resolve($0, timeout: ConnectionCheck.Environment.probeTimeout) }
+    }
+
+    func checkingName(resolve: @Sendable (String) async -> ConnectionCheck.Resolution) async -> HermesError {
+        guard case .unreachable(let host, .insecure) = self,
+              await ConnectionCheck.cannotFind(host, resolve: resolve) else { return self }
+        return .unreachable(host: host, reason: .nameNotFound)
     }
 }

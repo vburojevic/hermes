@@ -29,10 +29,11 @@ private struct ProblemCheckLine: View {
     let row: ProblemCheckRow
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.problemIsNarrow) private var isNarrow
 
     var body: some View {
         Group {
-            if typeSize.isAccessibilitySize {
+            if typeSize.isAccessibilitySize || isNarrow {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     glyph
                     VStack(alignment: .leading, spacing: 2) {

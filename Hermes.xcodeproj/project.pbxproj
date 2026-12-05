@@ -325,6 +325,7 @@
 		DC0B1F8A94EEAD121D450574 /* HermesMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 330FBC1003F4899C51BE0895 /* HermesMark.swift */; };
 		DD1A55FBE6CCB5FEA721E7C4 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3147A0598D3E1B2EFE059C6B /* Components.swift */; };
 		DDFA020CF03FA21E789573F5 /* Palette.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6A1CBED0AAD3FDE87A4E72B /* Palette.swift */; };
+		DE76618EF5A8B9D62DDC86F1 /* ProblemHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08A1596A5907094E0CBEC8DB /* ProblemHost.swift */; };
 		DF4AEC2AAF7424129F4B9C90 /* ChangesTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54EC38687FB699FA4F43E751 /* ChangesTabView.swift */; };
 		DF74C2DDE15F26E4DD6DFE46 /* AppPluginReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36DE8E578C725BE6DE2BF3DE /* AppPluginReviewView.swift */; };
 		E0F261BA011122192DECBCA9 /* QuickOpenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C525BD3D40E9B9708B9886AA /* QuickOpenView.swift */; };
@@ -428,6 +429,7 @@
 		066A81AEB88C0C088F494CF1 /* ChatProblemsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatProblemsUITests.swift; sourceTree = "<group>"; };
 		0803D44BCA43A81CF90D1E22 /* ChatProblemViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatProblemViews.swift; sourceTree = "<group>"; };
 		0898D8B638E43B197D08F374 /* Platform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Platform.swift; sourceTree = "<group>"; };
+		08A1596A5907094E0CBEC8DB /* ProblemHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProblemHost.swift; sourceTree = "<group>"; };
 		09D79A2D0DD71C89124CB886 /* UserNotificationsUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UserNotificationsUI.framework; path = System/Library/Frameworks/UserNotificationsUI.framework; sourceTree = SDKROOT; };
 		0A20A7F4B520874AB71118EA /* EmptyChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmptyChatView.swift; sourceTree = "<group>"; };
 		0ACE1F82742DEB21B90093C1 /* HermesUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = HermesUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -1133,12 +1135,12 @@
 		4A707BCD78C57475907D625D /* Problems */ = {
 			isa = PBXGroup;
 			children = (
-				7ACE1E7F9EDE6F0E4EEB2680 /* .claude */,
 				48C2303B84FFE3370D7B186A /* ProblemActions.swift */,
 				AAE7DD07DAF4DCA21BD0A01D /* ProblemBanner.swift */,
 				D1C4B60FD7034F77B5A38119 /* ProblemCard.swift */,
 				4840B6F8C500243354533BDB /* ProblemChecks.swift */,
 				22ADADB54FA08D742E2BC64A /* ProblemGallery.swift */,
+				08A1596A5907094E0CBEC8DB /* ProblemHost.swift */,
 				7C72B3839CC392C397BBB4BD /* ProblemRow.swift */,
 				CA7E2353E7E3BF882BB0DA20 /* ProblemStyle.swift */,
 				2ABC8458B5D83B8CD410067C /* ProblemToast.swift */,
@@ -1255,13 +1257,6 @@
 				DE480A0097C12F38535C11E8 /* TasksView.swift */,
 			);
 			path = Tasks;
-			sourceTree = "<group>";
-		};
-		7ACE1E7F9EDE6F0E4EEB2680 /* .claude */ = {
-			isa = PBXGroup;
-			children = (
-			);
-			path = .claude;
 			sourceTree = "<group>";
 		};
 		7D38F1A4DC11A61380B2B134 /* References */ = {
@@ -2044,6 +2039,7 @@
 				A9C76668FD3C0ADCDF73893A /* ProblemCard.swift in Sources */,
 				B52196BB1308B1BD048367FA /* ProblemChecks.swift in Sources */,
 				51A0744D99B49828701E836D /* ProblemGallery.swift in Sources */,
+				DE76618EF5A8B9D62DDC86F1 /* ProblemHost.swift in Sources */,
 				07919B72CFAF8F20469DE035 /* ProblemPresenter.swift in Sources */,
 				A275110BA20BAC934B08D438 /* ProblemRow.swift in Sources */,
 				D1B0804523C5A8F22363887E /* ProblemStyle.swift in Sources */,

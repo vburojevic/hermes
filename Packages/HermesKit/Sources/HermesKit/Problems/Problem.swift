@@ -767,7 +767,9 @@ extension Problem {
     }
 
     /// `bot.refused` (and the socket's 4401): the backend turned Bot Mode's sign-in away.
-    static func botRefused(in context: Context) -> Problem {
+    public static func botRefused(in context: Context) -> Problem {
+        var context = context
+        context.place = .backend
         let host = context.hostWord
         let headline: String
         let cause: String
@@ -786,6 +788,46 @@ extension Problem {
             "bot.refused", .botMode, "§7.2", headline: headline, cause: cause,
             fix: [String(localized: "Enter it again in Edit Gateway. Bot Mode stopped trying until you do.")],
             actions: [.editSignIn], detail: http(401), fallback: chatsStillWork, status: String(localized: "Sign-in needed"))
+    }
+
+    /// `bot.wrongServer`: Bot Mode's address answered as the gateway's API server, so no sign-in
+    /// could ever work there. Retrying can't help, so the row offers Edit Backend… only.
+    public static func botWrongServer(address: String, in context: Context) -> Problem {
+        Problem(
+            "bot.wrongServer", .botMode, "§7.2", headline: String(localized: "Bot Mode's address is the gateway, not its backend"),
+            cause: String(localized: "\(address) answered as Hermes's API server."),
+            fix: [String(localized: "In Edit Gateway, set Bot Mode's address to the backend, usually port 9119. On the computer running Hermes, run `hermes serve --host 0.0.0.0`.")],
+            actions: [.editBackend], fallback: chatsStillWork, status: String(localized: "Wrong address"))
+    }
+
+    /// `bot.signInMissing`: Bot Mode signs in with a password or token, and none is saved here.
+    public static func botSignInMissing(in context: Context) -> Problem {
+        Problem(
+            "bot.signInMissing", .botMode, "§7.2", headline: String(localized: "Sign in to Bot Mode on \(context.nameWord)"),
+            cause: String(localized: "No sign-in is saved on this \(context.deviceWord)."),
+            fix: [String(localized: "Add the password or session token in Edit Gateway.")],
+            actions: [.signIn], fallback: chatsStillWork, status: String(localized: "Sign-in needed"))
+    }
+
+    /// `bot.busyGiveUp`: the backend took connections but answered nothing for 5 minutes. Says
+    /// the last real error and its fix when there was one, and the gateway's own name.
+    public static func botBusyGiveUp(last: Problem?, in context: Context) -> Problem {
+        var context = context
+        context.place = .backend
+        let name = context.nameWord
+        let cause = last.map { $0.cause ?? $0.message }
+            ?? String(localized: "\(name) may be overloaded, or `hermes serve` stopped there.")
+        let fix = last.map(\.fix).flatMap { $0.isEmpty ? nil : $0 }
+            ?? [String(localized: "Check that `hermes serve` is running on \(name), then Retry.")]
+        return Problem(
+            "bot.busyGiveUp", .botMode, "§7.2", headline: String(localized: "Your Bots haven't answered for 5 minutes"),
+            cause: cause, fix: fix, actions: [.retry, .copyDetails],
+            detail: last?.detail ?? Detail(domain: "BotRoster", code: 300), fallback: chatsStillWork)
+    }
+
+    /// `bot.refreshSilent` and `bot.loadedHidden`: the quiet line above Bots already listed.
+    public static func botRefreshLine(_ problem: Problem) -> String {
+        String(localized: "Couldn't refresh your Bots · \(problem.status ?? problem.headline)")
     }
 
     public static func of(_ failure: GatewaySocket.Failure, in context: Context) -> Problem {
@@ -918,6 +960,49 @@ extension Problem {
         Problem(
             "plugin.install", .plugins, "§11.1", headline: failure.words(gateway: gateway), actions: [.tryAgain, .copyDetails],
             detail: Detail(domain: "GatewayRPCError", code: 5026))
+    }
+
+    // MARK: The Mac welcome (§5.2)
+
+    /// `conn.welcomeOther`: the port Hermes Agent recorded answers, but from another process.
+    public static func welcomeOther(port: Int) -> Problem {
+        Problem(
+            "conn.welcomeOther", .connection, "§5.2", headline: String(localized: "Another app is using port \(String(port))"),
+            cause: String(localized: "Something other than Hermes Agent is answering there."),
+            fix: [String(localized: "Quit it, or set API_SERVER_PORT to another port and restart Hermes Agent.")],
+            actions: [.checkAgain])
+    }
+
+    /// `conn.welcomeNoKey`: Hermes Agent on this Mac runs without `API_SERVER_KEY`.
+    public static var welcomeNoKey: Problem {
+        Problem(
+            "conn.welcomeNoKey", .connection, "§5.2", headline: String(localized: "Hermes Agent on this Mac has no API key"),
+            fix: [String(localized: "Set API_SERVER_KEY in Hermes's .env file, run `hermes gateway restart`, then Look Again.")],
+            actions: [.checkAgain])
+    }
+
+    // MARK: Pairing and Edit Gateway (§6)
+
+    /// The row as a form shows it under its own fields: the pairing sheet (`pair.botMode`,
+    /// `pair.genericCatch`) and Edit Gateway (`editor.noDiagnosis`, `editor.botMode`). The fields
+    /// are on screen, so edits and Scan Code have nowhere else to go, and Try Again, Save and
+    /// Connect Without Bot Mode are the form's own buttons. A Bot Mode row says chats work without it.
+    public func inForm(botMode: Bool) -> Problem {
+        let kept = actions.filter { action in
+            switch action {
+            case .checkAgain, .openSettings, .update, .copySteps, .copyDetails, .learnMore: true
+            default: false
+            }
+        }
+        return Problem(
+            id, family, section, tone: tone, headline: headline, cause: cause, fix: fix, actions: kept, detail: detail,
+            fallback: botMode ? String(localized: "Chats work without Bot Mode.") : fallback, status: status)
+    }
+
+    /// `access.draft`: a service token that can't be sent as typed, said under Edit Gateway's
+    /// fields, where Access is the row above it.
+    public static func accessDraft(_ message: String) -> Problem {
+        Problem("access.draft", .access, "§6.2", headline: message.hasSuffix(".") ? String(message.dropLast()) : message)
     }
 
     // MARK: Helpers

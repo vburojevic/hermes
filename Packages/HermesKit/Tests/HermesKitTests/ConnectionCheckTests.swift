@@ -282,4 +282,20 @@ struct ConnectionCheckTests {
         let resolution = await LiveProbes.resolve("hermes.invalid", timeout: .seconds(5))
         #expect(resolution == .notFound || resolution == .timedOut)
     }
+
+    /// A plain-http refusal is told apart from a name that doesn't exist by looking the name up
+    /// first; an address is never looked up, and other failures pass through.
+    @Test func anHTTPRefusalLooksTheNameUpFirst() async {
+        func refused(_ host: String) -> HermesError { .unreachable(host: host, reason: .insecure) }
+        let missing = await refused("hermes-gw.tail0f1e2d.ts.net").checkingName { _ in .notFound }
+        #expect(missing == .unreachable(host: "hermes-gw.tail0f1e2d.ts.net", reason: .nameNotFound))
+        let slow = await refused("studio").checkingName { _ in .timedOut }
+        #expect(slow == .unreachable(host: "studio", reason: .nameNotFound))
+        let found = await refused("hermes.example.com").checkingName { _ in .addresses(["203.0.113.7"]) }
+        #expect(found == refused("hermes.example.com"))
+        let address = await refused("100.101.102.103").checkingName { _ in .notFound }
+        #expect(address == refused("100.101.102.103"))
+        let refusedPort = HermesError.unreachable(host: "studio", reason: .cannotConnect)
+        #expect(await refusedPort.checkingName { _ in .notFound } == refusedPort)
+    }
 }

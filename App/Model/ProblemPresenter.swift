@@ -149,3 +149,14 @@ final class ProblemPresenter {
             steps: steps, results: results, running: isChecking, context: context, tailnet: tailnet)
     }
 }
+
+extension ClientApp.Device {
+    /// This device, iPad included, for the words of a problem ("on this iPad").
+    static var current: ClientApp.Device {
+        #if os(macOS)
+        .mac
+        #else
+        UIDevice.current.userInterfaceIdiom == .pad ? .ipad : .iphone
+        #endif
+    }
+}

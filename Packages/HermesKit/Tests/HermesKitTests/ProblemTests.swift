@@ -58,6 +58,16 @@ struct ProblemTests {
         #expect(problem.detail?.code == URLError.cannotFindHost.rawValue)
     }
 
+    @Test func aBannerSaysWhatTheCardSaysInTheSameContext() {
+        var context = Problem.Context(host: "studio.tail1234.ts.net", port: 8642, device: .mac)
+        context.vpnUp = true
+        let error = HermesError.unreachable(host: "studio.tail1234.ts.net", reason: .nameNotFound)
+        let card = Problem.of(error, in: context)
+        let banner = error.recoverySuggestion(in: context)
+        #expect(banner?.hasPrefix("MagicDNS isn't answering on this Mac.") == true)
+        #expect(banner == ([card.cause].compactMap { $0 } + card.fix).joined(separator: " "))
+    }
+
     @Test func aTailnetNameNotFoundGivesTheMagicDNSFix() {
         var context = Problem.Context(host: "studio.tail1234.ts.net", port: 8642, device: .iphone)
         let off = Problem.of(HermesError.unreachable(host: "", reason: .nameNotFound), in: context)
@@ -311,6 +321,50 @@ struct ProblemTests {
         #expect(dns.actions.contains(.editBackend))
     }
 
+    @Test func botModeStopStatesSayWhyAndOfferTheirOneFix() {
+        let wrong = Problem.botWrongServer(address: "mac-studio.local:8642", in: Self.backend)
+        #expect(wrong.id == "bot.wrongServer")
+        #expect(wrong.headline == "Bot Mode's address is the gateway, not its backend")
+        #expect(wrong.cause == "mac-studio.local:8642 answered as Hermes's API server.")
+        #expect(wrong.actions == [.editBackend])
+        #expect(!wrong.actions.contains(.retry))
+        #expect(wrong.statusLine == "Needs you · Wrong address")
+
+        var named = Self.backend
+        named.name = "Studio"
+        let missing = Problem.botSignInMissing(in: named)
+        #expect(missing.id == "bot.signInMissing")
+        #expect(missing.headline == "Sign in to Bot Mode on Studio")
+        #expect(missing.cause == "No sign-in is saved on this iPhone.")
+        #expect(missing.fix == ["Add the password or session token in Edit Gateway."])
+        #expect(missing.buttons.primary == .signIn)
+
+        var automatic = Self.backend
+        automatic.signIn = .automatic
+        let refused = Problem.botRefused(in: automatic)
+        #expect(refused.id == "bot.refused")
+        #expect(refused.cause == "The backend wants a sign-in now.")
+        #expect(refused.statusLine == "Needs you · Sign-in needed")
+    }
+
+    @Test func busyBotsNameTheGatewayAndTheLastRealError() {
+        var named = Self.backend
+        named.name = "Linux Box"
+        let quiet = Problem.botBusyGiveUp(last: nil, in: named)
+        #expect(quiet.id == "bot.busyGiveUp")
+        #expect(quiet.headline == "Your Bots haven't answered for 5 minutes")
+        #expect(quiet.cause == "Linux Box may be overloaded, or `hermes serve` stopped there.")
+        #expect(quiet.actions == [.retry, .copyDetails])
+        #expect(!(quiet.cause ?? "").contains("The Mac"))
+
+        let refused = Problem.of(HermesError.unreachable(host: "mac-studio.local", reason: .cannotConnect), in: named)
+        let after = Problem.botBusyGiveUp(last: refused, in: named)
+        #expect(after.cause == refused.cause ?? refused.message)
+        #expect(after.fix == refused.fix)
+        #expect(after.detail == refused.detail)
+        #expect(Problem.botRefreshLine(Problem.botSignInMissing(in: named)) == "Couldn't refresh your Bots · Sign-in needed")
+    }
+
     @Test func backendFailuresHaveTheirRows() {
         let notHermes = Self.backendProblem(BackendClient.Failure.notHermes)
         #expect(notHermes.id == "bot.notHermes")
@@ -458,5 +512,57 @@ struct ProblemTests {
         #expect(HermesError.unauthorized.errorDescription == HermesError.unauthorized.problem.message)
         // Hermes's own words stay as it gave them.
         #expect(HermesError.server(status: 500, code: nil, message: "Model provider failed").errorDescription == "Model provider failed")
+    }
+}
+
+@Suite("Problems in the pairing sheet")
+struct PairingProblemTests {
+    @Test func pairingKeepsOnlyButtonsThatWorkBeforeSaving() {
+        let context = Problem.Context(URL(string: "http://studio.tail0.ts.net:8642")!, name: "Studio Mac", device: .iphone)
+        let dns = Problem.of(HermesError.unreachable(host: "studio.tail0.ts.net", reason: .nameNotFound), in: context)
+        let shown = dns.inForm(botMode: false)
+        #expect(shown.id == "conn.dns")
+        #expect(shown.cause == dns.cause)
+        #expect(shown.actions == [.checkAgain, .copyDetails])
+        #expect(shown.fallback == nil)
+    }
+
+    @Test func aBotModeRowSaysChatsStillWork() {
+        let backend = Problem.Context(URL(string: "http://studio.local:9119")!, place: .backend, name: "Studio Mac", device: .iphone)
+        let shown = Problem.botRefused(in: backend).inForm(botMode: true)
+        #expect(shown.actions.isEmpty)
+        #expect(shown.fallback == "Chats work without Bot Mode.")
+        #expect(shown.status == "Sign-in needed")
+    }
+}
+
+@Suite("Problems in Edit Gateway and the Mac welcome")
+struct FormAndWelcomeProblemTests {
+    @Test func aTokenTypedWrongReadsAsOneLine() {
+        let draft = Problem.accessDraft("Paste the service token's secret, not its ID.")
+        #expect(draft.id == "access.draft")
+        #expect(draft.message == "Paste the service token's secret, not its ID.")
+        #expect(draft.actions.isEmpty)
+    }
+
+    @Test func anotherAppOnThePortSaysWhichPortAndHowToMoveIt() {
+        let other = Problem.welcomeOther(port: 8642)
+        #expect(other.headline == "Another app is using port 8642")
+        #expect(other.fix.first?.contains("API_SERVER_PORT") == true)
+        #expect(other.actions == [.checkAgain])
+    }
+
+    @Test func noKeySaysWhereToSetIt() {
+        let missing = Problem.welcomeNoKey
+        #expect(missing.headline == "Hermes Agent on this Mac has no API key")
+        #expect(missing.explanation?.contains("hermes gateway restart") == true)
+        #expect(missing.actions == [.checkAgain])
+    }
+
+    @Test func aWelcomeFailureReadsAsItsCause() {
+        let context = Problem.Context(URL(string: "http://127.0.0.1:8642")!, name: "This Mac", device: .mac)
+        let down = Problem.of(HermesError.unreachable(host: "127.0.0.1", reason: .cannotConnect), in: context)
+        #expect(down.id == "conn.refused")
+        #expect(down.explanation != nil)
     }
 }

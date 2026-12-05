@@ -24,6 +24,20 @@ extension Problem.Emphasis {
     }
 }
 
+extension EnvironmentValues {
+    /// A column too narrow for the card's side-by-side rows, such as the sidebar: the buttons
+    /// stack and each check's word sits under its name, as at the largest text sizes.
+    @Entry var problemIsNarrow = false
+}
+
+extension Text {
+    /// Problem copy with its inline Markdown drawn, so a command in backticks reads as code.
+    /// Links are dropped: the copy can carry a gateway's words, and a link in it must never open.
+    init(problemCopy copy: String) {
+        self.init(ProblemCopy.attributed(copy))
+    }
+}
+
 /// The problem's glyph on its round tile (`errorCard`, `errorScreen`).
 struct ProblemTile: View {
     let problem: Problem

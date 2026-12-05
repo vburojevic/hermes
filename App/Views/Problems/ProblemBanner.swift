@@ -29,7 +29,7 @@ struct ProblemBanner: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.primaryText)
                         if let line = Self.line(problem) {
-                            Text(line)
+                            Text(problemCopy: line)
                                 .font(.footnote)
                                 .foregroundStyle(Theme.secondaryText)
                         }

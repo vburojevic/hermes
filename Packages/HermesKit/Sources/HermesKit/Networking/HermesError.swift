@@ -77,7 +77,13 @@ public enum HermesError: Error, Sendable, Equatable, LocalizedError {
     /// The cause and the fix from the same catalog row, or nil when it has neither. A cause that
     /// is already the description (Hermes's own words) isn't said twice.
     public var recoverySuggestion: String? {
-        let problem = problem
+        recoverySuggestion(in: Problem.Context())
+    }
+
+    /// The same, in the words of one gateway on this device, so a banner says what the sidebar's
+    /// card says (a Tailscale name that can't be found reads differently with Tailscale up).
+    public func recoverySuggestion(in context: Problem.Context) -> String? {
+        let problem = Problem.of(self, in: context)
         let cause = problem.cause == errorDescription ? nil : problem.cause
         let parts = [cause].compactMap { $0 } + problem.fix
         return parts.isEmpty ? nil : parts.joined(separator: " ")

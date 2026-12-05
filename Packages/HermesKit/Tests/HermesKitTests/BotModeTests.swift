@@ -663,42 +663,87 @@ struct BotModeWarningTests {
         #expect(BotModeWarning.check(.unreachable("Timed out."), address: "studio.local:9119") == nil)
     }
 
-    @Test func setupSaysWhyBotModeStoppedTrying() throws {
-        let refused = try #require(BotModeWarning.stopped(.refused(address: "studio.local:9119")))
-        #expect(refused.title == "The backend refused Bot Mode's sign-in")
-        #expect(refused.body.contains("Bot Mode stopped trying until you do. Chats still work."))
+    static let backend = Problem.Context(URL(string: "http://studio.local:9119")!, place: .backend, name: "Studio Mac", device: .iphone)
+
+    private func facts(_ problem: Problem) -> GatewaySetupFacts {
+        GatewaySetupFacts(gatewayName: "Studio Mac", gatewayOnline: true, botMode: .stopped(problem))
+    }
+
+    @Test func setupListsTheStoppedStateWithItsProblem() {
+        let problem = Problem.botRefused(in: Self.backend)
+        let refused = GatewaySetup.botMode(facts(problem))
+        #expect(refused.state == .notSetUp)
+        #expect(refused.detail?.hasPrefix(problem.headline) == true)
+        #expect(refused.detail?.contains("Bot Mode stopped trying until you do.") == true)
+        #expect(refused.fallback == problem.fallback)
         #expect(refused.fix?.title == "Edit Sign-In…")
         #expect(refused.fix?.action == .signIn)
 
-        let gateway = try #require(BotModeWarning.stopped(.wrongServer(address: "studio.local")))
-        #expect(gateway.title == "Bot Mode's address is the gateway, not its backend")
-        #expect(gateway.body == "studio.local answered as Hermes's API server, so the sign-in could never work. Bot Mode stopped trying. Chats still work.")
-        #expect(gateway.fix?.title == "Edit Backend…")
-        #expect(gateway.fix?.action == .linkBotMode)
-
-        #expect(BotModeWarning.stopped(.online) == nil)
-        #expect(BotModeWarning.stopped(.signInNeeded) == nil)
-    }
-
-    @Test func setupListsTheStoppedState() {
-        let refused = GatewaySetup.botMode(GatewaySetupFacts(gatewayName: "Studio Mac", gatewayOnline: true, botMode: .refused(address: "studio.local:9119")))
-        #expect(refused.state == .notSetUp)
-        #expect(refused.detail == "Sign-in refused, so Bot Mode stopped trying.")
-        #expect(refused.fix?.title == "Edit Sign-In…")
-
-        let wrong = GatewaySetup.botMode(GatewaySetupFacts(gatewayName: "Studio Mac", gatewayOnline: true, botMode: .wrongServer(address: "studio.local")))
+        let wrong = GatewaySetup.botMode(facts(Problem.botWrongServer(address: "studio.local", in: Self.backend)))
         #expect(wrong.state == .notSetUp)
-        #expect(wrong.detail == "The address is the gateway, not its backend.")
+        #expect(wrong.detail?.hasPrefix("Bot Mode's address is the gateway, not its backend") == true)
+        #expect(wrong.fix?.title == "Edit Backend…")
         #expect(wrong.fix?.action == .linkBotMode)
 
-        // Features that need Bot Mode read as the nearest state they already have; Bot Mode's
-        // own row says why it stopped.
-        let board = GatewaySetup.board(GatewaySetupFacts(gatewayName: "Studio Mac", gatewayOnline: true, botMode: .refused(address: "studio.local:9119")))
+        // A cause the app retries by itself is Can't check, with no fix to open.
+        let timedOut = Problem.of(HermesError.unreachable(host: "studio.local", reason: .timedOut), in: Self.backend)
+        let away = GatewaySetup.botMode(facts(timedOut))
+        #expect(away.state == .unknown)
+        #expect(away.fix == nil)
+    }
+
+    @Test func featuresThatNeedBotModeSayItsShortCause() {
+        let board = GatewaySetup.board(facts(Problem.botRefused(in: Self.backend)))
         #expect(board.state == .notSetUp)
-        #expect(board.detail == "Needs Bot Mode, which needs you to sign in again.")
+        #expect(board.detail == "Needs Bot Mode: Sign-in needed")
         #expect(board.fix?.action == .signIn)
-        let boardOnGateway = GatewaySetup.board(GatewaySetupFacts(gatewayName: "Studio Mac", gatewayOnline: true, botMode: .wrongServer(address: "studio.local")))
-        #expect(boardOnGateway == GatewaySetup.board(GatewaySetupFacts(gatewayName: "Studio Mac", gatewayOnline: true, botMode: .unreachable("Timed out."))))
+
+        let wrong = GatewaySetup.memory(facts(Problem.botWrongServer(address: "studio.local", in: Self.backend)))
+        #expect(wrong.detail == "Needs Bot Mode: Wrong address")
+        #expect(wrong.fix?.action == .linkBotMode)
+    }
+
+    @Test func setupFixFollowsTheProblemsPrimaryAction() {
+        #expect(SetupFix(Problem.botSignInMissing(in: Self.backend))?.action == .signIn)
+        #expect(SetupFix(Problem.botSignInMissing(in: Self.backend))?.title == "Sign In…")
+        let timedOut = Problem.of(HermesError.unreachable(host: "studio.local", reason: .timedOut), in: Self.backend)
+        #expect(SetupFix(timedOut) == nil)
+    }
+}
+
+@Suite("Status words")
+struct StatusWordsTests {
+    static let gateway = Problem.Context(URL(string: "http://studio.local:8642")!, name: "Studio Mac", device: .iphone)
+
+    @Test func aRetriedCauseCountsDown() {
+        let refused = Problem.of(HermesError.unreachable(host: "studio.local", reason: .cannotConnect), in: Self.gateway)
+        let words = StatusWords.gateway(refused, retrying: true, seconds: 8)
+        #expect(words.tone == .retrying)
+        #expect(words.line == "Can't reach · trying again in 8 s")
+        #expect(words.title == "Can't reach")
+        #expect(StatusWords.gateway(refused, retrying: true).line == "Can't reach · trying again")
+        #expect(StatusWords.gateway(refused, retrying: false).line == "Can't reach")
+    }
+
+    @Test func aCauseOnlyThePersonFixesSaysNeedsYou() {
+        let key = Problem.of(HermesError.unauthorized, in: Self.gateway)
+        let words = StatusWords.gateway(key, retrying: true, seconds: 8)
+        #expect(words.tone == .needsYou)
+        #expect(words.line == "Needs you · Key rejected")
+        #expect(words.detail == "Key rejected")
+    }
+
+    @Test func offlineSaysOffline() {
+        let offline = Problem.of(HermesError.unreachable(host: "studio.local", reason: .offline), in: Self.gateway)
+        #expect(StatusWords.gateway(offline, retrying: false).tone == .offline)
+        #expect(StatusWords.gateway(offline, retrying: false).line == "Offline")
+    }
+
+    @Test func botModeKeepsChatsInView() {
+        let backend = Problem.Context(URL(string: "http://studio.local:9119")!, place: .backend, name: "Studio Mac", device: .iphone)
+        #expect(StatusWords.botMode(Problem.botSignInMissing(in: backend)).line == "Needs you · Sign-in needed")
+        let timedOut = Problem.of(HermesError.unreachable(host: "studio.local", reason: .timedOut), in: backend)
+        #expect(StatusWords.botMode(timedOut).line == "Bots offline · chats still work")
     }
 }
 

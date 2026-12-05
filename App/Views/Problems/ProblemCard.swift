@@ -33,7 +33,7 @@ struct ProblemCard: View {
                         .foregroundStyle(Theme.primaryText)
                         .accessibilityAddTraits(.isHeader)
                     if let cause = problem.cause {
-                        Text(cause)
+                        Text(problemCopy: cause)
                             .font(.subheadline)
                             .foregroundStyle(Theme.secondaryText)
                     }
@@ -58,7 +58,7 @@ struct ProblemCard: View {
                         .foregroundStyle(Theme.primaryText)
                         .accessibilityAddTraits(.isHeader)
                     if let cause = problem.cause {
-                        Text(cause)
+                        Text(problemCopy: cause)
                             .font(.subheadline)
                             .foregroundStyle(Theme.secondaryText)
                     }
@@ -92,7 +92,7 @@ private struct ProblemBody: View {
                 ProblemFix(steps: problem.fix)
             }
             if let fallback = problem.fallback {
-                Text(fallback)
+                Text(problemCopy: fallback)
                     .font(.footnote)
                     .foregroundStyle(Theme.primaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -125,13 +125,13 @@ private struct ProblemFix: View {
                         Text("\(index + 1).")
                             .monospacedDigit()
                     }
-                    Text(step)
+                    Text(problemCopy: step)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .font(.subheadline)
                 .foregroundStyle(Theme.primaryText)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(steps.count > 1 ? Text("Step \(index + 1) of \(steps.count): \(step)") : Text(step))
+                .accessibilityLabel(steps.count > 1 ? Text("Step \(index + 1) of \(steps.count): \(ProblemCopy.plain(step))") : Text(ProblemCopy.plain(step)))
             }
         }
     }

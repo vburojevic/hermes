@@ -20,8 +20,8 @@ final class BotRoster {
         case connecting
         case online(version: String?)
         /// The backend needs a (fresh) token or password sign-in.
-        case signInRequired(String?)
-        case failed(String)
+        case signInRequired(Problem)
+        case failed(Problem)
 
         var isOnline: Bool {
             if case .online = self { true } else { false }
@@ -30,6 +30,25 @@ final class BotRoster {
         var isFailed: Bool {
             if case .failed = self { true } else { false }
         }
+
+        /// Why Bot Mode isn't running, as the person reads it (`docs/errors.md` §7.2).
+        var problem: Problem? {
+            switch self {
+            case .signInRequired(let problem), .failed(let problem): problem
+            default: nil
+            }
+        }
+
+        /// What the log says: the problem's id only, never words with an address in them.
+        var logLine: String {
+            switch self {
+            case .idle: "idle"
+            case .connecting: "connecting"
+            case .online: "online"
+            case .signInRequired(let problem): "sign-in required (\(problem.id))"
+            case .failed(let problem): "failed (\(problem.id))"
+            }
+        }
     }
 
     private(set) var link: BackendLink
@@ -37,13 +56,41 @@ final class BotRoster {
     /// is the gateway's rather than the backend's (`docs/setup.md` §4.1). No retry, poll or network change sends
     /// anything until the person signs in, changes the address or asks again (`reconnectNow`).
     private(set) var stop: BotModeStop?
+
+    /// This gateway's backend and this device, for the words of Bot Mode's problems.
+    var problemContext: Problem.Context {
+        var context = Problem.Context(link.url, place: .backend, name: workspace?.bot.name, device: .current)
+        context.signIn = link.signIn
+        context.vpnUp = route?.vpnUp ?? false
+        return context
+    }
+
+    /// Drives an error view for Bot Mode: Check Again walks the ladder against the backend, and a
+    /// ladder that finds nothing wrong connects again (a stop included: the person asked).
+    func problemPresenter(for problem: Problem, onAction: @escaping (Problem.Action) -> Void) -> ProblemPresenter {
+        ProblemPresenter(
+            problem: problem, url: link.url, context: problemContext,
+            environment: .backend(client, signsIn: link.signIn != .automatic), onAction: onAction,
+            onRecovered: { [weak self] in Task { await self?.reconnectNow() } })
+    }
     private(set) var state: State = .idle {
         didSet {
             guard state != oldValue else { return }
-            ConnectionLog.logger.notice("bots: \(String(describing: self.state), privacy: .public)")
+            ConnectionLog.logger.notice("bots: \(self.state.logLine, privacy: .public)")
             if state.isOnline { resumeConnectedWaiters() }
         }
     }
+    /// A roster read that failed after the list loaded: the list stays, with a quiet line above
+    /// it (`docs/errors.md` §7.2 `bot.refreshSilent`). Cleared by the next read that answers.
+    private(set) var refreshProblem: Problem?
+
+    /// Why Bots already listed may be old: Bot Mode stopped after they loaded, or a later read
+    /// failed (`docs/errors.md` §7.2 `bot.loadedHidden`, `bot.refreshSilent`).
+    var staleProblem: Problem? {
+        guard hasLoaded else { return nil }
+        return state.problem ?? refreshProblem
+    }
+
     /// Every Bot as `profiles.list` reports it.
     private(set) var profiles: [BotProfile] = []
     /// Pinned first, then most recently active or created. Rebuilt only when the roster changes.
@@ -516,11 +563,11 @@ final class BotRoster {
                 // Addresses the Keychain can't confirm yet: Bot Mode waits for them, rather than
                 // signing in wherever bots.json points. The gateway's retries try again.
                 guard let bot = workspace?.bot, store.isVerified(bot) else {
-                    state = .failed(HermesError.keychainUnavailable.errorDescription ?? "")
+                    state = .failed(Problem.of(HermesError.keychainUnavailable, in: problemContext))
                     return
                 }
                 guard link.signIn == .automatic else {
-                    state = .signInRequired(nil)
+                    state = .signInRequired(Problem.botSignInMissing(in: problemContext))
                     return
                 }
                 _ = try await client.discoverSessionToken()
@@ -640,14 +687,13 @@ final class BotRoster {
         reconnectTask = nil
         let client = client
         Task { await client.refuse() }
-        let address = link.displayAddress
         switch stop {
         case .refused:
-            state = .signInRequired(BackendClient.Failure.signInRequired.errorDescription)
+            state = .signInRequired(Problem.botRefused(in: problemContext))
         case .wrongServer:
-            state = .failed(BotModeWarning.stopped(.wrongServer(address: address))?.body ?? "")
+            state = .failed(Problem.botWrongServer(address: link.displayAddress, in: problemContext))
         case .tokenWithheld:
-            state = .signInRequired(BotModeStop.tokenWithheldSteps)
+            state = .signInRequired(Problem.of(BackendClient.Failure.tokenNotFound, in: problemContext))
         }
         for conversation in allConversations {
             conversation.botChatWaitsForSignIn()
@@ -731,7 +777,7 @@ final class BotRoster {
                     return
                 }
             case .tokenNotFound, .notHermes:
-                state = .failed(failure.errorDescription ?? "")
+                state = .failed(Problem.of(failure, in: problemContext))
                 return
             default:
                 break
@@ -759,7 +805,7 @@ final class BotRoster {
                 scheduleReconnect()
                 return
             }
-            state = .failed(String(localized: "Your Bots haven't answered for 5 minutes. \(workspace?.bot.name ?? "The Mac") may be overloaded, or hermes serve stopped there."))
+            state = .failed(Problem.botBusyGiveUp(last: Problem.of(error, in: problemContext), in: problemContext))
             scheduleReconnect()
             return
         }
@@ -769,9 +815,9 @@ final class BotRoster {
             state = .connecting
         } else if let blocked = route?.blocked {
             // A setting, not the network: say which.
-            state = .failed(HermesError.unreachable(host: link.url.host() ?? "", reason: blocked.reason).errorDescription ?? "")
+            state = .failed(Problem.of(HermesError.unreachable(host: link.url.host() ?? "", reason: blocked.reason), in: problemContext))
         } else {
-            state = .failed(Self.describe(error, host: link.url.host()))
+            state = .failed(Problem.of(error, in: problemContext))
         }
         scheduleReconnect()
     }
@@ -779,7 +825,7 @@ final class BotRoster {
     /// The access gateway wants a sign-in: no retry until it's done, and no Bot chat says it's
     /// reconnecting meanwhile (`docs/connecting-and-voice.md` §11.10).
     private func waitForAccess(_ refusal: HermesError) {
-        state = .failed(Self.describe(refusal))
+        state = .failed(Problem.of(refusal, in: problemContext))
         for conversation in allConversations {
             conversation.botChatWaitsForSignIn()
         }
@@ -1702,6 +1748,7 @@ final class BotRoster {
                 cachedRows = rows
                 RosterCache.save(botID, rows: rows)
             }
+            if refreshProblem != nil { refreshProblem = nil }
             await groupRooms.refresh()
         } catch is CancellationError {
         } catch {
@@ -1711,7 +1758,9 @@ final class BotRoster {
                 updateBusy { $0.timedOut(ticket) }
                 if isBusy, busySince == nil { busySince = .now }
             } else if !hasLoaded {
-                state = .failed(Self.describe(error, host: link.url.host()))
+                state = .failed(Problem.of(error, in: problemContext))
+            } else {
+                refreshProblem = Problem.of(error, in: problemContext)
             }
         }
     }

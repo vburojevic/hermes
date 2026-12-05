@@ -206,6 +206,18 @@ struct SidebarView: View {
             if botRoster == nil, workspace.showsProjects {
                 ProjectSidebarSection(workspace: workspace)
             }
+            // A Problem card is taller than the space under the rows, so it is a row of its own
+            // below them, scrolling with them, rather than a centred overlay that would cover
+            // them (`docs/errors.md` §5).
+            if botRoster == nil, let problem = failedProblem {
+                problemCard(problem)
+                    .padding(.top, 8)
+                    .modifier(SidebarRowInsets())
+            } else if let roster = botRoster, let problem = botsProblem(roster) {
+                botsProblemCard(problem, roster: roster)
+                    .padding(.top, 8)
+                    .modifier(SidebarRowInsets())
+            }
         }
         if let botRoster {
             BotRosterSections(roster: botRoster, workspace: workspace)
@@ -509,17 +521,52 @@ struct SidebarView: View {
                 )
             case .connecting, .idle:
                 SidebarState(isLoading: true, title: String(localized: "Connecting to \(workspace.bot.name)…"))
-            case .failed(let error):
-                SidebarState(
-                    symbol: "wifi.slash",
-                    title: String(localized: "Can't reach \(workspace.bot.name)"),
-                    message: error.errorDescription,
-                    actionTitle: String(localized: "Retry")
-                ) {
-                    Task { await workspace.connect() }
-                }
+            case .failed:
+                // What failed, why and its fix, with Check Again, is a row of the list
+                // (`failedProblem`, `docs/errors.md` §5, `docs/connections.md` §5.3).
+                EmptyView()
             }
         }
+    }
+
+    /// The gateway's problem while it has failed and no chat is listed, the case `stateView`
+    /// draws for the chats list.
+    private var failedProblem: Problem? {
+        guard !workspace.showHoldsNothing, workspace.inboxFilter == .all,
+              workspace.allSessions.isEmpty, !workspace.isLoadingSessions,
+              case .failed = workspace.connection else { return nil }
+        return workspace.problem
+    }
+
+    private func problemCard(_ problem: Problem) -> some View {
+        ProblemHost(problem: problem, make: { problem in
+            workspace.problemPresenter(for: problem) { action in
+                router?.perform(action, for: workspace, botMode: false)
+            }
+        }) { ProblemCard(presenter: $0) }
+        .environment(\.problemIsNarrow, !isCompact)
+    }
+
+    /// What stopped Bot Mode while no Bot is listed. With Bots already listed the rows stay under
+    /// a quiet line (`BotRefreshLine`); with none, the card says what stopped it and its one fix
+    /// (`docs/errors.md` §7.2, `docs/setup.md` §4.1).
+    private func botsProblem(_ roster: BotRoster) -> Problem? {
+        guard !roster.hasLoaded else { return nil }
+        switch roster.state {
+        case .signInRequired(let problem), .failed(let problem): return problem
+        case .connecting, .idle, .online: return nil
+        }
+    }
+
+    private func botsProblemCard(_ problem: Problem, roster: BotRoster) -> some View {
+        ProblemHost(problem: problem, make: { problem in
+            roster.problemPresenter(for: problem) { action in
+                if let workspace = roster.workspace {
+                    router?.perform(action, for: workspace, botMode: true)
+                }
+            }
+        }) { ProblemCard(presenter: $0) }
+        .environment(\.problemIsNarrow, !isCompact)
     }
 
     @ViewBuilder
@@ -529,34 +576,8 @@ struct SidebarView: View {
             if !roster.hasLoaded {
                 SidebarState(isLoading: true, title: String(localized: "Connecting to your Bots…"))
             }
-        case .signInRequired(let message):
-            SidebarState(
-                symbol: "person.badge.key",
-                title: String(localized: "Sign in to see your Bots"),
-                message: message,
-                actionTitle: String(localized: "Sign In…")
-            ) {
-                router?.sheet = .editGateway(workspace.bot)
-            }
-        case .failed(let reason) where !roster.hasLoaded:
-            // With Bots already listed the footer says "offline" and the chat a banner; drawing
-            // this over the rows only hid them. The roster's reason first (`docs/setup.md` §4.1).
-            // An access gateway's refusal needs its fix in Edit Gateway, which a retry can't
-            // get past (`docs/connecting-and-voice.md` §11.10).
-            let refusal = workspace.accessRefusal
-            SidebarState(
-                symbol: "wifi.slash",
-                title: String(localized: "Bots are offline"),
-                message: reason.isEmpty ? String(localized: "Check that hermes serve is running on \(workspace.bot.name), then try again.") : reason,
-                actionTitle: refusal == nil ? String(localized: "Retry") : refusal?.isSignIn == true ? String(localized: "Sign In…") : String(localized: "Access")
-            ) {
-                if refusal == nil {
-                    Task { await roster.reconnectNow() }
-                } else {
-                    router?.sheet = .editGateway(workspace.bot)
-                }
-            }
-        case .failed:
+        case .signInRequired, .failed:
+            // The card is a row of the list (`botsProblem`).
             EmptyView()
         case .online:
             if roster.hasLiveList, roster.profiles.isEmpty {
@@ -994,7 +1015,8 @@ enum GatewayAvatarRasterizer {
 }
 
 /// How the gateway (and in Bots mode, Bot Mode) is doing: a status dot and one line. The iPad and
-/// Mac sidebar footer shows it, and iPhone's chat list at the accessibility sizes.
+/// Mac sidebar footer shows it, and iPhone's chat list at the accessibility sizes. While the app
+/// waits to look again it counts down to that moment (`docs/errors.md` §5.3).
 struct ConnectionStatusLabel: View {
     let workspace: BotWorkspace
 
@@ -1014,7 +1036,18 @@ struct ConnectionStatusLabel: View {
     #endif
 
     var body: some View {
-        let status = ConnectionStatus(workspace)
+        // Only a failed gateway that will look again redraws every second; every other state
+        // stays still, so an idle sidebar doesn't wake the CPU.
+        if let retryAt = workspace.retryAt, workspace.connection.isFailed {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                label(ConnectionStatus(workspace, countingTo: retryAt, now: context.date))
+            }
+        } else {
+            label(ConnectionStatus(workspace))
+        }
+    }
+
+    private func label(_ status: ConnectionStatus) -> some View {
         Group {
             if dynamicTypeSize.isAccessibilitySize {
                 // The line wraps between words rather than stopping at "Connecte…", with the
@@ -1029,11 +1062,18 @@ struct ConnectionStatusLabel: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                HStack(spacing: 8) {
+                // A long status ("Can't reach · trying again in 8 s") takes a second line rather
+                // than cutting off the countdown at the sidebar's default width (`docs/errors.md`
+                // §5.3). Digits keep one width, so the count doesn't shift the words every second.
+                let middle = firstLineMiddle
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     StatusDot(color: status.color)
+                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + middle }
                     Text(status.line)
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .lineLimit(1)
+                .lineLimit(2)
             }
         }
         .font(Self.font)
@@ -1043,7 +1083,9 @@ struct ConnectionStatusLabel: View {
 }
 
 /// How the gateway (and in Bots mode, Bot Mode) is doing, said two ways from one mapping: the
-/// sidebar's one line, and Settings' short word with a detail for the address line.
+/// sidebar's one line, and Settings' short word with a detail for the address line. A failure
+/// says which it is (`docs/errors.md` §5.3): offline, can't reach while the app retries, or what
+/// the person needs to do.
 struct ConnectionStatus {
     let color: Color
     /// The sidebar's line.
@@ -1053,11 +1095,12 @@ struct ConnectionStatus {
     /// What Settings adds to the address line: the version, or why it's slow.
     let detail: String?
 
-    init(_ workspace: BotWorkspace) {
+    /// `countingTo` is when the app looks again, for a place that redraws every second.
+    init(_ workspace: BotWorkspace, countingTo retryAt: Date? = nil, now: Date = .now) {
         if workspace.sidebarMode == .bots, let roster = workspace.roster {
             self.init(roster: roster, botName: workspace.bot.name)
         } else {
-            self.init(gateway: workspace)
+            self.init(gateway: workspace, countingTo: retryAt, now: now)
         }
     }
 
@@ -1068,44 +1111,57 @@ struct ConnectionStatus {
         self.detail = detail
     }
 
-    private init(gateway workspace: BotWorkspace) {
+    private init(_ words: StatusWords) {
+        let color = switch words.tone {
+        case .offline: Theme.placeholderText
+        case .retrying: Theme.caution
+        case .needsYou: Theme.warning
+        }
+        self.init(color: color, line: words.line, title: words.title, detail: words.detail)
+    }
+
+    private init(gateway workspace: BotWorkspace, countingTo retryAt: Date?, now: Date) {
         switch workspace.connection {
         case .online where workspace.isBusy:
             // Its Mac is overloaded: everything still works, only slowly.
-            self.init(color: Theme.warning, line: String(localized: "Connected · busy, replies are slow"),
+            self.init(color: Theme.caution, line: String(localized: "Connected · busy, replies are slow"),
                       title: String(localized: "Busy"), detail: String(localized: "replies are slow"))
         case .online(let version):
-            self.init(online: version)
+            // Bot Mode is down while chats work: the line says so in every sidebar mode.
+            if workspace.bot.backend != nil, workspace.roster?.state.problem != nil {
+                self.init(color: Theme.success, line: String(localized: "Connected · Bots offline"),
+                          title: String(localized: "Connected"), detail: String(localized: "Bots offline"))
+            } else {
+                self.init(online: version)
+            }
         case .connecting where workspace.isBusy:
-            self.init(color: Theme.warning, line: String(localized: "Waiting for a busy Mac…"),
+            self.init(color: Theme.caution, line: String(localized: "Waiting for a busy Mac…"),
                       title: String(localized: "Waiting…"), detail: String(localized: "its Mac is busy"))
         case .connecting, .idle:
-            self.init(color: Theme.warning, line: String(localized: "Connecting…"), title: String(localized: "Connecting…"))
+            self.init(color: Theme.placeholderText, line: String(localized: "Connecting…"), title: String(localized: "Connecting…"))
         case .failed:
-            self.init(color: Theme.danger, line: String(localized: "Offline"), title: String(localized: "Offline"))
+            let seconds = retryAt.map { Int($0.timeIntervalSince(now).rounded(.up)) }
+            self.init(StatusWords.gateway(workspace.problem, retrying: workspace.retryAt != nil, seconds: seconds))
         }
     }
 
     private init(roster: BotRoster, botName: String) {
         switch roster.state {
         case .online where roster.isBusy:
-            self.init(color: Theme.warning, line: String(localized: "\(botName) is busy · Bots are slow"),
+            self.init(color: Theme.caution, line: String(localized: "\(botName) is busy · Bots are slow"),
                       title: String(localized: "Busy"), detail: String(localized: "Bots are slow"))
         case .online(let version):
             self.init(online: version)
         case .connecting, .idle:
             if roster.isBusy {
-                self.init(color: Theme.warning, line: String(localized: "\(botName) is busy · Bots will catch up"),
+                self.init(color: Theme.caution, line: String(localized: "\(botName) is busy · Bots will catch up"),
                           title: String(localized: "Busy"), detail: String(localized: "Bots will catch up"))
             } else {
                 let title = roster.hasLoaded ? String(localized: "Reconnecting…") : String(localized: "Connecting…")
-                self.init(color: Theme.warning, line: title, title: title)
+                self.init(color: Theme.placeholderText, line: title, title: title)
             }
-        case .signInRequired:
-            self.init(color: Theme.warning, line: String(localized: "Sign-in needed"), title: String(localized: "Sign-in needed"))
-        case .failed:
-            self.init(color: Theme.danger, line: String(localized: "Bots offline · chats still work"),
-                      title: String(localized: "Bots offline"), detail: String(localized: "chats still work"))
+        case .signInRequired(let problem), .failed(let problem):
+            self.init(StatusWords.botMode(problem))
         }
     }
 

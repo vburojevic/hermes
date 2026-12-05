@@ -678,7 +678,9 @@ enum MacDebugDriver {
         guard combo == "esc" || combo == "cmd+r" else { return "only esc, cmd+r, tab, up, down, left, right and return are supported" }
         let (flags, characters, code): (NSEvent.ModifierFlags, String, UInt16) =
             combo == "esc" ? ([], "\u{1b}", 53) : (.command, "r", 15)
-        guard let window = mainWindow, let event = keyEvent(characters, code: code, flags: flags, in: window) else {
+        // Esc goes to a sheet over the chats window when there is one, as it would typed.
+        let target = combo == "esc" ? (mainWindow?.attachedSheet ?? mainWindow) : mainWindow
+        guard let window = target, let event = keyEvent(characters, code: code, flags: flags, in: window) else {
             return "no chats window"
         }
         if window.performKeyEquivalent(with: event) { return "handled" }

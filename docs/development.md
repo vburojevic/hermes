@@ -1057,8 +1057,9 @@ Debug app from inside instead: `wait <s>`, `press <toolbar item>` (a Settings ta
 (points from the Settings window's top left, a screenshot's pixels halved), `click top-button` (a
 pushed page's back button), `key cmd+[`, `menu <title>` (a menu bar menu's items and shortcuts,
 which a locked or off-Space screen can't capture), `frame <width> <height>` (resizes the chats
-window), `item View > Show Sidebar` (chooses a menu item), `mainkey esc` (Esc in the chats window),
-`mainkey cmd+r` (⌘R there, then the menus, which answer from the key window's focused values),
+window), `item View > Show Sidebar` (chooses a menu item), `mainkey esc` (Esc in the chats
+window, or its sheet), `mainkey cmd+r` (⌘R there, then the menus, which answer from the key
+window's focused values),
 `mainkey tab|up|down|left|right|return` (typed into the chats window, as the project home's lanes
 read them), `key cmd+r` (⌘R in the Settings window, then the menus, as Setup's Check Again answers),
 `sidebar` (the sidebar button's action), `select group:<id>` or `select bot:<name>` (that sidebar

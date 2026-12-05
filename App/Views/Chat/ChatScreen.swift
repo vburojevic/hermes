@@ -910,12 +910,8 @@ private struct BotModeBanner: View {
 
     var body: some View {
         switch roster.state {
-        case .failed(let message):
-            BotModeProblem(roster: roster, message: message, needsSignIn: false)
-                .padding(.horizontal, 12)
-                .frame(maxWidth: Theme.readableWidth + 40)
-        case .signInRequired(let message):
-            BotModeProblem(roster: roster, message: message, needsSignIn: true)
+        case .failed(let problem), .signInRequired(let problem):
+            BotModeProblem(roster: roster, problem: problem)
                 .padding(.horizontal, 12)
                 .frame(maxWidth: Theme.readableWidth + 40)
         default:
@@ -945,8 +941,8 @@ struct ConnectionBanner: View {
                     Text(error.errorDescription ?? "")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Theme.primaryText)
-                    if let suggestion = error.recoverySuggestion {
-                        Text(suggestion)
+                    if let suggestion = error.recoverySuggestion(in: workspace.problemContext) {
+                        Text(problemCopy: suggestion)
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }

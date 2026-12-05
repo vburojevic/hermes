@@ -802,12 +802,9 @@ final class AppModel {
             if status.authRequired {
                 throw HermesError.server(status: 401, code: nil, message: String(localized: "This backend needs a sign-in. Choose “Username & password”."))
             }
-            do {
-                _ = try await client.discoverSessionToken()
-            } catch BackendClient.Failure.tokenNotFound {
-                // A gateway's Webapp keeps its token to itself (`docs/setup.md` §4.1).
-                throw HermesError.server(status: 401, code: BotModeStop.tokenWithheldCode, message: BotModeStop.tokenWithheldSteps)
-            }
+            // A gateway's Webapp keeps its token to itself: `tokenNotFound` goes up as it is, and
+            // reads as `bot.tokenWithheld` with the token steps (`docs/setup.md` §4.1).
+            _ = try await client.discoverSessionToken()
         case .token:
             if !token.isEmpty {
                 await client.useSessionToken(token)

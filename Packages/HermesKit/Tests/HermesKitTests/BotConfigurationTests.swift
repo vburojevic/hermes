@@ -408,8 +408,6 @@ struct BackendCheckTests {
         // Only where signing in by itself was on offer; the gateway's API server stays wrongServer.
         #expect(BotModeStop.after(.backend(signIns: [.password], version: nil), signInRefused: false, tokenNotFound: true) == nil)
         #expect(BotModeStop.after(.apiServer, signInRefused: false, tokenNotFound: true) == .wrongServer)
-        #expect(BotModeStop.tokenWithheldSteps.contains("webapp/session-token"))
-        #expect(BotModeStop.tokenWithheldSteps.contains("Session token"))
     }
 
     @Test func showsTheBackendAddressAsTyped() throws {

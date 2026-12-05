@@ -434,11 +434,19 @@ shape only when the person picks another one, with `custom: true`. A hex colour,
 swatches or the colour Hermes derives from the name stays as it was when only the title or role
 changes (`BotDraft.changesColor`, `BotRoster.updateBot`).
 
+Against the mock backend with `--withhold-token page`, the Bots page and the sidebar show "Bot
+Mode needs the session token" with the steps and Sign In…; with `--password pw` and no password
+saved, "Sign in to Bot Mode on <name>"; with Bot Mode's address set to the gateway's port, "Bot
+Mode's address is the gateway, not its backend" with Edit Backend….
+
 ## 5. Setup
 
 Bots need Bot Mode ([setup.md](setup.md) §4.1). On a gateway's Webapp (Hermes 0.23 and later)
-Bot Mode can't sign in by itself: the roster and the sidebar read "Sign in to see your Bots" with
-where to copy the session token, and Sign In… opens Edit Gateway, where Session token takes it.
+Bot Mode can't sign in by itself: the roster and the sidebar show "Bot Mode needs the session
+token" (`bot.tokenWithheld`, [errors.md](errors.md) §7.2) with where to copy the token, Sign In…,
+which opens Edit Gateway, where Session token takes it, and Copy Steps. Every other Bot Mode
+failure (a sign-in needed or refused, the gateway's address, a backend not answering) shows its
+own §7.2 row in the same card, with "Chats still work." and its fix.
 A Bot Chat's cards also need the Board ([board.md](board.md) §8); without it they don't show, and
 the chat says nothing about them. Group chats need the room service, two Bots and turn isolation
 off (§4.12): with it on, the room shows a note with Turn Off… above the composer, and New Group
