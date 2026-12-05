@@ -38,6 +38,7 @@ public struct Problem: Sendable, Equatable {
         case editGateway, editBackend, editSignIn, signIn, access
         case importCertificate, replaceCertificate, update, scanCode, copySteps, copyDetails
         case learnMore(WebPage)
+        case install, turnOn
         case reload, sendAgain, stopAgain, newChatWithMessage, setUpBotMode, addKey, chooseProvider
 
         public var title: String {
@@ -58,6 +59,8 @@ public struct Problem: Sendable, Equatable {
             case .copySteps: String(localized: "Copy Steps")
             case .copyDetails: String(localized: "Copy Details")
             case .learnMore: String(localized: "Learn More")
+            case .install: String(localized: "Install")
+            case .turnOn: String(localized: "Turn On")
             case .reload: String(localized: "Reload")
             case .sendAgain: String(localized: "Send Again")
             case .stopAgain: String(localized: "Stop Again")

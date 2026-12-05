@@ -151,6 +151,19 @@ The design is the Elyx project's `docs/plugins.md`; its frames are named below.
   older than a repository rewrite: update the app), pulled from the catalog, needs another OS or a newer
   Hermes, needs an app on the gateway, Python packages Hermes didn't install, a clash with Hermes's
   own packages, or the security scan. The message itself shows in mono.
+- **Telling the states apart** (`Problem.pluginPresence`, `pluginCheck`, `pluginStep`;
+  [errors.md](errors.md) §11). Each state reads as itself, on the shared problem card: not
+  installed (not in the profile's plugin list) with **Install**, older than this app
+  needs ("It has v0.1.0; this app needs v1.4.9 or newer.") with **Update**, turned off with
+  **Turn On**. A profile the app couldn't read says "Couldn't check plugins in <profile>" and why
+  (offline, lost touch, Hermes's refusal) with **Check Again**; it never reads as not installed.
+- **A step that didn't go through.** `plugins.manage` answering `ok: false` is Hermes saying no:
+  "Hermes didn't turn on <plugin>" with Hermes's first line, or "It didn't say why." An answer
+  without `ok` is "Hermes didn't say whether it worked" with **Check Again**; neither reads as
+  done, and every page reads the plugin list again after it. A lost connection says "Lost touch with <gateway> while installing" and never blames
+  Hermes. A failed restart says why and the command to run on the gateway.
+- **Without Bot Mode** the plugin page shows "<gateway> isn't connected" with **Set Up Bot Mode…**
+  (the gateway's editor) and **Check Again**; chats still work.
 
 Without Bot Mode the app can't reach the plugins, so it neither asks nor installs.
 
@@ -507,6 +520,9 @@ tap on a review or the ask.
   catalog's categories, shelves; installed entries say so) and **Hidden Suggestions**.
 - **Without Bot Mode** (`pluginsNeedsBotMode`): "Plugins need Bot Mode" with Link Bot Mode, and the
   app's plugins dimmed with "Needs Bot Mode". Nothing is asked and nothing installs.
+- **A list that didn't refresh:** Installed and the toolsets say "Couldn't refresh plugins" (or
+  toolsets) and why on the problem card, over the list they had ("This is what it had last"), with
+  **Check Again**.
 - **iPad landscape:** the hub on the left (Installed, the catalog and Hidden as rows), the selected
   plugin's review on the right. **The Mac:** Suggested heads Settings → Apps & Tools → Plugins
   (`macPluginsSuggested`), the review opens in the pane (`macPluginReview`).

@@ -67,7 +67,7 @@ struct AppPluginsTests {
             "writer": [row("hermes-app-push", version: "1.1.0")],
             "default": [],
         ]
-        let survey = await AppPluginsSurvey.read(profiles: ["ops", "writer", "default", "scout"], plugins: [newer]) { profile in
+        let survey = await AppPluginsSurvey.read(profiles: ["ops", "writer", "default", "scout"], plugins: [newer], gateway: "Studio") { profile in
             if profile == "scout" { throw GatewayRPCError(code: 4064, message: "profile 'scout' not found") }
             return installed[profile] ?? []
         }
@@ -77,13 +77,27 @@ struct AppPluginsTests {
         #expect(survey.profilesWith(newer) == ["writer"])
         #expect(!survey.isCurrent)
 
-        let done = await AppPluginsSurvey.read(profiles: ["default"], plugins: [newer]) { _ in [row("hermes-app-push", version: "1.1.0")] }
+        let done = await AppPluginsSurvey.read(profiles: ["default"], plugins: [newer], gateway: "Studio") { _ in [row("hermes-app-push", version: "1.1.0")] }
         #expect(done.isCurrent && done.plan().isEmpty)
+    }
+
+    /// A read its caller stopped records no failure: a stopped check isn't a profile that
+    /// couldn't be read (`docs/errors.md` §11.1 `plugin.gapFailed`).
+    @Test func aReadStoppedPartwayRecordsNoFailure() async {
+        let push = push
+        let survey = await Task {
+            await AppPluginsSurvey.read(profiles: ["default", "ops"], plugins: [push], gateway: "Studio") { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                throw CancellationError()
+            }
+        }.value
+        #expect(survey.failures.isEmpty)
+        #expect(survey.entries.isEmpty)
     }
 
     /// Keeping current leaves a copy someone turned off; the person's Install or Turn On turns it on.
     @Test func aCopyTurnedOffIsTurnedOnOnlyWhenAsked() async {
-        let survey = await AppPluginsSurvey.read(profiles: ["default", "ops"], plugins: [push]) { profile in
+        let survey = await AppPluginsSurvey.read(profiles: ["default", "ops"], plugins: [push], gateway: "Studio") { profile in
             [row("hermes-app-push", version: push.version, status: profile == "default" ? "not enabled" : "enabled")]
         }
         #expect(survey.plan().isEmpty)
@@ -107,9 +121,13 @@ struct AppPluginsTests {
         let ready = AppPluginStatus.of(push, in: survey(["default": current, "ops": current]), restartPending: false)
         #expect(ready == .current(profiles: ["default", "ops"]) && ready.isReady)
         #expect(AppPluginStatus.of(push, in: survey(["default": current]), restartPending: false,
-                                   installFailures: ["ops": "already exists"]) == .failed("already exists"))
-        let unread = AppPluginsSurvey(entries: [], failures: ["scout": "profile 'scout' not found"])
-        #expect(AppPluginStatus.of(push, in: unread, restartPending: false) == .failed("profile 'scout' not found"))
+                                   installFailures: ["ops": .refused("already exists")]) == .failed("already exists"))
+        // A profile that couldn't be read is never Ready and never "Hermes didn't install it".
+        let unread = AppPluginsSurvey(entries: [], failures: ["scout": .notConnected(gateway: "Studio", reading: true)])
+        #expect(AppPluginStatus.of(push, in: unread, restartPending: false) == .failed("Couldn't check plugins in scout"))
+        let dropped = PluginFailure.notConnected(gateway: "Studio")
+        #expect(AppPluginStatus.of(push, in: survey(["default": current]), restartPending: false,
+                                   installFailures: ["ops": dropped]) == .failed("Bot Mode isn't connected to Studio."))
     }
 
     /// Turning on is plugins.manage toggle in that profile, not a reinstall.

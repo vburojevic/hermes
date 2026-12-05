@@ -11,15 +11,27 @@ struct AppsTabSections: View {
     var body: some View {
         if !model.appsAvailable {
             Section {
-                NousSignInState(model: model)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
+                // `conn.blockUnread`: why apps are unavailable couldn't be read, so no fix is offered.
+                if let problem = model.appsError {
+                    AppsProblemCard(model: model, problem: problem)
+                } else {
+                    NousSignInState(model: model)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                }
             }
-        } else if let error = model.appsError, model.apps.isEmpty {
+        } else if let problem = model.appsError, model.apps.isEmpty {
             Section {
-                Text(error).foregroundStyle(Theme.secondaryText)
+                AppsProblemCard(model: model, problem: problem)
             }
         } else {
+            // Over a stale list, or rows whose accounts and tools didn't refresh, the card says
+            // they're what Hermes had last.
+            if let problem = model.appsError ?? model.appsDetailsError, !addOnly {
+                Section {
+                    AppsProblemCard(model: model, problem: problem)
+                }
+            }
             if !model.apps.isEmpty, !addOnly {
                 Section {
                     ForEach(model.apps) { app in
@@ -53,7 +65,22 @@ struct AppsTabSections: View {
     }
 }
 
-/// A connected app (`appRow*`): logo, name, its accounts and tool count, or "Sign-in expired".
+/// A connected app (`appRow*`): logo, name, its accounts and tool count, or why Hermes can't use it.
+/// `conn.appReason`, `conn.blockUnread`, `plugin.listFailed` for apps: the apps list or what
+/// keeps it from showing couldn't be read (`docs/errors.md` §11.2). Check Again reads the page again.
+private struct AppsProblemCard: View {
+    let model: AppsAndToolsModel
+    let problem: Problem
+
+    var body: some View {
+        PluginProblemCard(problem: problem, gateway: model.gatewayName, workspace: model.workspace) { action in
+            if action == .checkAgain || action == .tryAgain { Task { await model.load() } }
+        }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
+    }
+}
+
 struct AppRow: View {
     let app: AppsAndToolsModel.ConnectedApp
 
@@ -78,7 +105,7 @@ struct AppRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if app.needsAttention {
-                TagLabel(title: String(localized: "Sign-in expired"), style: .warning)
+                TagLabel(title: app.attentionStatus?.attentionTag ?? String(localized: "Signed out"), style: .warning)
             }
         }
         .accessibilityElement(children: .combine)
@@ -474,7 +501,7 @@ private struct ExpiredCard: View {
     }
 
     var body: some View {
-        let reason = account.statusReason ?? String(localized: "\(app.name) signed Hermes out")
+        let reason = account.statusReason ?? account.status.attentionTitle(app: app.name)
         let tools = app.toolCount.map { $0 == 1 ? String(localized: "1 tool") : String(localized: "\($0) tools") } ?? String(localized: "tools")
         AttentionCard(
             tone: .warning,
@@ -499,7 +526,8 @@ struct AccountRow: View {
 
     private var subtitle: String {
         if account.status.needsAttention, let date = account.updatedAt {
-            return String(localized: "Signed out \(date.formatted(.dateTime.day().month(.abbreviated)))")
+            // The tag says which: signed out, access removed or sign-in failed.
+            return String(localized: "Since \(date.formatted(.dateTime.day().month(.abbreviated)))")
         }
         var parts: [String] = []
         if let alias = account.alias { parts.append(alias) }
@@ -553,8 +581,8 @@ struct AccountRow: View {
     private var statusTag: some View {
         switch account.status {
         case .active: TagLabel(title: String(localized: "Active"), style: .success)
-        case .expired, .revoked: TagLabel(title: String(localized: "Expired"), style: .warning)
-        case .failed: TagLabel(title: String(localized: "Failed"), style: .danger)
+        case .expired, .revoked: TagLabel(title: account.status.attentionTag ?? "", style: .warning)
+        case .failed: TagLabel(title: account.status.attentionTag ?? "", style: .danger)
         case .pending: TagLabel(title: String(localized: "Pending"))
         case .inactive: TagLabel(title: String(localized: "Inactive"))
         }

@@ -188,7 +188,7 @@ struct PluginRegistryTests {
     // MARK: Keeping current
 
     private func survey(_ rows: [String: [HermesPlugin]], plugins: [AppPlugin] = [.widgets]) async -> AppPluginsSurvey {
-        await AppPluginsSurvey.read(profiles: ["default", "ada", "ops"], plugins: plugins) { rows[$0] ?? [] }
+        await AppPluginsSurvey.read(profiles: ["default", "ada", "ops"], plugins: plugins, gateway: "Studio") { rows[$0] ?? [] }
     }
 
     @Test func aWideningPinWaitsForTheConsentCard() async {
