@@ -267,6 +267,39 @@ public actor BackendClient {
         try await socketURL(path: "api/ws")
     }
 
+    /// Opens Bot Mode's socket. An explicit sign-in refusal shares the same stop and Automatic
+    /// token re-read as REST, so opening another socket cannot bypass a refused credential.
+    public func connectGatewaySocket() async throws -> GatewaySocket {
+        func attempt() async throws -> GatewaySocket {
+            try Task.checkCancellation()
+            if isRefused { throw Refusal.latched }
+            let sentAt = tokenRereads
+            let socket = GatewaySocket(url: try await gatewaySocketURL())
+            do {
+                try await socket.connect()
+            } catch GatewaySocket.Failure.signInRequired {
+                try Task.checkCancellation()
+                throw recordRefusal(sentAt: sentAt)
+            }
+            if sentAt == tokenRereads { rereadAwaitsSuccess = false }
+            return socket
+        }
+        do {
+            return try await attempt()
+        } catch let refusal as Refusal {
+            guard rereadsSessionToken, await rereadSessionToken(after: refusal) else { throw Failure.signInRequired }
+        } catch let error as URLError where error.code == .badServerResponse && rereadsSessionToken {
+            // A failed upgrade may be a stale token or a non-auth error. Try the page once,
+            // but don't latch a refusal without a sign-in error.
+            guard !isRefused, await rereadSessionToken(after: .answered(sentAt: tokenRereads)) else { throw error }
+        }
+        do {
+            return try await attempt()
+        } catch is Refusal {
+            throw Failure.signInRequired
+        }
+    }
+
     /// A WebSocket URL on this backend with the credential attached: the session token, or a
     /// one-time ticket (30 s, single use) minted with the login cookies.
     func socketURL(path: String, query: [URLQueryItem] = []) async throws -> URL {
@@ -692,6 +725,12 @@ public actor BackendClient {
         }
     }
 
+    private func recordRefusal(sentAt: Int) -> Refusal {
+        // A refusal sent before the last re-read says nothing about the new token.
+        if sentAt == tokenRereads { isRefused = true }
+        return .answered(sentAt: sentAt)
+    }
+
     private func readSessionTokenAgain() async -> Bool {
         defer {
             tokenRereads += 1
@@ -782,9 +821,7 @@ public actor BackendClient {
             if path == "auth/password-login" { throw Failure.invalidCredentials }
             guard authenticated else { throw Failure.signInRequired }
             // After `absorbCookies`, whose cleared cookies would otherwise lift the stop at once.
-            // A 401 to a request sent with a token since read again says nothing about the new one.
-            if sentAt == tokenRereads { isRefused = true }
-            throw Refusal.answered(sentAt: sentAt)
+            throw recordRefusal(sentAt: sentAt)
         case 429:
             throw Failure.rateLimited
         default:

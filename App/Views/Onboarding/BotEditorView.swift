@@ -759,8 +759,7 @@ struct BotEditorView: View {
     /// The backend turned down the sign-in itself, rather than failing to answer.
     private static func refusesSignIn(_ error: any Error) -> Bool {
         if let failure = error as? BackendClient.Failure { return failure == .signInRequired || failure == .invalidCredentials }
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure { return reason.contains("sign-in") }
-        return false
+        return (error as? GatewaySocket.Failure) == .signInRequired
     }
 
     /// `hermes-agent` → `Hermes`, `research` → `Research`.

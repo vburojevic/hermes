@@ -525,7 +525,7 @@ final class BotRoster {
                 }
                 _ = try await client.discoverSessionToken()
             }
-            let socket = try await openSocket()
+            let socket = try await client.connectGatewaySocket()
             guard isCurrent() else {
                 await socket.close()
                 return
@@ -587,6 +587,12 @@ final class BotRoster {
         } catch is CancellationError {
         } catch {
             guard isCurrent() else { return }
+            if (error as? BackendClient.Failure) == .signInRequired, await client.isRefused {
+                guard isCurrent() else { return }
+                disconnect()
+                stopTrying(.refused)
+                return
+            }
             // Linked to sign in by itself, but the backend is gated: it refuses Bot Mode until a
             // token or a password is chosen in Edit Gateway, so stop here (`docs/setup.md` §4.1).
             if link.signIn == .automatic, Self.mayNeedPassword(error), await backendAsksForSignIn() {
@@ -618,7 +624,6 @@ final class BotRoster {
         if let failure = error as? BackendClient.Failure {
             return failure == .tokenNotFound || failure == .signInRequired || failure == .invalidCredentials
         }
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure { return reason.contains("sign-in") }
         return false
     }
 
@@ -688,29 +693,6 @@ final class BotRoster {
         return version
     }
 
-    /// Opens `/api/ws`. A local backend's token changes on restart, so on a refusal the
-    /// token is read again once.
-    private func openSocket() async throws -> GatewaySocket {
-        do {
-            let socket = GatewaySocket(url: try await client.gatewaySocketURL())
-            try await socket.connect()
-            return socket
-        } catch {
-            guard link.signIn == .automatic, Self.isAuthFailure(error) else { throw error }
-            _ = try await client.discoverSessionToken()
-            let socket = GatewaySocket(url: try await client.gatewaySocketURL())
-            try await socket.connect()
-            return socket
-        }
-    }
-
-    private static func isAuthFailure(_ error: any Error) -> Bool {
-        if let failure = error as? BackendClient.Failure, failure == .signInRequired { return true }
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure { return reason.contains("sign-in") }
-        if let urlError = error as? URLError, urlError.code == .badServerResponse { return true } // handshake refused
-        return false
-    }
-
     private func handleConnectFailure(_ error: any Error) {
         if isReplacingSocket, !Self.needsThePerson(error, link: link) {
             return // the socket being proven may still answer (`verify`)
@@ -736,10 +718,6 @@ final class BotRoster {
             default:
                 break
             }
-        }
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure, reason.contains("sign-in"), link.signIn != .automatic {
-            stopTrying(.refused)
-            return
         }
         // The access gateway in front wants a sign-in or a token: retrying can't get through.
         // Signing in again reconnects (`BotWorkspace.update`, `reconnectNow`).
@@ -841,10 +819,7 @@ final class BotRoster {
             default: return false
             }
         }
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure {
-            return reason.contains("sign-in") && link.signIn != .automatic
-        }
-        return false
+        return (error as? GatewaySocket.Failure) == .signInRequired && link.signIn != .automatic
     }
 
     /// `host` is the backend's, named in what reaching it failed with; without one it's "the
@@ -1436,8 +1411,7 @@ final class BotRoster {
         guard !isTornDown else { return }
         workspace?.checkConnectionNow()
         // A rejected sign-in needs the person, not a retry loop: stop until something changes.
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure,
-           reason.contains("sign-in"), link.signIn != .automatic {
+        if (error as? GatewaySocket.Failure) == .signInRequired, link.signIn != .automatic {
             stopTrying(.refused)
             return
         }

@@ -197,15 +197,13 @@ retried Automatic every few seconds and showed "Bots offline" with "The Hermes b
 404." for as long as it ran.
 
 An Automatic link reads its session token from the backend's start page, and Hermes mints a new
-one each time `hermes serve` starts, so one 401 to a signed-in call isn't a refusal yet.
-`BackendClient` (made with `rereadsSessionToken` for Automatic links) reads the page once more,
-lifts its stop even when the page carries the same token, and asks that call once again. Calls
-refused while the page is being read wait for that one read and share it, and a 401 that comes
-after it, before any signed-in call has succeeded with the token it found, reads nothing more.
-Only a second 401, or a page without a token, counts as refused: the backend hears about two
-requests and one page read, and then nothing, as above. Token and password links stop at the
-first 401. Before, one passing 401 on an Automatic link stopped every call, and the chat showed
-"The backend refused Bot Mode's sign-in…" while the backend was fine.
+one each time `hermes serve` starts, so one HTTP 401 or socket sign-in refusal isn't terminal.
+`BackendClient` reads the page once more, even if it still carries the same token, and retries
+once. HTTP requests and socket connects share the same page re-read and stop: a refusal after
+that read, before any signed-in request or socket connect succeeds, reads nothing more. If the
+page has no token or the sign-in is refused again, Bot Mode stops both HTTP requests and socket
+reconnects until the person acts. Token and password links stop at the first refusal without
+reading the page.
 
 Where the stop shows, as drawn:
 

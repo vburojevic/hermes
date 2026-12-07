@@ -18,6 +18,34 @@ struct BackendRefreshRetryTests {
         var refusals = 0
     }
 
+    @Test(arguments: [true, false])
+    func aSocketRefusalStopsBothTransportsUntilCheckAgain(automatic: Bool) async throws {
+        let server = try await Self.backend(Backend(pageToken: "token", acceptedToken: nil))
+        defer { server.stop() }
+        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("token"), rereadsSessionToken: automatic)
+        let attempts = automatic ? ["/api/ws", "/", "/api/ws"] : ["/api/ws"]
+
+        await #expect(throws: BackendClient.Failure.signInRequired) { _ = try await client.connectGatewaySocket() }
+        #expect(await client.isRefused)
+        await #expect(throws: BackendClient.Failure.signInRequired) { _ = try await client.connectGatewaySocket() }
+        await #expect(throws: BackendClient.Failure.signInRequired) { _ = try await client.recentSessions(profile: nil) }
+        #expect(Self.paths(server) == attempts)
+
+        await client.allowRequests()
+        await #expect(throws: BackendClient.Failure.signInRequired) { _ = try await client.connectGatewaySocket() }
+        #expect(Self.paths(server) == attempts + attempts)
+    }
+
+    @Test func aRESTRefusalAlsoStopsTheSocket() async throws {
+        let server = try await Self.backend(Backend(pageToken: "token", acceptedToken: nil))
+        defer { server.stop() }
+        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("token"), rereadsSessionToken: true)
+
+        await #expect(throws: BackendClient.Failure.signInRequired) { _ = try await client.recentSessions(profile: nil) }
+        await #expect(throws: BackendClient.Failure.signInRequired) { _ = try await client.connectGatewaySocket() }
+        #expect(Self.paths(server) == ["/api/sessions", "/", "/api/sessions"])
+    }
+
     @Test func oneRefusalAfterTheTokenChangedReadsItAgainAndRetries() async throws {
         let server = try await Self.backend(Backend(pageToken: "new", acceptedToken: "new"))
         defer { server.stop() }
@@ -228,6 +256,7 @@ struct BackendRefreshRetryTests {
                 let script = token.map { "<script>window.__HERMES_SESSION_TOKEN__=\"\($0)\";</script>" } ?? ""
                 return .page(200, "text/html", Data("<html><head>\(script)</head></html>".utf8))
             }
+            if path == "/api/ws" { return .webSocket(.close(4401)) }
             let call = calls.withLock { count in
                 count += 1
                 return count

@@ -149,6 +149,7 @@ public actor GatewaySocket {
         case notConnected
         case handshakeTimedOut
         case missingExecutionGeneration
+        case signInRequired
         case closed(String)
         case timedOut(method: String)
 
@@ -157,6 +158,7 @@ public actor GatewaySocket {
             case .notConnected: "Not connected to the Hermes backend."
             case .handshakeTimedOut: "The Hermes backend didn't answer. Check the address and that `hermes serve` is running."
             case .missingExecutionGeneration: "Hermes hasn't identified the running turn yet."
+            case .signInRequired: "The Hermes backend rejected the sign-in. Sign in again in Settings."
             case .closed(let reason): reason
             case .timedOut(let method): "Hermes didn't answer \(method) in time."
             }
@@ -462,7 +464,7 @@ public actor GatewaySocket {
         guard let task else { return error }
         if let refused = AccessRefusal.refused(task, error: error) { return refused }
         switch task.closeCode.rawValue {
-        case 4401: return Failure.closed("The Hermes backend rejected the sign-in. Sign in again in Settings.")
+        case 4401: return Failure.signInRequired
         case 4403: return Failure.closed("The Hermes backend refused this connection (host or origin not allowed).")
         default: return error
         }

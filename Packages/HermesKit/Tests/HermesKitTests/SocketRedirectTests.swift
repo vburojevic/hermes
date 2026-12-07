@@ -125,6 +125,7 @@ final class LoopbackServer: @unchecked Sendable {
     enum Frame: Sendable {
         case text(String)
         case binary(Data)
+        case close(UInt16)
     }
 
     indirect enum Answer: Sendable {
@@ -267,6 +268,7 @@ final class LoopbackServer: @unchecked Sendable {
         let (opcode, payload): (UInt8, Data) = switch frame {
         case .text(let text): (0x1, Data(text.utf8))
         case .binary(let data): (0x2, data)
+        case .close(let code): (0x8, Data([UInt8(code >> 8), UInt8(truncatingIfNeeded: code)]))
         }
         var data = Data([0x80 | opcode])
         if payload.count < 126 {

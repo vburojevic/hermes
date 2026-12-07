@@ -108,10 +108,12 @@ public enum VaultCopy {
             if case .timedOut? = error as? GatewaySocket.Failure {
                 return String(localized: "\(gatewayName) didn't answer in time. It may have saved it: check the list before adding it again.")
             }
-            if case .closed? = error as? GatewaySocket.Failure {
+            switch error as? GatewaySocket.Failure {
+            case .closed?, .signInRequired?:
                 return String(localized: "The connection to \(gatewayName) dropped. It may have saved it: check the list before adding it again.")
+            default:
+                return String(localized: "Couldn't reach \(gatewayName). Nothing was saved.")
             }
-            return String(localized: "Couldn't reach \(gatewayName). Nothing was saved.")
         }
         let message = error.message.lowercased()
         if message.contains("authenticator key") || message.contains("otpauth") {
