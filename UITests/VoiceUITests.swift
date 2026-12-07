@@ -194,6 +194,31 @@ final class VoiceUITests: XCTestCase {
         app.buttons["End call"].tap()
     }
 
+    /// The gateway's partial "stop" interrupts a reply, without sending a second chat message.
+    @MainActor
+    func testTalkGatewayStopCutsALongReply() async throws {
+        let prompt = "Write me a short essay about backups."
+        try await mock.switchAudio(["stt_streaming": true, "transcript": prompt])
+        let app = launch([
+            "-HERMES_TALK_TO", "researcher", "-talk.engine", "hermesVoice", "-voice.transcribeOn", "gateway",
+            "-HERMES_VOICE_INPUT", mock.clip("essay", at: 2) + "," + mock.clip("stop", at: 12),
+        ])
+        XCTAssertTrue(app.buttons["End call"].waitForExistence(timeout: 60), "no call")
+        try await eventually(timeout: 30) {
+            try await self.mock.audio().spoken.contains { $0.contains("Swift 6") }
+        }
+        XCTAssertTrue(app.staticTexts["Speaking"].waitForExistence(timeout: 4), "the Bot didn't start playing the reply")
+        try await mock.switchAudio(["transcript": "stop"])
+        try await eventually(timeout: 20) {
+            let live = try await self.mock.live()
+            return live.count == 2 && live.last?["ended"] as? String == "final"
+        }
+        let audio = try await mock.audio()
+        XCTAssertEqual(audio.turns, [prompt], "“stop” was sent to Hermes")
+        XCTAssertFalse(audio.spoken.contains { $0.contains("report the warning count") }, "the reply was read to its end")
+        app.buttons["End call"].tap()
+    }
+
     /// Hey Hermes: the microphone streams to the gateway's wake word (`wake.feed`), `wake.detected`
     /// opens a call, and the detector listens again after it (`wake.resume`). Simulated
     /// microphone and charging only.

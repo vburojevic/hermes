@@ -422,7 +422,7 @@ final class HermesVoiceEngine {
             if !wasHearing, ears.isHearingPerson, !ears.isBotSpeaking {
                 Task { await input?.personStarted() }
             }
-            (input as? SpeechInput)?.setGate(ears.gateThreshold)
+            input?.setGate(ears.gateThreshold)
         case .level(let level):
             inputLevel = level
         case .failed, .unavailable:
@@ -439,8 +439,14 @@ final class HermesVoiceEngine {
                 Self.logger.info("\(decision.description, privacy: .public)")
             }
             switch decision.action {
-            case .duck: player?.duck(true)
-            case .restore: player?.duck(false)
+            case .duck:
+                player?.duck(true)
+                if let input { Task { await input.personStarted() } }
+            case .restore:
+                player?.duck(false)
+                if ears.isBotSpeaking, let gateway = input as? GatewayTranscriber {
+                    Task { await gateway.dropTurn() }
+                }
             case .bargeIn: bargeInNow()
             case .discardHeard: Task { await input?.dropTurn() }
             case .endTurn: Task { await endTurn() }
@@ -493,6 +499,7 @@ final class HermesVoiceEngine {
             // stopping it says is their turn.
             apply(ears.botStopped(at: now))
         }
+        input?.setGate(ears.gateThreshold)
     }
 
     private func bargeInNow() {

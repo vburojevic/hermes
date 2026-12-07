@@ -14,6 +14,8 @@ protocol TalkTranscriber: Actor {
     func cancel() async
     /// The person started talking near the microphone (`TalkEars`): a turn may begin.
     func personStarted() async
+    /// Limits the transcriber's audio to near speech while the Bot talks.
+    nonisolated func setGate(_ threshold: Float?)
 }
 
 extension SpeechInput: TalkTranscriber {
@@ -57,7 +59,9 @@ actor GatewayTranscriber: TalkTranscriber {
     private var events: AsyncStream<SpeechInput.Event>.Continuation?
     private var tasks: [Task<Void, Never>] = []
     private var turn = Turn.idle
+    private var connection: Task<Void, Never>?
     private var reader: Task<Void, Never>?
+    private let gateThreshold = OSAllocatedUnfairLock<Float?>(initialState: nil)
     /// The last half second while no turn is open.
     private var recent = Data()
     /// Audio for a socket still connecting.
@@ -84,12 +88,15 @@ actor GatewayTranscriber: TalkTranscriber {
         // No analyzer to feed: the feed only measures levels.
         let feed = try await InputFeed.make(target: PCM16Converter.format, modules: [], analyzer: analyzer, events: activityContinuation)
         let (audio, audioContinuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(512))
-        let converter = PCM16Converter()
+        let converter = PCM16Converter(gated: true)
+        let gateThreshold = self.gateThreshold
         self.events = eventContinuation
         self.graph = graph
         consumer = try graph.addInputConsumer { buffer, time in
             feed.process(buffer, time: time)
-            if let pcm = converter.convert(buffer) { audioContinuation.yield(pcm) }
+            if let pcm = converter.convert(buffer, gateThreshold: gateThreshold.withLock({ $0 })) {
+                audioContinuation.yield(pcm)
+            }
         }
         tasks = [
             Task { [weak self] in
@@ -132,6 +139,10 @@ actor GatewayTranscriber: TalkTranscriber {
         events?.yield(.words(final: "", volatile: "", runs: []))
     }
 
+    nonisolated func setGate(_ threshold: Float?) {
+        gateThreshold.withLock { $0 = threshold }
+    }
+
     func cancel() async {
         if let consumer { graph?.removeInputConsumer(consumer) }
         consumer = nil
@@ -149,14 +160,14 @@ actor GatewayTranscriber: TalkTranscriber {
     }
 
     func personStarted() async {
-        if case .idle = turn, !gaveUp {
+        if case .idle = turn, !gaveUp, events != nil {
             // Connecting mustn't hold up the voice activity endpointing waits for.
             turn = .opening
             turnAudio = recent
             pending = recent
             recent = Data()
             outcome = nil
-            Task { await connect() }
+            connection = Task { [weak self] in await self?.connect() }
         }
     }
 
@@ -173,7 +184,7 @@ actor GatewayTranscriber: TalkTranscriber {
             do {
                 try await stream.send(pcm)
             } catch {
-                broke(error)
+                if case .open(let current) = turn, current === stream { broke(error) }
             }
         case .broken:
             keep(pcm)
@@ -188,25 +199,29 @@ actor GatewayTranscriber: TalkTranscriber {
     private func connect() async {
         do {
             let stream = try await backend.transcribeStream(profile: profile)
-            guard case .opening = turn else {
+            guard !Task.isCancelled, case .opening = turn else {
                 await stream.cancel()
                 return
             }
             try await stream.start(sampleRate: Self.sampleRate)
+            guard !Task.isCancelled else {
+                await stream.cancel()
+                return
+            }
             read(stream)
             // What arrived while connecting goes first; more may arrive while it's sent.
-            while !pending.isEmpty {
+            while !Task.isCancelled, !pending.isEmpty {
                 let chunk = pending
                 pending = Data()
                 try await stream.send(chunk)
             }
-            guard case .opening = turn else {
+            guard !Task.isCancelled, case .opening = turn else {
                 await stream.cancel()
                 return
             }
             turn = .open(stream)
         } catch {
-            guard case .opening = turn else { return }
+            guard !Task.isCancelled, case .opening = turn else { return }
             broke(error)
         }
     }
@@ -251,6 +266,7 @@ actor GatewayTranscriber: TalkTranscriber {
     }
 
     private func isCurrent(_ stream: TranscribeStream) -> Bool {
+        guard !Task.isCancelled else { return false }
         if case .open(let current) = turn { return current === stream }
         if case .opening = turn { return true }
         return false
@@ -306,6 +322,8 @@ actor GatewayTranscriber: TalkTranscriber {
 
     private func closeTurn() {
         if case .open(let stream) = turn { Task { await stream.cancel() } }
+        connection?.cancel()
+        connection = nil
         reader?.cancel()
         reader = nil
         turn = .idle
@@ -330,8 +348,13 @@ nonisolated final class PCM16Converter: @unchecked Sendable {
     private var converter: AVAudioConverter?
 
     private let target = PCM16Converter.format
+    private var gate: NearGate?
 
-    func convert(_ buffer: AVAudioPCMBuffer) -> Data? {
+    init(gated: Bool = false) {
+        if gated { gate = NearGate(sampleRate: Double(GatewayTranscriber.sampleRate)) }
+    }
+
+    func convert(_ buffer: AVAudioPCMBuffer, gateThreshold: Float? = nil) -> Data? {
         if converter == nil || converter?.inputFormat != buffer.format {
             converter = AVAudioConverter(from: buffer.format, to: target)
             converter?.primeMethod = .none
@@ -353,6 +376,8 @@ nonisolated final class PCM16Converter: @unchecked Sendable {
             return buffer
         }
         guard status != .error, output.frameLength > 0, let samples = output.int16ChannelData?[0] else { return nil }
+        gate?.threshold = gateThreshold
+        gate?.process(UnsafeMutableBufferPointer(start: samples, count: Int(output.frameLength)))
         return Data(bytes: samples, count: Int(output.frameLength) * 2)
     }
 }

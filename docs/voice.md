@@ -205,8 +205,10 @@ A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (t
 - **Transcribe on: The gateway** (`GatewayTranscriber`): the words come from the gateway's own
   provider as you speak (`WS /api/audio/transcribe-stream`). The device still hears voice activity
   and decides when a turn ends: Hermes takes one socket per utterance and never ends one itself.
-  When the person's near voice starts (`TalkEars`, so a TV never streams to a paid provider) the
-  socket opens with `{"sample_rate": 16000}`, then the turn streams as
+  The socket opens with `{"sample_rate": 16000}` when `TalkEars` hears the person's near voice
+  while listening, or when it lowers the Bot for near speech during a reply. During playback the
+  audio passes through `NearGate` before it goes to the gateway. If the Bot comes back up without
+  an interruption, the socket is dropped. The turn streams as
   16 kHz int16 mono from half a second before it started; `partial` carries everything heard so
   far, and the turn's end sends `{"eos": true}` and waits up to 10 s for `final`. A turn the
   socket lost (Hermes reports provider failures only after `eos`) goes whole to
