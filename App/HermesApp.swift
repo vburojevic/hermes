@@ -95,6 +95,11 @@ struct HermesApp: App {
                 #endif
             }
                 .environment(model)
+                #if os(iOS)
+                .onChange(of: model.botMessageShortcuts, initial: true) { _, shortcuts in
+                    BotQuickActions.publish(shortcuts)
+                }
+                #endif
                 #if os(macOS)
                 .frame(minWidth: 480, minHeight: 520)
                 #endif

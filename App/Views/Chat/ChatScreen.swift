@@ -265,6 +265,13 @@ struct ChatScreen: View {
             composerFocused = false
             showsPermissions = false
         }
+        #if os(iOS)
+        .task(id: workspace.shortcutComposerID == conversation.id) {
+            guard workspace.shortcutComposerID == conversation.id else { return }
+            workspace.shortcutComposerID = nil
+            composerFocused = true
+        }
+        #endif
         .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
             // A chat that can't send pictures doesn't take them (the composer's own drop says so).
             guard conversation.supportsImages else { return false }

@@ -14,6 +14,9 @@ struct RootView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.appearsActive) private var appearsActive
+    #if os(iOS) && HERMES_PUSH
+    @EnvironmentObject private var quickActionScene: BotQuickActionSceneDelegate
+    #endif
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #endif
@@ -214,6 +217,21 @@ struct RootView: View {
         .onOpenURL { url in
             if !openChatLink(url), !openBoardLink(url) { router.open(url) }
         }
+        #if os(iOS) && HERMES_PUSH
+        .onChange(of: botShortcutRoute, initial: true) { _, route in
+            switch route {
+            case .switchGateway(let id):
+                app.select(id, in: router.windowID)
+            case .open(let profile):
+                quickActionScene.pending = nil
+                windowWorkspace?.messageBotFromShortcut(profile)
+            case .unavailable:
+                quickActionScene.pending = nil
+            case nil:
+                break
+            }
+        }
+        #endif
         #if os(iOS)
         .modifier(WindowNoticeOverlay(notice: $router.windowNotice))
         #endif
@@ -350,6 +368,14 @@ struct RootView: View {
         #endif
         return true
     }
+
+    #if os(iOS) && HERMES_PUSH
+    private var botShortcutRoute: BotMessageShortcut.Route? {
+        guard scenePhase == .active, let target = quickActionScene.pending else { return nil }
+        guard let roster = app.workspaces[target.gatewayID]?.roster else { return .unavailable }
+        return target.route(windowGatewayID: gatewayID, profiles: roster.hasLiveList ? roster.profiles : nil)
+    }
+    #endif
 
     /// A new gateway that other devices can reach goes straight to its pairing code on the Mac.
     /// `hermesapp://board/<project id>?card=<id>&gateway=<id>` (Copy Link, a card's push):

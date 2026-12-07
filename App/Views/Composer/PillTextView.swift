@@ -198,6 +198,7 @@ nonisolated final class PillStandIn: NSTextAttachment {
 /// The field itself: hardware keys, plain-form copy and pill-making paste, the query capsule
 /// and the placeholder.
 final class PillUITextView: UITextView {
+    var wantsFocus = false
     var onKey: ((ComposerKey) -> Bool)?
     var menuOpen = false
     var sendWithReturn = true
@@ -229,6 +230,23 @@ final class PillUITextView: UITextView {
         if subviews.first !== capsule { sendSubviewToBack(capsule) }
         if subviews.last !== emptyTextLabel { bringSubviewToFront(emptyTextLabel) }
         onLayout?()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateFocus()
+    }
+
+    func updateFocus() {
+        guard wantsFocus != isFirstResponder, !wantsFocus || window != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.wantsFocus != self.isFirstResponder else { return }
+            if self.wantsFocus, self.window != nil {
+                self.becomeFirstResponder()
+            } else if !self.wantsFocus {
+                self.resignFirstResponder()
+            }
+        }
     }
 
     override var keyCommands: [UIKeyCommand]? {
@@ -1353,11 +1371,8 @@ extension PillTextView: UIViewRepresentable {
         context.coordinator.apply(text: text, references: references, command: command)
         context.coordinator.updatePlaceholder()
         context.coordinator.updateCapsule()
-        if isFocused, !view.isFirstResponder, view.window != nil {
-            DispatchQueue.main.async { view.becomeFirstResponder() }
-        } else if !isFocused, view.isFirstResponder {
-            DispatchQueue.main.async { view.resignFirstResponder() }
-        }
+        view.wantsFocus = isFocused
+        view.updateFocus()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: PillUITextView, context: Context) -> CGSize? {

@@ -332,6 +332,16 @@ final class BotWorkspace: Identifiable {
     @ObservationIgnored var voiceModeRequested = false
     /// Bumped by Chat → Talk (⌥⌘V): the open chat starts or ends a call.
     var voiceToggleRequests = 0
+    #if os(iOS)
+    var shortcutComposerID: UUID?
+
+    func messageBotFromShortcut(_ profile: String) {
+        guard let roster else { return }
+        sidebarMode = .bots
+        pick(.bot(profile))
+        shortcutComposerID = roster.conversation(for: profile).id
+    }
+    #endif
     /// This gateway's projects (Bot Mode backends only).
     private(set) var projects: ProjectsModel!
     @ObservationIgnored private var pinStore: InspectorPins?

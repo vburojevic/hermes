@@ -65,6 +65,11 @@ for a chat this socket hasn't resumed) resumes the chat once ([composer.md](comp
 receipt says `queued` for every new message, an idle chat's too, so a message sent with no turn
 seen starts its own turn ([chat.md](chat.md) §4c).
 
+- **Home Screen quick actions.** On iPhone and iPad, touch and hold the Hermes icon and choose
+  “Message <Bot>” to open that Bot's existing Bot Chat with the composer focused. The actions
+  follow the connected rosters as Bots are added, renamed or removed; iOS limits how many it
+  shows. A shortcut for a Bot or gateway that no longer exists opens no chat.
+
 - **@mentions.** When the person mentions other Bots, the prompt gets a note naming the profiles
   behind them (`BotMentions.prompt`), as Desktop's composer middleware does: the Bot then decides
   whether to message them with `message_agent`. The note is stripped from the message when shown.

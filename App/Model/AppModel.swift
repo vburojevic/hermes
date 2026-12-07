@@ -83,6 +83,15 @@ final class AppModel {
         selectedBotID.flatMap { workspaces[$0] }
     }
 
+    #if os(iOS)
+    var botMessageShortcuts: [BotMessageShortcut] {
+        bots.flatMap { bot -> [BotMessageShortcut] in
+            guard let roster = workspaces[bot.id]?.roster, roster.isConnected else { return [] }
+            return BotMessageShortcut.items(gatewayID: bot.id, profiles: roster.profiles)
+        }
+    }
+    #endif
+
     /// An app-wide switch (a notification, a link, a new gateway): the window that was active
     /// last shows the gateway.
     func select(_ botID: UUID) {
