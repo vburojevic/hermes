@@ -16,5 +16,14 @@ struct HermesShortcuts: AppShortcutsProvider {
             shortTitle: "Talk",
             systemImageName: "waveform"
         )
+        AppShortcut(
+            intent: SendToBotIntent(),
+            phrases: [
+                "Send to \(.applicationName)",
+                "Send to \(\.$bot) in \(.applicationName)",
+            ],
+            shortTitle: "Send to Bot",
+            systemImageName: "paperplane"
+        )
     }
 }
