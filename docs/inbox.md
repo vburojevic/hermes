@@ -393,6 +393,15 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
   In either tab, the active filter has a heading, its scope and Clear filter. Matching rows keep
   their faces, previews, badges and actions inside the existing rounded surface and hairline;
   Increase Contrast strengthens the edge. Clearing the filter restores the plain list.
+- **Needs You** rows in Chats and Bots expand on tap without opening a chat or submitting an
+  answer. An attached chat's verified approval offers Deny and Allow Once beside its whole
+  command; flagged approvals, memory saves and payments remain on their full chat card. A single,
+  single-select clarification offers its choices inline. Multi-question and multi-select cards,
+  secrets, and requests whose full card is not loaded offer Open Chat instead. Open Chat also
+  takes a custom answer to the owning conversation. Answers use the conversation's existing
+  request-id checks and response path; changed or expired cards cannot receive a stale tap.
+  Group chats retain their existing navigation. This view uses the existing activity feed, not a
+  separate ledger or history service, and does not attach to unopened chats to discover requests.
 - **Show** picks which chats the list holds, by the session's `source`
   ([sessions-and-models.md](sessions-and-models.md) §1; `SessionOrigin`, `InboxShow`):
   - **This App**, the default: chats started here, in Hermes Desktop or another API client (no

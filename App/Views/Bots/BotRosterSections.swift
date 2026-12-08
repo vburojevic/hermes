@@ -69,10 +69,18 @@ struct BotRosterSections: View {
         let isSelected = workspace.selection == item
         let isUnread = workspace.unread.badge(for: key).isUnread
         let muted = workspace.unread.isMuted(key)
-        return SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight, filter: workspace.botInboxFilter) {
-            workspace.pick(item)
-        } label: {
-            BotInboxRow(roster: roster, bot: bot, workspace: workspace)
+        return Group {
+            if workspace.botInboxFilter == .needsYou {
+                InboxRequestRow(conversation: roster.botConversations[bot.name], openChat: { workspace.pick(item) }) {
+                    BotInboxRow(roster: roster, bot: bot, workspace: workspace)
+                }
+            } else {
+                SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight, filter: workspace.botInboxFilter) {
+                    workspace.pick(item)
+                } label: {
+                    BotInboxRow(roster: roster, bot: bot, workspace: workspace)
+                }
+            }
         }
         .contextMenu { BotActions(roster: roster, bot: bot, onError: { actionError = $0 }) }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {

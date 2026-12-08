@@ -628,10 +628,18 @@ private struct SessionRow: View {
     var body: some View {
         let item = SidebarItem.session(session.stableID)
         let isSelected = workspace.selection == item
-        SidebarRow(isSelected: isSelected, height: InboxMetrics.rowHeight, filter: workspace.inboxFilter) {
-            workspace.pick(item)
-        } label: {
-            ChatInboxRow(session: session, workspace: workspace)
+        Group {
+            if workspace.inboxFilter == .needsYou {
+                InboxRequestRow(conversation: workspace.loadedConversation(forKey: session.stableID), openChat: { workspace.pick(item) }) {
+                    ChatInboxRow(session: session, workspace: workspace)
+                }
+            } else {
+                SidebarRow(isSelected: isSelected, height: InboxMetrics.rowHeight, filter: workspace.inboxFilter) {
+                    workspace.pick(item)
+                } label: {
+                    ChatInboxRow(session: session, workspace: workspace)
+                }
+            }
         }
         #if DEBUG
         .onAppear { LaunchTrace.mark("first chat row on screen (\(workspace.sessions.count) chats)", id: "first chat row") }
