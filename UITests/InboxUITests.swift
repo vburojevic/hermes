@@ -100,9 +100,14 @@ final class InboxUITests: XCTestCase {
         XCTAssertFalse(app.buttons["All Chats"].exists, "Bots must not inherit the Chats source filter")
         app.buttons["Mark All as Read"].tap()
         try await eventually(timeout: 15) { !researcher.label.contains("unread") }
-        researcher.swipeRight()
-        app.buttons["Unread"].tap()
-        try await eventually(timeout: 15) { researcher.label.contains("marked unread") }
+        // A menu action can leave its popover on screen while its asynchronous marks settle.
+        if app.buttons["Mark All as Read"].exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.2)).tap()
+            XCTAssertTrue(app.buttons["Mark All as Read"].waitForNonExistence(timeout: 5))
+        }
+        researcher.press(forDuration: 1.2)
+        app.buttons["Mark as Unread"].tap()
+        try await eventually(timeout: 15) { researcher.exists && researcher.label.contains("marked unread") }
         choose("Unread", in: app)
         XCTAssertTrue(researcher.waitForExistence(timeout: 10))
         XCTAssertFalse(row("Ada", in: app).exists)

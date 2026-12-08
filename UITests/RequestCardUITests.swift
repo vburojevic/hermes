@@ -222,9 +222,12 @@ final class RequestCardUITests: XCTestCase {
 
     @MainActor
     func testNeedsYouExpansionDoesNotAnswerUntilAllowIsTapped() async throws {
-        let app = try await launch(["-HERMES_OPEN", "bot:researcher", "-HERMES_SEND_HERE", "approve older", "-HERMES_SEND_HERE_AFTER", "4"])
-        XCTAssertTrue(app.descendants(matching: .any)["requestCard"].waitForExistence(timeout: 60)
-                      || app.buttons["Allow Once"].firstMatch.waitForExistence(timeout: 10))
+        let app = try await launch(["-HERMES_OPEN", "bot:researcher", "-welcome.checklist.hidden", "YES"])
+        try type(app, "approve older")
+        app.buttons["Send"].tap()
+        let ready = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Allow Once,'")).firstMatch.waitForExistence(timeout: 60)
+        keep("inline-approval-precondition")
+        XCTAssertTrue(ready)
         try showBotNeedsYou(app)
         let expand = app.buttons["needsYou.expand"].firstMatch
         XCTAssertTrue(expand.waitForExistence(timeout: 20))
@@ -241,8 +244,12 @@ final class RequestCardUITests: XCTestCase {
 
     @MainActor
     func testNeedsYouClarificationHasInlineChoicesAndCustomAnswerRoute() async throws {
-        let app = try await launch(["-HERMES_OPEN", "bot:researcher", "-HERMES_SEND_HERE", "clarify dose older", "-HERMES_SEND_HERE_AFTER", "4"])
-        XCTAssertTrue(app.descendants(matching: .any)["requestCard"].waitForExistence(timeout: 60))
+        let app = try await launch(["-HERMES_OPEN", "bot:researcher", "-welcome.checklist.hidden", "YES"])
+        try type(app, "clarify dose older")
+        app.buttons["Send"].tap()
+        let ready = app.descendants(matching: .any)["requestCard"].waitForExistence(timeout: 60)
+        keep("inline-clarification-precondition")
+        XCTAssertTrue(ready)
         try showBotNeedsYou(app)
         let expand = app.buttons["needsYou.expand"].firstMatch
         XCTAssertTrue(expand.waitForExistence(timeout: 20))
