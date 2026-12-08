@@ -1,4 +1,5 @@
 import HermesKit
+import HermesPush
 import Observation
 import OSLog
 
@@ -188,7 +189,7 @@ final class SetupCenter {
         if push.isDenied {
             return SetupStatus(
                 id: Self.notificationsID, state: .notSetUp, title: title,
-                detail: String(localized: "Notifications are off for Hermes, so it can't reach you when it needs an answer."),
+                detail: String(localized: "Notifications are off for \(AppDisplayName.current), so it can't reach you when it needs an answer."),
                 fix: .openSettings
             )
         }
@@ -262,7 +263,7 @@ final class SetupCenter {
             return .checking(id: Self.notificationsID, title: title)
         }
         #else
-        return SetupStatus(id: Self.notificationsID, state: .ready, title: title, detail: String(localized: "This Mac notifies you while Hermes is open."))
+        return SetupStatus(id: Self.notificationsID, state: .ready, title: title, detail: String(localized: "This Mac notifies you while \(AppDisplayName.current) is open."))
         #endif
         #else
         return SetupStatus(id: Self.notificationsID, state: .unknown, title: title, detail: String(localized: "This build has no notifications."))

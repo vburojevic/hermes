@@ -1,4 +1,5 @@
 import HermesKit
+import HermesPush
 import SwiftUI
 #if os(macOS)
 import HermesMacSupport
@@ -169,7 +170,7 @@ struct HermesApp: App {
             TalkMenuBar()
                 .environment(model)
         } label: {
-            Label("Hermes Call", systemImage: "waveform")
+            Label("\(AppDisplayName.current) Call", systemImage: "waveform")
         }
         #endif
     }

@@ -22,6 +22,7 @@ settings:
       HERMES_APP_GROUP: group.co.caffeinatedcode.hermes
       HERMES_KEYCHAIN_GROUP: co.caffeinatedcode.hermes.push
   base:
+    HERMES_DISPLAY_NAME: Hermes
     # The shared Keychain group's team prefix (the App ID prefix is the team id).
     HERMES_KEYCHAIN_PREFIX: 29ZNGBT83H.
     # The Mac app doesn't use the App Group (local notifications only; see docs).
@@ -101,10 +102,11 @@ targets:
         # (below). Info.plist's HermesICloudKeyValueSync says which, so it must match the entitlement.
         HERMES_ICLOUD_KEY_VALUE_SYNC: YES
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) HERMES_PUSH"
-        INFOPLIST_KEY_CFBundleDisplayName: Hermes
+        INFOPLIST_KEY_CFBundleDisplayName: $(HERMES_DISPLAY_NAME)
+        HERMES_COPY_DISPLAY_NAME: ""
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 Caffeinated Code"
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Hermes connects to Hermes Agent gateways running on your local network."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "$(HERMES_DISPLAY_NAME) connects to Hermes Agent gateways running on your local network."
         INFOPLIST_KEY_NSCameraUsageDescription: "Take photos to share with Hermes and scan pairing codes to connect."
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Dictate messages and talk with Hermes in Voice mode. What you say is turned into text on this device."
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Turn what you say into text on this device, for dictation and Voice mode."
@@ -141,7 +143,8 @@ targets:
         # Release (TestFlight / App Store) is the real "Hermes" and never touches demo data.
         Debug:
           PRODUCT_BUNDLE_IDENTIFIER: co.caffeinatedcode.hermes.dev
-          INFOPLIST_KEY_CFBundleDisplayName: Hermes Dev
+          INFOPLIST_KEY_CFBundleDisplayName: $(HERMES_DISPLAY_NAME) Dev
+          HERMES_COPY_DISPLAY_NAME: $(HERMES_DISPLAY_NAME)
           ASSETCATALOG_COMPILER_APPICON_NAME: AppIconDev
           HERMES_URL_SCHEME: hermesapp-dev
           # A Mac Debug build with the iCloud entitlement would need a development profile, which only
@@ -149,7 +152,6 @@ targets:
           "HERMES_ICLOUD_KEY_VALUE_SYNC[sdk=macosx*]": NO
         Release:
           PRODUCT_BUNDLE_IDENTIFIER: co.caffeinatedcode.hermes
-          INFOPLIST_KEY_CFBundleDisplayName: Hermes
           ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
           # iOS releases sign by hand with the App Store profiles (Scripts/release.sh downloads them):
           # the app and its three extensions each have one. The Mac signs by hand with Developer ID
@@ -182,7 +184,7 @@ targets:
         PRODUCT_NAME: HermesNotificationService
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Push/NotificationService/Info.plist
-        INFOPLIST_KEY_CFBundleDisplayName: Hermes Notifications
+        INFOPLIST_KEY_CFBundleDisplayName: $(HERMES_DISPLAY_NAME) Notifications
         CODE_SIGN_ENTITLEMENTS: Push/NotificationService/NotificationService.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
         SKIP_INSTALL: YES
@@ -211,7 +213,7 @@ targets:
         PRODUCT_NAME: HermesNotificationContent
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Push/NotificationContent/Info.plist
-        INFOPLIST_KEY_CFBundleDisplayName: Hermes Requests
+        INFOPLIST_KEY_CFBundleDisplayName: $(HERMES_DISPLAY_NAME) Requests
         CODE_SIGN_ENTITLEMENTS: Push/NotificationContent/NotificationContent.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
         SKIP_INSTALL: YES
@@ -243,7 +245,7 @@ targets:
         PRODUCT_NAME: HermesWidgets
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Push/Widgets/Info.plist
-        INFOPLIST_KEY_CFBundleDisplayName: Hermes
+        INFOPLIST_KEY_CFBundleDisplayName: $(HERMES_DISPLAY_NAME)
         CODE_SIGN_ENTITLEMENTS: Push/Widgets/Widgets.entitlements
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) HERMES_WIDGET"
         TARGETED_DEVICE_FAMILY: "1,2"

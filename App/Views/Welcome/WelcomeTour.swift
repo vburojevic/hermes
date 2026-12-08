@@ -1,4 +1,5 @@
 import HermesKit
+import HermesPush
 import SwiftUI
 #if os(iOS)
 import VisionKit
@@ -171,7 +172,7 @@ struct WelcomeBrand: View {
         HStack(spacing: 8) {
             HermesMarkView()
                 .frame(width: size, height: size)
-            Text("Hermes")
+            Text(AppDisplayName.current)
                 .font(.headline.weight(.bold))
                 .foregroundStyle(Theme.primaryText)
         }

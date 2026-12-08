@@ -109,7 +109,7 @@ struct RequestDetail: View {
                     .background(Palette.surface, in: .rect(cornerRadius: 14))
             }
             if notice.kind == .question, notice.questions.count > 1 {
-                Text("\(notice.questions.count) questions. Answer the first here, or open Hermes for all of them.")
+                Text("\(notice.questions.count) questions. Answer the first here, or open \(AppDisplayName.current) for all of them.")
                     .font(.footnote)
                     .foregroundStyle(Palette.textSecondary)
             }

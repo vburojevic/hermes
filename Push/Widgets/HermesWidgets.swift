@@ -58,7 +58,7 @@ struct TurnActivityWidget: Widget {
                     HermesWing()
                         .fill(.white)
                         .frame(width: 18, height: 18)
-                        .accessibilityLabel("Hermes")
+                        .accessibilityLabel(AppDisplayName.current)
                 }
             } compactTrailing: {
                 IslandStatus(state: state)
@@ -70,7 +70,7 @@ struct TurnActivityWidget: Widget {
                     HermesWing()
                         .fill(state.phase == .needsYou ? Palette.warning : .white)
                         .frame(width: 16, height: 16)
-                        .accessibilityLabel(state.phase == .needsYou ? "Hermes needs you" : "Hermes")
+                        .accessibilityLabel(state.phase == .needsYou ? Text("\(AppDisplayName.current) needs you") : Text(AppDisplayName.current))
                 }
             }
             .keylineTint(state.phase == .needsYou ? Palette.warning : nil)

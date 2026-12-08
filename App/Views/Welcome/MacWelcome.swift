@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import HermesKit
+import HermesPush
 import SwiftUI
 
 // The Mac's welcome window (`macWelcome`): the tour at the left; at the right, Hermes Agent on
@@ -203,12 +204,12 @@ struct MacWelcomeView: View {
             HStack(spacing: 8) {
                 HermesMarkView()
                     .frame(width: 22, height: 22)
-                Text("Hermes")
+                Text(AppDisplayName.current)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Theme.primaryText)
             }
             .padding(.bottom, 18)
-            Text("Welcome to Hermes")
+            Text("Welcome to \(AppDisplayName.current)")
                 .font(.system(size: 26, weight: .bold))
                 .foregroundStyle(Theme.primaryText)
                 .accessibilityAddTraits(.isHeader)

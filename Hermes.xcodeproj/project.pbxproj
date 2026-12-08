@@ -2151,7 +2151,7 @@
 				"CODE_SIGN_STYLE[sdk=iphoneos*]" = Manual;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Push/Widgets/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = Hermes;
+				INFOPLIST_KEY_CFBundleDisplayName = "$(HERMES_DISPLAY_NAME)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -2173,7 +2173,7 @@
 				CODE_SIGN_ENTITLEMENTS = Push/NotificationContent/NotificationContent.entitlements;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Push/NotificationContent/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "Hermes Requests";
+				INFOPLIST_KEY_CFBundleDisplayName = "$(HERMES_DISPLAY_NAME) Requests";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -2266,6 +2266,7 @@
 				HERMES_APP_GROUP = group.co.caffeinatedcode.hermes;
 				"HERMES_APP_GROUP[sdk=macosx*]" = "";
 				HERMES_APS_ENVIRONMENT = production;
+				HERMES_DISPLAY_NAME = Hermes;
 				HERMES_KEYCHAIN_GROUP = co.caffeinatedcode.hermes.push;
 				HERMES_KEYCHAIN_PREFIX = 29ZNGBT83H.;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -2294,7 +2295,7 @@
 				"CODE_SIGN_STYLE[sdk=iphoneos*]" = Manual;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Push/NotificationContent/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "Hermes Requests";
+				INFOPLIST_KEY_CFBundleDisplayName = "$(HERMES_DISPLAY_NAME) Requests";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -2324,17 +2325,18 @@
 				ENABLE_RESOURCE_ACCESS_CAMERA = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				HERMES_APPCAST_URL = "";
+				HERMES_COPY_DISPLAY_NAME = "$(HERMES_DISPLAY_NAME)";
 				HERMES_ICLOUD_KEY_VALUE_SYNC = YES;
 				"HERMES_ICLOUD_KEY_VALUE_SYNC[sdk=macosx*]" = NO;
 				HERMES_SPARKLE_PUBLIC_KEY = "";
 				HERMES_URL_SCHEME = "hermesapp-dev";
 				INFOPLIST_FILE = App/Resources/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "Hermes Dev";
+				INFOPLIST_KEY_CFBundleDisplayName = "$(HERMES_DISPLAY_NAME) Dev";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Take photos to share with Hermes and scan pairing codes to connect.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Confirm it’s you before approving a payment or anything that can’t be undone.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "© 2026 Caffeinated Code";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Hermes connects to Hermes Agent gateways running on your local network.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "$(HERMES_DISPLAY_NAME) connects to Hermes Agent gateways running on your local network.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate messages and talk with Hermes in Voice mode. What you say is turned into text on this device.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Save pictures Hermes sends you to Photos.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Turn what you say into text on this device, for dictation and Voice mode.";
@@ -2368,7 +2370,7 @@
 				CODE_SIGN_ENTITLEMENTS = Push/Widgets/Widgets.entitlements;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Push/Widgets/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = Hermes;
+				INFOPLIST_KEY_CFBundleDisplayName = "$(HERMES_DISPLAY_NAME)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -2391,7 +2393,7 @@
 				"CODE_SIGN_STYLE[sdk=iphoneos*]" = Manual;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Push/NotificationService/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "Hermes Notifications";
+				INFOPLIST_KEY_CFBundleDisplayName = "$(HERMES_DISPLAY_NAME) Notifications";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -2426,16 +2428,17 @@
 				ENABLE_RESOURCE_ACCESS_CAMERA = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				HERMES_APPCAST_URL = "https://github.com/vburojevic/hermes-releases/releases/latest/download/appcast.xml";
+				HERMES_COPY_DISPLAY_NAME = "";
 				HERMES_ICLOUD_KEY_VALUE_SYNC = YES;
 				HERMES_SPARKLE_PUBLIC_KEY = "IUPLRKpg3gIVLpvG7a59SUTYCB6j707Jwmk9oYNlP4c=";
 				HERMES_URL_SCHEME = hermesapp;
 				INFOPLIST_FILE = App/Resources/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = Hermes;
+				INFOPLIST_KEY_CFBundleDisplayName = "$(HERMES_DISPLAY_NAME)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Take photos to share with Hermes and scan pairing codes to connect.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Confirm it’s you before approving a payment or anything that can’t be undone.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "© 2026 Caffeinated Code";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Hermes connects to Hermes Agent gateways running on your local network.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "$(HERMES_DISPLAY_NAME) connects to Hermes Agent gateways running on your local network.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate messages and talk with Hermes in Voice mode. What you say is turned into text on this device.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Save pictures Hermes sends you to Photos.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Turn what you say into text on this device, for dictation and Voice mode.";
@@ -2550,6 +2553,7 @@
 				HERMES_APP_GROUP = group.co.caffeinatedcode.hermes.dev;
 				"HERMES_APP_GROUP[sdk=macosx*]" = "";
 				HERMES_APS_ENVIRONMENT = development;
+				HERMES_DISPLAY_NAME = Hermes;
 				HERMES_KEYCHAIN_GROUP = co.caffeinatedcode.hermes.dev.push;
 				HERMES_KEYCHAIN_PREFIX = 29ZNGBT83H.;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -2577,7 +2581,7 @@
 				CODE_SIGN_ENTITLEMENTS = Push/NotificationService/NotificationService.entitlements;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Push/NotificationService/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "Hermes Notifications";
+				INFOPLIST_KEY_CFBundleDisplayName = "$(HERMES_DISPLAY_NAME) Notifications";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

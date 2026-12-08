@@ -1,4 +1,5 @@
 import Foundation
+import HermesPush
 
 /// Everything that can go wrong talking to a gateway, phrased for people.
 public enum HermesError: Error, Sendable, Equatable, LocalizedError {
@@ -55,9 +56,9 @@ public enum HermesError: Error, Sendable, Equatable, LocalizedError {
             case .tls: "A secure connection to \(host) couldn't be established. Check its TLS certificate."
             case .nameNotFound: "This device can't find \(host)."
             case .cannotConnect, .other: "Can't reach Hermes at \(host)."
-            case .mobileDataOff: "Mobile Data is off for Hermes."
-            case .wifiOff: "Wi-Fi is off for Hermes."
-            case .localNetworkDenied: "Hermes isn't allowed on your local network."
+            case .mobileDataOff: "Mobile Data is off for \(AppDisplayName.current)."
+            case .wifiOff: "Wi-Fi is off for \(AppDisplayName.current)."
+            case .localNetworkDenied: "\(AppDisplayName.current) isn't allowed on your local network."
             }
         case .invalidResponse(let detail):
             "Hermes sent a response this app doesn't understand (\(detail))."
@@ -124,11 +125,11 @@ public enum HermesError: Error, Sendable, Equatable, LocalizedError {
                 ? "Tailscale can't look up tailnet names on this device. In the Tailscale menu, turn Use Tailscale DNS settings off and on again, or reconnect Tailscale."
                 : "Check the spelling of the address, and that this device's network can look up names."
         case .unreachable(_, .mobileDataOff):
-            "Turn on Mobile Data for Hermes in Settings, or join Wi-Fi."
+            "Turn on Mobile Data for \(AppDisplayName.current) in Settings, or join Wi-Fi."
         case .unreachable(_, .wifiOff):
-            "Allow Wi-Fi for Hermes in Settings, or use Mobile Data."
+            "Allow Wi-Fi for \(AppDisplayName.current) in Settings, or use Mobile Data."
         case .unreachable(let host, .localNetworkDenied):
-            "\(host) is on your local network. Turn on Local Network for Hermes in Settings → Privacy & Security → Local Network."
+            "\(host) is on your local network. Turn on Local Network for \(AppDisplayName.current) in Settings → Privacy & Security → Local Network."
         case .unauthorized:
             "Profile URLs (/p/<name>) need that profile's own key."
         case .missingAPIKey:

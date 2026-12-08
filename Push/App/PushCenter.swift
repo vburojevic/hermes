@@ -373,8 +373,8 @@ final class PushCenter {
 
     /// Why this device isn't on a gateway's list, for its row.
     private var notRegisteredReason: String {
-        if authorization == .notDetermined { return String(localized: "Notifications aren't on for Hermes yet: turn them on above.") }
-        if !canNotify { return String(localized: "Notifications are off for Hermes on this device.") }
+        if authorization == .notDetermined { return String(localized: "Notifications aren't on for \(AppDisplayName.current) yet: turn them on above.") }
+        if !canNotify { return String(localized: "Notifications are off for \(AppDisplayName.current) on this device.") }
         if let tokenError { return String(localized: "Apple didn't give this device a push address: \(tokenError)") }
         return String(localized: "Waiting for Apple to give this device a push address.")
     }

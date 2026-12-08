@@ -39,7 +39,7 @@ struct NotificationSettingsView: View {
                     .inkFilledButton()
                     .frame(maxWidth: .infinity)
                 } footer: {
-                    Text("Hermes asks when it first needs you. You can also turn notifications on here.")
+                    Text("\(AppDisplayName.current) asks when it first needs you. You can also turn notifications on here.")
                 }
             }
 
@@ -54,7 +54,7 @@ struct NotificationSettingsView: View {
             } footer: {
                 if push.timeSensitive == .disabled {
                     // `docs/setup.md` §4.13: off in the system, so a Focus holds them back.
-                    Text("Hermes is paused until someone answers these. Time Sensitive is off for Hermes in \(Self.systemSettingsName), so a Focus holds them back.")
+                    Text("Hermes is paused until someone answers these. Time Sensitive is off for \(AppDisplayName.current) in \(Self.systemSettingsName), so a Focus holds them back.")
                 } else {
                     Text("Hermes is paused until someone answers these.")
                 }
@@ -65,7 +65,7 @@ struct NotificationSettingsView: View {
                 Toggle(isOn: $push.preferences.replies) {
                     Text("Replies")
                     #if os(macOS)
-                    Text("When a turn that ran over 30 seconds finishes, and Hermes isn’t the active window.")
+                    Text("When a turn that ran over 30 seconds finishes, and \(AppDisplayName.current) isn’t the active window.")
                     #else
                     Text("When a turn that ran over 30 seconds finishes, or one you started and then left.")
                     #endif
@@ -102,7 +102,7 @@ struct NotificationSettingsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(Self.lockScreen.footer)
                     if push.preferences.liveActivity, !ActivityAuthorizationInfo().areActivitiesEnabled {
-                        Text("Live Activities are off for Hermes in iOS Settings, so none show.")
+                        Text("Live Activities are off for \(AppDisplayName.current) in iOS Settings, so none show.")
                     } else if let error = push.activityError {
                         Text("The last Live Activity didn't start: \(error)")
                     }
@@ -143,7 +143,7 @@ struct NotificationSettingsView: View {
                 Text("Gateways")
             } footer: {
                 #if os(macOS)
-                Text("Notifications are encrypted on the gateway; only your devices can read them. While Hermes is open, the Mac gets them over the live connection.")
+                Text("Notifications are encrypted on the gateway; only your devices can read them. While \(AppDisplayName.current) is open, the Mac gets them over the live connection.")
                 #else
                 Text("Each gateway sends its own notifications through the Hermes app plugin. They are encrypted on the gateway; only this device can read them, and they reach Apple through our relay.")
                 #endif
@@ -352,7 +352,7 @@ struct GatewayPushRow: View {
         case .notInstalled:
             #if os(macOS)
             // The Mac notifies while it runs, plugin or not; the plugin is for iPhone and iPad.
-            String(localized: "Notifies this Mac while Hermes is open. The Hermes app plugin also reaches your iPhone and iPad.")
+            String(localized: "Notifies this Mac while \(AppDisplayName.current) is open. The Hermes app plugin also reaches your iPhone and iPad.")
             #else
             String(localized: "Needs the Hermes app plugin to send notifications.")
             #endif

@@ -1,5 +1,6 @@
 import Foundation
 import HermesKit
+import HermesPush
 import Observation
 
 /// Settings → Hermes on <gateway> → Browser (`docs/web.md` §5): where Hermes browses for new chats,
@@ -214,7 +215,7 @@ enum BrowserCopy {
         switch place {
         case .inThisApp:
             #if os(macOS)
-            [String(localized: "Live"), String(localized: "Take over"), String(localized: "While Hermes is open")]
+            [String(localized: "Live"), String(localized: "Take over"), String(localized: "While \(AppDisplayName.current) is open")]
             #else
             [String(localized: "Live"), String(localized: "Take over"), String(localized: "While the app is open")]
             #endif

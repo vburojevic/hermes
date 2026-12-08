@@ -34,6 +34,10 @@ Mac, set `DEVELOPMENT_TEAM` and `bundleIdPrefix` in `project.yml` to your own te
 the App Group and Keychain group settings next to them), then generate again. Push notifications
 need the APNs entitlement and the relay, so expect them to stay quiet on a personal team.
 
+To customize the app's display name, set `HERMES_DISPLAY_NAME` in `project.yml` before generating
+the project, or pass `HERMES_DISPLAY_NAME="My App"` to `xcodebuild`. Debug keeps its ` Dev` suffix
+on the app bundle. This setting changes the app name, not its bundle IDs or the Hermes Agent name.
+
 ### Debug and Release
 
 | | Debug | Release |

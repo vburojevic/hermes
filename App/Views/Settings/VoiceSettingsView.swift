@@ -1,5 +1,6 @@
 import HermesKit
 import HermesMarkdown
+import HermesPush
 import SwiftUI
 
 /// Settings → Voice & Audio (`voiceSettings`, `docs/voice.md` §6): how Talk, voice messages,
@@ -69,9 +70,9 @@ struct VoiceSettingsView: View {
                     }
             } footer: {
                 #if os(iOS)
-                Text("Say “Hey Hermes” to start a call while this \(VoiceSetup.device) is charging and Hermes is open. The microphone streams to the gateway while it listens, and the gateway’s wake word engine hears the words; Hermes may install that engine the first time.")
+                Text("Say “Hey Hermes” to start a call while this \(VoiceSetup.device) is charging and \(AppDisplayName.current) is open. The microphone streams to the gateway while it listens, and the gateway’s wake word engine hears the words; Hermes may install that engine the first time.")
                 #else
-                Text("Say “Hey Hermes” to start a call while Hermes is open. The microphone streams to the gateway while it listens, and the gateway’s wake word engine hears the words; Hermes may install that engine the first time.")
+                Text("Say “Hey Hermes” to start a call while \(AppDisplayName.current) is open. The microphone streams to the gateway while it listens, and the gateway’s wake word engine hears the words; Hermes may install that engine the first time.")
                 #endif
             }
 

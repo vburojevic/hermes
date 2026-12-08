@@ -2,6 +2,7 @@ import CoreGraphics
 import CryptoKit
 import Foundation
 import HermesKit
+import HermesPush
 import Observation
 
 /// The Screen tab (`docs/inspector.md` §2): the Bot Screen, Hermes's own desktop on the gateway,
@@ -117,7 +118,7 @@ final class ScreenController {
         defer { isChangingLease = false }
         var params = profileParams
         params["viewer_id"] = .string(viewerID)
-        params["reason"] = .string(String(localized: "Taken from the Hermes app"))
+        params["reason"] = .string(String(localized: "Taken from the \(AppDisplayName.current) app"))
         do {
             let result = try await roster.request("display.lease.acquire", params, timeout: .seconds(15))
             leaseChanged(result)

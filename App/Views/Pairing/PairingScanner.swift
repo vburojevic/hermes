@@ -1,6 +1,7 @@
 #if os(iOS)
 import AVFoundation
 import HermesKit
+import HermesPush
 import SwiftUI
 import VisionKit
 
@@ -23,7 +24,7 @@ struct PairingScannerSheet: View {
         var message: LocalizedStringKey {
             switch self {
             case .notHermes: "That isn't a Hermes pairing code."
-            case .newerVersion: "This code needs a newer Hermes. Update the app, then scan again."
+            case .newerVersion: "This code needs a newer \(AppDisplayName.current). Update the app, then scan again."
             }
         }
     }
@@ -93,7 +94,7 @@ struct PairingScannerSheet: View {
                 VStack(spacing: 16) {
                     unavailable(
                         "Camera access is off",
-                        detail: "Allow Hermes to use the camera in Settings, or scan the code with the Camera app."
+                        detail: "Allow \(AppDisplayName.current) to use the camera in Settings, or scan the code with the Camera app."
                     )
                     Button("Open Settings") {
                         if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
@@ -107,7 +108,7 @@ struct PairingScannerSheet: View {
     private var unsupported: some View {
         unavailable(
             "This device can't scan codes",
-            detail: "Open the Camera app and point it at the code instead; Hermes opens from there."
+            detail: "Open the Camera app and point it at the code instead; \(AppDisplayName.current) opens from there."
         )
     }
 
@@ -186,7 +187,7 @@ struct PairingScannerSheet: View {
         problems += 1
         AccessibilityNotification.Announcement(new == .notHermes
             ? String(localized: "That isn't a Hermes pairing code.")
-            : String(localized: "This code needs a newer Hermes.")).post()
+            : String(localized: "This code needs a newer \(AppDisplayName.current).")).post()
     }
 
     private func unavailable(_ title: LocalizedStringKey, detail: LocalizedStringKey) -> some View {

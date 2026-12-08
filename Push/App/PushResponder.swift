@@ -364,7 +364,7 @@ enum PushResponder {
             content.title = String(localized: "Already answered")
             content.body = String(localized: "That request on \(name) was answered elsewhere or timed out.")
         } else if case Failure.answerInApp? = error as? Failure {
-            content.title = String(localized: "Answer in Hermes")
+            content.title = String(localized: "Answer in \(AppDisplayName.current)")
             content.body = String(localized: "This one is answered on its card in the chat.")
         } else if case Failure.stoppedWaiting? = error as? Failure {
             content.title = String(localized: "Hermes stopped waiting")
@@ -374,7 +374,7 @@ enum PushResponder {
             content.body = words
         } else {
             content.title = String(localized: "Couldn't reach \(name)")
-            content.body = notice.kind.needsYou ? String(localized: "Open Hermes to answer.") : String(localized: "Open Hermes to send it.")
+            content.body = notice.kind.needsYou ? String(localized: "Open \(AppDisplayName.current) to answer.") : String(localized: "Open \(AppDisplayName.current) to send it.")
         }
         content.threadIdentifier = notice.thread
         content.categoryIdentifier = NotificationCatalog.Category.open.rawValue
