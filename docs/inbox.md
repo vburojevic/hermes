@@ -387,8 +387,9 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
   Bots has the same Only choices, without Show. Each tab keeps its own Only choice. Bots filters
   include visible Bots and group chats on this gateway, not hidden Bots; counts and Mark All as
   Read cover that same scope. A waiting approval, question or key belongs to Needs You, not
-  Running; routines belong to Running. Group chats use the same locally known waiting request and
-  working members as their roster rows; closed rooms do not gain a new live activity subscription.
+  Running; routines and Bots with a live background worker belong to Running. Group chats use the
+  same locally known waiting request and working members as their roster rows; closed rooms do
+  not gain a new live activity subscription.
   Bots search narrows these results further, and keyboard navigation follows their filtered order.
   In either tab, the active filter has a heading, its scope and Clear filter. Matching rows keep
   their faces, previews, badges and actions inside the existing rounded surface and hairline;

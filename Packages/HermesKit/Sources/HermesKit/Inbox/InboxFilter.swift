@@ -13,9 +13,9 @@ public enum InboxFilter: String, CaseIterable, Sendable {
         }
     }
 
-    public func matches(unread: Bool, activity: ActivityLine?) -> Bool {
+    public func matches(unread: Bool, activity: ActivityLine?, runningElsewhere: Bool = false) -> Bool {
         let waiting: Bool
         if case .waiting? = activity { waiting = true } else { waiting = false }
-        return matches(unread: unread, needsYou: waiting, running: activity?.isLive == true)
+        return matches(unread: unread, needsYou: waiting, running: runningElsewhere || activity?.isLive == true)
     }
 }

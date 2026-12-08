@@ -29,6 +29,17 @@ struct InboxFilterTests {
         #expect(!InboxFilter.running.matches(unread: false, activity: .failed("Stopped")))
     }
 
+    @Test func backgroundWorkerIsRunningWithoutChatActivity() {
+        #expect(InboxFilter.running.matches(unread: false, activity: nil, runningElsewhere: true))
+        #expect(!InboxFilter.needsYou.matches(unread: false, activity: nil, runningElsewhere: true))
+    }
+
+    @Test(arguments: [ActivityLine.NeedsYou.approval, .question, .key])
+    func waitingWinsOverBackgroundWork(reason: ActivityLine.NeedsYou) {
+        #expect(!InboxFilter.running.matches(unread: false, activity: .waiting(reason), runningElsewhere: true))
+        #expect(InboxFilter.needsYou.matches(unread: false, activity: .waiting(reason), runningElsewhere: true))
+    }
+
     @Test func groupWaitingWinsOverAWorkingMember() {
         #expect(InboxFilter.needsYou.matches(unread: true, needsYou: true, running: true))
         #expect(!InboxFilter.running.matches(unread: true, needsYou: true, running: true))

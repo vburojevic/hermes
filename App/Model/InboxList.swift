@@ -127,8 +127,14 @@ extension BotWorkspace {
                               running: !roster.groupRooms.workingMembers(room.id).isEmpty)
     }
 
+    func matches(_ filter: InboxFilter, bot: BotProfile) -> Bool {
+        let key = UnreadStore.botKey(bot.name)
+        return filter.matches(unread: unread.badge(for: key).isUnread, activity: activity.line(for: key),
+                              runningElsewhere: roster?.isBusy(bot.name) == true)
+    }
+
     var inboxBots: [BotProfile] {
-        roster?.visibleBots.filter { matches(botInboxFilter, key: UnreadStore.botKey($0.name)) } ?? []
+        roster?.visibleBots.filter { matches(botInboxFilter, bot: $0) } ?? []
     }
 
     var inboxGroups: [GroupRoom] {
@@ -137,7 +143,7 @@ extension BotWorkspace {
 
     func sidebarCount(for filter: InboxFilter) -> Int {
         guard filtersBots, let roster else { return count(for: filter) }
-        return roster.visibleBots.filter { matches(filter, key: UnreadStore.botKey($0.name)) }.count
+        return roster.visibleBots.filter { matches(filter, bot: $0) }.count
             + roster.groupRooms.rooms.filter { matches(filter, room: $0) }.count
     }
 
