@@ -118,6 +118,11 @@ seen starts its own turn ([chat.md](chat.md) §4c).
 
 ### 1.2 The roster, the grid and unread
 
+- **Sidebar filters:** Running, Needs You and Unread use the same menu, surfaced rows and clearable
+  heading as Chats ([inbox.md](inbox.md) §5). The Bots choice is independent of Chats' Show and Only.
+  Visible Bots and group chats participate; hidden Bots remain available only in the unfiltered
+  roster. Needs You wins over Running when a group member is waiting on the person.
+
 - **Order:** pinned first, then by the row's time, then by title. The row's time is its last
   line's message ([inbox.md](inbox.md) §2, `RowTime`): the Bot Chat's newest message, else its
   activity until that's read, else when the Bot was made. A routine's run in a session of its own,

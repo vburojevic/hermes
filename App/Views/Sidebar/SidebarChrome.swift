@@ -60,10 +60,12 @@ extension EnvironmentValues {
 struct SidebarRow<Label: View>: View {
     let isSelected: Bool
     var height: CGFloat = SidebarMetrics.rowHeight
+    var filter = InboxFilter.all
     let action: () -> Void
     @ViewBuilder let label: Label
 
     @Environment(\.sidebarShowsSelection) private var showsSelection
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var isHovered = false
 
     var body: some View {
@@ -71,6 +73,7 @@ struct SidebarRow<Label: View>: View {
         Button(action: action) {
             label
                 .frame(maxWidth: .infinity, minHeight: height, alignment: .leading)
+                .padding(.vertical, filter == .all ? 0 : 8)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -79,8 +82,15 @@ struct SidebarRow<Label: View>: View {
         .onHover { isHovered = $0 }
         .listRowBackground(
             RoundedRectangle(cornerRadius: SidebarMetrics.rowRadius, style: .continuous)
-                .fill(isLit ? Theme.rowSelected : isHovered ? Theme.rowHover : .clear)
+                .fill(isLit ? Theme.rowSelected : isHovered ? Theme.rowHover : filter == .all ? .clear : Theme.surface)
+                .overlay {
+                    if filter != .all {
+                        RoundedRectangle(cornerRadius: SidebarMetrics.rowRadius, style: .continuous)
+                            .strokeBorder(contrast == .increased ? Theme.secondaryText : Theme.hairline, lineWidth: 1)
+                    }
+                }
                 .padding(.horizontal, SidebarMetrics.listInset)
+                .padding(.vertical, filter == .all ? 0 : 4)
                 .animation(.easeOut(duration: 0.12), value: isHovered)
         )
         .listRowSeparator(.hidden)

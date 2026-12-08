@@ -14,26 +14,36 @@ struct BotRosterSections: View {
         workspace.searchText.trimmingCharacters(in: .whitespaces)
     }
 
-    static func matches(_ bot: BotProfile, _ query: String) -> Bool {
-        guard !query.isEmpty else { return true }
-        return bot.title.localizedCaseInsensitiveContains(query)
-            || bot.handle.localizedCaseInsensitiveContains(query)
-            || (bot.role?.localizedCaseInsensitiveContains(query) ?? false)
-    }
-
     var body: some View {
-        let visible = roster.visibleBots.filter { Self.matches($0, query) }
-        let hidden = roster.hiddenBots.filter { Self.matches($0, query) }
+        let visible = workspace.inboxBots.filter { $0.matchesInboxQuery(query) }
+        let hidden = workspace.botInboxFilter == .all ? roster.hiddenBots.filter { $0.matchesInboxQuery(query) } : []
         Group {
-            let rooms = roster.groupRooms.rooms.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+            let rooms = workspace.inboxGroups.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
             if !visible.isEmpty || !rooms.isEmpty {
-                SidebarSectionTitle(title: String(localized: "Your Bots"))
+                if workspace.botInboxFilter == .all {
+                    SidebarSectionTitle(title: String(localized: "Your Bots"))
+                }
                 ForEach(rooms) { room in
                     groupRow(room)
                 }
                 ForEach(visible) { bot in
                     botRow(bot)
                 }
+            }
+            if workspace.botInboxFilter != .all, visible.isEmpty, rooms.isEmpty, roster.state.isOnline {
+                Group {
+                    if query.isEmpty {
+                        CaughtUpState(filter: workspace.botInboxFilter, bots: true)
+                    } else {
+                        Text("No Bots match “\(query)”")
+                            .font(.headline)
+                            .foregroundStyle(Theme.secondaryText)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 24)
+                    }
+                }
+                .modifier(SidebarRowInsets())
+                .accessibilityIdentifier("bots.filter.empty")
             }
             if !hidden.isEmpty {
                 hiddenToggle(count: hidden.count)
@@ -59,7 +69,7 @@ struct BotRosterSections: View {
         let isSelected = workspace.selection == item
         let isUnread = workspace.unread.badge(for: key).isUnread
         let muted = workspace.unread.isMuted(key)
-        return SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight) {
+        return SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight, filter: workspace.botInboxFilter) {
             workspace.pick(item)
         } label: {
             BotInboxRow(roster: roster, bot: bot, workspace: workspace)
@@ -104,7 +114,7 @@ struct BotRosterSections: View {
         let key = UnreadStore.groupKey(room.id)
         let isSelected = workspace.selection == item
         let muted = workspace.unread.isMuted(key)
-        return SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight) {
+        return SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight, filter: workspace.botInboxFilter) {
             workspace.pick(item)
         } label: {
             GroupInboxRow(room: room, roster: roster, workspace: workspace)

@@ -108,6 +108,7 @@ final class BotWorkspace: Identifiable {
     /// those (Only).
     var inboxShow = InboxShow.atLaunch
     var inboxFilter = InboxFilter.all
+    var botInboxFilter = InboxFilter.all
     /// A chat just archived, for Undo.
     var recentlyArchived: HermesSession?
     /// Where it was archived from: Undo shows there, once per window.
@@ -764,8 +765,10 @@ final class BotWorkspace: Identifiable {
 
     /// The sidebar's rows in order: the group chats and Bots in Bots mode, else the chats.
     var sidebarOrder: [SidebarItem] {
-        if sidebarMode == .bots, let roster {
-            return roster.groupRooms.rooms.map { .group($0.id) } + roster.visibleBots.map { .bot($0.name) }
+        if sidebarMode == .bots, roster != nil {
+            let query = searchText.trimmingCharacters(in: .whitespaces)
+            return inboxGroups.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }.map { .group($0.id) }
+                + inboxBots.filter { $0.matchesInboxQuery(query) }.map { .bot($0.name) }
         }
         return inboxSessions.map { .session($0.stableID) }
     }
