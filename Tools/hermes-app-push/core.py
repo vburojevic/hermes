@@ -683,8 +683,7 @@ class Push:
         self.store.open_request(request_id, {"kind": "approval", "session": chat_session, "key": session_key,
                                              "expires_at": expires_at})
         self.deliver(notice)
-        # A flagged command's or a card fill's Live Activity carries no request id, so it shows no Allow on
-        # the Lock Screen.
+        # An approval that's open-only carries no Live Activity request id, so it shows no Allow.
         open_only = notices.opens_only(notice)
         self._activity(chat_session, {**(self._activity_state.get(chat_session) or {}), "phase": "needsYou",
                                       "command": notice.extra["command"], "request_id": None if open_only else request_id,

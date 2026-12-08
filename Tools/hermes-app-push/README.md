@@ -82,6 +82,12 @@ Scheduled tasks: `deliver: apppush`, and `failure_deliver: apppush:fail` to hear
 Live Activities: `pre_llm_call`, `pre_tool_call`, approvals and questions, and `on_session_end` update the
 activity a device registered for that chat.
 
+An approval is open-only when the command is empty or its preview differs from the original after
+redaction, whitespace normalization or clipping. The sealed notice carries `command_is_exact: false`
+and a nonempty preview ends in `…`. Its APNs category is `OPEN`, including if the command is cut to
+fit the final payload. A preview already incomplete before payload fitting also has no actionable
+request id in its Live Activity.
+
 Rules: one notice per request (`apns-collapse-id` = request id), `apns-expiration` = the request's
 deadline, no push to a device showing that chat, none to a Mac whose app is running (it posts its own),
 and per-device preferences decide the rest.

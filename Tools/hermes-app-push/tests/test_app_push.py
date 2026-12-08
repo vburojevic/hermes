@@ -233,7 +233,8 @@ def test_approval_notifies_with_request_id_and_withdraws_when_answered(hermes):
     content = opened(key, push)
     assert content["kind"] == "approval" and content["request_id"] == pending[0]["request_id"]
     assert push["collapse_id"] == content["request_id"]
-    assert push["payload"]["aps"]["category"] == "APPROVAL"
+    assert push["payload"]["aps"]["category"] == "OPEN"
+    assert content["command_is_exact"] is False and content["command"].endswith("…")
     assert push["payload"]["aps"]["interruption-level"] == "time-sensitive"
     assert push["expiration"] >= time.time()
     assert content["choices"][0] == "once" and "deny" in content["choices"]
@@ -249,6 +250,33 @@ def test_approval_notifies_with_request_id_and_withdraws_when_answered(hermes):
     body = opened(key, withdraw)
     assert body["kind"] == "withdraw" and content["request_id"] in body["ids"]
     assert withdraw["payload"]["aps"] == {"content-available": 1}
+
+
+@pytest.mark.parametrize(("command", "exact"), [("git status", True), ("git  status", False)])
+def test_only_an_exact_approval_preview_keeps_actions(hermes, command, exact):
+    _, handler = hermes
+    device = f"exact-approval-{exact}"
+    key, token = make_device(handler, device)
+    from tools import approval
+    from tools.approval_gateway_wait import _await_gateway_decision
+    session = f"20261014_exact_approval_{exact}"
+    activity_token = os.urandom(40).hex()
+    handler("activity " + json.dumps({"device_id": f"dev-{device}", "token": activity_token,
+                                      "session_id": session, "activity_id": device}))
+    worker = threading.Thread(target=_await_gateway_decision,
+                              args=(session, lambda data: None, {"command": command, "description": "Repository status",
+                                     "pattern_key": "git_status", "pattern_keys": ["git_status"]}))
+    worker.start()
+    push = wait_for(lambda: next(iter(pushes_for(token, "alert")), None))
+    content = opened(key, push)
+    activity = wait_for(lambda: next((p for p in pushes_for(activity_token, "liveactivity")
+                                      if p["payload"]["aps"]["content-state"]["phase"] == "needsYou"), None))
+    approval.resolve_gateway_approval(session, "deny", request_id=content["request_id"])
+    worker.join(5)
+    assert content["command_is_exact"] is exact
+    assert content["command"] == ("git status" if exact else "git status…")
+    assert push["payload"]["aps"]["category"] == ("APPROVAL" if exact else "OPEN")
+    assert opened(key, activity).get("request_id") == (content["request_id"] if exact else None)
 
 
 def test_a_memory_save_request_has_its_own_category(hermes):
@@ -2007,6 +2035,7 @@ def test_a_long_non_ascii_approval_or_question_fits_the_relay(hermes):
     content = opened(key, request)
     assert size(request) <= 4096, size(request)
     assert content["command"].endswith("…") and len(content["command"].encode()) <= 600
+    assert content["command_is_exact"] is False and request["payload"]["aps"]["category"] == "OPEN"
     assert content["description"] and content["body"].startswith("Run ")
 
     questions = [{"question": "どのバックアップを残しますか? " * 30, "choices": ["最新のスナップショット " * 6] * 8,
@@ -2017,6 +2046,31 @@ def test_a_long_non_ascii_approval_or_question_fits_the_relay(hermes):
     content = opened(key, request)
     assert size(request) <= 4096, size(request)
     assert len(content["questions"]) >= 1 and all(q["question"] for q in content["questions"])
+
+
+def test_payload_fitting_makes_an_exact_approval_open_only_if_it_cuts_the_command(hermes, monkeypatch):
+    notices = sys.modules[_core_module().__name__.rsplit(".", 1)[0] + ".notices"]
+    key = _device_key()
+    device = {"token": "ab" * 32, "topic": "co.caffeinatedcode.hermes", "public_key": _public_key(key)}
+    gateway = {"id": "inst_test", "name": "Test Mac"}
+    monkeypatch.setattr(notices.time, "time", lambda: 1800000000.0)
+    approval = notices.approval(request_id="request", session_id="chat", chat="Chat", gateway_name=gateway["name"],
+                                command="echo " + "x" * 595, description="A preview", choices=["once", "deny"],
+                                expires_at=1800000300)
+
+    def size(request):
+        return len(json.dumps(request["payload"], ensure_ascii=False, separators=(",", ":")).encode())
+
+    request = notices.apns_request(device, approval, gateway, 1, [])
+    assert opened(key, request)["command_is_exact"] is True
+    assert request["payload"]["aps"]["category"] == "APPROVAL"
+    monkeypatch.setattr(notices, "MAX_PAYLOAD", size(request) - 1)
+
+    request = notices.apns_request(device, approval, gateway, 1, [])
+    content = opened(key, request)
+    assert size(request) <= notices.MAX_PAYLOAD
+    assert content["command"].endswith("…") and content["command_is_exact"] is False
+    assert request["payload"]["aps"]["category"] == "OPEN"
 
 
 def test_read_and_presence_check_their_ids(copies, tmp_path):
