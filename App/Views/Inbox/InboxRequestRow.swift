@@ -1,4 +1,5 @@
 import HermesKit
+import HermesPush
 import SwiftUI
 
 /// An inbox request expands without opening or answering its chat (`docs/inbox.md` §5).
