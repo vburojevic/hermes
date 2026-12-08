@@ -153,7 +153,8 @@ enum PushResponder {
             } catch let refusal as GatewayRPCError where refusal.refusalReason == nil {
                 snapshot = nil
             }
-            try await send(.approval(requestID: requestID, choice: choice, sessionID: session, snapshot: snapshot), request)
+            try await send(.approval(requestID: requestID, choice: choice, sessionID: session,
+                                     profile: notice.profile, snapshot: snapshot), request)
             return .null
         }
     }
@@ -197,7 +198,8 @@ enum PushResponder {
         _ = try await withSocket(workspace) { request in
             let snapshot = try await request("session.resume", resumeParams(notice, session: session))
             let wanted = notice.questions.first?.question ?? notice.body
-            try await send(.question(wanted: wanted, answer: text, sessionID: session, snapshot: snapshot), request)
+            try await send(.question(wanted: wanted, answer: text, sessionID: session,
+                                     profile: notice.profile, snapshot: snapshot), request)
             return .null
         }
     }

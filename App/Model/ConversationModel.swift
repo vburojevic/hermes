@@ -7154,7 +7154,8 @@ extension ConversationModel {
         // The banners show these sentences as written; `.invalidResponse` would wrap them as a reply
         // the app doesn't understand.
         let notConnected = String(localized: "\(gatewayName) isn't connected, so that didn't go. Answer again when it's back.")
-        guard let runtime = runtimeSessionID, let call = sessionPrompts.answer(id, result: result, sessionID: runtime) else {
+        guard let runtime = runtimeSessionID,
+              let call = sessionPrompts.answer(id, result: result, sessionID: runtime, profile: gatewayProfile) else {
             banner = .server(status: 0, code: nil, message: notConnected)
             return
         }

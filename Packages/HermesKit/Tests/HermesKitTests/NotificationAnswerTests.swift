@@ -142,6 +142,18 @@ struct NotificationAnswerTests {
         #expect(call.params["answer"] == .string("the release one"))
     }
 
+    @Test func aSecondaryBotNotificationAnswerCarriesItsProfile() throws {
+        let approvalSnapshot = Self.snapshot(prompts: [Self.approvalPrompt("apr_1")])
+        let approvalCall = try call(NotificationAnswer.approval(requestID: "apr_1", choice: .once, sessionID: Self.stored,
+                                                                profile: "writer", snapshot: approvalSnapshot))
+        #expect(approvalCall.params["profile"] == .string("writer"))
+
+        let questionSnapshot = Self.snapshot(prompts: [Self.clarifyPrompt("clr_a", question: "Ship it?", choices: ["Yes", "No"])])
+        let questionCall = try call(NotificationAnswer.question(wanted: "Ship it?", answer: "Yes", sessionID: Self.stored,
+                                                                profile: "writer", snapshot: questionSnapshot))
+        #expect(questionCall.params["profile"] == .string("writer"))
+    }
+
     @Test func anOlderGatewayGetsTheOlderRequestAnswer() {
         let snapshot: JSONValue = .object(["session_id": .string(Self.stored), "open_requests": .array([
             Self.olderQuestion("hi_1", question: "Which branch?"), Self.olderQuestion("hi_2", question: "Ship it?"),

@@ -785,6 +785,7 @@ def authority_respond(params, kind):
     session_authority.py `respond` check them, in order: the exact keys, a subscriber, the turn's
     generation, the prompt id, then the prompt itself (pending_controls `respond`)."""
     field = "choice" if kind == "approval" else "answer"
+    wanted = params.get("profile") or "default"
     params = {k: v for k, v in params.items() if k != "profile"}  # _PROFILE_IMPLICIT: our own home
     keys = {"session_id", "execution_generation", "prompt_id", field}
     stamp = time.strftime("%H:%M:%S", time.gmtime())
@@ -793,6 +794,8 @@ def authority_respond(params, kind):
     def refuse(reason, **data):
         print(f"[backend] {kind}.respond refused {reason}", flush=True)
         raise RPCError(4001, reason, {"reason": reason, **data})
+    if wanted not in PROFILES:
+        refuse("profile_mismatch")
     if set(params) != keys:
         if kind == "clarify":
             # clarify.respond has a canonical contract: unknown and missing keys are named.
@@ -804,6 +807,8 @@ def authority_respond(params, kind):
     if forced:
         refuse(forced)
     sid, runtime = runtime_for(params)
+    if wanted != runtime["profile"]:
+        refuse("not_found")
     if getattr(CURRENT, "peer", None) not in runtime["peers"]:
         refuse("permission_denied")
     generation = params["execution_generation"]
