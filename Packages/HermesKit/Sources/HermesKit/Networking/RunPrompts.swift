@@ -296,7 +296,10 @@ public enum SessionPromptCard: Sendable, Hashable {
 
 /// The call that answers a session prompt: `approval.respond` or `clarify.respond` with exactly
 /// `{session_id, execution_generation, prompt_id, choice}` (`answer` for a question). Hermes
-/// refuses any other key set with 4001 `invalid_params` (`gateway/session_controls.py`).
+/// refuses any other key set with 4001 `invalid_params` (`gateway/session_controls.py`). A Bot's
+/// session adds `profile`: Hermes routes the call to that profile's authority by it and takes it
+/// off before checking the keys; without it the main profile looks for the session and answers
+/// 4001 `not_found`.
 public struct SessionPromptCall: Sendable, Hashable {
     public var method: String
     public var params: [String: JSONValue]
@@ -320,6 +323,9 @@ public enum SessionPromptOutcome: Sendable, Hashable {
     case refused(String)
     /// There was no socket to send it on, or no reply came: the card comes back.
     case notSent
+    /// Hermes has no such session waiting on it any more (`not_found`): the turn ended, or the
+    /// session moved on. The card goes, with a line saying so, and the answer isn't sent again.
+    case notWaiting
 }
 
 /// The prompts a Bot Chat's turn waits on, on a gateway with the session authority, by prompt id.
@@ -386,7 +392,8 @@ public struct SessionPrompts: Sendable {
     /// The call answering `id` with a card's result (`{choice}` from an approval card, `{answers:
     /// {id: …}}` from a question card), taking the prompt out of the book; nil when `id` isn't a
     /// session prompt, which then goes back as a server request's response.
-    public mutating func answer(_ id: String, result: JSONValue, sessionID: String) -> SessionPromptCall? {
+    /// `profile` names a Bot's session (`SessionPromptCall`).
+    public mutating func answer(_ id: String, result: JSONValue, sessionID: String, profile: String? = nil) -> SessionPromptCall? {
         guard let prompt = prompts[id], let generation = prompt.executionGeneration else { return nil }
         let value: String
         if prompt.kind == RunPromptAnswer.Kind.approval.rawValue {
@@ -397,12 +404,14 @@ public struct SessionPrompts: Sendable {
             value = RunPromptAnswer.clarify(request, result: result, generation: generation).value
         }
         settle(id)
-        return SessionPromptCall(method: "\(prompt.kind).respond", params: [
+        var params: [String: JSONValue] = [
             "session_id": .string(sessionID),
             "execution_generation": .number(Double(generation)),
             "prompt_id": .string(id),
             prompt.kind == RunPromptAnswer.Kind.approval.rawValue ? "choice" : "answer": .string(value),
-        ], prompt: prompt)
+        ]
+        if let profile { params["profile"] = .string(profile) }
+        return SessionPromptCall(method: "\(prompt.kind).respond", params: params, prompt: prompt)
     }
 
     /// The answer didn't go: the prompt waits here again, with its card.
@@ -415,7 +424,7 @@ public struct SessionPrompts: Sendable {
     /// still waits for an answer (refused, or never sent), nil when the card stays down.
     public mutating func finish(_ call: SessionPromptCall, outcome: SessionPromptOutcome) -> SessionPromptCard? {
         switch outcome {
-        case .resolved, .answeredElsewhere, .stoppedWaiting: nil
+        case .resolved, .answeredElsewhere, .stoppedWaiting, .notWaiting: nil
         case .refused, .notSent: restore(call)
         }
     }
@@ -429,9 +438,11 @@ public struct SessionPrompts: Sendable {
     /// How Hermes refused the answer: 4001 with the reason in `data.reason`. A generation that
     /// moved (`stale_generation`) means the turn that asked is over or moved on, so the card just
     /// goes; Hermes checks the generation before the prompt, so this also covers a prompt that
-    /// settled when its turn ended.
+    /// settled when its turn ended. A session Hermes doesn't have (`not_found`, or the older
+    /// "session not found") isn't waiting on anything: raising the card again would only loop.
     public static func outcome(error: any Error) -> SessionPromptOutcome {
         guard let refusal = error as? GatewayRPCError else { return .notSent }
+        if refusal.isSessionNotFound { return .notWaiting }
         switch refusal.refusalReason ?? refusal.message {
         case "stale_generation": return .stoppedWaiting
         case "already_resolved": return .answeredElsewhere
@@ -478,13 +489,14 @@ public enum NotificationAnswer: Sendable, Hashable {
     /// Allow Once, Deny, Save or Don't Save on the approval `requestID`: an approval's prompt id is
     /// the request id its notice carries. With no snapshot (an older gateway that couldn't resume
     /// the session), or one without `prompts`, the older call goes as it always has.
-    public static func approval(requestID: String, choice: ApprovalChoice, sessionID: String, snapshot: JSONValue?) -> NotificationAnswer {
+    /// `profile` is the notice's Bot, which the prompt's own call names (`SessionPromptCall`).
+    public static func approval(requestID: String, choice: ApprovalChoice, sessionID: String, snapshot: JSONValue?, profile: String? = nil) -> NotificationAnswer {
         let older = NotificationAnswer.request(method: "approval.respond", params: [
             "session_id": .string(sessionID), "choice": .string(choice.rawValue), "request_id": .string(requestID),
         ])
         guard let snapshot, case .array? = snapshot["prompts"] else { return older }
         if let prompt = listed(snapshot).first(where: { $0.promptID == requestID && $0.kind == RunPromptAnswer.Kind.approval.rawValue }) {
-            return call(prompt, result: .object(["choice": .string(choice.rawValue)]), sessionID: sessionID, snapshot: snapshot)
+            return call(prompt, result: .object(["choice": .string(choice.rawValue)]), sessionID: sessionID, snapshot: snapshot, profile: profile)
         }
         // A chat on the same gateway that asked the older way is answered that way.
         return olderApproval(requestID, in: snapshot) != nil ? older : .gone
@@ -493,7 +505,7 @@ public enum NotificationAnswer: Sendable, Hashable {
     /// A question's pick or typed answer. The notice's request id isn't the prompt's, so the
     /// question is found by its words (`wanted`), else it's the first one waiting, as a chat has
     /// one question open at a time.
-    public static func question(wanted: String, answer text: String, sessionID: String, snapshot: JSONValue) -> NotificationAnswer {
+    public static func question(wanted: String, answer text: String, sessionID: String, snapshot: JSONValue, profile: String? = nil) -> NotificationAnswer {
         let prompts = listed(snapshot).filter { $0.kind == RunPromptAnswer.Kind.clarify.rawValue && $0.questionRequest() != nil }
         let requests: [HermesRequest] = if case .array(let open)? = snapshot["open_requests"] {
             open.compactMap { row in
@@ -506,7 +518,7 @@ public enum NotificationAnswer: Sendable, Hashable {
             return false
         }
         func answering(_ prompt: RunPrompt) -> NotificationAnswer {
-            call(prompt, result: .object(["answers": .object([prompt.promptID: .string(text)])]), sessionID: sessionID, snapshot: snapshot)
+            call(prompt, result: .object(["answers": .object([prompt.promptID: .string(text)])]), sessionID: sessionID, snapshot: snapshot, profile: profile)
         }
         func answering(_ request: HermesRequest) -> NotificationAnswer {
             guard case .clarify(let items) = request.kind else { return .gone }
@@ -565,11 +577,11 @@ public enum NotificationAnswer: Sendable, Hashable {
 
     /// The prompt's own call, to the session the snapshot names: on 0.23 that is the session's
     /// live id, which the answer must name, rather than the stored one the notice carries.
-    private static func call(_ prompt: RunPrompt, result: JSONValue, sessionID: String, snapshot: JSONValue) -> NotificationAnswer {
+    private static func call(_ prompt: RunPrompt, result: JSONValue, sessionID: String, snapshot: JSONValue, profile: String?) -> NotificationAnswer {
         var book = SessionPrompts()
         _ = book.list(snapshot["prompts"])
         let session = snapshot["session_id"]?.stringValue ?? sessionID
-        return book.answer(prompt.promptID, result: result, sessionID: session).map(NotificationAnswer.prompt) ?? .gone
+        return book.answer(prompt.promptID, result: result, sessionID: session, profile: profile).map(NotificationAnswer.prompt) ?? .gone
     }
 
     private static func olderApproval(_ requestID: String, in snapshot: JSONValue) -> ApprovalRequest? {

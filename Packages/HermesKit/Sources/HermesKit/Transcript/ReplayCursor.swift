@@ -36,13 +36,15 @@ public struct ReplayCursor: Sendable, Equatable {
     /// The params of a `session.events.since` from here: the epoch goes only once Hermes has named
     /// one, so an older gateway gets the call it always did. Hermes Agent 0.23 replays nothing to
     /// a call without the session's current epoch and answers `snapshot_required`
-    /// (gateway/session_controls.py).
-    public func sinceParams(sessionID: String) -> [String: JSONValue] {
+    /// (gateway/session_controls.py). `profile` names a Bot's session to the authority, which
+    /// otherwise looks for it in the main profile and answers `not_found`; pass it only there.
+    public func sinceParams(sessionID: String, profile: String? = nil) -> [String: JSONValue] {
         var params: [String: JSONValue] = [
             "session_id": .string(sessionID),
             "last_seen": .number(Double(seq ?? 0)),
         ]
         if let epoch { params["replay_epoch"] = .string(epoch) }
+        if let profile { params["profile"] = .string(profile) }
         return params
     }
 
