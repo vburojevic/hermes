@@ -153,7 +153,7 @@ enum PushResponder {
             } catch let refusal as GatewayRPCError where refusal.refusalReason == nil {
                 snapshot = nil
             }
-            try await send(.approval(requestID: requestID, choice: choice, sessionID: session, snapshot: snapshot), request)
+            try await send(.approval(requestID: requestID, choice: choice, sessionID: session, snapshot: snapshot, profile: notice.profile), request)
             return .null
         }
     }
@@ -197,7 +197,7 @@ enum PushResponder {
         _ = try await withSocket(workspace) { request in
             let snapshot = try await request("session.resume", resumeParams(notice, session: session))
             let wanted = notice.questions.first?.question ?? notice.body
-            try await send(.question(wanted: wanted, answer: text, sessionID: session, snapshot: snapshot), request)
+            try await send(.question(wanted: wanted, answer: text, sessionID: session, snapshot: snapshot, profile: notice.profile), request)
             return .null
         }
     }
@@ -231,7 +231,7 @@ enum PushResponder {
         switch outcome {
         case .resolved: return
         case .answeredElsewhere: throw Failure.expired
-        case .stoppedWaiting: throw Failure.stoppedWaiting
+        case .stoppedWaiting, .notWaiting: throw Failure.stoppedWaiting
         case .refused(let words): throw Failure.refused(words)
         case .notSent: throw Failure.expired
         }
@@ -397,11 +397,13 @@ enum ActivityAnswering {
         #else
         let route: PushNotice.Answer? = nil
         #endif
-        let notice = PushNotice(
+        var notice = PushNotice(
             kind: .approval, id: requestID, thread: sessionID, sessionID: sessionID, requestID: requestID,
             gateway: .init(id: installation, name: center.shared.gateways[installation]?.name ?? ""),
             answer: route ?? .init(via: "socket", sessionID: sessionID)
         )
+        // A Bot's session is found by its profile; without it Hermes answers `not_found`.
+        notice.profile = center.shared.botChats(gateway: gatewayID)[sessionID]
         do {
             // Deny needs no check: it can only stop something.
             if allow { try await PushResponder.checkActivityApproval(notice, center: center) }
