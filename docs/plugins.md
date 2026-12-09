@@ -73,7 +73,9 @@ The design is the Elyx project's `docs/plugins.md`; its frames are named below.
   the consent card: push 1.4.7 added `on_session_delete` ("Knows when chats are deleted or
   archived"). The pins are push 1.4.9 and widgets 1.6.0; widgets 1.6.0 adds the `client` command
   (the model learns which app and device sent each turn, §6) with 1.5.0's access, so the app moves
-  every profile to it without the consent card. A new app plugin is one entry and a What's New row.
+  every profile to it without the consent card. Push 1.4.10 and widgets 1.6.1, in `Tools/` and not
+  yet published, read chats through Hermes's storage interface (§5.5) with the same access; the app
+  moves to them quietly once their pins do. A new app plugin is one entry and a What's New row.
 - **When it looks.** When Bot Mode connects (at most hourly) it reads every profile's plugins
   (`plugins.manage {action: list, profile}` for each profile in `profiles.list`, the root as
   `default`). A plugin is missing, older than the app's minimum version, turned off, or current.
@@ -257,7 +259,7 @@ plugin's side of it.
 | Command | `/app-push <command> <json>` | How the app registers devices, sets preferences, presence and Live Activities, and says which chats were read. Hidden from the app's "/" list |
 | Delivery platform | `apppush` (`ctx.register_platform`) | Scheduled tasks: `deliver: apppush`, `failure_deliver: apppush:fail` |
 | Watcher | one thread per gateway process | What Hermes has no hook for: cards ready for review or stopped (each board's `task_events`) and skill tidies (each profile's `logs/curator/<run>/run.json`) |
-| Hermes code it reads | `tools.approval`, `hermes_state.SessionDB`, `hermes_cli.kanban_db`, `hermes_cli.profiles`, `gateway.hosted_rooms`, `agent.redact`, `cron.execution_identity` | Request ids, chat titles, card facts, profiles' names and homes, room names, the redactor, a task's name |
+| Hermes code it reads | `tools.approval`, `persistence_assembly` (`hermes_state.SessionDB` before Hermes Agent 0.23.4), `hermes_cli.kanban_db`, `hermes_cli.profiles`, `gateway.hosted_rooms`, `agent.redact`, `cron.execution_identity` | Request ids, chat titles, card facts, profiles' names and homes, room names, the redactor, a task's name |
 | Network | the relay, `POST /v1/installations` and `POST /v1/push` | Its only outgoing calls ([notifications.md](notifications.md) §1.4) |
 
 Plugins can't add gateway RPC methods, so the app calls
@@ -322,9 +324,17 @@ What each device gets is its own preferences, set in the app and sent with `regi
 
 ### 5.5 Compatibility
 
-- Tested against Hermes Agent 0.23.1. It needs the hooks above (`VALID_HOOKS` in
+- Tested against Hermes Agent 0.23.1, 0.23.4 and 1.0.0. It needs the hooks above (`VALID_HOOKS` in
   `hermes_cli/plugins.py`) and `command.dispatch` on the backend socket, so the app needs Bot Mode
   to reach it.
+- From 1.4.10 it reads a chat's title through Hermes's storage interface (`persistence_assembly`,
+  a read-only handle that waits at most a second for the store) on Hermes Agent 0.23.4 and newer.
+  There `hermes_state` is a stand-in that warns, has no title read and goes away in a later
+  release, so 1.4.9 and older send notices titled "Hermes". On older Hermes it reads `SessionDB`.
+- The official Hermes Mobile connector (`hermes-mobile-app-connector`, installed by default from
+  Hermes Agent 0.23.6) sends its own pushes, through its own relay, for the same moments: finished
+  turns, approvals, questions and scheduled tasks. The two don't share data or files, but a person
+  who pairs both apps gets two alerts for each (§10).
 - With `plugins.isolation: host`, Hermes refuses plugin delivery platforms: notifications and the
   app's commands still work, but scheduled tasks can't deliver to the app. The default,
   `in_process`, has everything.
@@ -382,7 +392,7 @@ answers "unknown command 'client'".
 | | `pre_gateway_dispatch` | On messaging platforms, a plain answer to the one open widget ("check tomatoes") becomes its action |
 | | `subagent_start` | Helpers and sub-agents get no widgets |
 | Command | `/app-widgets <command> <json>` | The app marks its chats (`session`) and Bot group chats (`room`), says which app sends a turn (`client`, 1.6.0), refreshes payloads (`get`) and registers signing keys (`keys.register`); `status` |
-| Hermes code it reads | `gateway.session_context`, `cron.execution_identity`, `cron.jobs`, `agent.redact`, `agent.runtime_cwd`, `hermes_cli.profiles`, `tools.budget_config` | The session and sender, a task's delivery target, the redactor, the workspace, a Bot's name, and pinning widget results so they're stored whole |
+| Hermes code it reads | `gateway.session_context`, `cron.execution_identity`, `cron.jobs`, `agent.redact`, `agent.runtime_cwd`, `hermes_cli.profiles`, `tools.results` (`tools.budget_config` before 1.0.0), `persistence_assembly` (`hermes_state_registry` before Hermes Agent 0.23.4) | The session and sender, a task's delivery target, the redactor, the workspace, a Bot's name, pinning widget results so they're stored whole, and the earlier sessions of a chat Hermes compacted |
 
 The app tells its chats apart with `/app-widgets session` before a chat's first prompt, because the
 platform can't: Bot Mode chats report `desktop` like Hermes Desktop, and gateway chats `api_server`
@@ -430,10 +440,15 @@ messaging platforms).
 
 ### 6.5 Compatibility
 
-Tested against Hermes Agent 0.23.1. It needs `jsonschema` and `referencing` (Hermes's `[all]`
-extra) and `cryptography`. The app's commands need `command.dispatch`, so they need Bot Mode;
-without it, `app_platforms` stands in for the chat marks. A gateway without the plugin has no
-widgets, and agents answer in Markdown as before.
+Tested against Hermes Agent 0.23.1, 0.23.4 and 1.0.0. It needs `jsonschema` and `referencing`
+(Hermes's `[all]` extra) and `cryptography`. From 1.6.1 it reads a compacted chat's earlier
+sessions through Hermes's storage interface on Hermes Agent 0.23.4 and newer, as push does (§5.5);
+1.6.0 and older use the `hermes_state_registry` stand-in there, which warns and finds no earlier
+sessions, so a compacted app chat loses its widgets. On Hermes Agent 1.0.0, 1.6.0 and older also
+can't pin widget results (Hermes moved that table to `tools.results`), so a large widget may be
+stored as a preview. The app's commands need `command.dispatch`, so they need Bot Mode; without it,
+`app_platforms` stands in for the chat marks. A gateway without the plugin has no widgets, and
+agents answer in Markdown as before.
 
 ### 6.6 Tests
 
@@ -587,6 +602,13 @@ holds one gateway's list.
 
 ## 10. Open points
 
+- **Someone at the keyboard elsewhere.** Hermes Agent 0.23.4 and newer tell plugins who is watching
+  a chat and how long each client has been idle (`ctx.session_viewers()`), so the push plugin could
+  skip a phone's alert while the person types in Hermes Desktop or the terminal. Which notices to
+  quiet and after how long is a decision for [notifications.md](notifications.md) first; the plugin
+  sends them all today, and 0.23.1 has no such call.
+- **The official Hermes Mobile connector** pushes the same moments as `hermes-app-push` (§5.5). A
+  person who uses both apps gets each alert twice; neither plugin knows about the other.
 - **Two gateways on one machine** (another port, the same `hostname`) share one iCloud list of
   Hidden Suggestions (§9.3): Hermes reports no id of its own that every device reads the same.
 - **Git links** install as they did (`install {repo, ref, enable: true}` from Install from a Git
