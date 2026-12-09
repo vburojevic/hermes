@@ -1456,6 +1456,14 @@ final class BotRoster {
         try await liveSocket().request(method, params, timeout: timeout)
     }
 
+    /// One call shaped for the socket carrying it (`SessionWire`): `build` gets whether its gateway
+    /// has the session authority, read from that socket, since a reconnect may reach another Hermes.
+    func request(timeout: Duration = .seconds(60), _ build: (_ sessionAuthority: Bool) -> SessionCall) async throws -> JSONValue {
+        let socket = try await liveSocket()
+        let call = build(await socket.sessionAuthority)
+        return try await socket.request(call.method, call.params, timeout: timeout)
+    }
+
     /// One message's `prompt.submit`, with the params the socket carrying it takes
     /// (`PromptSubmitContract`): read from that socket, since a reconnect may reach another Hermes.
     func submitPrompt(_ submit: PromptSubmitContract, timeout: Duration = .seconds(60)) async throws -> JSONValue {

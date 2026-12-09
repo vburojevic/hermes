@@ -27,13 +27,22 @@ public enum RequestSync {
 
     /// The cards that ended, in the order shown. `answeredHere` are ids this device answered and
     /// is still sending (`AnswerLedger`): their cards are already gone, and Hermes may simply not
-    /// have them yet.
+    /// have them yet. A request `open_requests` never lists (`isListed`) isn't judged by it.
     public static func ended(shown: [Card], open: Set<String>, answeredHere: Set<String> = [], now: Date = .now) -> [(id: String, ending: Ending)] {
         shown.compactMap { card in
-            guard !open.contains(card.id), !answeredHere.contains(card.id) else { return nil }
+            guard isListed(card.id), !open.contains(card.id), !answeredHere.contains(card.id) else { return nil }
             if let deadline = card.deadline, deadline <= now { return (card.id, .timedOut) }
             return (card.id, .answeredElsewhere)
         }
+    }
+
+    /// Whether `open_requests` would list request `id`. Hermes Agent 1.0's session relay asks a
+    /// client it takes for an older one with requests of its own (`relay-prompt-<prompt id>`,
+    /// `hermes_cli/web_server_session_relay_prompts.py`): they stand for the session's prompts, no
+    /// list names them, and the relay ends them with `request.cancel`. Their absence from the
+    /// list says nothing, so their cards stay until that cancel, and an answer to one is sent.
+    public static func isListed(_ id: String) -> Bool {
+        !id.hasPrefix("relay-prompt-")
     }
 
     /// The ids in an `open_requests` list (`session.resume`, `session.activate`,
