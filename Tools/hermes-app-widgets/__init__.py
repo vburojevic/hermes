@@ -139,9 +139,13 @@ def _hook(name: str):
 def _pin_results() -> None:
     """Widget results are stored whole: Hermes spills a large tool result to a file and stores a
     1,500-character preview instead, and the app reads the payload from the stored result. Payloads
-    are capped at 64 KB, so pinning the tool the way Hermes pins read_file costs at most that."""
+    are capped at 64 KB, so pinning the tool the way Hermes pins read_file costs at most that. Hermes
+    Agent 1.0.0 moved the table to ``tools.results``."""
     try:
-        from tools.budget_config import PINNED_THRESHOLDS
+        try:
+            from tools.results import PINNED_THRESHOLDS
+        except ImportError:  # Hermes before 1.0.0
+            from tools.budget_config import PINNED_THRESHOLDS
         PINNED_THRESHOLDS.setdefault("widget", float("inf"))
     except Exception:
         logger.info("widgets: couldn't pin widget results; large payloads may be stored as a preview")

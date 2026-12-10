@@ -125,6 +125,8 @@ from `complete.path {word, session_id}` (debounced, the first 12 items).
   `update` and `restart` wait in the field for Send rather than running on the tap (§2).
 - In a Bot Chat, `/new` and `/compress` don't start a fresh chat; they compact
   (`session.compress`), and the card says "Compact Chat".
+- `/new <name>` starts a fresh chat with that name: its `session.create` carries `title`, which
+  Hermes stores, and the chat list shows the name before the first reply.
 - `/update` and `/restart` don't go to the gateway's command runner: Hermes runs `/update` only
   from messaging platforms and marks both `terminal` on its desktop surface. The app starts them
   on the dashboard instead (`SetupCenter.updateHermes()`, `restartGateway()`), the same runs

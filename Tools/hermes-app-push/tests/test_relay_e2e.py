@@ -104,7 +104,10 @@ def test_approval_reaches_apns_and_withdraws(handler):
     token = os.urandom(32).hex()
     key = register(handler, token)
     from tools import approval
-    from tools.approval_gateway_wait import _await_gateway_decision
+    try:
+        from approval.gateway_wait import _await_gateway_decision
+    except ImportError:  # Hermes before 1.0.0
+        from tools.approval_gateway_wait import _await_gateway_decision
     session = "20261014_e2e"
     worker = threading.Thread(target=lambda: _await_gateway_decision(
         session, lambda data: None, {"command": "git push --force origin main", "description": "force push",

@@ -12,6 +12,7 @@ Scripted chat behaviour by message content (gateway-protocol events):
   contains "approve" and "clarify" -> an approval and a question wait at once, the approval first
   contains "fail"     -> the turn fails (recoverable)
   contains "key expired" / "signed out" -> the provider refused its key / sign-in (error_surface)
+  contains "agent key expired" -> the agent couldn't start for its key: a session error with error_surface
   contains "slow"     -> a long multi-tool turn (stop, reconnect)
   contains "short"    -> a two-sentence answer after a pause, no tools
   anything else       -> a plan, a web search, a command and a file edit, then the answer
@@ -333,26 +334,45 @@ DESKTOP = {"model": "hidden", "reload-mcp": "advanced", "login": "settings", "vo
 ARGUMENT_MODES = {"model": "options", "reasoning": "options", "voice": "options"}
 
 
+# Hermes 1.0 (`hermes_cli/commands.py` RETIRED_COMMANDS, `locales/en.yaml` commands.retired): `/reload`
+# takes `mcp` or `skills`, and the catalog maps each retired name to its notice.
+RELOAD_V1 = ("reload", "Reload .env (terminal), MCP servers (mcp) or the skills list (skills)")
+RETIRED_V1 = {"reload-mcp": "reload mcp", "reload-skills": "reload skills", "sessions": "resume", "switch": "resume"}
+
+
+def catalog_commands():
+    """The registry as this mock's Hermes has it: 1.0 (`--session-relay`) replaced `/reload-mcp`."""
+    if not B["CONFIG"].get("session_relay"):
+        return COMMANDS
+    return [RELOAD_V1 if n == "reload-mcp" else (n, d) for n, d in COMMANDS]
+
+
 def commands_catalog(params):
     """`commands.catalog`: registry pairs, then skills (also in `pairs`, keyed "/name" as Hermes keys
     them), per-command composer metadata, categories in registry order, and the alias map."""
-    pairs = [[f"/{n}", d] for n, d in COMMANDS]
+    commands = catalog_commands()
+    meta = {**CATEGORY, "reload": "Configuration"}
+    pairs = [[f"/{n}", d] for n, d in commands]
     categories = {}
-    for n, d in COMMANDS:
-        categories.setdefault(CATEGORY.get(n, "Session"), []).append([f"/{n}", d])
+    for n, d in commands:
+        categories.setdefault(meta.get(n, "Session"), []).append([f"/{n}", d])
     skills = {f"/{n}": {"usage": len(d) % 7, "origin": "local"} for n, d in SKILLS.items()}
     pairs += [[f"/{n}", d] for n, d in SKILLS.items()]
-    return {"pairs": pairs, "sub": {}, "canon": {"/reset": "/new", "/compact": "/compress", **{f"/{n}": f"/{n}" for n, _ in COMMANDS}},
-            "commands": {f"/{n}": {"argument_mode": ARGUMENT_MODES.get(n, "text" if n in ("new", "title", "goal", "steer", "queue", "btw", "plan") else None),
-                                   "desktop": DESKTOP.get(n)} for n, _ in COMMANDS},
-            "categories": [{"name": name, "pairs": rows} for name, rows in categories.items()],
-            "skills": skills, "skill_count": len(skills), "warning": ""}
+    catalog = {"pairs": pairs, "sub": {}, "canon": {"/reset": "/new", "/compact": "/compress", **{f"/{n}": f"/{n}" for n, _ in commands}},
+               "commands": {f"/{n}": {"argument_mode": ARGUMENT_MODES.get(n, "text" if n in ("new", "title", "goal", "steer", "queue", "btw", "plan") else None),
+                                      "desktop": {**DESKTOP, "reload": "advanced"}.get(n)} for n, _ in commands},
+               "categories": [{"name": name, "pairs": rows} for name, rows in categories.items()],
+               "skills": skills, "skill_count": len(skills), "warning": ""}
+    if B["CONFIG"].get("session_relay"):
+        catalog["sub"] = {"/reload": ["mcp", "skills"]}
+        catalog["retired"] = {f"/{old}": f"`/{old}` is now `/{new}`." for old, new in RETIRED_V1.items()}
+    return catalog
 
 
 def complete_slash(params):
     text = (params.get("text") or "/").lstrip("/").lower()
     items = [{"text": f"/{n}", "display": f"/{n}", "meta": d, "kind": "skill"} for n, d in SKILLS.items() if n.startswith(text)]
-    items += [{"text": f"/{n}", "display": f"/{n}", "meta": d, "kind": "command"} for n, d in COMMANDS if n.startswith(text)]
+    items += [{"text": f"/{n}", "display": f"/{n}", "meta": d, "kind": "command"} for n, d in catalog_commands() if n.startswith(text)]
     return {"items": items, "replace_from": 0}
 
 
@@ -361,6 +381,9 @@ def slash_exec(params):
     name, _, arg = command.partition(" ")
     if name in SKILLS:
         raise B["RPCError"](4018, f"skill command: use command.dispatch for /{name}")
+    if B["CONFIG"].get("session_relay") and name in RETIRED_V1:
+        # Hermes 1.0 answers a retired name with its notice instead of running it.
+        return {"output": f"`/{name}` is now `/{RETIRED_V1[name]}`."}
     if name == "goal" and arg in ("clear", "stop"):
         return {"output": "Goal cleared."}
     if name in ("goal", "plan", "queue", "steer", "retry", "undo"):
@@ -375,9 +398,12 @@ def slash_exec(params):
     if name in ("compress", "compact"):
         return {"output": "Compressed 42 messages into a 1,180-token summary."}
     if name == "help":
-        return {"output": "\n".join(f"/{n}  {d}" for n, d in COMMANDS)}
+        return {"output": "\n".join(f"/{n}  {d}" for n, d in catalog_commands())}
     if name == "kanban":
         return {"output": "Todo 3 · Doing 1 · Done 12"}
+    if (name, arg) == (("reload", "mcp") if B["CONFIG"].get("session_relay") else ("reload-mcp", "")):
+        # `locales/en.yaml` gateway.reload_mcp: the header, then what reconnected and the tool count.
+        return {"output": "🔄 **MCP Servers Reloaded**\n♻️ Reconnected: github, linear\n\n🔧 14 tool(s) available from 2 server(s)"}
     raise B["RPCError"](4018, f"not a quick/plugin/bundle/skill command: /{name}")
 
 
@@ -814,6 +840,13 @@ def run_discussion(room, text, wait=True, approve=False, client_id=None, reply=N
     delay = 1.2 if wait else 0
     order = [m["profile"] for m in room["members"]]
     turn = 0
+    if wait and "stuck" in text.lower() and order:
+        # Mock-only: "stuck" leaves the first member's turn deferred with Retry offered, as Hermes
+        # does when it can't tell whether a turn started (`pending_actions` kind `retry`). It waits
+        # until `groups.retry` names that exact attempt, or Stop.
+        room["pending"] = [{"kind": "retry", "task_id": "task-stuck", "member_id": order[0], "execution_generation": 2}]
+        while room["pending"] and not room["stop"]:
+            time.sleep(0.3)
     if wait and "together" in text.lower():
         # Mock-only: "together" has Research Buddy, Ada and Ops think at once (three `turn.started`
         # before any words, for 15 s), for the app's thinking lines: two named, then "+1 more".
@@ -959,7 +992,25 @@ def groups_approve(params):
 
 
 def groups_retry(params):
-    return {"retried": False, "task": {}}
+    """`groups.retry`. With the session authority it fences on the exact attempt, as Hermes 1.0 does
+    (`gateway/session_hosted_controls.py` `_control_task`): no member or a generation under 1 is
+    `invalid_params`, another member or generation `stale_generation`, both as 5118 with the bare
+    reason (`tui_gateway/methods_groups.py`). Before 1.0 the task is enough."""
+    room = group_room(params)
+    task_id, member, generation = params.get("task_id"), params.get("member_id"), params.get("execution_generation")
+    pending = next((a for a in room["pending"] if a.get("kind") == "retry" and a.get("task_id") == task_id), None)
+    if B["CONFIG"].get("session_authority"):
+        if (type(generation) is not int or generation < 1 or not isinstance(member, str) or not member
+                or not isinstance(task_id, str) or not task_id):
+            raise B["RPCError"](5118, "invalid_params")
+        if pending is None or pending["member_id"] != member or pending["execution_generation"] != generation:
+            raise B["RPCError"](5118, "stale_generation")
+    elif pending is None:
+        raise B["RPCError"](5118, "no retryable room task matches task_id")
+    room["pending"] = [a for a in room["pending"] if a is not pending]
+    return {"retried": True, "task": {"room_id": room["room_id"], "task_id": task_id, "thread_id": "main", "turn_id": task_id,
+                                      "status": "queued", "execution_generation": pending["execution_generation"] + 1,
+                                      "cancel_generation": 0}}
 
 
 GROUP_METHODS = {
@@ -1152,6 +1203,19 @@ def run_chat_turn(sid, text):
         stream(sid, answer)
         return finish(sid, stored, answer)
 
+    # An agent that couldn't start for its provider's key (Hermes 1.0 session_registry.py): a session
+    # `error` with the provider's surface and no turn end, then the chat settles.
+    if "agent key expired" in lower:
+        time.sleep(0.4)
+        emit(sid, "error", {"message": "Agent init failed: Anthropic rejected the API key (401 invalid x-api-key)",
+                            "error_surface": {"layer": "auth", "code": "auth", "retryable": False,
+                                              "provider": "anthropic", "provider_label": "Anthropic",
+                                              "auth_kind": "api_key", "api_key_env": "ANTHROPIC_API_KEY"}})
+        with B["LOCK"]:
+            B["RUNTIME"][sid]["running"] = False
+            B["RUNTIME"][sid]["inflight"] = None
+        emit(sid, "session.info", {"running": False, **session_model(stored)})
+        return
     # A provider that refused its credentials (agent/error_surface.py): the chat offers the fix.
     if "key expired" in lower:
         time.sleep(0.4)

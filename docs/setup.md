@@ -341,12 +341,14 @@ with a device code), and `hermes model`. Ready: the default model. Docs: `integr
 
 A turn that fails on its provider's credentials says so in the chat instead of Hermes's bare
 error (`ProviderProblem`): the gateway protocol's `error_surface` (`layer: "auth"`, `auth_kind`,
-`api_key_env`), the `error` event's `code: provider_not_configured`, or the API server's
-"Provider authentication failed". A refused key offers Add Key… (`model.save_key {slug, api_key,
-profile}` over Bot Mode; the key goes to the gateway and isn't kept on the device), a revoked
-sign-in offers Sign In… or `hermes auth add <provider> --type oauth` (below), and no provider
-opens Choose a Provider…. Try Again stays. Mock: a message with "key expired" or "signed out"
-(OpenAI Codex, whose mock sign-in is approved on its second poll).
+`api_key_env`) on the turn's end or, when the agent couldn't start (Hermes 1.0), on the session's
+`error` event, that event's `code: provider_not_configured`, or the API server's "Provider
+authentication failed". A refused key offers Add Key… (`model.save_key {slug, api_key, profile}`
+over Bot Mode; the key goes to the gateway and isn't kept on the device), a revoked sign-in offers
+Sign In… or `hermes auth add <provider> --type oauth` (below), and no provider opens Choose a
+Provider…. Try Again stays. Mock: a message with "key expired" or "signed out" (OpenAI Codex,
+whose mock sign-in is approved on its second poll), or "agent key expired" in a Bot chat for the
+agent that couldn't start.
 
 **The key sheet** (`ProviderKeySheet`), "Key for <provider>": one secure field, then where the
 key goes, "Saved on <gateway> as <VARIABLE>, where Hermes keeps its keys. Not kept on this

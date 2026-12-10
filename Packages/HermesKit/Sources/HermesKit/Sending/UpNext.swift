@@ -174,6 +174,8 @@ public enum SendsNextReason: String, Sendable, Equatable {
     public static func steer(error: (any Error)?, turnRunning: Bool, waitingForApproval: Bool, runQueued: Bool = false,
                              attached: Bool) -> SendsNextReason {
         if let rpc = error as? GatewayRPCError, rpc.code == 4010 { return .turnStarting }
+        // The session authority takes a steer only for a turn it has named (`SessionWire.correction`).
+        if case GatewaySocket.Failure.missingExecutionGeneration? = error { return .turnStarting }
         if case GatewaySocket.Failure.notConnected? = error { return .notBack }
         if case .server(409, _, _)? = error as? HermesError {
             // `run_not_accepting_steer` doesn't say why (hermes-agent `api_server_runs.py`).
