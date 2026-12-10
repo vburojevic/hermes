@@ -148,6 +148,35 @@ final class VoiceUITests: XCTestCase {
         app.buttons["End call"].tap()
     }
 
+    /// The same with Transcribe on: The gateway: the voice that lowers the Bot opens a turn on
+    /// `transcribe-stream`, the gateway's "stop" stops the reply, and "stop" is never sent.
+    @MainActor
+    func testTalkGatewayStopCutsALongReply() async throws {
+        let prompt = "Write me a short essay about backups."
+        try await mock.switchAudio(["stt_streaming": true, "transcript": prompt])
+        let app = launch([
+            "-HERMES_TALK_TO", "researcher", "-voice.transcribeOn", "gateway",
+            "-HERMES_VOICE_INPUT", mock.clip("essay", at: 2) + "," + mock.clip("stop", at: 12),
+        ])
+        XCTAssertTrue(app.buttons["End call"].waitForExistence(timeout: 60), "no call")
+        try await eventually(timeout: 30) {
+            try await self.mock.audio().turns.contains(prompt)
+        }
+        // The mock reads the transcript as a turn's socket opens: the next turn is the "stop".
+        try await mock.switchAudio(["transcript": "stop"])
+        try await eventually(timeout: 60) {
+            try await self.mock.audio().spoken.contains { $0.contains("Swift 6") }
+        }
+        // Long enough for the whole reply to have been read, had it not been stopped.
+        try await Task.sleep(for: .seconds(40))
+        let audio = try await mock.audio()
+        XCTAssertEqual(audio.turns, [prompt], "“stop” was sent to Hermes")
+        XCTAssertFalse(audio.spoken.contains { $0.contains("report the warning count") }, "the reply was read to its end")
+        let live = try await mock.live()
+        XCTAssertTrue(live.dropFirst().contains { $0["ended"] as? String == "final" }, "the gateway never heard the stop: \(live)")
+        app.buttons["End call"].tap()
+    }
+
     /// A TV as loud as the person, playing over a long reply (`loud-tv`: three voices, no words for
     /// the transcriber): the Bot may dip, but it reads to the end, nothing is sent, and the call
     /// says the room is loud and offers Voice Isolation.
@@ -299,7 +328,7 @@ final class VoiceUITests: XCTestCase {
         app.launchArguments = [
             "-HERMES_BOOTSTRAP_URL", mock.gateway.absoluteString, "-HERMES_BOOTSTRAP_KEY", mock.key,
             "-HERMES_BOOTSTRAP_BACKEND", mock.backend.absoluteString,
-            "-HERMES_TIPS", "hide", "-HERMES_WHATS_NEW", "NO",
+            "-HERMES_TIPS", "hide", "-HERMES_WHATS_NEW", "NO", "-HERMES_PASTEBOARD", "none",
         ] + arguments
         if let delay = mock.engineStartDelay { app.launchArguments += ["-HERMES_ENGINE_START_DELAY", delay] }
         app.launch()
