@@ -194,14 +194,25 @@ final class SetupCenter {
         #if os(iOS)
         let gateway = workspace?.bot.name ?? ""
         switch workspace.flatMap({ push.gatewayStates[$0.id] }) {
-        case .on(let relay?)?:
-            return SetupStatus(
-                id: Self.notificationsID, state: .limited, title: title,
-                detail: String(localized: "The relay isn't answering: \(relay)"),
-                fallback: String(localized: "Hermes reaches you while the app is open.")
-            )
-        case .on(nil)?:
+        case .on(let relay)?:
+            // A relay that's down, or that the plugin didn't report on, never reads as ready
+            // (`docs/errors.md` §13.1 push.relay).
+            if let problem = Problem.pushRelay(relay, gateway: gateway) {
+                return SetupStatus(
+                    id: Self.notificationsID, state: relay == .unknown ? .unknown : .limited, title: title,
+                    detail: [problem.message, problem.cause].compactMap(\.self).joined(separator: " "),
+                    fallback: problem.fallback
+                )
+            }
             if let partial = pluginGap(.push, title: title, id: Self.notificationsID) { return partial }
+            if push.timeSensitive == .disabled {
+                // Requests that pause Hermes wait out a Focus (`docs/errors.md` §13.1 push.timeSensitive).
+                let problem = Problem.pushTimeSensitive
+                return SetupStatus(
+                    id: Self.notificationsID, state: .limited, title: title, detail: problem.message,
+                    fallback: problem.cause, fix: .openSettings
+                )
+            }
             return SetupStatus(id: Self.notificationsID, state: .ready, title: title, detail: String(localized: "On for \(gateway)"))
         case .notInstalled?:
             return SetupStatus(
@@ -246,8 +257,8 @@ final class SetupCenter {
                 fallback: String(localized: "Hermes reaches you while the app is open."),
                 fix: SetupFix(title: String(localized: "Set Up…"))
             )
-        case .failed(let message)?:
-            return .unknown(id: Self.notificationsID, title: title, reason: message)
+        case .failed(let problem)?:
+            return .unknown(id: Self.notificationsID, title: title, reason: [problem.message, problem.cause].compactMap(\.self).joined(separator: " "))
         case .offline?:
             return .unknown(id: Self.notificationsID, title: title, reason: String(localized: "Can't reach \(gateway) to ask."))
         case .checking?, .unknown?, nil:
@@ -266,6 +277,15 @@ final class SetupCenter {
         guard let workspace else { return .checking(id: Self.widgetsID, title: title) }
         if workspace.widgets.isAvailable {
             if let partial = pluginGap(.widgets, title: title, id: Self.widgetsID) { return partial }
+            // An answer went with Face ID alone because this device's key couldn't sign
+            // (`docs/errors.md` §13.3 `widget.signer`).
+            if DeviceWidgetSigner.shared.signsWithoutKey {
+                let problem = Problem.widgetUnsigned
+                return SetupStatus(
+                    id: Self.widgetsID, state: .limited, title: title,
+                    detail: ([problem.message, problem.cause] + problem.fix).compactMap(\.self).joined(separator: " "),
+                    fallback: problem.fallback)
+            }
             return SetupStatus(id: Self.widgetsID, state: .ready, title: title, detail: String(localized: "Hermes can send cards the app draws."))
         }
         guard workspace.connection.isOnline else {

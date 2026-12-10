@@ -15,6 +15,13 @@ import UIKit
 final class WidgetStore {
     static let logger = Logger(subsystem: "co.caffeinatedcode.hermes", category: "widgets")
 
+    /// A failure that shows nowhere, as domain and code: an error's description can carry a URL
+    /// or the gateway's words (AGENTS.md, Security and privacy).
+    static func logFailure(_ what: String, _ error: any Error) {
+        let failure = error as NSError
+        logger.notice("widgets: \(what, privacy: .public) failed (\(failure.domain, privacy: .public) \(failure.code, privacy: .public))")
+    }
+
     let gatewayID: UUID
     @ObservationIgnored weak var workspace: BotWorkspace?
 
@@ -53,6 +60,8 @@ final class WidgetStore {
     @ObservationIgnored private var loading: Set<String> = []
     /// Widgets a directive names that aren't on this device or in the chat's rows.
     private(set) var missing: Set<String> = []
+    /// Why each missing widget couldn't load, for its card (`docs/errors.md` §13.3 `widget.missing`).
+    private(set) var missingProblem: [String: Problem] = [:]
     /// Chats told to the plugin as the app's this run (`docs/widgets.md` §11).
     @ObservationIgnored private var marked: Set<String> = []
     /// Widgets whose payload came from a reply's text (an inline block), not from the plugin.
@@ -126,8 +135,9 @@ final class WidgetStore {
                 ingest(json, persist: false)
                 return
             }
-            await conversation?.fetchWidgetRows(limit: 200)
+            let failure = await conversation?.fetchWidgetRows(limit: 200)
             if results[id] == nil, missing.insert(id).inserted {
+                missingProblem[id] = .widgetMissing(failure, in: conversation?.problemContext(.gateway) ?? Problem.Context(name: workspace?.bot.name))
                 // The id alone: a directive's alt is the agent's words and stays out of logs.
                 WidgetStore.logger.notice("widgets: no stored widget for directive \(id, privacy: .public)")
             }
@@ -137,6 +147,7 @@ final class WidgetStore {
     /// Try Again on "Couldn't load this widget": the chat's rows once more.
     func retryMissing(_ id: String, conversation: ConversationModel?) {
         missing.remove(id)
+        missingProblem[id] = nil
         loadMissing(id, conversation: conversation)
     }
 
@@ -210,9 +221,11 @@ final class WidgetStore {
     var authProblem: [String: AuthProblem] = [:]
 
     struct AuthProblem: Equatable {
-        var message: String
-        /// The device has no Face ID, Touch ID or passcode: Settings can fix it (`docs/setup.md`).
-        var opensSettings = false
+        var problem: Problem
+        /// The cause, the fix and where else to answer, in the alert's one message.
+        var message: String { ([problem.cause] + problem.fix + [problem.fallback]).compactMap(\.self).joined(separator: " ") }
+        /// Settings can fix it (`docs/setup.md`).
+        var opensSettings: Bool { problem.actions.contains { if case .openSettings = $0 { true } else { false } } }
     }
 
     /// The plugin's commands that aren't about one chat (the signing key, marking known chats) go
@@ -238,7 +251,9 @@ final class WidgetStore {
             try await client.registerKey(deviceID: PushShared.current.deviceID, publicKey: publicKey, name: ConversationModel.widgetDevice)
             registeredGeneration = generation
         } catch {
-            WidgetStore.logger.notice("widgets: registering the signing key failed (\(BotRoster.describe(error), privacy: .public))")
+            // Tried again at the next connect and before the next signed answer, so nothing to
+            // show; a key that never lands shows as that answer's refusal (`docs/errors.md` §13.3).
+            Self.logFailure("registering the signing key", error)
         }
     }
 
@@ -246,7 +261,15 @@ final class WidgetStore {
     func forgetDevice() {
         guard registeredGeneration != nil, let client = pluginClient() else { return }
         let deviceID = PushShared.current.deviceID
-        Task { try? await client.removeKey(deviceID: deviceID) }
+        Task {
+            do {
+                try await client.removeKey(deviceID: deviceID)
+            } catch {
+                // The gateway is going from this device, so there's nowhere left to say it. The
+                // plugin keeps an unused key, which signs nothing without this device.
+                WidgetStore.logFailure("forgetting this device's key", error)
+            }
+        }
     }
 
     /// An answer that needs Face ID or Touch ID and the device's signature: asked first, signed,
@@ -267,12 +290,11 @@ final class WidgetStore {
                 conversation.sendWidgetAnswer(signed)
             } catch DeviceWidgetSigner.Failure.cancelled {
                 // Nothing was sent; the buttons are as they were.
-            } catch DeviceWidgetSigner.Failure.unavailable {
-                authProblem[answer.widgetID] = AuthProblem(
-                    message: String(localized: "This needs Face ID, Touch ID or a passcode, and this device has none set up. Answer it on another device, or set one up.") + " " + DeviceSetup.passcodePath,
-                    opensSettings: true)
+            } catch DeviceWidgetSigner.Failure.refused(let reason) {
+                authProblem[answer.widgetID] = AuthProblem(problem: .widgetSigner(reason, passcodePath: DeviceSetup.passcodePath))
             } catch {
-                authProblem[answer.widgetID] = AuthProblem(message: String(localized: "Couldn’t confirm it’s you, so nothing was sent."))
+                WidgetStore.logFailure("confirming an answer", error)
+                authProblem[answer.widgetID] = AuthProblem(problem: .widgetSigner(.failed, passcodePath: DeviceSetup.passcodePath))
             }
         }
     }
@@ -310,7 +332,8 @@ final class WidgetStore {
                     try await client.markSessions(batch)
                     self?.bulkMarked.formUnion(batch)
                 } catch {
-                    WidgetStore.logger.notice("widgets: marking known chats failed (\(BotRoster.describe(error), privacy: .public))")
+                    // Marked again at the next connect; each chat opened is marked on its own (§11).
+                    WidgetStore.logFailure("marking known chats", error)
                     return
                 }
             }
@@ -364,7 +387,8 @@ final class WidgetStore {
             let outcome = ClientAnnouncements.outcome(of: error)
             announcements.record(outcome, profile: profile)
             if outcome == .failed, !(error is CancellationError) {
-                WidgetStore.logger.notice("widgets: telling the plugin which app sends the turn failed (\(BotRoster.describe(error), privacy: .public))")
+                // The turn goes anyway; `announcements` falls back to plain text (§11).
+                Self.logFailure("telling the plugin which app sends the turn", error)
             }
         }
     }

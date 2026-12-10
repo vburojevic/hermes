@@ -80,6 +80,9 @@ struct PendingChangesTests {
         #expect(note.message == "Job is running. It's back as it was.")
         let kept = RefusedChange("Couldn't run “Backups”", error: HermesError.server(status: 404, code: nil, message: "Job not found"), undone: false)
         #expect(kept.message == "Job not found")
+        // A bare reason still ends before the next sentence starts.
+        let bare = RefusedChange("Couldn't mark it unread", error: HermesError.server(status: 503, code: nil, message: "Gateway busy"))
+        #expect(bare.message == "Gateway busy. It's back as it was.")
     }
 }
 

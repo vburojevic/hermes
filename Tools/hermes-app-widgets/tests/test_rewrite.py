@@ -3,8 +3,10 @@ neutralising, the plain text on Telegram and the CLI, the app keeping directives
 scheduled tasks delivering to the app, the prompt section, and plain-word answers."""
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import sys
 import types
 from pathlib import Path
 
@@ -407,17 +409,38 @@ def test_the_app_can_mark_every_chat_at_once(live):
 # ---- a Bot Chat Hermes compacted
 
 
+@contextlib.contextmanager
+def session_store():
+    """This profile's session store, as ``(create, end)``: the storage interface on Hermes 0.23.4 and
+    newer, the ``SessionDB`` registry before it."""
+    try:
+        from persistence_assembly import open_persistence, profile_scope
+    except ImportError:
+        from hermes_state_registry import acquire, release_or_close
+        db = acquire()
+        try:
+            yield (lambda sid, source, parent=None: db.create_session(sid, source, parent_session_id=parent),
+                   db.end_session)
+        finally:
+            release_or_close(db)
+        return
+    from persistence.conversation.sessions import NewSession
+    store = open_persistence(profile_scope())
+    try:
+        yield (lambda sid, source, parent=None: store.sessions.create(
+                   NewSession(session_id=sid, source=source, parent_session_id=parent)),
+               store.sessions.end)
+    finally:
+        store.close()
+
+
 def compacted(*ids: str, source: str = "tui") -> None:
     """A conversation Hermes compacted from one session into the next, as its session store keeps it."""
-    from hermes_state_registry import acquire, release_or_close
-    db = acquire()
-    try:
+    with session_store() as (create, end):
         for parent, child in zip((None, *ids), ids):
-            db.create_session(child, source, parent_session_id=parent)
+            create(child, source, parent)
             if child != ids[-1]:
-                db.end_session(child, "compression")
-    finally:
-        release_or_close(db)
+                end(child, "compression")
 
 
 def test_a_bot_chat_the_app_marked_stays_its_own_after_compaction(live):
@@ -431,6 +454,12 @@ def test_a_bot_chat_the_app_marked_stays_its_own_after_compaction(live):
     reply = 'Drizzle until 3, then dry.\n\n::widget{id="w_core0001" alt="Lisbon weather"}'
     assert transform(reply, "tui", "sess-core-3") == reply
     assert "sess-core-3" in live._marked_sessions()  # marked for the next time, and for the app
+    try:
+        import persistence_assembly  # noqa: F401
+    except ImportError:
+        return
+    # Hermes 0.23.4 and newer: the lineage came through the storage interface, not the stand-in that warns.
+    assert "hermes_state_registry" not in sys.modules and "hermes_state" not in sys.modules
 
 
 def test_a_compaction_of_a_chat_that_isnt_the_apps_stays_text(live):
@@ -438,13 +467,9 @@ def test_a_compaction_of_a_chat_that_isnt_the_apps_stays_text(live):
     assert live.prompt_section({"platform": "desktop", "session_id": "sess-desktop-2"}) == ""
     assert reminders("sess-desktop-2", "desktop") == []
     # A branch of an app chat is a conversation of its own: the app marks it when it opens it.
-    from hermes_state_registry import acquire, release_or_close
-    db = acquire()
-    try:
-        db.create_session("sess-app-root", "tui")
-        db.create_session("sess-app-branch", "tui", parent_session_id="sess-app-root")
-    finally:
-        release_or_close(db)
+    with session_store() as (create, _):
+        create("sess-app-root", "tui")
+        create("sess-app-branch", "tui", "sess-app-root")
     live.mark_session("sess-app-root")
     assert live.prompt_section({"platform": "tui", "session_id": "sess-app-branch"}) == ""
 

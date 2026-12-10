@@ -102,8 +102,8 @@ open block waits.
 
 `WidgetReader.read` decides between drawing a widget and showing its text:
 
-1. An unknown `type`, or a `v` above 1, shows `fallback_text` with "Update Hermes to see this
-   widget" in the widget menu.
+1. An unknown `type`, or a `v` above 1, shows `fallback_text` with "Update the Hermes app to see
+   this widget" and how to update under it (`docs/errors.md` §13.3 `widget.unknownType`).
 2. The payload is validated against the full JSON Schema 2020-12 schemas (`JSONSchemaValidator`,
    no dependency; every keyword the schemas use, `unevaluatedProperties` annotations included,
    formats as assertions).

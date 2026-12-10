@@ -56,14 +56,21 @@ second.
    or sign-in that can't work starts Bot Mode stopped. A refused sign-in, at connect or
    mid-session, stops Bot Mode until the sign-in, the address or Bot Mode changes, Save signs in
    again, or the person checks again; until then the app sends the backend nothing. A socket
-   closed with 4401 means the sign-in was refused; 4403 means the host or origin isn't allowed.
+   closed with 4401 means the sign-in was refused; 4403 means the host or origin isn't allowed, or
+   (Hermes Agent 1.0) the socket's ticket is for another Bot's profile. 4514 means the backend
+   lost its own link to the gateway, and the app reconnects as for any other drop.
    Connecting never waits for `/api/status`: on a busy Mac it's the dashboard's slowest call (it
    asks the gateway, every profile, memory and disk), and a proxy in front of it answers 502
    after its own timeout. The roster reads it once the socket is open, for the version, and again
-   only after the backend restarts (a new `replay_epoch`).
+   only after the backend restarts (a new `replay_epoch`). The one exception is a socket still
+   waiting after 4 s: the roster then reads it every 4 s, off the connect path, and while Hermes
+   Agent 1.0's `session_relay.state` says `starting` (the backend is still bringing up the gateway
+   its chats run on) the composer says "Starting Hermes…" instead of "Connecting…". The reads stop
+   when the socket is ready, fails or is closed; an older backend sends no `session_relay`, so it
+   keeps "Connecting…".
 
-After the socket opens, the app waits for the `gateway.ready` event (up to 60 s; a busy Mac can
-take most of a minute), notes its `replay_epoch` (the backend process's; a session's own epoch
+After the socket opens, the app waits for the `gateway.ready` event (up to 90 s; a busy Mac can
+take most of a minute, and Hermes Agent 1.0 waits up to 60 s for a gateway that's starting), notes its `replay_epoch` (the backend process's; a session's own epoch
 rides on its events, and a chat's catch-up sends that one, `docs/chat.md` §2) and `heartbeat`, then sends
 `client.capabilities {server_requests: true}` once. Without that, approvals and questions are never
 delivered. The app doesn't call `gateway.capabilities`.
@@ -431,6 +438,8 @@ an iPad scene in the background) stops until one does.
   "<Mac> is busy…" or "busy, replies are slow", in a chat or a Bot Chat.
 - With the mock backend on `--slow-status 40`, the Bots connect in a second or two and the version
   fills in later; quitting and relaunching the app shows the Bots at once.
+- With the mock backend on `--session-relay --cold-start 20`, a launch shows "Starting Hermes…" in
+  the composer after about 4 s, then connects once the cold start ends, without a tap.
 - With the mock backend on `--slow-history 15`, a fresh install opening Ops and sending "marathon"
   at once (`-HERMES_SEND_HERE "marathon please" -HERMES_SEND_HERE_AFTER 6`): about 15 s later
   Ops's history is above the message while the reply still works, and it stays when the reply ends.

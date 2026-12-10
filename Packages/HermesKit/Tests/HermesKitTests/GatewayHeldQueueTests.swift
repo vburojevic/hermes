@@ -165,6 +165,16 @@ struct GatewayHeldQueueTests {
         #expect(GatewayQueue.queuedPrompt(in: idle) == nil)
     }
 
+    @Test func aHiddenHeldRowIsNeverThePersonsMessage() throws {
+        // Hermes 1.0 lists model-facing text (a widget intent, a goal control) with `display_kind: hidden`.
+        let onlyHidden = try #require(JSONValue.parse(
+            #"{"pending":[{"status":"started","text":"running"},{"status":"queued","text":"widget intent","display_kind":"hidden"}]}"#))
+        #expect(GatewayQueue.queuedPrompt(in: onlyHidden) == nil)
+        let behind = try #require(JSONValue.parse(
+            #"{"pending":[{"status":"queued","text":"widget intent","display_kind":"hidden"},{"status":"queued","text":"mine"}]}"#))
+        #expect(GatewayQueue.queuedPrompt(in: behind) == "mine")
+    }
+
     @Test func theBaselineIsTheFirstHeldMessagesAndGoesWithTheTray() {
         var held = GatewayHeldQueue<Message>()
         held.hold("first", item: Message(text: "first"), after: 4)

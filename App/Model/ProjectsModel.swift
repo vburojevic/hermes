@@ -571,11 +571,16 @@ final class ProjectsModel {
     }
 
     /// Moves a chat to a project's primary folder. Hermes moves its workspace; a running turn
-    /// follows.
+    /// follows. Hermes 1.0 moves it with `session.mutate` and refuses mid-reply
+    /// (`docs/projects.md` §3).
     func move(_ session: HermesSession, to projectID: String) async throws {
         guard let client else { throw GatewaySocket.Failure.notConnected }
         guard let cwd = project(projectID)?.primaryPath else { throw GatewayRPCError(code: 4016, message: String(localized: "This project has no folder yet.")) }
-        _ = try await client.moveSession(sessionKey: session.id, to: cwd)
+        if let mutation = try await workspace?.roster?.sessionMutation(profile: nil) {
+            _ = try await mutation.apply(sessionID: session.id, operation: "workspace", payload: ["cwd": .string(cwd)])
+        } else {
+            _ = try await client.moveSession(sessionKey: session.id, to: cwd)
+        }
         placedSessions[session.id] = projectID
         sessionIndex[session.id] = projectID
         await refresh(includeProjects: false)

@@ -640,13 +640,14 @@ def public_session(s, listing):
 
 
 # Mock-only: the next N read marks (`unread: false`) are refused with 503, as a busy gateway does
-# (`POST /api/mock/fail-reads {count}` on the backend), for the app's read outbox.
-FAILED_READS = {"count": 0}
+# (`POST /api/mock/fail-reads {count, unread}` on the backend), for the app's read outbox; with
+# `unread: true` Mark as Unread (`unread: true`) is refused too.
+FAILED_READS = {"count": 0, "unread": False}
 
 
-def take_failed_read() -> bool:
+def take_failed_read(unread: bool = False) -> bool:
     with LOCK:
-        if FAILED_READS["count"] <= 0:
+        if FAILED_READS["count"] <= 0 or (unread and not FAILED_READS.get("unread")):
             return False
         FAILED_READS["count"] -= 1
         return True
@@ -1727,7 +1728,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         body = self.body()
         m = re.fullmatch(r"/api/sessions/([^/]+)", path)
-        if m and body.get("unread") is False and take_failed_read():
+        if m and isinstance(body.get("unread"), bool) and take_failed_read(body["unread"]):
             return self.error(503, "Gateway busy", "busy")
         if m and m.group(1) in SESSIONS:
             # api_server.py's PATCH: these fields only, flags as booleans; `unread` moves the read
@@ -1794,7 +1795,10 @@ MODEL_OPTIONS = {
         {"slug": "openrouter", "name": "OpenRouter", "is_current": True, "is_user_defined": False, "authenticated": True,
          "models": ["anthropic/claude-sonnet-4.6", "anthropic/claude-opus-4.6", "openai/gpt-5", "x-ai/grok-4.5", "google/gemini-3-pro", "deepseek/deepseek-v4", "qwen/qwen3-coder", "moonshotai/kimi-k2"],
          "featured_models": ["anthropic/claude-sonnet-4.6", "openai/gpt-5", "x-ai/grok-4.5", "google/gemini-3-pro"], "total_models": 8,
-         "capabilities": {"openai/gpt-5": {"fast": True, "reasoning": True}},
+         # Hermes 1.0 adds a model's own declared levels (hermes_cli/inventory.py@v1.0.0:577-579), only
+         # when it declares some; the other models offer the whole ladder.
+         "capabilities": {"openai/gpt-5": {"fast": True, "reasoning": True,
+                                           "reasoning_efforts": ["low", "medium", "high"]}},
          "pricing": {"anthropic/claude-sonnet-4.6": {"input": "$3.00", "output": "$15.00", "cache": None, "free": False}}},
         {"slug": "nous", "name": "Nous Portal", "is_current": False, "is_user_defined": False, "authenticated": True,
          "models": ["Hermes-4-405B", "Hermes-4-70B"], "featured_models": [], "total_models": 2},

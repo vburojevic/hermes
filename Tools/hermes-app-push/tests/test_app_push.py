@@ -151,7 +151,8 @@ def test_every_notice_kind_is_one_the_relay_forwards(hermes):
     assert module.MEMORY in categories
 
 
-def wait_for(predicate, timeout=6.0):
+def wait_for(predicate, timeout=15.0):
+    # Generous: the first approval imports half of Hermes, and on a busy machine that alone took over 6 s.
     deadline = time.time() + timeout
     while time.time() < deadline:
         found = predicate()
@@ -159,6 +160,15 @@ def wait_for(predicate, timeout=6.0):
             return found
         time.sleep(0.05)
     raise AssertionError("timed out waiting")
+
+
+def gateway_wait():
+    """``_await_gateway_decision``, which Hermes Agent 1.0.0 moved to ``approval.gateway_wait``."""
+    try:
+        from approval.gateway_wait import _await_gateway_decision
+    except ImportError:  # Hermes before 1.0.0
+        from tools.approval_gateway_wait import _await_gateway_decision
+    return _await_gateway_decision
 
 
 def pushes_for(token, push_type=None):
@@ -205,7 +215,7 @@ def test_register_status_and_bad_input(hermes):
     status = json.loads(handler('status {"device_id": "dev-status"}'))
     assert status["registered"] and status["relay_registered"] and status["gateway"]["name"] == "Test Mac"
     manifest = re.search(r"^version: (\S+)$", (PLUGIN_DIR / "plugin.yaml").read_text(), re.M).group(1)
-    assert status["version"] == manifest == "1.4.9"  # VERSION in core.py and plugin.yaml move together
+    assert status["version"] == manifest == "1.4.10"  # VERSION in core.py and plugin.yaml move together
     assert status["preferences"]["tasks"] == "all" and status["preferences"]["bots"] == "mentions"
     bad = json.loads(handler('register {"device_id": "x", "token": "zz"}'))
     assert bad["ok"] is False and "malformed" in bad["error"]
@@ -219,7 +229,7 @@ def test_approval_notifies_with_request_id_and_withdraws_when_answered(hermes):
     _, handler = hermes
     key, token = make_device(handler, "approver")
     from tools import approval
-    from tools.approval_gateway_wait import _await_gateway_decision
+    _await_gateway_decision = gateway_wait()
     session = "20261014_approval_test"
     command = f"curl -H 'Authorization: Bearer {SECRET}' https://example.com/deploy"
     result = {}
@@ -256,7 +266,7 @@ def test_a_memory_save_request_has_its_own_category(hermes):
     _, handler = hermes
     key, token = make_device(handler, "memory")
     from tools import approval
-    from tools.approval_gateway_wait import _await_gateway_decision
+    _await_gateway_decision = gateway_wait()
     session = "20261016_memory_test"
     result = {}
     worker = threading.Thread(target=lambda: result.update(_await_gateway_decision(
@@ -283,7 +293,7 @@ def test_a_flagged_command_is_never_offered_allow_outside_the_app(hermes):
     _, handler = hermes
     key, token = make_device(handler, "flagged")
     from tools import approval
-    from tools.approval_gateway_wait import _await_gateway_decision
+    _await_gateway_decision = gateway_wait()
     session = "20261017_flagged_test"
     activity_token = os.urandom(40).hex()
     handler("activity " + json.dumps({"device_id": "dev-flagged", "token": activity_token, "session_id": session,
@@ -311,7 +321,7 @@ def test_a_card_fill_only_opens_the_chat(hermes):
     _, handler = hermes
     key, token = make_device(handler, "payment")
     from tools import approval
-    from tools.approval_gateway_wait import _await_gateway_decision
+    _await_gateway_decision = gateway_wait()
     session = "20261021_payment_test"
     activity_token = os.urandom(40).hex()
     handler("activity " + json.dumps({"device_id": "dev-payment", "token": activity_token, "session_id": session,
@@ -337,7 +347,7 @@ def test_a_card_fill_only_opens_the_chat(hermes):
 def test_approval_timeout_withdraws(hermes):
     _, handler = hermes
     key, token = make_device(handler, "timeout")
-    from tools.approval_gateway_wait import _await_gateway_decision
+    _await_gateway_decision = gateway_wait()
     session = "20261014_timeout_test"
     result = {}
     worker = threading.Thread(target=lambda: result.update(_await_gateway_decision(
@@ -616,7 +626,7 @@ def test_held_while_on_screen_then_sent_on_leaving(hermes):
     _, handler = hermes
     key, token = make_device(handler, "holder")
     from tools import approval
-    from tools.approval_gateway_wait import _await_gateway_decision
+    _await_gateway_decision = gateway_wait()
     session = "20261014_held"
     handler("presence " + json.dumps({"device_id": "dev-holder", "state": "foreground", "session_id": session}))
     worker = threading.Thread(target=lambda: _await_gateway_decision(
@@ -1423,6 +1433,54 @@ def reads_for(key, token):
     return [p for p in pushes_for(token, "background") if opened(key, p).get("kind") == "read"]
 
 
+class Chats:
+    """Creates, titles, deletes and archives chats in the session store as Hermes' own clients do, so its
+    ``on_session_delete`` fires. Hermes 0.23.4 and newer go through the storage interface (their ``hermes_state``
+    stand-in warns and has no archive); older ones through ``SessionDB``."""
+
+    def __init__(self):
+        try:
+            from persistence_assembly import open_persistence, profile_scope
+        except ImportError:
+            from hermes_state import SessionDB
+            self.db, self.store = SessionDB(db_path=HOME / "state.db"), None
+        else:
+            self.db, self.store = None, open_persistence(profile_scope(home=HOME))
+
+    def create(self, session_id, source="api_server", title=None):
+        if self.store is None:
+            self.db.create_session(session_id, source)
+            if title:
+                self.db.set_session_title(session_id, title)
+            return
+        from persistence.conversation.sessions import NewSession
+        self.store.sessions.create(NewSession(session_id=session_id, source=source))
+        if title:
+            self.store.sessions.set_title(session_id, title)
+
+    def delete(self, session_id) -> bool:
+        if self.store is None:
+            return self.db.delete_session(session_id)
+        import session_retention
+        from gateway.session_ingress_media import native_inputs_root
+        removed = self.store.sessions.delete(session_id, media_root=str(native_inputs_root()))
+        session_retention.after_sessions_removed(self.store, self.store.scope.profile_dir, removed,
+                                                 reason="delete", primary=session_id)
+        return bool(removed)
+
+    def archive(self, session_id) -> bool:
+        if self.store is None:
+            return self.db.set_session_archived(session_id, True)
+        import session_retention
+        change = self.store.sessions.set_archived(session_id, True)
+        session_retention.emit_session_deleted(self.store.scope.profile_dir, change.archived_ids, reason="archive",
+                                               primary=session_id)
+        return change.changed
+
+    def close(self):
+        (self.db or self.store).close()
+
+
 def read_times(body, kind="chats") -> dict:
     """A read push's (or notice's) ``read`` list of ``kind`` as {id: when it was read}."""
     return {key: at for key, at in body["read"][kind]}
@@ -1591,7 +1649,7 @@ def test_a_request_answered_elsewhere_comes_off_the_icon(reading):
     plugins, handler, push, later = reading
     key, token = make_device(handler, "asked-phone", reply_after=0)
     from tools import approval
-    from tools.approval_gateway_wait import _await_gateway_decision
+    _await_gateway_decision = gateway_wait()
     session = "20261021_badge_request"
     open_before = len(push.store.read()["requests"])
     presence(handler, "asked-phone", state="away", unread={"chats": [], "rooms": []}, listed={"chats": [session], "rooms": []},
@@ -1730,13 +1788,12 @@ def test_a_chat_deleted_or_archived_elsewhere_comes_off_the_badge(reading):
     it off every device's count, with a badge-only push and a read push so the app, woken, doesn't count it
     again. It once said 1 with nothing unread in the list until the app ran (plugin 1.4.7)."""
     plugins, handler, push, later = reading
-    from hermes_state import SessionDB
     key, token = make_device(handler, "gone-phone", reply_after=0)
     deleted, archived, kept, quiet = ("20261026_gone_deleted", "20261026_gone_archived", "20261026_gone_kept",
                                       "20261026_gone_quiet")
-    db = SessionDB(db_path=HOME / "state.db")
+    db = Chats()
     for session in (deleted, archived, kept, quiet):
-        db.create_session(session, "api_server")
+        db.create(session)
     counted = len(push.store.read()["requests"]) + 1
     presence(handler, "gone-phone", state="away", unread={"chats": [deleted], "rooms": []},
              listed={"chats": [deleted, archived, kept, quiet], "rooms": []}, badge=counted)
@@ -1744,7 +1801,7 @@ def test_a_chat_deleted_or_archived_elsewhere_comes_off_the_badge(reading):
     pushed = len(badges_for(token))
 
     # Deleted on the Mac, where the phone counted it unread as it left: the badge reaches what's left.
-    assert db.delete_session(deleted)
+    assert db.delete(deleted)
     assert push.store.read()["badges"]["dev-gone-phone"]["chats"] == []
     assert deleted not in push.store.read()["badges"]["dev-gone-phone"]["listed_chats"]
     assert later.delays(("badge", "dev-gone-phone")) == [3.0] and later.delays(("read", "dev-gone-phone")) == [3.0]
@@ -1761,7 +1818,7 @@ def test_a_chat_deleted_or_archived_elsewhere_comes_off_the_badge(reading):
     later.run()
     wait_for(lambda: badges_for(token)[-1]["payload"] == {"aps": {"badge": counted}})
     pushed = len(badges_for(token))
-    assert db.set_session_archived(archived, True)
+    assert db.archive(archived)
     record = push.store.read()["badges"]["dev-gone-phone"]
     assert record["chats"] == [] and archived not in record["listed_chats"]
     assert archived not in push.store.read()["delivered"]["dev-gone-phone"]["chats"]
@@ -1776,10 +1833,36 @@ def test_a_chat_deleted_or_archived_elsewhere_comes_off_the_badge(reading):
     # A chat no device counted or was sent anything for only leaves the lists: no read, no push.
     later.run()
     waiting = list(later.waiting)  # the archive's read push, waiting out the 30 s since the last one
-    assert db.delete_session(quiet)
+    assert db.delete(quiet)
     assert quiet not in push.store.read()["badges"]["dev-gone-phone"]["listed_chats"]
     assert quiet not in push.store.read()["reads"]["chats"]
     assert later.waiting == waiting
+    db.close()
+
+
+def test_a_notice_names_the_chat_by_its_title(reading):
+    """A notice names its chat by the title in Hermes' session store. Hermes 0.23.4 and newer read it through
+    the storage interface: their ``hermes_state`` stand-in has no title read, so chats once went untitled
+    there, and it warns that it goes away, so the plugin never loads it where the interface exists."""
+    plugins, handler, push, later = reading
+    key, token = make_device(handler, "titled-phone", reply_after=0)
+    titled, untitled = "20261209_titled_chat", "20261209_untitled_chat"
+    db = Chats()
+    db.create(titled, title="Garden plans")
+    db.create(untitled)
+    db.close()
+    push._titles.clear()
+
+    finish_turn(plugins, titled, "titled-1")
+    notice = wait_for(lambda: notices_for(key, token) and notices_for(key, token)[-1])
+    assert notice["title"] == "Garden plans"
+    assert push.chat_title(untitled) == ""
+    assert push.chat_title("20261209_no_such_chat") == ""
+    try:
+        import persistence_assembly  # noqa: F401
+    except ImportError:
+        return
+    assert "hermes_state" not in sys.modules and "hermes_state_registry" not in sys.modules
 
 
 def test_a_session_moved_to_another_profile_keeps_counting(reading):
@@ -2171,7 +2254,7 @@ def test_an_approval_withdrawn_by_stop_comes_off(reading):
     plugins, handler, push, later = reading
     key, token = make_device(handler, "stopped-phone", reply_after=0)
     from tools import interrupt
-    from tools.approval_gateway_wait import _await_gateway_decision
+    _await_gateway_decision = gateway_wait()
     session = "20261028_stopped_approval"
     before = _open_count(handler, "stopped-phone")
     result = {}

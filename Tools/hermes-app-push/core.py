@@ -22,7 +22,7 @@ from .relay import DEAD_TOKEN_REASONS, Delivery, Relay
 from .store import WAITING_KINDS, Store, recent_reads
 
 logger = logging.getLogger("hermes_app_push")
-VERSION = "1.4.9"
+VERSION = "1.4.10"
 
 DEFAULT_PREFERENCES = {
     "approvals": True,          # approvals and questions
@@ -107,9 +107,10 @@ class Push:
         if cached and time.time() - cached[0] < 120:
             return cached[1]
         title = ""
-        with contextlib.suppress(Exception):
-            from hermes_state import SessionDB
-            title = SessionDB().get_session_title(session_key) or ""
+        try:
+            title = _session_title(session_key)
+        except Exception:
+            logger.debug("app-push: couldn't read the chat's title", exc_info=True)
         self._titles[session_key] = (time.time(), title)
         return title
 
@@ -1052,6 +1053,24 @@ def _gateway_approvals(session_key: str) -> list[dict]:
         from tools.approval import list_gateway_approvals
         return list_gateway_approvals(session_key) or []
     return []
+
+
+def _session_title(session_id: str) -> str:
+    """The chat's title in this profile's session store, "" when it has none. Hermes 0.23.4 and newer
+    read it through the storage interface; their ``hermes_state`` stand-in warns and has no title read.
+    A missing store raises, like any other failure, and the caller logs it."""
+    try:
+        from persistence_assembly import open_persistence_reader, profile_scope
+    except ImportError:  # Hermes before the storage interface: the real SessionDB
+        from hermes_state import SessionDB
+        db = SessionDB()
+        try:
+            return db.get_session_title(session_id) or ""
+        finally:
+            db.close()
+    # A short wait, so a store another writer holds never keeps a hook waiting.
+    with open_persistence_reader(profile_scope().profile_dir, patience_s=1.0) as store:
+        return store.sessions.get_title(session_id) or ""
 
 
 def _origin(user_message: Any) -> str:

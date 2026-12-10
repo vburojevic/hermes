@@ -36,7 +36,7 @@ extension PushCenter {
         #if os(iOS)
         // Words only: a widget, private or not, never reaches the Live Activity (`docs/widgets.md` §8).
         let result = turn.map { Self.firstLine($0.previewText) }
-        (activities as? TurnActivityController)?.turnFinished(in: conversation, ok: ok, result: ok ? result : String(localized: "Didn’t finish"))
+        (activities as? TurnActivityController)?.turnFinished(in: conversation, ok: ok, result: ok ? result : Problem.pushActivityEnded(turn?.state))
         #else
         // The final text can land a moment after the turn ends (the transcript fetch).
         Task { [weak conversation] in

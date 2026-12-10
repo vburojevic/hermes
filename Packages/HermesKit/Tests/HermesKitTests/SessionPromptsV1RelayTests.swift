@@ -195,6 +195,17 @@ struct SessionPromptsV1RelayTests {
         #expect(RelayMirror.rewritesCreate(params))
     }
 
+    @Test func aNamedNewChatIsCreatedWithItsTitleInBothShapes() {
+        let chat = SessionWire.NewChat(requestKey: "k-1", title: "  Trip plans ")
+        for authority in [true, false] {
+            #expect(SessionWire.create(chat, sessionAuthority: authority)["title"] == .string("Trip plans"))
+        }
+        // A blank name is no name: Hermes titles the chat itself.
+        let blank = SessionWire.NewChat(requestKey: "k-2", title: "   ")
+        #expect(SessionWire.create(blank, sessionAuthority: true)["title"] == nil)
+        #expect(!RelayMirror.rewritesCreate(SessionWire.create(chat, sessionAuthority: true)))
+    }
+
     @Test func underTheAuthorityALiveTurnIsReadWithResume() {
         let call = SessionWire.readLiveTurn(sessionID: "rt-7f3a", profile: "researcher", sessionAuthority: true)
         #expect(call.method == "session.resume")

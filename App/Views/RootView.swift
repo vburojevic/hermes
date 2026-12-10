@@ -211,6 +211,18 @@ struct RootView: View {
         } message: {
             Text(app.storageError ?? "")
         }
+        // A Mark as Unread Hermes didn't take, from any list that offers it (`docs/errors.md`
+        // §14.6 `inbox.sync`).
+        .alert(
+            app.currentWorkspace?.unread.refusal?.title ?? "",
+            isPresented: Binding(
+                get: { app.currentWorkspace?.unread.refusal != nil },
+                set: { if !$0 { app.currentWorkspace?.unread.refusal = nil } })
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(app.currentWorkspace?.unread.refusal?.message ?? "")
+        }
         .onOpenURL { url in
             if !openChatLink(url), !openBoardLink(url) { router.open(url) }
         }

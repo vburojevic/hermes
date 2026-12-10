@@ -1113,7 +1113,7 @@ a profile" with no Open Settings.
 | `perm.photos` | `DeviceSetup.swift:117-134`; `MediaViewerChrome.swift:283-290` | Photos is denied or restricted (iOS) | Setup row; Save to Photos alert | "You can't save pictures from a chat to Photos." / "You can still share them." / "In Settings → Apps → Hermes → Photos, choose Add Photos Only." / "Photos is off for Hermes" | Open Settings only when denied | Restricted gets no words | **Partly done.** Setup as `perm.camera`; the Save to Photos alert: **Done.** Same words as Setup, Open Settings only when denied. As `perm.camera`; a failed save that isn't a denial is §10 `media.photoFailed` |
 | `perm.notifications` | `NotificationSettingsView.swift:32-33`, `:172-218`; `SetupCenter.swift:177-193` | Notifications are denied | Settings card (every section disabled); Setup row | "Notifications are off" / "Hermes can't reach you when it needs an answer. Turn them on in \(systemSettingsName)." | Open \(systemSettingsName) | No | Not done: residue node (needs `NotificationSettingsView.swift`, `SetupCenter.swift`). Unchanged; the Mac path names Notifications → Hermes |
 | `perm.notificationsAsk` | `NotificationSettingsView.swift:35-43`; `SetupCenter.swift:188-193` | Never asked | Section footer; Setup row | "Hermes asks when it first needs you…" / "Hermes can't notify you yet." | Turn On Notifications | No | Unchanged |
-| `perm.notificationsPrime` | `PushCenter.swift:278-287`, `:300-303`; `PushSheets.swift:38-44` | The person denies at the system prompt, or the request throws | The prime sheet closes | (none) | None | **Yes**: `try?` | Not done: residue node (needs `PushCenter.swift`, `PushSheets.swift`). The sheet stays and shows `perm.notifications`; a thrown error shows "Couldn't ask for notifications" + Copy details |
+| `perm.notificationsPrime` | `PushCenter.swift:278-287`, `:300-303`; `PushSheets.swift:38-44` | The person denies at the system prompt, or the request throws | The prime sheet closes | (none) | None | **Yes**: `try?` | **Done.** The sheet stays and shows `perm.notifications` (`Problem.notificationsOff`: the path and Open Settings); a thrown error shows "Couldn't ask for notifications" with Try Again and Copy Details (`Problem.notificationsAskFailed`) |
 | `perm.faceID` | `DeviceSetup.swift:138-158` | No passcode, or Face ID or Touch ID is off for Hermes | Setup row | "Approvals in widgets need Face ID, Touch ID or a passcode on this device, and none is set up." / "\(title) is off for Hermes." / "Approvals in widgets ask for your passcode instead." | Open Settings (biometry off only); steps | No | **Done.** Unchanged; the Mac path reads "In System Settings → Touch ID & Password, set up Touch ID." |
 | `perm.iCloud` | `PluginAnswers.swift:397-419` | iCloud is off or signed out | Setup row (hidden suggestions) | "iCloud is off or signed out on this device." / "Plugins you hide stay hidden on this device only." / the path | None | No | **Done.** Open Settings on iOS opens Hermes's page in Settings, which has no iCloud link, so the path stays; the Mac shows the path. Adds Open Settings on iOS |
 | `perm.localNetwork` | `HermesError.swift:56`, recovery `:123`; `RouteWatcher.swift:80-105`; `BotWorkspace.swift:1189-1199`; `ChatScreen.swift:966-970` | \(host) is on the local network and Local Network is off for Hermes | Chat `ConnectionBanner` only; pairing, the editor, the Mac welcome, the roster and Setup show "Can't reach" (§5) | "Hermes isn't allowed on your local network." + "\(host) is on your local network. Turn on Local Network for Hermes in Settings → Privacy & Security → Local Network." | Open Settings, which always opens the Local Network pane, also for Wi-Fi off and Mobile Data off | **Yes** off the chat screen; the Mac gets the iOS path | **Partly done.** The chat banner's button opens the pane for the cause it shows (Local Network, or this app's page for Wi-Fi or Mobile Data). Pairing, the gateway editor, the Mac welcome and the roster: **Done.** A failure to reach a local address asks the system whether Local Network is off (`LocalNetworkAccess.explaining`) and shows `conn.localNetwork` with Open Settings and Check Again. The Setup row "Local network": deferred by ruling to its own follow-up, because it needs a design first. The §5 `conn.localNetwork` target on every surface; a Setup row "Local network" (ready, off, not asked) whenever a saved gateway has a local address; Open Settings opens the pane for the cause it shows |
@@ -1164,9 +1164,23 @@ background) with Copy Details. `push.testFailed` reads "The test didn't arrive."
 plugin's words or the short cause; with no Bot Mode it says the test goes through Bot Mode and
 offers Link Bot Mode. Tested in `ProblemAreasTests`.
 
-Not done: push follow-up node: `push.sheetClosed` (the 60 s give-up), `push.relay` (a missing
-field still reads ok), `push.timeSensitive`, `push.malformed` and `push.activityEnded`. Not
-changed here either: `push.refused` and `push.offline` on the row.
+`push.sheetClosed`: the setup sheet stays open on a `HeldProblemCard`. A check that ends offline or
+unregistered says "Notifications aren't on for \(gateway) yet" with the row's reason
+(`Problem.pushSetupEnded`); a plugin that doesn't answer for 60 s says "\(gateway) didn't finish
+turning on notifications" (`Problem.pushSetupNoAnswer`). Both offer Check Again, which runs the
+check again with a new 60 s wait; Try Again would read as resending a request that never failed.
+`push.relay`: `AppPushClient.RelayHealth` reads a missing `relay` or `relay_error` field as unknown,
+never ok. Unknown is "Couldn't check the push relay" with Check Again; failing is "The push relay
+isn't answering" with a cause sorted from the plugin's words (timed out, unreachable, rate limited,
+refused, the relay's server, or an error the app doesn't recognize) and only the HTTP status under Copy Details. Both say that until then
+what the gateway needs shows only while Hermes is open, in Settings → Notifications and on Setup
+(unknown, or Partly set up while failing). `push.malformed` names the plugin's version and adds
+Update when it's older than `AppPlugin.push.minimumVersion` (`Problem.pushMalformed`).
+`push.timeSensitive`: the Needs you footer in Settings → Notifications and Setup's Partly set up row
+both offer Open Settings. `push.activityEnded` ends the Live Activity on "Didn't finish: \(short
+cause)", the §8 headline cut at 80 characters, or "Didn't finish: it was stopped". Tested in
+`NotificationProblemTests` and `PushSetupFlowTests`. Not changed: `push.refused` and `push.offline`
+on the row.
 
 ### 13.2 Notices and answers from a notification
 
@@ -1186,7 +1200,12 @@ with the §5 or §7.2 short cause, `answerUnknownGateway` (also for a Live Activ
 gone) and `answerNoBotMode`. Only `.expired` and `.notPending` keep "Already answered". A post that
 fails is logged as domain and code. Tested in `ProblemAreasTests`.
 
-Not done: push follow-up node: `push.undecryptable`.
+`push.undecryptable`: the Notification Service still shows the relay's kind-only text, and now
+counts each notice it couldn't open in the app group with its reason (no key, a newer format,
+damaged, out of time) and envelope version (`PushShared.noteUnreadable`). Settings →
+Notifications shows "A notification couldn't be read on this device" (or the count) with the
+reason's fix, Check Again (forgets the count and sends this device's keys to every gateway) and
+Copy Details. Tested in `NotificationProblemTests`.
 
 ### 13.3 Widgets
 
@@ -1214,8 +1233,16 @@ offers Install….
 down or signed out, the gateway offline; `Problem.widgetNotSent`), in a chat and a group chat,
 and Try Again sends the same answer again. Tested in `ProblemAreasTests`.
 
-Not done: push follow-up node: `widget.signer`, `widget.missing` and `widget.unknownType`. Not
-changed here either: `widget.announce`, `widget.resolution` and `widget.invalid`.
+`widget.signer`: the "Not sent" alert reads "Couldn't confirm it's you, so nothing was sent"
+with a cause per `LAError` (no passcode, nothing enrolled, biometry off or unavailable, locked
+out, not recognized), its fix, Open Settings where Settings has the switch, and "You can answer it
+on another device." A signing key that can't sign still sends the answer after Face ID or Touch
+ID, and Setup → Widgets shows Partly set up: "Answers go without this device's signature"
+(`Problem.widgetUnsigned`). `widget.missing` says why: the widget isn't in the chat anymore, or
+the §5 or §7.2 short cause with Try Again and Copy Details. `widget.unknownType` reads "Update the
+Hermes app to see this widget" with the App Store or Check for Updates path, shown as text until
+then. Tested in `NotificationProblemTests`. Not changed: `widget.announce`, `widget.resolution`
+and `widget.invalid`.
 
 ## 14. Setup, Settings and other areas
 
@@ -1351,7 +1378,12 @@ manager (`pw.unlock`) says "\(manager) didn't unlock." with the short cause; a r
 doesn't know reads "Hermes didn't unlock \(manager): \(first line)", never a wrong password. A
 source change that fails (`pw.failed`) gives the short cause.
 
-Not done: push follow-up node: `inbox.sync`'s Mark Unread, which still fails quietly.
+`inbox.sync`: a Mark Unread that fails puts the row back and shows "Couldn't mark it unread" with
+the short cause (`UnreadStore.refusal`, a `RefusedChange` alert). An older gateway with no read
+marks and no Bot Mode has nowhere to send it: there the dot stays on this device only, as before,
+and the refusal is logged. Reading and sharing read marks
+stay quiet: the gateway's own card already shows when it's down, the next recheck asks again,
+and each failure is logged as domain and code.
 
 ## 15. Failures that show nothing
 
@@ -1433,7 +1465,7 @@ Line numbers are as in the family sections. Rows that a family table already cov
 
 | Where | What happens | Target |
 |---|---|---|
-| `PushCenter.swift:278-287`; `PushSheets.swift:42-43` | A denial at the system prompt closes the prime sheet with no word | §13 `push.sheetClosed`: the sheet says notifications are off and how to turn them on |
+| `PushCenter.swift:278-287`; `PushSheets.swift:42-43` | A denial at the system prompt closes the prime sheet with no word | §12 `perm.notificationsPrime`: the sheet says notifications are off and how to turn them on |
 | `PushCenter.swift:456`, `:465`, `:646-649`, `:686`, `:725`, `:778`, `:820`, `:854`, `:872`, `:943-944`, `:1148-1149`; `PushCenter+Reading.swift:162-168` | Registering, keeping off, leaving, preferences, presence, badges, read sync and faces fail quietly | Registration and preference failures show on the Notifications card (§13.1); presence, badges and read sync stay quiet and log |
 | `AppPushClient.swift:128`, `:235` | A missing relay answer defaults to "ok" | Missing reads as "couldn't check" (§13 `push.relay`) |
 | `TurnActivityController.swift:178`, `:195` | The Live Activity token isn't registered, so remote updates stop | §13 `push.liveActivities`: the activity says it updates when the app is open |
@@ -1451,8 +1483,12 @@ Of these, the answer from a notification, the widgets tool read, the Board's per
 tasks, routines, Learned, memory, checkpoints, Passwords and the browser settings now keep their
 error and show it (§13.2, §13.3, §14.4 to §14.6). The rest of the list stays as it is.
 
-Not done: push follow-up node: the push and widget rows above (registration, relay, the Live
-Activity token, decryption, the signer and widget batches) and the inbox's Mark Unread.
+The push and widget rows show their state as §12, §13.1 to §13.3 and §14.6 describe: the prime
+sheet's denial, the relay's missing answer, decryption, the signer and Mark Unread. What stays
+quiet is logged as domain and code, with a comment at each site saying why nothing shows:
+keeping push off, leaving, preferences, presence, badges, the Live Activity token and its end
+(each heals at the next check, registration or turn), read marks and counts (the gateway's card
+already shows an outage), and the local caches an older build may have written in another shape.
 
 ## 16. Platform differences
 

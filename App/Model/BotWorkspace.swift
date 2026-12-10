@@ -861,10 +861,12 @@ final class BotWorkspace: Identifiable {
     var pendingNewTask: TaskPrefill?
 
     /// - Parameter fromHome: started on that project's home (Talk), so Back returns to it.
-    func startNewChat(inProject projectID: String? = nil, fromHome: Bool = false) {
+    func startNewChat(inProject projectID: String? = nil, fromHome: Bool = false, title: String? = nil) {
         if !draft.isEmpty || draft.sessionID != nil || (projectID != nil && draft.placement?.projectID != projectID) {
             draft = ConversationModel(workspace: self)
         }
+        // `/new <name>`: the chat is created with that name. A plain New Chat clears an earlier one.
+        draft.newChatTitle = title
         if let projectID {
             draft.placement = projects.placement(in: projectID)
         }

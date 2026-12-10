@@ -232,6 +232,11 @@ final class BotRoster {
             ConnectionLog.logger.notice("bots: \(self.isBusy ? "busy" : "no longer busy", privacy: .public)")
         }
     }
+    /// A connect has waited a while and the backend says it's still starting the gateway
+    /// (Hermes Agent 1.0, `docs/connecting-and-voice.md` §1): "Starting Hermes…", not "Connecting…".
+    private(set) var isStartingHermes = false
+    /// Asks `/api/status` beside a slow connect, never in its way (`watchForStartingHermes`).
+    @ObservationIgnored private var startingProbe: Task<Void, Never>?
     /// Decides `isBusy` (`docs/connecting-and-voice.md` §3): the person's own turns are no sign,
     /// and busy clears by itself half a minute after the last sign once roster reads are quick.
     @ObservationIgnored private var busySignal = BusySignal()
@@ -572,7 +577,15 @@ final class BotRoster {
                 }
                 _ = try await client.discoverSessionToken()
             }
-            let socket = try await openSocket()
+            watchForStartingHermes(generation: generation)
+            let socket: GatewaySocket
+            do {
+                socket = try await openSocket()
+                endStartingWatch()
+            } catch {
+                endStartingWatch()
+                throw error
+            }
             guard isCurrent() else {
                 await socket.close()
                 return
@@ -659,6 +672,32 @@ final class BotRoster {
             handleConnectFailure(error)
         }
     }
+
+    /// A cold Hermes Agent 1.0 backend holds a new socket until its gateway is up, up to a minute
+    /// (`web_server_session_relay.py` `_SETTLE_S`). Connecting never waits for `/api/status`, the
+    /// dashboard's slowest call, so it's read beside a connect that's still waiting after a few
+    /// seconds, and again every few while it waits.
+    private func watchForStartingHermes(generation: Int) {
+        startingProbe?.cancel()
+        let client = client
+        startingProbe = Task { [weak self] in
+            try? await Task.sleep(for: Self.startingProbeDelay)
+            while !Task.isCancelled {
+                let starting = (try? await client.status())?.gatewayStarting ?? false
+                guard !Task.isCancelled, let self, generation == self.connectGeneration, !self.state.isOnline else { return }
+                if self.isStartingHermes != starting { self.isStartingHermes = starting }
+                try? await Task.sleep(for: Self.startingProbeDelay)
+            }
+        }
+    }
+
+    private func endStartingWatch() {
+        startingProbe?.cancel()
+        startingProbe = nil
+        isStartingHermes = false
+    }
+
+    private static let startingProbeDelay = Duration.seconds(4)
 
     /// A refusal that a backend with a password gives a client signing in by itself.
     private static func mayNeedPassword(_ error: any Error) -> Bool {
@@ -988,6 +1027,7 @@ final class BotRoster {
         endPause()
         versionTask?.cancel()
         versionTask = nil
+        endStartingWatch()
         pumpTask?.cancel()
         pollTask?.cancel()
         reconnectTask?.cancel()
@@ -1555,6 +1595,36 @@ final class BotRoster {
             ConnectionLog.logger.notice("chat: a stop wasn't taken (\(failure.domain, privacy: .public) \(failure.code, privacy: .public))")
             return BotStopOutcome(authority: authority, error: error)
         }
+    }
+
+    /// Steers or redirects a Bot Chat's running turn (`method`: `session.steer` or
+    /// `session.redirect`, `SessionWire.correction`). `generation` names the turn's execution,
+    /// asked only of the session authority; it throws when the turn can't be named, and so does this.
+    func correct(_ method: String, sessionID: String, profile: String?, text: String,
+                 generation: () async throws -> Int?) async throws -> JSONValue {
+        let socket = try await liveSocket()
+        let authority = await socket.sessionAuthority
+        let params = try SessionWire.correction(sessionID: sessionID, text: text, profile: profile,
+                                                generation: authority ? try await generation() : nil,
+                                                sessionAuthority: authority)
+        return try await socket.request(method, params)
+    }
+
+    /// Changes to a stored chat (branch, rewind, move) when the socket's gateway has the session
+    /// authority, which takes them only as `session.mutate`; nil for an older gateway, which keeps
+    /// its one-call methods (`SessionMutation`).
+    func sessionMutation(profile: String?) async throws -> SessionMutation? {
+        guard try await sessionAuthority() else { return nil }
+        return SessionMutation(profile: profile) { [weak self] method, params in
+            guard let self else { throw GatewaySocket.Failure.notConnected }
+            return try await self.request(method, params)
+        }
+    }
+
+    /// Whether the socket's gateway has the session authority, read from the socket carrying the
+    /// next call, since a reconnect may reach another Hermes.
+    func sessionAuthority() async throws -> Bool {
+        await (try liveSocket()).sessionAuthority
     }
 
     /// The shared socket, once it can carry a request.
@@ -2530,7 +2600,11 @@ final class BotRoster {
         let result = try await request("cron.manage", [
             "action": .string(paused ? "pause" : "resume"), "profile": .string(name), "name": .string(routine.id),
         ])
-        try Self.checkCron(result)
+        do {
+            try Self.checkCron(result)
+        } catch {
+            throw (paused ? RoutineRefusal.pause(error) : nil) ?? error
+        }
         return result["job"].flatMap(BotRoutine.init(json:))
     }
 
@@ -2542,7 +2616,11 @@ final class BotRoster {
     }
 
     func runRoutineNow(_ routine: BotRoutine, for name: String) async throws {
-        try await client.triggerRoutine(id: routine.id, profile: name)
+        do {
+            try await client.triggerRoutine(id: routine.id, profile: name)
+        } catch {
+            throw RoutineRefusal.runNow(error) ?? error
+        }
     }
 
     private static func checkCron(_ result: JSONValue) throws {

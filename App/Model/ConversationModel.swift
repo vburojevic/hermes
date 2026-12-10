@@ -90,6 +90,9 @@ final class ConversationModel: Identifiable {
     /// When the turn running at the last attach started (`turn_started_at`), to tell a turn Hermes
     /// took for a lost send from an older one.
     @ObservationIgnored private var attachedTurnStartedAt: Date?
+    /// This connection's hold on the chat's session under Hermes 1.0 (`subscription_id` from
+    /// `session.resume`), which `session.detach` names.
+    @ObservationIgnored private var attachedSubscriptionID: String?
     /// Why the last turn didn't finish, shown under the transcript.
     private(set) var turnError: TurnFailure? {
         didSet { if turnError != oldValue { workspace?.activity.conversationChanged() } }
@@ -131,6 +134,8 @@ final class ConversationModel: Identifiable {
     /// the socket: the same on every try, so Hermes makes it once.
     @ObservationIgnored private var newChatID: String?
     @ObservationIgnored private var newChatCreateKey = UUID().uuidString
+    /// The name `/new <name>` gave this chat before it has a session: its create stores it.
+    @ObservationIgnored var newChatTitle: String?
     /// "Reconnecting…" while a detached run's event stream is down.
     private(set) var connectionNote: String? { didSet { syncDerivedState() } }
     /// Increments whenever a turn completes, for haptics and scroll anchoring.
@@ -341,6 +346,18 @@ final class ConversationModel: Identifiable {
     /// `nil` means the gateway's configured default model.
     var model: ModelSelection?
     var reasoningEffort: ReasoningEffort?
+
+    /// The levels Think offers for this chat's model: Off plus what the model declares, or the
+    /// whole ladder (docs/sessions-and-models.md §4).
+    var offeredEfforts: [ReasoningEffort] {
+        ReasoningEffort.offered(declared: workspace?.modelOptions?.declaredEfforts(for: model))
+    }
+
+    /// The level Hermes runs for this chat: the one asked for, brought down to the nearest
+    /// level the model declares, as Hermes does.
+    var effectiveEffort: ReasoningEffort? {
+        reasoningEffort?.clamped(to: workspace?.modelOptions?.declaredEfforts(for: model))
+    }
     /// Hermes asked before switching to an expensive model (`confirm_required`): the chat keeps its
     /// model until the person confirms.
     var modelConfirmation: ModelConfirmation?
@@ -993,8 +1010,18 @@ final class ConversationModel: Identifiable {
     @discardableResult
     func reattachForSettings() async -> Bool {
         guard !isWorking, !isFinishing, let roster = gatewayRoster, let runtime = runtimeSessionID else { return false }
-        _ = try? await CheckpointsClient { method, params in try await roster.request(method, params) }.closeSession(sessionID: runtime)
+        if (try? await roster.sessionAuthority()) == true {
+            // Hermes 1.0 has no `session.close`: this connection lets go of the session instead,
+            // without ending the chat, and the resume below builds the agent again.
+            if let subscription = attachedSubscriptionID {
+                _ = try? await roster.request("session.detach", SessionMutation.detachParams(
+                    sessionID: runtime, subscriptionID: subscription, profile: gatewayProfile))
+            }
+        } else {
+            _ = try? await CheckpointsClient { method, params in try await roster.request(method, params) }.closeSession(sessionID: runtime)
+        }
         runtimeSessionID = nil
+        attachedSubscriptionID = nil
         return await attachGatewayChat() != nil
     }
 
@@ -2504,7 +2531,7 @@ final class ConversationModel: Identifiable {
                 // Bot Chats don't reset: they compact.
                 start(text: "/compact", images: [], files: [])
             } else {
-                workspace?.startNewChat()
+                workspace?.startNewChat(title: hasArgument ? argument : nil)
             }
             return
         case "compress" where isBotChat:
@@ -3018,7 +3045,9 @@ final class ConversationModel: Identifiable {
         sendOnLoad = text
     }
 
-    /// A new chat with this one's history up to a point (`session.branch` with `count`).
+    /// A new chat with this one's history up to a point: `session.branch` with `count` on an older
+    /// gateway, a `branch` change through the last row kept under the session authority
+    /// (`docs/chat.md` §4).
     func branch(at point: BranchPoint, thenSend text: String? = nil) {
         guard canBranchFromPoint, let roster = gatewayRoster else {
             branch()
@@ -3028,31 +3057,55 @@ final class ConversationModel: Identifiable {
             do {
                 // The count is from the start of the chat.
                 await loadAllEarlier()
-                guard let count = visibleCount(at: point) else { return }
                 let runtime = try await ensureRuntime()
-                let result = try await roster.request("session.branch", [
-                    "session_id": .string(runtime),
-                    "count": .number(Double(count)),
-                    "idempotency_key": .string(UUID().uuidString),
-                    "omit_messages": .bool(true),
-                ])
-                guard let stored = result["stored_session_id"]?.stringValue else { throw Problem.undecodable(method: "session.branch") }
+                let stored: String
+                let title: String?
+                if let mutation = try await roster.sessionMutation(profile: gatewayProfile) {
+                    guard let through = lastKeptMessageID(at: point) else {
+                        // Nothing before the first message: that's a new chat, with the words
+                        // ready to send.
+                        if let workspace {
+                            workspace.startNewChat()
+                            if let text { workspace.draft.draft = text }
+                        }
+                        return
+                    }
+                    let result = try await mutation.apply(sessionID: runtime, operation: "branch",
+                                                          payload: ["through_message_id": .number(Double(through))])
+                    guard let child = result["branched_session_id"]?.stringValue else { throw Problem.undecodable(method: "session.mutate") }
+                    (stored, title) = (child, nil)
+                } else {
+                    guard let count = visibleCount(at: point) else { return }
+                    let result = try await roster.request("session.branch", [
+                        "session_id": .string(runtime),
+                        "count": .number(Double(count)),
+                        "idempotency_key": .string(UUID().uuidString),
+                        "omit_messages": .bool(true),
+                    ])
+                    guard let child = result["stored_session_id"]?.stringValue else { throw Problem.undecodable(method: "session.branch") }
+                    (stored, title) = (child, result["title"]?.stringValue)
+                }
                 let parent = stableKey.flatMap { workspace?.session(forKey: $0) }
-                workspace?.openBranch(storedID: stored, title: result["title"]?.stringValue, from: parent, thenSend: text)
+                workspace?.openBranch(storedID: stored, title: title, from: parent, thenSend: text)
             } catch {
-                banner = problem(error, .backend)
+                banner = branchBanner(error)
                 if let text { draft = text }
             }
         }
     }
 
-    /// How many stored user / assistant rows with text the branch keeps (what `session.branch`
-    /// counts).
-    private func visibleCount(at point: BranchPoint) -> Int? {
-        func rowID(_ index: Int) -> String { rawMessages[index].id.map { "m\($0)" } ?? "i\(index)" }
-        func isVisible(_ message: SessionMessage) -> Bool {
-            (message.role == "user" || message.role == "assistant") && !message.content.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    /// A branch Hermes refused keeps its reason in the app's words (`SessionMutation.Refusal`),
+    /// shown as the sentence it is; anything else gets its own row (`docs/errors.md` §8).
+    private func branchBanner(_ error: any Error) -> Problem {
+        if let refusal = error as? SessionMutation.Refusal {
+            return problem(HermesError.invalidResponse(refusal.localizedDescription), .backend)
         }
+        return problem(error, .backend)
+    }
+
+    /// Where the branch ends: the rows from the start of the chat through a point.
+    private func branchEnd(at point: BranchPoint) -> Int? {
+        func rowID(_ index: Int) -> String { rawMessages[index].id.map { "m\($0)" } ?? "i\(index)" }
         let target: String
         switch point {
         case .before(let id), .through(let id): target = id.hasPrefix("t") ? String(id.dropFirst()) : id
@@ -3064,7 +3117,24 @@ final class ConversationModel: Identifiable {
             end = start + 1
             while end < rawMessages.count, rawMessages[end].role != "user" || rawMessages[end].displayKind == "hidden" { end += 1 }
         }
+        return end
+    }
+
+    /// How many stored user / assistant rows with text the branch keeps (what `session.branch`
+    /// counts).
+    private func visibleCount(at point: BranchPoint) -> Int? {
+        func isVisible(_ message: SessionMessage) -> Bool {
+            (message.role == "user" || message.role == "assistant") && !message.content.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard let end = branchEnd(at: point) else { return nil }
         return rawMessages[..<end].filter(isVisible).count
+    }
+
+    /// The stored id of the last row the branch keeps (the authority's `through_message_id`), or
+    /// nil when it keeps none.
+    private func lastKeptMessageID(at point: BranchPoint) -> Int? {
+        guard let end = branchEnd(at: point) else { return nil }
+        return rawMessages[..<end].last(where: { $0.id != nil })?.id
     }
 
     /// Talk: a spoken message goes like a typed one, and steers a turn that's running. Over the
@@ -3239,10 +3309,13 @@ final class ConversationModel: Identifiable {
                     settleSteer(record, .nextMessage, reason: sendsNextReason(for: nil))
                     return
                 }
+                let turnID = live?.turn.id
                 var result: JSONValue?
                 var failure: (any Error)?
                 do {
-                    result = try await roster.request("session.steer", ["session_id": .string(runtime), "text": .string(text)])
+                    result = try await roster.correct("session.steer", sessionID: runtime, profile: gatewayProfile, text: text) {
+                        try await self.correctionGeneration(for: turnID, runtime: runtime)
+                    }
                 } catch {
                     failure = error
                 }
@@ -3362,11 +3435,14 @@ final class ConversationModel: Identifiable {
             steer(text)
             return
         }
+        let turnID = live?.turn.id
         Task {
             var result: JSONValue?
             var failure: (any Error)?
             do {
-                result = try await roster.request("session.redirect", ["session_id": .string(runtime), "text": .string(text)])
+                result = try await roster.correct("session.redirect", sessionID: runtime, profile: gatewayProfile, text: text) {
+                    try await self.correctionGeneration(for: turnID, runtime: runtime)
+                }
             } catch {
                 failure = error
             }
@@ -3516,6 +3592,9 @@ final class ConversationModel: Identifiable {
     /// Takes back photos staged for a prompt Hermes didn't take (`image.detach`): Hermes keeps them
     /// for whichever prompt comes next.
     private func takeBack(_ staged: StagedImages, runtime: String, roster: BotRoster) async {
+        // Hermes 1.0's session authority has no `image.detach` (a call would come back "session not
+        // found"): photos it staged stay with this connection until its next message.
+        guard !staged.paths.isEmpty, (try? await roster.sessionAuthority()) != true else { return }
         for path in staged.paths {
             _ = await quietRead(roster, "image.detach", mediaParams(runtime: runtime, ["path": .string(path)]))
         }
@@ -5426,12 +5505,19 @@ extension ConversationModel {
         guard let roster = gatewayRoster, let stored = sessionID else { return nil }
         var params: [String: JSONValue] = ["session_id": .string(stored), "omit_messages": .bool(true)]
         if let profile = gatewayProfile { params["profile"] = .string(profile) }
-        // As the desktop platform, so Hermes can open and use the Inspector (`desktop_ui`). The
-        // stored row keeps its own source; Bot chats keep theirs.
-        if !isBotChat { params["source"] = .string(PreviewBridge.sessionSource) }
+        let isBotChat = isBotChat
         do {
-            let snapshot = try await roster.request("session.resume", params, timeout: patient ? BotRoster.patientTimeout : .seconds(45))
+            let snapshot = try await roster.request(timeout: patient ? BotRoster.patientTimeout : .seconds(45)) { authority in
+                var params = params
+                // As the app's own platform (`desktop`, or `gui` under Hermes 1.0's authority), so
+                // Hermes can open and use the Inspector. The stored row keeps its own source; Bot
+                // chats keep theirs.
+                if !isBotChat { params["source"] = .string(SessionWire.chatSource(sessionAuthority: authority)) }
+                return SessionCall(method: "session.resume", params: params)
+            }
             guard let runtime = snapshot["session_id"]?.stringValue else { return nil }
+            // What `session.detach` names when this chat lets go of its session (Hermes 1.0).
+            attachedSubscriptionID = snapshot["subscription_id"]?.stringValue
             if runtime != runtimeSessionID {
                 replayCursor = ReplayCursor()
                 // The session runs on the model Hermes reports: it's set again only if the chat's differs.
@@ -5447,12 +5533,14 @@ extension ConversationModel {
             // Helpers that ran on while nobody watched (`subagent.list`).
             if !isBotChat { Task { await helpers.reconcile() } }
             let running = snapshot["running"]?.boolValue ?? false
+            // Only the time Hermes reports: without one, a lost send counts as taken (`LostPrompt`).
             attachedTurnStartedAt = running ? HermesDate.fromEpoch(snapshot["turn_started_at"]?.doubleValue) : nil
             let inflight = running ? InflightTurn(snapshot: snapshot) : nil
             if running, live == nil {
                 // Stored partway (Hermes stores as it goes): the stored part is this turn's when
                 // its message is, and carries on live.
-                beginRemoteTurn(startedAt: inflight?.startedAt, continuingStored: inflight?.isStored(in: items) ?? true)
+                let startedAt = LiveTurn.joinedStart(reported: inflight?.startedAt ?? attachedTurnStartedAt, items: items)
+                beginRemoteTurn(startedAt: startedAt, continuingStored: inflight?.isStored(in: items) ?? true)
             } else if !running, live == nil {
                 recoverStoredMidTurn()
             }
@@ -5908,7 +5996,8 @@ extension ConversationModel {
 
     /// Uploads a file for the next prompt and returns what goes into the prompt for it: a PDF's
     /// pages go as images (`pdf.attach`, which needs pdftoppm on the gateway), anything else, or
-    /// a PDF the gateway can't render, as an `@file:` reference (`file.attach`).
+    /// a PDF the gateway can't render or Hermes 1.0 (no `pdf.attach`), as an `@file:` reference
+    /// (`file.attach`).
     private func attach(_ file: FileAttachment, runtime: String, roster: BotRoster, staged: inout StagedImages) async throws -> String {
         // The file goes whole in one socket frame, and a Hermes before 0.23.1 closes the socket on a
         // frame over 16 MiB: the message would never arrive, and a Bot Chat would try again forever.
@@ -5918,7 +6007,8 @@ extension ConversationModel {
                 throw FileRefusal.tooLargeForThisHermes(name: file.name)
             }
         }
-        if file.isPDF {
+        // Hermes 1.0's session authority has no `pdf.attach`: a PDF goes as a file there.
+        if file.isPDF, (try? await roster.sessionAuthority()) != true {
             do {
                 let result = try await roster.request("pdf.attach", mediaParams(runtime: runtime, [
                     "content_base64": .string(file.data.base64EncodedString()),
@@ -6028,7 +6118,7 @@ extension ConversationModel {
         let cwd: String? = if let placement { try await workspace?.projects.resolveFolder(for: placement) } else { nil }
         let chat = SessionWire.NewChat(
             requestKey: newChatCreateKey, profile: gatewayProfile, model: model?.model, provider: model?.provider,
-            reasoningEffort: reasoningEffort?.rawValue, cwd: cwd
+            reasoningEffort: reasoningEffort?.rawValue, cwd: cwd, title: newChatTitle
         )
         // In the shape the socket's gateway takes (`docs/chat.md` §2): the old one on Hermes Agent
         // 1.0 would turn the socket's prompts into requests a Bot's answer never reaches.
@@ -6049,7 +6139,7 @@ extension ConversationModel {
         sessionReported(created["info"])
         workspace?.projects.placed(storedID: stored, in: placement?.projectID)
         apply(.sessionChanged(stored))
-        workspace?.adopt(self, session: HermesSession(id: stored))
+        workspace?.adopt(self, session: HermesSession(id: stored, title: newChatTitle))
         return runtime
     }
 
@@ -7389,6 +7479,23 @@ extension ConversationModel {
         throw GatewaySocket.Failure.missingExecutionGeneration
     }
 
+    /// The execution a steer or a redirect names for `turnID` (`ExecutionFence`), asked only of the
+    /// session authority. Like Stop's, it waits up to 5 s for Hermes to name a turn that just
+    /// started; a turn that ended meanwhile, or one never named, can't take it, and it goes as the
+    /// next message (`SteerOutcome.failed`).
+    private func correctionGeneration(for turnID: String?, runtime: String) async throws -> Int {
+        guard let turnID else { throw GatewaySocket.Failure.missingExecutionGeneration }
+        let deadline = ContinuousClock.now + .seconds(5)
+        repeat {
+            guard live?.turn.id == turnID, live?.isFinished == false, runtimeSessionID == runtime else {
+                throw CancellationError()
+            }
+            if let generation = executionFence.generation(for: turnID) { return generation }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        throw GatewaySocket.Failure.missingExecutionGeneration
+    }
+
     /// Stop emptied Hermes's queue (`session.interrupt`): what the tray showed comes back to the top
     /// of Up Next, whole, held for a Send. Not at once: a turn Hermes started from its queue just
     /// before the Stop got there shows first and takes its envelope out of the tray
@@ -8044,15 +8151,23 @@ extension ConversationModel {
     }
 
     /// Reads the chat's newest rows again for widget payloads, with the ones compression set aside.
-    func fetchWidgetRows(limit: Int = 30) async {
-        guard let sessionID else { return }
-        let page: SessionTranscript?
-        if botName == nil, let client = workspace?.client, !usesGateway {
-            page = try? await client.transcript(sessionID: sessionID, limit: limit, offset: 0, includeCompacted: true)
-        } else {
-            page = try? await fetchPage(sessionID, limit: limit, offset: 0)
+    /// Returns why the rows didn't read, for a widget that's still missing to say
+    /// (`docs/errors.md` §13.3 `widget.missing`); the other callers only refresh.
+    @discardableResult
+    func fetchWidgetRows(limit: Int = 30) async -> (any Error)? {
+        guard let sessionID else { return nil }
+        let page: SessionTranscript
+        do {
+            if botName == nil, let client = workspace?.client, !usesGateway {
+                page = try await client.transcript(sessionID: sessionID, limit: limit, offset: 0, includeCompacted: true)
+            } else {
+                page = try await fetchPage(sessionID, limit: limit, offset: 0)
+            }
+        } catch {
+            return error
         }
-        if let page { workspace?.widgets.ingest(messages: page.messages) }
+        workspace?.widgets.ingest(messages: page.messages)
+        return nil
     }
 
     /// Tells the plugin this chat is the app's, before its first prompt: Hermes builds a chat's

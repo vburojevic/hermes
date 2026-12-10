@@ -328,6 +328,28 @@ public struct LiveTurn: Sendable, Equatable {
         return held
     }
 
+    /// When a running turn this device joins started. Hermes 1.0's session authority reports no
+    /// `turn_started_at` and stamps no time on its events, so the clock falls back to the stored
+    /// message the turn answers, when the chat ends with it (`docs/chat.md` §4a). A chat that ends
+    /// with a reply still in progress keeps that reply's own start (`joining`); otherwise `nil`,
+    /// and the clock starts now. The message's time is the gateway's clock, so one ahead of this
+    /// device's, or so old the turn more likely answers a message not stored yet, starts the clock
+    /// now rather than show a negative or absurd time.
+    public static func joinedStart(reported: Date?, items: [TranscriptItem], now: Date = .now) -> Date? {
+        if let reported { return reported }
+        let asked: Date?
+        switch items.last {
+        case .user(let entry)?: asked = entry.timestamp
+        case .notice(let notice)?: asked = notice.timestamp
+        default: asked = nil
+        }
+        guard let asked, asked <= now, now.timeIntervalSince(asked) <= joinedStartWindow else { return nil }
+        return asked
+    }
+
+    /// How old a stored message can be and still date the turn this device joins.
+    static let joinedStartWindow: TimeInterval = 6 * 60 * 60
+
     /// A turn this device joins while it runs (back from the background, a dropped stream,
     /// another device's turn). When the stored chat stops partway through a turn, that is this
     /// one (Hermes takes one writer per chat): its stored part carries on live as the same turn,

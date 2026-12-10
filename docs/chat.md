@@ -232,7 +232,10 @@ stored after the newest row from before the turn. Never by words, and never by b
   held as lost, or as not reconnected, that turns out to be running carries on in its place. A turn
   never appears below a still-live copy of itself.
 - Its time is the run's own: a turn starts when its message does, live (`turn_started_at` when
-  joined) and stored, so the count while it thinks and the final "Worked for" agree.
+  joined) and stored, so the count while it thinks and the final "Worked for" agree. Hermes 1.0's
+  `session.resume` carries no `turn_started_at`, so a joined turn counts from the time of the
+  last stored message or notice it answers (`LiveTurn.joinedStart`), never from when this device
+  joined.
 
 Mock: `--late-store 20` with "upgrade" in a Bot Chat (the turn behind this rule, with its review),
 `POST /api/mock/drop-sockets` and `POST /api/mock/restart-gateway` during it.
@@ -890,6 +893,13 @@ code with syntax colours, a language label and Copy, horizontal rules, and image
 - **Branch from Here** makes a new chat with the history through the end of that exchange
   (`session.branch`). Without the gateway protocol it forks the whole chat instead
   (`POST /api/sessions/{id}/fork`). Bot Chats are one conversation and can't branch.
+- On Hermes 1.0 (the session authority) both branch through `session.mutate {session_id,
+  operation: "branch", payload: {through_message_id}, expected_revision, expected_generation,
+  request_id}`: the stored id of the last row kept, and the fences a transcript-free
+  `session.resume` read first (`SessionMutation`). The new chat is `branched_session_id`. A change
+  that lost a race (`revision_conflict`, `stale_generation`) is sent once more with the refusal's
+  fresh fences and the same `request_id`, so Hermes applies it at most once; `session_busy` says
+  "Hermes is still writing a reply in this chat. Branch it when the reply is done."
 - **Try Again** sends the last message sent from this device again as a new turn; **Try Again
   with…** first switches the chat's model.
 - **Listen** reads the reply in the Bot's own voice (the device's when the gateway has none),

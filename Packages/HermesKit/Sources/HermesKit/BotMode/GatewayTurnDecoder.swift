@@ -128,9 +128,12 @@ public enum GatewayTurnDecoder {
                 events = [.held(hold)]
                 break
             }
-            // `code: provider_not_configured`: no model provider set up, for the setup flow.
+            // `code: provider_not_configured`: no model provider set up, for the setup flow. An agent
+            // that couldn't start for a provider's key or sign-in says which in `error_surface`
+            // (Hermes 1.0, `session_registry.py`), as a turn's end does.
             let problem: [TurnEvent] = payload["code"]?.stringValue == "provider_not_configured"
-                ? [.providerProblem(ProviderProblem(kind: .notConfigured))] : []
+                ? [.providerProblem(ProviderProblem(kind: .notConfigured))]
+                : ProviderProblem.from(surface: payload["error_surface"]).map { [.providerProblem($0)] } ?? []
             events = problem + [.failed(message)]
         default:
             events = []
