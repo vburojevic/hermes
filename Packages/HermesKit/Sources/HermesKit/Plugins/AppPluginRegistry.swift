@@ -69,7 +69,7 @@ extension AppPlugin {
     /// Settings → Setup → Priority); 1.2.1 sent no notice for a turn that ends in "[SILENT]".
     public static let push = AppPlugin(
         name: "hermes-app-push", repo: "vburojevic/hermes-app-push",
-        ref: "d92185448edd9939de2d1421d3280d393244630c", version: "1.4.9", minimumVersion: "1.4.9",
+        ref: "0eabfd75e367e5c705b7d7a79a8aa9cc9b1a344c", version: "1.4.10", minimumVersion: "1.4.10",
         capabilities: ["1.0.0": pushAccess, "1.1.0": pushAccess, "1.2.0": pushAccess, "1.2.1": pushAccess, "1.3.0": pushAccess,
                        "1.3.1": pushAccess, "1.3.2": pushAccess, "1.4.0": pushAccess, "1.4.1": pushAccess, "1.4.2": pushAccess,
                        "1.4.3": pushAccess, "1.4.4": pushAccess, "1.4.5": pushAccess, "1.4.6": pushAccess,
@@ -99,7 +99,7 @@ extension AppPlugin {
     /// brought marking many chats in one `session` call and unprompted widgets.
     public static let widgets = AppPlugin(
         name: "hermes-app-widgets", repo: "vburojevic/hermes-app-widgets",
-        ref: "929b6f60affee11a1fef017c73d97052f984011e", version: "1.6.0", minimumVersion: "1.6.0",
+        ref: "79a6f96acc473680f83605b473cb2291535d05b3", version: "1.6.1", minimumVersion: "1.6.1",
         capabilities: ["1.0.0": widgetsAccess(since111: false), "1.1.0": widgetsAccess(since111: false),
                        "1.1.1": widgetsAccess(since111: true), "1.2.0": widgetsAccess(since111: true),
                        "1.2.1": widgetsAccess(since111: true), "1.2.2": widgetsAccess(since111: true),

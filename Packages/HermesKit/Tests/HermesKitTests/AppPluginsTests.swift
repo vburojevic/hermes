@@ -24,16 +24,19 @@ struct AppPluginsTests {
         }
     }
 
-    /// Widgets 1.6.0 adds the `client` command with 1.5.0's access, so a gateway with 1.5.0 updates to it
-    /// without the consent card.
-    @Test func widgets150UpdatesQuietlyTo160() {
+    /// Widgets 1.6.1 reads compacted chats through Hermes's storage interface with 1.6.0's access, and
+    /// 1.6.0 added the `client` command with 1.5.0's, so a gateway with either updates to it without the
+    /// consent card.
+    @Test func widgetsUpdateQuietlyTo161() {
         let widgets = AppPlugin.widgets
-        #expect(widgets.version == "1.6.0" && widgets.minimumVersion == "1.6.0")
-        #expect(widgets.ref == "929b6f60affee11a1fef017c73d97052f984011e")
+        #expect(widgets.version == "1.6.1" && widgets.minimumVersion == "1.6.1")
+        #expect(widgets.ref == "79a6f96acc473680f83605b473cb2291535d05b3")
+        #expect(widgets.state(in: [row("hermes-app-widgets", version: "1.6.0")]) == .outdated(version: "1.6.0"))
         #expect(widgets.state(in: [row("hermes-app-widgets", version: "1.5.0")]) == .outdated(version: "1.5.0"))
-        #expect(widgets.widening(from: "1.5.0") == nil, "1.6.0 asks for no more access than 1.5.0")
+        #expect(widgets.widening(from: "1.6.0") == nil, "1.6.1 asks for no more access than 1.6.0")
+        #expect(widgets.widening(from: "1.5.0") == nil, "nor than 1.5.0")
         #expect(widgets.widening(from: "1.4.0") == nil, "nor than 1.4.0")
-        #expect(widgets.state(in: [row("hermes-app-widgets", version: "1.6.0")]) == .current(version: "1.6.0"))
+        #expect(widgets.state(in: [row("hermes-app-widgets", version: "1.6.1")]) == .current(version: "1.6.1"))
     }
 
     @Test func versionsCompareByNumber() {

@@ -554,7 +554,7 @@ only as long as the view that streams it.
   and so does one whose text Hermes changed before the hook sees it (a message with `@` references
   or images, a skill invocation), or one that ran more than 10 minutes after its marker. A plugin
   older than 1.6.0 answers "unknown command 'client'", and its turns stay unattributed until the
-  app moves it to its pin, 1.6.0 ([plugins.md](plugins.md) §2.1). The app's own HTTP chats and
+  app moves it to its pin, 1.6.1 ([plugins.md](plugins.md) §2.1). The app's own HTTP chats and
   replies from a notification carry no marker either, because the app announces its client only
   before a socket `prompt.submit`. Turns the app didn't send (routines, other clients) stay
   unattributed until Hermes tells plugins which client sent a turn (upstream
