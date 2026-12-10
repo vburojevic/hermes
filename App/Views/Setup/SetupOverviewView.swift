@@ -39,12 +39,20 @@ struct SetupOverviewView: View {
                 Text("Hermes on \(workspace.bot.name)")
             }
             Section("Features") {
-                // Bot Mode stopped trying (`botModeRefused`, `botModeWrongServer`): why, above its row.
-                if let problem = BotModeWarning.stopped(setup.facts.botMode) {
-                    BotModeWarningCard(problem: problem, check: checkBotMode) {
-                        editing = workspace.bot
-                    }
-                    .listRowBackground(Theme.warningTint)
+                // Bot Mode waits for the person (a sign-in, the wrong address): the card with why
+                // and its one fix, above its row (`docs/errors.md` §7.2).
+                if case .stopped(let problem) = setup.facts.botMode, problem.emphasis == .needsYou,
+                   let roster = workspace.roster {
+                    ProblemHost(problem: problem, make: { problem in
+                        roster.problemPresenter(for: problem) { action in
+                            switch action {
+                            case .retry, .tryAgain, .checkAgain: Task { await checkBotMode() }
+                            default: editing = workspace.bot
+                            }
+                        }
+                    }) { ProblemCard(presenter: $0) }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
                 }
                 ForEach(setup.featureStatuses) { row($0) }
             }

@@ -52,8 +52,8 @@ public actor BackendClient {
 
         public var errorDescription: String? {
             switch self {
-            case .notHermes: "That address isn't a Hermes backend (`hermes serve`)."
-            case .tokenNotFound: "Couldn't read the session token. Is `hermes serve` running on this Mac?"
+            case .notHermes: "That address isn't Hermes's backend (`hermes serve`)."
+            case .tokenNotFound: "Bot Mode needs the session token."
             case .signInRequired: "The backend refused Bot Mode's sign-in. Check the username and password, or the session token."
             case .invalidCredentials: "The username or password is wrong."
             case .rateLimited: "Too many sign-in attempts. Wait a minute and try again."
@@ -64,11 +64,14 @@ public actor BackendClient {
                 // A proxy in front of the dashboard (Tailscale's, or a Mac's own) answers these when
                 // the dashboard doesn't answer in time: it's busy, not broken.
                 else if Self.busyStatuses.contains(status) { "Hermes didn't answer in time: it's busy right now. Try again in a moment." }
-                else { "The Hermes backend answered \(status)." }
+                else { "Bot Mode's backend answered \(HTTPURLResponse.localizedString(forStatusCode: status)) (\(status))." }
             }
         }
 
         static let busyStatuses: Set<Int> = [502, 503, 504]
+
+        /// A password sign-in that answered but set no session (`docs/errors.md` §7.2 `bot.noSession`).
+        static let noSessionMessage = "Signed in, but the backend didn't start a session."
     }
 
     /// The backend is there but too slow to answer in time: a proxy's 502, 503 or 504, a request
@@ -181,7 +184,8 @@ public actor BackendClient {
         } catch Failure.http(let status, _) where !Failure.busyStatuses.contains(status) {
             return try await answersAsAPIServer() ? .apiServer : .notHermes
         } catch {
-            return .unreachable(error.localizedDescription)
+            // The real host and reason, in the catalog's words: never the system's own text.
+            return .unreachable(Problem.of(error, in: Problem.Context(baseURL, place: .backend)).message)
         }
     }
 
@@ -248,7 +252,10 @@ public actor BackendClient {
 
     // MARK: - Sign-in
 
+    /// A token the person saved. Saving the same one again still lifts the stop: they asked for
+    /// another try (`docs/errors.md` §7.2 `bot.refused`).
     public func useSessionToken(_ token: String) {
+        allowRequests()
         updateCredential(.sessionToken(token))
     }
 
@@ -260,7 +267,7 @@ public actor BackendClient {
         let (_, response) = try await send(path: "auth/password-login", method: "POST", body: body, authenticated: false, captureCookies: true)
         // This answer's own cookies decide it: a session saved earlier must not pass for one.
         guard BackendSessionCookie.startsSession(Self.cookies(in: response)) else {
-            throw Failure.http(response.statusCode, "Signed in, but the backend didn't start a session.")
+            throw Failure.http(response.statusCode, Failure.noSessionMessage)
         }
     }
 

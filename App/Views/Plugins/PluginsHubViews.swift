@@ -28,6 +28,16 @@ struct PluginsHubSections: View {
                         .listRowInsets(EdgeInsets())
                 }
             }
+            if let problem = hub.systemProblem {
+                // `plugin.hubUnread`: Suggested shows, unchecked against the gateway's system.
+                Section {
+                    PluginProblemCard(problem: problem, gateway: gateway, workspace: model.workspace) { action in
+                        if action == .checkAgain { Task { await hub.load() } }
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                }
+            }
             suggested
             updates
             if compact {
@@ -53,6 +63,31 @@ struct PluginsHubSections: View {
     // MARK: Without Bot Mode
 
     @ViewBuilder private var needsBotMode: some View {
+        if let workspace = model.workspace {
+            // `plugin.needsBotMode` on the shared card: Set Up Bot Mode and Check Again
+            // (`docs/errors.md` §11.1).
+            Section {
+                PluginsNeedBotModeCard(workspace: workspace) { await model.load() }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+            }
+        } else {
+            needsBotModeText
+        }
+        Section {
+            ForEach(AppPlugin.all.filter { !hub.answers.isHidden($0.name) }) { plugin in
+                PluginOfferRow(tile: plugin.tile, name: plugin.words.title, forThisApp: true, line: plugin.words.summary,
+                               note: String(localized: "Needs Bot Mode"), dimmed: true)
+            }
+        } header: {
+            countedHeader(String(localized: "Suggested"), AppPlugin.all.count)
+        } footer: {
+            Text("In Terminal instead: Set Up Push shows the commands.")
+        }
+    }
+
+    /// Without the gateway's workspace (it's going away), the words alone.
+    @ViewBuilder private var needsBotModeText: some View {
         Section {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
@@ -65,21 +100,8 @@ struct PluginsHubSections: View {
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
-                if let workspace = model.workspace {
-                    BotModeLinkButton(workspace: workspace)
-                }
             }
             .padding(.vertical, 6)
-        }
-        Section {
-            ForEach(AppPlugin.all.filter { !hub.answers.isHidden($0.name) }) { plugin in
-                PluginOfferRow(tile: plugin.tile, name: plugin.words.title, forThisApp: true, line: plugin.words.summary,
-                               note: String(localized: "Needs Bot Mode"), dimmed: true)
-            }
-        } header: {
-            countedHeader(String(localized: "Suggested"), AppPlugin.all.count)
-        } footer: {
-            Text("In Terminal instead: Set Up Push shows the commands.")
         }
     }
 
@@ -180,8 +202,12 @@ struct PluginsHubSections: View {
 
     @ViewBuilder private var installed: some View {
         Section {
-            if let error = model.pluginsError, model.plugins.isEmpty {
-                Text(error).foregroundStyle(Theme.secondaryText)
+            if let problem = model.pluginsError ?? model.pluginsDetailsError {
+                PluginProblemCard(problem: problem, gateway: gateway, workspace: model.workspace) { action in
+                    if action == .checkAgain { Task { await model.load() } }
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
             }
             ForEach(hub.installed) { plugin in
                 InstalledPluginRow(model: model, hub: hub, plugin: plugin) { model.pluginKeysFor = plugin }

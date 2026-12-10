@@ -24,11 +24,40 @@ public struct AppPushClient: Sendable {
         }
     }
 
+    /// Whether the gateway reaches the push relay (`docs/errors.md` §13.1 `push.relay`). A plugin
+    /// that leaves the field out hasn't said, which is never the same as ok.
+    public enum RelayHealth: Sendable, Equatable {
+        case ok
+        /// The relay's own words, for Copy Details only.
+        case failing(String)
+        case unknown
+
+        /// `register`'s `relay`: "ok", "error: <why>", or missing.
+        static func registered(_ value: JSONValue?) -> RelayHealth {
+            guard let words = value?.stringValue else { return .unknown }
+            let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed == "ok" { return .ok }
+            let why = trimmed.hasPrefix("error:") ? String(trimmed.dropFirst(6)).trimmingCharacters(in: .whitespaces) : trimmed
+            return .failing(why)
+        }
+
+        /// `status`'s `relay_error`: null when the relay is fine, its words when it isn't, and
+        /// missing from a plugin that doesn't say.
+        static func status(_ value: JSONValue?) -> RelayHealth {
+            switch value {
+            case nil: .unknown
+            case .null?: .ok
+            case let value?:
+                value.stringValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .map { $0.isEmpty ? .ok : .failing($0) } ?? .unknown
+            }
+        }
+    }
+
     public struct Registration: Sendable, Equatable {
         public var installationID: String
         public var gatewayName: String
-        /// `ok`, or why the gateway can't reach the relay.
-        public var relay: String
+        public var relay: RelayHealth
         public var version: String?
     }
 
@@ -37,7 +66,7 @@ public struct AppPushClient: Sendable {
         public var registered: Bool
         public var open: Int
         public var installationID: String?
-        public var relayError: String?
+        public var relay: RelayHealth
         /// The last six hours' reads on any device (plugin 1.4.6; nil from older ones).
         public var reads: ReadMarks? = nil
     }
@@ -125,7 +154,7 @@ public struct AppPushClient: Sendable {
         guard let id = answer["gateway"]?["id"]?.stringValue else { throw Failure.malformed }
         return Registration(
             installationID: id, gatewayName: answer["gateway"]?["name"]?.stringValue ?? "",
-            relay: answer["relay"]?.stringValue ?? "ok", version: answer["version"]?.stringValue
+            relay: .registered(answer["relay"]), version: answer["version"]?.stringValue
         )
     }
 
@@ -224,7 +253,7 @@ public struct AppPushClient: Sendable {
             registered: answer["registered"]?.boolValue ?? false,
             open: Int(answer["open"]?.doubleValue ?? 0),
             installationID: answer["gateway"]?["id"]?.stringValue,
-            relayError: answer["relay_error"]?.stringValue,
+            relay: .status(answer["relay_error"]),
             reads: Self.reads(in: answer)
         )
     }

@@ -153,7 +153,9 @@ the chat's latest team.
 - A note is **missed** when the gateway answers `rejected`, when the helper finishes while the
   note is still waiting, or when its summary says the steer didn't land. It then shows
   `steerMissed` titled "Helper 1 finished before reading your note", with **Send to Hermes** (the
-  note goes to the parent chat as a message) and Discard.
+  note goes to the parent chat as a message) and Discard. A note that didn't reach the gateway
+  isn't missed: it says "Your note didn't reach helper 1" with the cause and Try Again
+  (`docs/errors.md` §8.5).
 - Steer is hidden when `accepting_steer` is false, after a rejection, and once the helper has
   finished.
 

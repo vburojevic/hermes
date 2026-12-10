@@ -14,37 +14,45 @@ struct PermissionPrimeSheet: View {
     let reason: PushCenter.PrimeReason
     @Environment(\.dismiss) private var dismiss
     @State private var asking = false
+    /// Why notifications aren't on after asking: a no at the system's question, or a question
+    /// that never showed. The sheet stays on it rather than closing without a word
+    /// (`docs/errors.md` §12 perm.notificationsPrime).
+    @State private var problem: Problem?
 
     var body: some View {
         VStack(spacing: 20) {
             SampleNotification()
             VStack(spacing: 8) {
-                Text("Know when Hermes needs you")
+                Text(problem?.headline ?? String(localized: "Know when Hermes needs you"))
                     .font(.title2.bold())
                     .foregroundStyle(Theme.primaryText)
                     .multilineTextAlignment(.center)
-                Text("Hermes keeps working after you leave the app. Notifications bring you back when it matters.")
+                Text(subtitle)
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            VStack(alignment: .leading, spacing: 14) {
-                ReasonRow(symbol: "hand.raised", title: "Approvals and questions", detail: "Answer from the Lock Screen, even mid-task.")
-                ReasonRow(symbol: "bubble.left.and.text.bubble.right", title: "Replies while you’re away", detail: "When a long answer finishes.")
-                ReasonRow(symbol: "calendar.badge.clock", title: "Tasks and Bots", detail: "Scheduled results, and Bots that mention you.")
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("notifications.prime.message")
+            if problem == nil {
+                VStack(alignment: .leading, spacing: 14) {
+                    ReasonRow(symbol: "hand.raised", title: "Approvals and questions", detail: "Answer from the Lock Screen, even mid-task.")
+                    ReasonRow(symbol: "bubble.left.and.text.bubble.right", title: "Replies while you’re away", detail: "When a long answer finishes.")
+                    ReasonRow(symbol: "calendar.badge.clock", title: "Tasks and Bots", detail: "Scheduled results, and Bots that mention you.")
+                }
+                .padding(.horizontal, 6)
             }
-            .padding(.horizontal, 6)
             VStack(spacing: 6) {
                 Button {
-                    guard !asking else { return }
-                    asking = true
-                    Task {
-                        await PushCenter.shared.requestAuthorization()
-                        dismiss()
+                    if problem?.actions.contains(.tryAgain) == false {
+                        PushCenter.shared.openSystemSettings()
+                    } else {
+                        ask()
                     }
                 } label: {
                     ZStack {
-                        Text("Turn On Notifications")
+                        Text(primaryTitle)
                             .font(.body.weight(.semibold))
                             .opacity(asking ? 0 : 1)
                         if asking { ProgressView().tint(Theme.inkForeground) }
@@ -52,8 +60,17 @@ struct PermissionPrimeSheet: View {
                     .frame(maxWidth: .infinity, minHeight: 50)
                 }
                 .inkFilledButton()
-                Button("Not Now") {
-                    PushCenter.shared.notNow()
+                .accessibilityIdentifier("notifications.prime.primary")
+                if problem?.actions.contains(.copyDetails) == true, let detail = problem?.detail {
+                    Button("Copy Details") { Pasteboard.copy(detail.text) }
+                        .font(.body)
+                        .foregroundStyle(Theme.ink)
+                        .frame(minHeight: 44)
+                        .buttonStyle(.plain)
+                }
+                Button(problem == nil ? "Not Now" : "Done") {
+                    // Not Now holds the next ask for a week; after an answer there's nothing to hold.
+                    if problem == nil { PushCenter.shared.notNow() }
                     dismiss()
                 }
                 .font(.body)
@@ -72,6 +89,34 @@ struct PermissionPrimeSheet: View {
         .frame(width: 420)
         #endif
         .interactiveDismissDisabled(asking)
+        .onChange(of: PushCenter.shared.authorization) { _, now in
+            // Turned on in Settings while the sheet waited: nothing is left to say.
+            if problem != nil, now == .authorized || now == .provisional { dismiss() }
+        }
+    }
+
+    private var subtitle: String {
+        guard let problem else {
+            return String(localized: "Hermes keeps working after you leave the app. Notifications bring you back when it matters.")
+        }
+        return ([problem.cause].compactMap { $0 } + problem.fix).joined(separator: " ")
+    }
+
+    private var primaryTitle: String {
+        guard let problem else { return String(localized: "Turn On Notifications") }
+        return problem.actions.contains(.tryAgain)
+            ? String(localized: "Try Again")
+            : String(localized: "Open \(NotificationSettingsView.systemSettingsName)")
+    }
+
+    private func ask() {
+        guard !asking else { return }
+        asking = true
+        Task {
+            let outcome = await PushCenter.shared.requestAuthorization()
+            asking = false
+            if let outcome { problem = outcome } else { dismiss() }
+        }
     }
 }
 
@@ -140,6 +185,11 @@ struct PushSetupSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var isDone = false
     @State private var flow = PushSetupFlow()
+    /// Why push isn't on yet, kept as it was when the sheet stopped waiting, so a later check
+    /// doesn't swap it out from under the person.
+    @State private var stopped: Problem?
+    /// Each Check Again starts a new poll, and another minute.
+    @State private var round = 0
 
     /// Where people get the plugin.
     static let pluginSource = "vburojevic/hermes-app-push"
@@ -172,20 +222,23 @@ struct PushSetupSheet: View {
                     if let workspace = app.workspaces[gatewayID] {
                         AppPluginReviewView(workspace: workspace, plugin: .push, offersTerminal: true)
                     }
-                case .waiting, .close:
+                case .waiting:
                     // pushSetupWaiting: until a check says the plugin is missing, nothing offers
                     // an install.
                     Spinner()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .navigationTitle("Set Up Push")
+                case .problem:
+                    problem
+                        .navigationTitle("Set Up Push")
                 }
             }
             .onChange(of: state, initial: true) { _, state in
                 flow.saw(state.setupCheck)
-                // Offline, not registered or failed: the row says why, with Check Again
-                // (`docs/setup.md` §4.13).
-                if flow.page(state.setupCheck, hasRoster: app.workspaces[gatewayID]?.roster != nil, isDone: isDone) == .close {
-                    dismiss()
+                // Offline, not registered or failed: the sheet stays and says why, with Check
+                // Again (`docs/errors.md` §13.1 push.sheetClosed).
+                if stopped == nil, flow.page(state.setupCheck, hasRoster: hasRoster, isDone: isDone) == .problem {
+                    stopped = problem(for: state)
                 }
             }
             #if os(iOS)
@@ -197,7 +250,7 @@ struct PushSetupSheet: View {
                 }
             }
         }
-        .task { await poll() }
+        .task(id: round) { await poll() }
         #if os(macOS)
         .frame(width: 520, height: 640)
         #else
@@ -217,6 +270,47 @@ struct PushSetupSheet: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .combine)
+    }
+
+    private var hasRoster: Bool { app.workspaces[gatewayID]?.roster != nil }
+
+    private var gatewayName: String { bot?.name ?? String(localized: "The gateway") }
+
+    /// pushSetup's stop: why push isn't on yet and Check Again, never a sheet that closes on its
+    /// own or a spinner that never ends.
+    @ViewBuilder private var problem: some View {
+        if let stopped, let bot {
+            ScrollView {
+                HeldProblemCard(
+                    problem: stopped, context: Problem.Context(bot.baseURL, name: bot.name, device: VoiceSetup.deviceKind),
+                    size: .screen
+                ) { action in
+                    if action.readsAgain { checkAgain() }
+                }
+                .padding(20)
+            }
+            .accessibilityIdentifier("pushSetup.problem")
+        }
+    }
+
+    /// What the stop says: the check's own problem, or the state it ended in.
+    private func problem(for state: PushCenter.GatewayState) -> Problem {
+        switch state {
+        case .failed(let problem):
+            problem
+        case .notRegistered(let reason):
+            Problem.pushSetupEnded(reason, gateway: gatewayName)
+        case .offline:
+            Problem.pushSetupEnded(String(localized: "\(gatewayName) isn't answering."), gateway: gatewayName)
+        default:
+            Problem.pushSetupNoAnswer(gateway: gatewayName)
+        }
+    }
+
+    private func checkAgain() {
+        stopped = nil
+        flow.checkAgain()
+        round += 1
     }
 
     /// The commands, for a gateway the app can't install on (no Bot Mode).
@@ -265,9 +359,18 @@ struct PushSetupSheet: View {
     }
 
     /// Asks the gateway every few seconds; closes with a check mark when the plugin answers. A
-    /// gateway this device stopped takes it back first.
+    /// gateway this device stopped takes it back first. It stops when the check ends without
+    /// push, and gives up waiting after a minute (`docs/errors.md` §13.1 push.sheetClosed).
     private func poll() async {
+        #if DEBUG
+        if PushCenter.debugStates.contains("noAnswer") {
+            flow.giveUp(state.setupCheck, hasRoster: hasRoster)
+            if flow.gaveUp { stopped = Problem.pushSetupNoAnswer(gateway: gatewayName) }
+            return
+        }
+        #endif
         PushCenter.shared.resumeNotifications(gatewayID)
+        let started = ContinuousClock.now
         while !Task.isCancelled {
             await PushCenter.shared.recheck(gatewayID)
             if state.isOn {
@@ -276,6 +379,15 @@ struct PushSetupSheet: View {
                 dismiss()
                 return
             }
+            if stopped != nil { return }
+            if ContinuousClock.now - started >= PushSetupFlow.giveUpAfter {
+                flow.giveUp(state.setupCheck, hasRoster: hasRoster)
+                if flow.gaveUp {
+                    stopped = Problem.pushSetupNoAnswer(gateway: gatewayName)
+                    return
+                }
+            }
+            // Cancelled when the sheet closes or Check Again starts a new poll.
             try? await Task.sleep(for: .seconds(3))
         }
     }

@@ -95,6 +95,8 @@ final class WidgetHost {
 @MainActor
 protocol WidgetAnswerSender: AnyObject {
     var canSendWidgetAnswer: Bool { get }
+    /// Why an answer can't go now, as the card's status line says it (`docs/errors.md` §13.3).
+    var widgetNotSentLine: String { get }
     func sendWidgetAnswer(_ answer: WidgetAnswer)
 }
 

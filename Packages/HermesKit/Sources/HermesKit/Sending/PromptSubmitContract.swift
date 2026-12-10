@@ -22,7 +22,7 @@ public struct PromptSubmitContract: Sendable, Equatable {
 
     /// A message with more photos than the session authority takes, kept from going. It shows the
     /// way Hermes's own refusals do, in words and without Try Again, since the same photos would be
-    /// refused again (`refusedBanner`, `docs/chat.md` §4d).
+    /// refused again (`refusalRow`, `docs/chat.md` §4d).
     public static var photoLimitRefusal: HermesError {
         .server(status: 409, code: HermesError.photoLimitCode, message: String(localized: "Hermes takes up to \(authorityPhotoLimit) photos per message. Remove some and send it again."))
     }

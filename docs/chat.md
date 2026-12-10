@@ -82,7 +82,7 @@ The app keeps its own copy of each photo it sent and shows it in their place (`S
 `SentImageStore`), or "1 image" when this device has no copy.
 
 Things that belong to the chat rather than to one turn come after the last row: side answers
-(`asideCard`), mid-turn messages still settling, and the error card of a turn that failed.
+(`asideCard`), mid-turn messages still settling, and the failure row of a turn that failed (`runFailedRow`).
 Background processes stay in the turn that started them ([background-processes.md](background-processes.md)).
 
 ## 2. Event to component
@@ -143,9 +143,9 @@ marked missed while Hermes answered it ([follow-ups.md](follow-ups.md) §2).
 | `status.update` with a model switch ("⚠️ Model fallback: …", "↻ Switched to fallback: …", "✅ Primary model restored: …") | A fallback is a warning line once per switch; a restore is never shown (model switches, below) | `TurnWarnings` |
 | `message.complete` | The header turns into its finished form; actions appear; `usage` is kept for the footer, and `persisted_turn` (the turn's stored rows: `user_row_id`, `row_ids`, `final_assistant_row_id`) to find its stored copy by (one turn, one place, below) | `turnHeader`, `replyActions` |
 | `message.complete` with `status: interrupted` | "Stopped" badge under the partial reply, with the actions | footer |
-| `message.complete` with `status: error` | A warning-coloured line with `error` (or `failure_reason`) under the reply, and the error card after the chat with Try Again (or Reload when the outcome is unknown) and Dismiss | footer, `TurnErrorRow` |
+| `message.complete` with `status: error` | The failure row after the chat (`ProblemRow`, `docs/errors.md` §8.2 `run.failed`): "Hermes couldn't finish this reply" with `error` (or `failure_reason`) as the reason, or "Hermes didn't say why", said once (the reply's own footer line gives way to the row), Try Again (or Reload when the outcome is unknown), Details when there's more, and Dismiss | `runFailedRow` |
 | `message.complete` with `warning` | A warning line above the work | `TurnWarnings` |
-| `error` during a turn | Fails the turn with its `message` | footer, `TurnErrorRow` |
+| `error` during a turn | Fails the turn with its `message` | `runFailedRow` |
 | `session.info` with `running: false` | The turn has settled on the backend; the app then fetches the stored transcript, which replaces the live rows in place. It counts only once Hermes has taken the prompt (its submit answered, or an event of its turn came): Hermes says the session is idle while it builds a chat's agent, before it takes the prompt, and ending the turn then emptied it (`TurnSettleGate`). A turn on screen never just vanishes: one that ended with nothing in it and no stored reply yet stays a turn still working (its shimmering live line, in a Bot Chat too: no typing bubble or dots, §4a), the chat read again every 5 s until the reply takes its place, and after 3 minutes it says "Hermes hasn't answered this here yet" with Reload (`AssistantTurn.endedEmpty`). One that never heard its end keeps its last state while the app finds out how it ended, by itself (`TurnRecovery`, one turn, one place, below). Only that fetch hands a turn on screen over to its stored rows: until it has, no other reload (the Bots' roster noticing the chat moved, a reconnect) redraws the chat, and the turn's rows are matched from the newest stored message from before it, taken as it started. When the socket died with the reply, a reload redrew the stored turn under the live one and the turn then took its own rows for history, so it showed twice (`TranscriptBuilder.newestBeforeTurn`) | |
 | `session.info` with `yolo`, folder, branch or project | Updates "allow everything" ([quick-actions.md](quick-actions.md) §3) and where the chat runs ([projects.md](projects.md)) | |
 
@@ -212,7 +212,7 @@ stored after the newest row from before the turn. Never by words, and never by b
     hearing it), while a call heard to its end stays as it was (`AssistantTurn.endedPartway`,
     `LiveTurn.cutOff`). Should the rest be stored later after all, the stored rows still take over;
   - only when no look could read the chat, or Hermes says the chat is gone (404), does the header
-    say so in still words, with Reload beside them (`turnHeaderLost`; no error card under the
+    say so in still words, with Reload beside them (`turnHeaderLost`; no failure row under the
     chat):
 
     | Why | Header |
@@ -1174,7 +1174,7 @@ message is always in one of these states:
   turn says whether it was read (`SteerOutcome`).
 - **Delivered**: its own turn started, or Hermes sent it as one.
 - **Refused**, with Hermes's reason and its one action (§4d).
-- **Failed**: the turn's card, with Try Again only where a second copy can't run.
+- **Failed**: the failure row under the turn (`runFailedRow`, §2), with Try Again only where a second copy can't run.
 
 Nothing is sent twice. Up Next keeps its order: Send Again, Talk, Send as Message and Try Again wait
 behind a running turn, a held chat and what already waits (`UpNext.goesNow`), with their skills,
@@ -1213,23 +1213,33 @@ never another reason's words.
 | `data.reason` | What the person reads | What happens to the message |
 |---|---|---|
 | `SESSION_NOT_OWNED` (another Hermes process) | What holds the chat, from its stored rows: a Bot answering another Bot, a routine, a terminal | Waits at the top of Up Next and goes once the chat is free (`waitForChat`) |
-| `SESSION_NOT_OWNED` (the gateway's queue, "durable queue") | "The gateway has unfinished work in this chat it couldn't confirm. Open the chat where the gateway runs … Nothing was sent." in `refusedBannerSettle` (no Try Again: sending again is refused again); its row says "Not sent: only the gateway can settle this chat" | Waits at the top of Up Next, Not sent, under "Send sends the first": only the person sends it again, with the row's Send |
+| `SESSION_NOT_OWNED` (the gateway's queue, "durable queue") | "The gateway has unfinished work in this chat it couldn't confirm. Open the chat where the gateway runs … Nothing was sent." in `refusalRow` (no Try Again: sending again is refused again); its row says "Not sent: only the gateway can settle this chat" | Waits at the top of Up Next, Not sent, under "Send sends the first": only the person sends it again, with the row's Send |
 | `SESSION_OWNER_BUSY` | "The gateway is running a turn in this chat. Your message sends when that turn ends." (with its photo, when Hermes took the photo off) | Waits at the top of Up Next and goes when that turn ends |
 | `SESSION_OWNER_UNCONFIRMED` | Hermes's sentence: "… It may already be queued there: check the chat before sending it again." | Like a lost answer (`LostPrompt`, §2): the card offers Reload, and Send Again only as the person's choice; never Try Again, never sent again by itself or over the API server, and it settles once the stored chat shows it |
 | `MAX_CONCURRENT_SESSIONS` | "Hermes is running as many chats at once as it's set to allow (n of m). Your message sends when one finishes." | Waits at the top of Up Next and goes when a chat finishes |
-| `SESSION_COORDINATION_UNAVAILABLE`, none, or one the app doesn't know | Hermes's own first line, under "Hermes didn't take this message" (`refusedBanner`) | Back in the field; Try Again sends it |
+| `SESSION_COORDINATION_UNAVAILABLE`, none, or one the app doesn't know | Hermes's own first line, under "Hermes didn't take this message" (`refusalRow`) | Back in the field; Try Again sends it |
 
-A refusal is never the red error banner. One the app waits out shows in Up Next (its header and
-the hold note); one it can't shows `refusedBanner` above the composer: a raised hand, "Hermes
-didn't take this message", Hermes's words, Try Again and Dismiss. The API server's refusals (409,
-429, its bare store reasons, `HermesError.isRefusal`) show the same way, and so does a message with
-more photos than the session authority takes, which the app keeps from going (docs/composer.md §2).
-Where sending again can't help now (the durable queue above, `not_found`, `permission_denied`, too
-many photos: `refusalOffersRetry`) the banner has no Try Again (`refusedBannerSettle`).
+A refusal is never red. One the app waits out shows in Up Next (its header and the hold note);
+one it can't shows `refusalRow` above the composer, the shared `ProblemRow` in its refusal style: a
+raised hand, "Hermes didn't take this message", Hermes's words through `VisibleText`, the one action
+that can help, and Dismiss. The API server's refusals (409, 429, its bare store reasons,
+`HermesError.isRefusal`) show the same way, and so do a message with more photos than the session
+authority takes, which the app keeps from going, and a file Hermes didn't take (docs/composer.md §2).
+Where sending again can't help now (the durable queue above, `permission_denied`, too many photos:
+`refusalOffersRetry`) the row has no Try Again; `not_found` offers New Chat with This Message
+instead, and a refused file offers Try Again only when it arrived broken (`docs/errors.md` §8.3, §10.1).
 
 Hermes sends `MAX_CONCURRENT_SESSIONS` only when `max_concurrent_sessions` is set on the gateway.
 A message that waits for the chat goes again after 30 s, 1 and 2 minutes, then every 5, and at
 once when the chat's stored rows show the other turn ending.
+
+The rest of a chat fails the same way (`Problem+ChatRest`, `docs/errors.md` §8.4–§8.6). An answer
+to an approval or a question gets its receipt only once Hermes has it; until then the card comes
+back with "Hermes didn't get your answer" and the short cause, and Try Again answers that request
+by its id. A command that didn't run says "/name didn't run" with Hermes's words or the cause, never
+an empty card. A model or reasoning switch the gateway didn't take keeps what the chat had. A Stop
+on a helper or a background process that didn't go says why, and a note that didn't reach a helper
+says so instead of "finished". Hermes's own refusals keep its words and are never red.
 
 ## 5. Accessibility
 

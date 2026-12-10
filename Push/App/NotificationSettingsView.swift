@@ -14,6 +14,8 @@ struct NotificationSettingsView: View {
     @Bindable private var push = PushCenter.shared
     /// Set Up Push, presented here: this page is often inside a sheet already (Settings on iPhone).
     @State private var setupGateway: SetupGateway?
+    /// The push plugin's page, for Update on a gateway whose plugin answers in an older way.
+    @State private var updatingPlugin: SetupGateway?
 
     private static var badgeTitle: LocalizedStringKey {
         #if os(macOS)
@@ -53,8 +55,15 @@ struct NotificationSettingsView: View {
                 Text("Needs you")
             } footer: {
                 if push.timeSensitive == .disabled {
-                    // `docs/setup.md` §4.13: off in the system, so a Focus holds them back.
-                    Text("Hermes is paused until someone answers these. Time Sensitive is off for Hermes in \(Self.systemSettingsName), so a Focus holds them back.")
+                    // `docs/setup.md` §4.13 and `docs/errors.md` §13.1 push.timeSensitive: off in
+                    // the system, so a Focus holds them back. The fix is in the system's settings.
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Hermes is paused until someone answers these. Time Sensitive is off for Hermes in \(Self.systemSettingsName), so a Focus holds them back.")
+                        Button("Open \(Self.systemSettingsName)") { push.openSystemSettings() }
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Theme.ink)
+                            .accessibilityIdentifier("notifications.timeSensitive.open")
+                    }
                 } else {
                     Text("Hermes is paused until someone answers these.")
                 }
@@ -104,7 +113,8 @@ struct NotificationSettingsView: View {
                     if push.preferences.liveActivity, !ActivityAuthorizationInfo().areActivitiesEnabled {
                         Text("Live Activities are off for Hermes in iOS Settings, so none show.")
                     } else if let error = push.activityError {
-                        Text("The last Live Activity didn't start: \(error)")
+                        Text(error.text)
+                            .contextMenu { Button("Copy Details") { Pasteboard.copy(error.detail.text) } }
                     }
                     if let settings = URL(string: UIApplication.openNotificationSettingsURLString) {
                         Link("Notification Settings", destination: settings)
@@ -125,6 +135,16 @@ struct NotificationSettingsView: View {
                 Text("Unread Chats counts the chats with new messages, muted ones left out, and what Hermes is waiting on you for. Needs You counts only what Hermes is waiting on you for.")
             }
 
+            if let unreadable = push.unreadable {
+                // `docs/errors.md` §13.2: notices that showed only the relay's kind-only text.
+                Section {
+                    HeldProblemCard(problem: Problem.pushUndecryptable(unreadable), context: Problem.Context(place: .gateway)) { action in
+                        if action.readsAgain { push.checkUnreadableAgain() }
+                    }
+                    .accessibilityIdentifier("notifications.unreadable")
+                }
+            }
+
             Section {
                 ForEach(app.bots) { bot in
                     let state = push.gatewayStates[bot.id] ?? .unknown
@@ -137,6 +157,17 @@ struct NotificationSettingsView: View {
                         }
                     } else {
                         GatewayPushRow(bot: bot, state: state) { setupGateway = SetupGateway(id: bot.id) }
+                    }
+                    if let problem = gatewayProblem(state, bot: bot) {
+                        // What failed, why and the fix, under its gateway (`docs/errors.md` §13.1).
+                        HeldProblemCard(problem: problem, context: Problem.Context(bot.baseURL, name: bot.name, device: VoiceSetup.deviceKind)) { action in
+                            switch action {
+                            case .update: updatingPlugin = SetupGateway(id: bot.id)
+                            case let action where action.readsAgain: push.checkAgain(bot.id)
+                            default: break
+                            }
+                        }
+                        .accessibilityIdentifier("notifications.gatewayProblem")
                     }
                 }
             } header: {
@@ -153,6 +184,21 @@ struct NotificationSettingsView: View {
         .sheet(item: $setupGateway) { target in
             PushSetupSheet(gatewayID: target.id)
         }
+        .sheet(item: $updatingPlugin) { target in
+            if let workspace = app.workspaces[target.id] {
+                NavigationStack {
+                    AppPluginSetupPage(workspace: workspace, plugin: .push)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { updatingPlugin = nil }
+                            }
+                        }
+                }
+                #if os(macOS)
+                .frame(width: 520).frame(minHeight: 420, idealHeight: 540)
+                #endif
+            }
+        }
         .navigationTitle("Notifications")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -163,6 +209,13 @@ struct NotificationSettingsView: View {
         }
         // A Check Again wait belongs to this page: leaving it puts the row back to Offline.
         .onDisappear { push.cancelChecksAgain() }
+    }
+
+    /// The problem a gateway's row carries in full: a failed check, or a relay that's down or
+    /// unchecked while push is on.
+    private func gatewayProblem(_ state: PushCenter.GatewayState, bot: BotConfiguration) -> Problem? {
+        if case .failed(let problem) = state { return problem }
+        return state.relayProblem(gateway: bot.name)
     }
 
     private var sampleGateway: String {
@@ -266,7 +319,7 @@ struct GatewayPushRow: View {
     /// Whether the trailing place holds a button (or its kept place) rather than a dot or a spinner.
     private var hasCapsule: Bool {
         switch state {
-        case .on, .unknown: false
+        case .on, .unknown, .failed: false
         case .checking: PushCenter.shared.checkingAgain.contains(bot.id)
         default: true
         }
@@ -280,18 +333,27 @@ struct GatewayPushRow: View {
                 Text(detail)
                     .font(.footnote)
                     .foregroundStyle(Theme.secondaryText)
+                    .contextMenu {
+                        // Apple's domain and code when it gave no push address (§13.1).
+                        if case .notRegistered = state, let error = PushCenter.shared.tokenError {
+                            Button("Copy Details") { Pasteboard.copy(error.detail.text) }
+                        }
+                    }
             }
         }
     }
 
     @ViewBuilder private var trailing: some View {
         switch state {
-        case .on:
+        case .on(relay: .ok):
             #if os(macOS)
             Text("Push on").foregroundStyle(Theme.secondaryText)
             #else
             StatusDot(color: Theme.success)
             #endif
+        case .on:
+            // Push is on, but the relay is down or unchecked: the card below says which.
+            StatusDot(color: Theme.warning)
         case .notInstalled, .needsBackend, .stopped:
             Button("Set Up…", action: setUp)
                 #if os(macOS)
@@ -324,9 +386,12 @@ struct GatewayPushRow: View {
                 .overlay(alignment: wraps ? .leading : .trailing) { Spinner() }
         case .checking, .unknown:
             ProgressView().controlSize(.small)
-        case .offline, .failed, .notRegistered:
+        case .offline, .notRegistered:
             // Never a dead end (`docs/setup.md` §4.13).
             checkAgainButton
+        case .failed:
+            // The card under the row carries Check Again with the cause and the fix (§13.1).
+            EmptyView()
         }
     }
 
@@ -341,8 +406,9 @@ struct GatewayPushRow: View {
 
     private var detail: String? {
         switch state {
-        case .on(let relay?):
-            String(localized: "Push on · the relay isn’t answering: \(relay)")
+        case .on(relay: let relay) where relay != .ok:
+            // The card under the row names the relay's problem; the row only says push is on.
+            String(localized: "Push on")
         case .on:
             #if os(macOS)
             nil
@@ -366,8 +432,9 @@ struct GatewayPushRow: View {
             reason
         case .offline:
             String(localized: "Offline")
-        case .failed(let message):
-            message
+        case .failed:
+            // The card under the row says what failed, why and how to fix it (§13.1).
+            nil
         case .checking, .unknown:
             String(localized: "Checking…")
         }
@@ -383,7 +450,7 @@ struct GatewayPushDetail: View {
     @State private var confirmingOff = false
 
     enum TestState: Equatable {
-        case idle, sending, sent, failed(String)
+        case idle, sending, sent, failed(String), needsBotMode
     }
 
     private var push: PushCenter { .shared }
@@ -399,6 +466,13 @@ struct GatewayPushDetail: View {
             } footer: {
                 Text("Notices from \(bot.name) are encrypted on the gateway for this device, then passed through our relay to Apple.")
             }
+            if let problem = push.gatewayStates[bot.id]?.relayProblem(gateway: bot.name) {
+                Section {
+                    HeldProblemCard(problem: problem, context: Problem.Context(bot.baseURL, name: bot.name, device: VoiceSetup.deviceKind)) { action in
+                        if action.readsAgain { push.checkAgain(bot.id) }
+                    }
+                }
+            }
             Section {
                 Button {
                     sendTest()
@@ -409,7 +483,7 @@ struct GatewayPushDetail: View {
                         switch testing {
                         case .sending: ProgressView().controlSize(.small)
                         case .sent: Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.success)
-                        case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+                        case .failed, .needsBotMode: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
                         case .idle: EmptyView()
                         }
                     }
@@ -417,6 +491,11 @@ struct GatewayPushDetail: View {
                 .disabled(testing == .sending)
                 if case .failed(let message) = testing {
                     Text(message).font(.footnote).foregroundStyle(Theme.secondaryText)
+                } else if testing == .needsBotMode, let workspace = app.workspaces[bot.id] {
+                    // The test goes through the plugin, which Hermes reaches over Bot Mode (§13.1).
+                    Text("The test didn't go out: it goes through Bot Mode, which isn't linked for \(bot.name).")
+                        .font(.footnote).foregroundStyle(Theme.secondaryText)
+                    BotModeLinkButton(workspace: workspace)
                 }
             }
             Section {
@@ -440,14 +519,18 @@ struct GatewayPushDetail: View {
 
     private var status: String {
         switch push.gatewayStates[bot.id] {
-        case .on(let relay?): String(localized: "On · relay problem: \(relay)")
-        case .on: String(localized: "On")
+        case .on(relay: .ok): String(localized: "On")
+        case .on(relay: let relay): String(localized: "On · \(Problem.pushRelay(relay, gateway: bot.name)?.headline ?? "")")
         default: String(localized: "Not set up")
         }
     }
 
     private func sendTest() {
-        guard let roster = app.workspaces[bot.id]?.roster else { return }
+        guard let workspace = app.workspaces[bot.id] else { return }
+        guard let roster = workspace.roster else {
+            testing = .needsBotMode
+            return
+        }
         testing = .sending
         let deviceID = push.shared.deviceID
         Task {
@@ -455,7 +538,7 @@ struct GatewayPushDetail: View {
                 try await AppPushClient { try await roster.request($0, $1) }.test(deviceID: deviceID)
                 testing = .sent
             } catch {
-                testing = .failed(error.localizedDescription)
+                testing = .failed(Problem.pushTestFailed(error, in: workspace.problemContext(for: error)))
             }
         }
     }

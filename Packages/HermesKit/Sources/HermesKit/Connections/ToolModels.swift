@@ -129,20 +129,46 @@ public struct McpPreset: Sendable, Hashable, Identifiable {
 /// What a test found (`McpServersTestResult`): connect, list tools, disconnect.
 public struct McpTestResult: Sendable, Hashable {
     public var ok: Bool
+    /// Whether the answer carried `ok` at all. One without it is "Hermes didn't say", shown as
+    /// Unknown with Test Again, never as a failure (`docs/errors.md` §11.2 `mcp.okMissing`).
+    public var answered: Bool
     public var tools: [String]
     public var error: String?
     public var oauthNeeded: Bool
     public var testedAt: Date
 
-    public init(ok: Bool, tools: [String] = [], error: String? = nil, oauthNeeded: Bool = false, testedAt: Date = .now) {
+    public init(ok: Bool, answered: Bool = true, tools: [String] = [], error: String? = nil, oauthNeeded: Bool = false,
+                testedAt: Date = .now) {
         self.ok = ok
+        self.answered = answered
         self.tools = tools
         self.error = error
         self.oauthNeeded = oauthNeeded
         self.testedAt = testedAt
     }
 
+    /// A test that answered and didn't connect.
+    public var failed: Bool { answered && !ok }
+
+    /// The short cause of a failed test, read from the server's error (`docs/errors.md` §11.2
+    /// `mcp.failed`). The raw error stays below it for whoever needs it.
+    public func cause(gateway: String) -> String {
+        if oauthNeeded { return String(localized: "It needs you to sign in before Hermes can use it.") }
+        let error = (error ?? "").lowercased()
+        func has(_ words: String...) -> Bool { words.contains { error.contains($0) } }
+        if has("refused") { return String(localized: "\(gateway) couldn't reach it: the connection was refused.") }
+        if has("timed out", "timeout") { return String(localized: "It didn't answer \(gateway) in time.") }
+        if has("401", "403", "unauthorized", "forbidden") {
+            return String(localized: "It turned down the key. Update the API key and test again.")
+        }
+        if has("no such file", "command not found", "enoent", "not executable") {
+            return String(localized: "\(gateway) couldn't start its command. Check that it's installed there.")
+        }
+        return String(localized: "It didn't connect, and didn't say why.")
+    }
+
     init(json: JSONValue, now: Date = .now) {
+        answered = json["ok"]?.boolValue != nil
         ok = json["ok"]?.boolValue ?? false
         tools = json["tools"].items.compactMap { $0["name"]?.stringValue }
         error = json["error"]?.stringValue
@@ -269,8 +295,16 @@ public struct HermesPlugin: Sendable, Hashable, Identifiable {
     public var isEnabled: Bool { status == "enabled" }
     public var isBundled: Bool { source == "bundled" }
     public var canRemove: Bool { !isBundled }
-    /// The first server problem, in Hermes's words.
-    public var problem: String? { servers.first(where: \.isProblem)?.sentence.nilIfEmpty }
+    /// Every MCP server of the plugin that has a problem (`docs/errors.md` §11.3 `plugin.rowProblem`).
+    public var problemServers: [PluginServerState] { servers.filter(\.isProblem) }
+
+    /// The row's line: one server's own sentence, or how many need attention.
+    public var problem: String? {
+        let problems = problemServers
+        guard let first = problems.first else { return nil }
+        guard problems.count == 1 else { return String(localized: "\(problems.count) of its MCP servers need attention") }
+        return first.sentence.nilIfEmpty ?? String(localized: "\(first.name) isn't connected")
+    }
 }
 
 /// A catalog plugin to suggest (`plugins.manage {action: onboarding}`).
@@ -343,7 +377,9 @@ public struct PluginActivation: Sendable, Hashable {
 
 /// The outcome of install, toggle, update, remove or settings (`PluginsManageResult`).
 public struct PluginActionResult: Sendable, Hashable {
-    public var ok: Bool
+    /// Hermes's `ok`, nil when the answer left it out (`docs/errors.md` §11.3
+    /// `plugin.manageIgnored`): then nobody knows whether it went through.
+    public var answeredOK: Bool?
     public var unchanged: Bool
     public var plugin: HermesPlugin?
     public var warnings: [String]
@@ -358,7 +394,7 @@ public struct PluginActionResult: Sendable, Hashable {
     public var error: String?
 
     init(json: JSONValue) {
-        ok = json["ok"]?.boolValue ?? true
+        answeredOK = json["ok"]?.boolValue
         unchanged = json["unchanged"]?.boolValue ?? false
         plugin = json["plugin"].flatMap(HermesPlugin.init(json:))
         warnings = json["warnings"].strings
@@ -369,6 +405,19 @@ public struct PluginActionResult: Sendable, Hashable {
         consentRequired = json["consent_required"]?.boolValue ?? false
         deltaLines = json["delta_lines"].strings
         error = json["error"]?.stringValue
+    }
+
+    /// It went through: Hermes said `ok: true`.
+    public var ok: Bool { answeredOK == true }
+
+    /// Why it didn't go through, nil when it did: Hermes's refusal (`ok: false`, with its
+    /// `error`), or an answer that never said.
+    public var failure: PluginFailure? {
+        switch answeredOK {
+        case true?: nil
+        case false?: .refused(error)
+        case nil: .unconfirmed
+        }
     }
 
     /// Something to tell the person after the action.

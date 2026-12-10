@@ -69,6 +69,8 @@ struct CommandRow: View {
     /// /update's or /restart's job, which the card follows instead of the outcome.
     var job: GatewayJob?
     var setup: SetupCenter?
+    /// The chat, for a failure's Try Again and its fix.
+    var conversation: ConversationModel?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -99,17 +101,21 @@ struct CommandRow: View {
             .padding(.vertical, 4)
         case .note(let text):
             CommandNote(text: text)
-        case .failed(let message):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(Theme.danger)
-                Text(message)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
+        case .failed(let problem):
+            if let conversation {
+                ChatCommandProblem(problem: problem, entry: entry, conversation: conversation)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: problem.symbol)
+                        .font(.system(size: 14))
+                        .foregroundStyle(problem.emphasis.tint)
+                    Text(ProblemRow.text(problem))
+                        .font(.footnote)
+                        .foregroundStyle(Theme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 4)
             }
-            .padding(.vertical, 4)
         case .result(let rows, let text):
             CommandResultCard(name: entry.name, rows: rows, text: text)
         }

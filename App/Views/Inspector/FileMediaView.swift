@@ -69,7 +69,7 @@ struct FileMediaView: View {
         case .video(let video):
             switch video.phase {
             case .failed(let problem):
-                state(problem) { video.start(plays: false) }
+                state(problem, error: video.failure) { video.start(plays: false) }
             case .ready:
                 if let player = video.player {
                     FileVideo(video: video, player: player, name: model.name)
@@ -78,12 +78,12 @@ struct FileMediaView: View {
                 MediaLoadingView()
             }
         case .failed(let problem):
-            state(problem) { model.start() }
+            state(problem, error: model.failure) { model.start() }
         }
     }
 
-    private func state(_ problem: MediaProblem, retry: @escaping () -> Void) -> some View {
-        MediaStateView(problem: problem, fileName: model.name, video: type.kind == .video,
+    private func state(_ problem: MediaProblem, error: (any Error)?, retry: @escaping () -> Void) -> some View {
+        MediaStateView(problem: problem, error: error, fileName: model.name, video: type.kind == .video,
                        references: ReferenceContext(workspace: inspector.workspace), retry: retry)
             .padding(16)
     }
@@ -165,6 +165,8 @@ final class FileMediaModel {
     let path: String
     let type: MediaFileType
     private(set) var content = Content.loading
+    /// The error behind a failed picture, so the state names its real cause (`docs/errors.md` §10.2).
+    private(set) var failure: (any Error)?
     private var pixels: (width: Int, height: Int)?
     private var bytes: Int64?
 
@@ -216,13 +218,14 @@ final class FileMediaModel {
         case .picture:
             task?.cancel()
             content = .loading
+            failure = nil
             let path = path, profile = profile
             task = Task { [weak self] in
                 do {
                     let (data, _) = try await backend.downloadPicture(path, profile: profile)
                     try Task.checkCancellation()
                     let size = await MediaDecoder.pixelSize(data)
-                    guard let image = await MediaDecoder.image(data) else { throw FileMediaUndecodable() }
+                    guard let image = await MediaDecoder.image(data) else { throw MediaUndecodable() }
                     try Task.checkCancellation()
                     self?.pixels = size
                     self?.bytes = Int64(data.count)
@@ -234,6 +237,7 @@ final class FileMediaModel {
                     } else {
                         Self.log.error("file picture failed: \(String(describing: Swift.type(of: error)), privacy: .public)")
                     }
+                    self?.failure = error
                     self?.content = .failed(MediaProblem.of(error, video: false))
                 }
                 self?.task = nil
@@ -250,4 +254,3 @@ final class FileMediaModel {
     }
 }
 
-private struct FileMediaUndecodable: Error {}

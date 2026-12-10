@@ -36,6 +36,11 @@ Scripted behaviour by message content:
 
 A starved Mac (starve.py): `--starve 5-30`, or `POST /api/mock/starve {"seconds": 600}`.
 
+The error catalog's failures (docs/errors.md §17.1): `POST /api/mock/fail {"status": 401}`, 403,
+404, 502, 503 with or without `"reason": "gateway_draining"`, `"page": true` for something else on
+the port, `"slow": 40` for a gateway that answers too late, `"path": "/api/jobs"` for those paths
+alone; `{}` puts it back.
+
 Tasks (/api/jobs): each job carries `model` (null for the gateway's default) and `live_execution`,
 the run under way, as cron/jobs.py list_jobs adds it. Run Now only marks the task due, as
 trigger_job does; the mock's scheduler claims it 8 s later (Hermes ticks every 60 s), runs it for
@@ -635,13 +640,14 @@ def public_session(s, listing):
 
 
 # Mock-only: the next N read marks (`unread: false`) are refused with 503, as a busy gateway does
-# (`POST /api/mock/fail-reads {count}` on the backend), for the app's read outbox.
-FAILED_READS = {"count": 0}
+# (`POST /api/mock/fail-reads {count, unread}` on the backend), for the app's read outbox; with
+# `unread: true` Mark as Unread (`unread: true`) is refused too.
+FAILED_READS = {"count": 0, "unread": False}
 
 
-def take_failed_read() -> bool:
+def take_failed_read(unread: bool = False) -> bool:
     with LOCK:
-        if FAILED_READS["count"] <= 0:
+        if FAILED_READS["count"] <= 0 or (unread and not FAILED_READS.get("unread")):
             return False
         FAILED_READS["count"] -= 1
         return True
@@ -661,6 +667,27 @@ RUN_CAPS = {"max_runs": 10, "queue_max": 32}
 # `POST /api/mock/runs-down {seconds}`: a run's status answers 502 for that long (a proxy in front
 # of a gateway too busy to answer) while the stored chats still read.
 RUNS_DOWN = {"until": 0.0}
+# `POST /api/mock/fail {status, reason, message, page, slow, seconds, path}`: the gateway answers
+# every request (or, with `path`, only those whose path starts with it) with the failure the error
+# catalog names (docs/errors.md §17.1), until `seconds` pass (none: until the next `{}`).
+# `/api/mock/*` always answers. See `failure_answer`.
+FAIL = {"status": 0, "reason": None, "message": None, "page": False, "slow": 0.0, "path": None, "until": 0.0}
+
+
+def configure_failure(body):
+    """`POST /api/mock/fail`'s body; `{}` clears it."""
+    seconds = float(body.get("seconds") or 0)
+    with LOCK:
+        FAIL.update(status=int(body.get("status") or 0), reason=body.get("reason"), message=body.get("message"),
+                    page=bool(body.get("page")), slow=float(body.get("slow") or 0), path=body.get("path") or None,
+                    until=time.time() + seconds if seconds else float("inf"))
+        if not FAIL["status"] and not FAIL["slow"]:
+            FAIL["until"] = 0.0
+        return {key: value for key, value in FAIL.items() if key != "until"}
+
+
+PROXY_PAGE = ("<html>\r\n<head><title>{status} {phrase}</title></head>\r\n<body>\r\n<center><h1>{status} {phrase}"
+              "</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n")
 
 
 class Run:
@@ -1227,6 +1254,55 @@ class Handler(BaseHTTPRequestHandler):
             run.approval_choice = body[field]
         return self.send_json(200, {"run_id": run.id, "status": "resolved", "prompt_id": prompt["prompt_id"]})
 
+    def failure_answer(self, path):
+        """Answers with the switched-on failure, if any (`POST /api/mock/fail`), and says whether it did.
+
+        - 401: Hermes's own refusal of the key. With 401 or 403 the health check, which needs no
+          key, still answers.
+        - Any other status: Hermes's error envelope when there's a `reason` or `message` (503 with
+          `gateway_draining` is a restart). Without one, 404 is aiohttp's bare "404: Not Found" (a
+          Hermes without the route) and the rest have no body (a proxy that gave up).
+        - `page`: a web server's or proxy's HTML page instead, on every path, health included:
+          something other than Hermes on the port.
+        - `slow`: every answer waits this long first; with no status, then answers as usual.
+        - `path`: only requests whose path starts with it fail (`/api/jobs`: Tasks alone).
+        """
+        with LOCK:
+            fail = dict(FAIL) if time.time() < FAIL["until"] else None
+        if not fail or path.startswith("/api/mock/") or (fail["path"] and not path.startswith(fail["path"])):
+            return False
+        if fail["slow"]:
+            time.sleep(fail["slow"])
+        status = fail["status"]
+        if not status or (status in (401, 403) and not fail["page"] and path in ("/health", "/v1/health")):
+            return False
+        # The request's body is read and dropped, so the next request on this connection still parses.
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if fail["page"]:
+            phrase = self.responses.get(status, ("Error",))[0]
+            data = PROXY_PAGE.format(status=status, phrase=phrase).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return True
+        if status == 401:
+            self.send_json(401, {"error": {"message": "Invalid gateway API key (API_SERVER_KEY)",
+                                           "type": "gateway_auth_error", "code": "gateway_auth_failed"}})
+            return True
+        if fail["reason"] or fail["message"]:
+            self.error(status, fail["message"] or fail["reason"], fail["reason"])
+            return True
+        data = b"404: Not Found" if status == 404 else b""
+        self.send_response(status)
+        if data:
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+        return True
+
     def body(self):
         length = int(self.headers.get("Content-Length") or 0)
         if not length:
@@ -1276,6 +1352,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path, query = self.route("GET")
         if self.hooked("GET", path, query):
+            return
+        if self.failure_answer(path):
             return
         STARVE.wait(health=path in ("/health", "/v1/health"))
         if path in ("/health", "/v1/health"):
@@ -1419,6 +1497,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path, query = self.route("POST")
         if self.hooked("POST", path, query):
+            return
+        if path == "/api/mock/fail":
+            return self.send_json(200, configure_failure(self.body()))
+        if self.failure_answer(path):
             return
         if path == "/api/mock/starve":
             # Mock-only (starve.py): the whole machine starved, this gateway and the backend with it.
@@ -1639,12 +1721,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PATCH(self):
         path, _ = self.route("PATCH")
+        if self.failure_answer(path):
+            return
         STARVE.wait()
         if not self.authorized():
             return
         body = self.body()
         m = re.fullmatch(r"/api/sessions/([^/]+)", path)
-        if m and body.get("unread") is False and take_failed_read():
+        if m and isinstance(body.get("unread"), bool) and take_failed_read(body["unread"]):
             return self.error(503, "Gateway busy", "busy")
         if m and m.group(1) in SESSIONS:
             # api_server.py's PATCH: these fields only, flags as booleans; `unread` moves the read
@@ -1672,6 +1756,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         path, _ = self.route("DELETE")
+        if self.failure_answer(path):
+            return
         STARVE.wait()
         if not self.authorized():
             return

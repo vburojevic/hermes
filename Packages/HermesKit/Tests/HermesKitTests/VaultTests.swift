@@ -221,6 +221,24 @@ struct VaultTests {
         #expect(VaultCopy.unlockFailure(wrong, manager: "1Password", gatewayName: "Studio Mac") == "That password didn't unlock 1Password.")
         let notLoggedIn = GatewayRPCError(code: 5095, message: "Bitwarden unlock failed: not logged in — run `bw login` once in a terminal first")
         #expect(VaultCopy.unlockFailure(notLoggedIn, manager: "Bitwarden", gatewayName: "Studio Mac").contains("isn't signed in on Studio Mac"))
+        let invalid = GatewayRPCError(code: 5095, message: "Bitwarden unlock failed: Invalid master password.")
+        #expect(VaultCopy.unlockFailure(invalid, manager: "Bitwarden", gatewayName: "Studio Mac") == "That password didn't unlock Bitwarden.")
+    }
+
+    @Test func anUnknownUnlockRefusalIsHermesNeverAWrongPassword() {
+        let odd = GatewayRPCError(code: 5095, message: "op: vault service unavailable\nretry later")
+        #expect(VaultCopy.unlockFailure(odd, manager: "1Password", gatewayName: "Studio Mac")
+            == "Hermes didn't unlock 1Password: op: vault service unavailable")
+    }
+
+    @Test func anUnlockThatNeverArrivedSaysTheShortCause() {
+        let context = Problem.Context(host: "mac-studio.local", port: 9119, name: "Studio Mac")
+        let busy = BackendClient.Failure.http(503, nil)
+        #expect(VaultCopy.unlockFailure(busy, manager: "1Password", gatewayName: "Studio Mac", in: context)
+            == "1Password didn't unlock. The server in front of Studio Mac answered 503: it's unavailable right now.")
+        let offline = URLError(.notConnectedToInternet)
+        #expect(!VaultCopy.unlockFailure(offline, manager: "1Password", gatewayName: "Studio Mac", in: context)
+            .contains("Internet connection appears"))
     }
 }
 

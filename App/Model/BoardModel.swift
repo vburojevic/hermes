@@ -17,7 +17,8 @@ final class BoardModel {
         case needsBotMode
         /// The kanban plugin is turned off, or this Hermes has none (`docs/setup.md` §4.8).
         case notSetUp(SetupStatus)
-        case failed(String)
+        /// The cards didn't load: why, and where it happened (`docs/errors.md` §14.5 `board.load`).
+        case failed(Problem, Problem.Context)
     }
 
     /// What New Card starts from: a column (+ on a column header) or the board's default.
@@ -335,7 +336,10 @@ final class BoardModel {
             phase = .notSetUp(GatewaySetup.board(facts))
         } catch is CancellationError {
         } catch {
-            if phase != .ready { phase = .failed(BoardCopy.message(for: error)) }
+            if phase != .ready, let workspace {
+                let context = workspace.problemContext(for: error)
+                phase = .failed(Problem.boardLoad(error, in: context), context)
+            }
         }
     }
 

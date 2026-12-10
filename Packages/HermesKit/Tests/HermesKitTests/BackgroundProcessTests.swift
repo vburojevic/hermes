@@ -207,6 +207,47 @@ struct ProcessTrackerTests {
         #expect(cleared.processes.isEmpty)
     }
 
+    @Test func aProcessThatEndedWithoutRunningSaysWhy() {
+        var tracker = ProcessTracker()
+        tracker.apply(list: [row("proc_start", "make"), row("proc_lost", "npm run dev")], now: now)
+        tracker.apply(list: [
+            row("proc_start", "make", status: "exited", exit: 0, reason: "failed_start"),
+            row("proc_lost", "npm run dev", status: "exited", reason: "lost"),
+        ], now: now)
+        #expect(tracker["proc_start"]?.stateLabel(now: now) == "Didn't start")
+        #expect(tracker["proc_lost"]?.stateLabel(now: now, gateway: "Studio Mac") == "Lost when Studio Mac restarted")
+        #expect(tracker["proc_lost"]?.stateLabel(now: now) == "Lost when the gateway restarted")
+        // The chip and VoiceOver say it too, for a lone failure (`docs/errors.md` §8.5).
+        #expect(tracker["proc_start"]?.shortFailure == "Didn't start")
+        #expect(tracker["proc_lost"]?.shortFailure == "Lost")
+        #expect(tracker["proc_start"]?.spokenFailure() == "\(tracker["proc_start"]?.name ?? "") didn't start")
+        #expect(tracker["proc_lost"]?.spokenFailure(gateway: "Studio Mac")
+            == "\(tracker["proc_lost"]?.name ?? "") was lost when Studio Mac restarted")
+        #expect(ProcessChip.loneFailure(in: tracker.processes) == nil)
+        tracker.markSeen("proc_start")
+        #expect(ProcessChip.loneFailure(in: tracker.processes)?.id == "proc_lost")
+    }
+
+    @Test func aFailureWithAnExitCodeHasNoShortCause() {
+        var tracker = ProcessTracker()
+        tracker.apply(list: [row("proc_a", "make", status: "exited", exit: 1)], now: now)
+        #expect(tracker["proc_a"]?.shortFailure == nil)
+        #expect(tracker["proc_a"]?.spokenFailure() == nil)
+    }
+
+    @Test func aStopThatDidntGoSaysWhyUntilTheNextStop() {
+        var tracker = ProcessTracker()
+        tracker.apply(list: [row("proc_a", "npm run dev")], now: now)
+        tracker.stopRequested("proc_a")
+        #expect(tracker["proc_a"]?.stateLabel(now: now) == "Stopping…")
+        tracker.stopFailed("proc_a", cause: "Studio Mac didn't answer.")
+        #expect(tracker["proc_a"]?.stateLabel(now: now) == "Didn't stop · Studio Mac didn't answer.")
+        tracker.stopRequested("proc_a")
+        #expect(tracker["proc_a"]?.stopFailure == nil)
+        tracker.stopFailed("proc_a")
+        #expect(tracker["proc_a"]?.stateLabel(now: now) == "Running · 3 min")
+    }
+
     @Test func aListThatMissedItIsntTheLastWord() {
         var tracker = ProcessTracker()
         tracker.link("proc_new", turnID: "t", toolCallID: "c", name: nil, command: "npm run dev", started: true, now: now)

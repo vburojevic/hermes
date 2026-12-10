@@ -18,6 +18,7 @@ struct BoardScreen: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @Environment(WindowRouter.self) private var router: WindowRouter?
     @State private var size: CGSize = .zero
     /// The bar runs down the side (the iPhone Duo's outer display), with room for Filter.
     @State private var barIsVertical = false
@@ -172,11 +173,21 @@ struct BoardScreen: View {
         case .notSetUp(let status):
             SetupMessage(status: status, symbol: "square.grid.2x2", check: { await model.reload() },
                          fix: status.fix == nil ? nil : { Task { await model.turnOn() } })
-        case .failed(let message):
-            StateMessage(symbol: "square.grid.2x2", title: String(localized: "The board isn't available"), message: message,
-                         actionTitle: String(localized: "Try Again")) {
-                Task { await model.reload() }
+        case .failed(let problem, let context):
+            // Why the cards didn't load, with its cause and fix (`docs/errors.md` §14.5).
+            ScrollView {
+                HeldProblemCard(problem: problem, context: context, size: .screen) { action in
+                    if action.readsAgain {
+                        Task { await model.reload() }
+                    } else if action.editsGateway, let workspace = model.owner {
+                        router?.sheet = .editGateway(workspace.bot)
+                    }
+                }
+                .frame(maxWidth: 520)
+                .padding(16)
+                .frame(maxWidth: .infinity)
             }
+            .accessibilityIdentifier("board.loadProblem")
         case .ready:
             EmptyView()
         }

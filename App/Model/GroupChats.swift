@@ -563,6 +563,12 @@ final class GroupChatModel {
 
     var canSendWidgetAnswer: Bool { roster?.isConnected == true }
 
+    /// Why an answer can't go to the room now (`docs/errors.md` §13.3 `widget.cantSend`).
+    var widgetNotSentLine: String {
+        let context = roster.map { Problem.Context($0.link.url, place: .backend, device: VoiceSetup.deviceKind) } ?? Problem.Context()
+        return Problem.widgetNotSent(roster?.state.problem, botMode: true, in: context)
+    }
+
     func sendWidgetAnswer(_ answer: WidgetAnswer) {
         roster?.workspace?.widgets.noteSent(answer, queued: false)
         sendWidgetText(answer.message)
@@ -581,7 +587,10 @@ final class GroupChatModel {
                 ], timeout: .seconds(30))
                 await poll()
             } catch {
-                if let answer = WidgetAnswer.parse(text) { roster.workspace?.widgets.noteNotSent(answer) }
+                if let answer = WidgetAnswer.parse(text), let workspace = roster.workspace {
+                    let line = Problem.widgetNotSent(Problem.of(error, in: workspace.problemContext(for: error)), botMode: true, in: workspace.problemContext(for: error))
+                    workspace.widgets.noteNotSent(answer, line: line)
+                }
                 self.error = (error as? GatewayRPCError)?.message ?? error.localizedDescription
                 isWorking = false
             }

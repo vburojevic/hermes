@@ -9,6 +9,26 @@ public enum ConnectorStatus: String, Sendable, Hashable, CaseIterable {
 
     /// Hermes can't use it until the person signs in again.
     public var needsAttention: Bool { self == .failed || self == .expired || self == .revoked }
+
+    /// The tag on an account or app Hermes can't use, which tells the three apart
+    /// (`docs/errors.md` §11.2 `conn.accountExpired`).
+    public var attentionTag: String? {
+        switch self {
+        case .expired: String(localized: "Signed out")
+        case .revoked: String(localized: "Access removed")
+        case .failed: String(localized: "Sign-in failed")
+        case .pending, .active, .inactive: nil
+        }
+    }
+
+    /// What happened, when the app sent no reason of its own.
+    public func attentionTitle(app: String) -> String {
+        switch self {
+        case .revoked: String(localized: "\(app) removed Hermes's access")
+        case .failed: String(localized: "Signing in to \(app) didn't finish")
+        default: String(localized: "\(app) signed Hermes out")
+        }
+    }
 }
 
 /// One app on the gateway and its state (`ConnectorRow`).

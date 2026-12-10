@@ -157,6 +157,9 @@ struct ProviderKeySheet: View {
                 try await save(trimmed)
                 key = ""
                 dismiss()
+            } catch let problem as Problem {
+                // Bot Mode down says so with its fix, not as system text (`docs/errors.md` §8.6 model.keyOffline).
+                self.error = [problem.message, problem.explanation].compactMap { $0 }.joined(separator: " ")
             } catch {
                 self.error = (error as? GatewayRPCError)?.message ?? error.localizedDescription
             }

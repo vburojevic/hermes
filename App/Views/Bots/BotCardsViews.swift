@@ -148,6 +148,24 @@ private struct BotCardsFailedLine: View {
     }
 }
 
+/// The short line stays short; why it failed (`docs/errors.md` §14.5 `board.load`) is its help
+/// and VoiceOver hint, and Copy Details copies the error's domain and code.
+private struct BoardLoadCause: ViewModifier {
+    let problem: Problem?
+
+    func body(content: Content) -> some View {
+        let cause = problem.map { [$0.cause, $0.fix.first].compactMap(\.self).joined(separator: " ") } ?? ""
+        content
+            .help(Text(cause))
+            .accessibilityHint(Text(cause))
+            .contextMenu {
+                if let detail = problem?.detail {
+                    Button(String(localized: "Copy Details"), systemImage: "doc.on.doc") { Pasteboard.copy(detail.text) }
+                }
+            }
+    }
+}
+
 // MARK: The pill and its panel
 
 /// The pill under the toolbar (iPhone, iPad in portrait, a narrow Mac window): it grows in place
@@ -171,6 +189,7 @@ struct BotCardsPill: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("\(BoardCopy.loadFailed). \(String(localized: "Try Again"))"))
+                .modifier(BoardLoadCause(problem: model.loadProblem))
             } else if opensPanel && model.isOpen {
                 // The open panel lies over this spot: the pill keeps its place, unseen, untouchable
                 // and unread, so VoiceOver finds the list once.
@@ -309,6 +328,7 @@ struct BotCardsToolbarButton: View {
                 BotCardsFailedLine().padding(.horizontal, 10)
             }
             .accessibilityLabel(Text("\(BoardCopy.loadFailed). \(String(localized: "Try Again"))"))
+            .modifier(BoardLoadCause(problem: model.loadProblem))
         } else {
             Button { model.setOpen(!model.isOpen) } label: {
                 BotCardsLine(strip: model.strip, groups: groups, isOpen: model.isOpen)
@@ -444,6 +464,7 @@ struct BotCardsList: View {
         .accessibilityLabel(Text("\(BoardCopy.loadFailed(board: board)). \(String(localized: "Try Again"))"))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { model.retry() }
+        .modifier(BoardLoadCause(problem: model.loadProblems[board]))
     }
 
     private func move(_ step: Int) -> KeyPress.Result {

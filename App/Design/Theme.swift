@@ -69,6 +69,10 @@ nonisolated enum Theme {
     static let successHalo = Palette.successHalo
     static let warningTint = Palette.warningTint
     static let warningHalo = Palette.warningHalo
+    /// Degraded or settling by itself: an error that leaves something working
+    /// (`docs/errors.md` §2.3). Orange `warning` stays for what needs you.
+    static let caution = Palette.caution
+    static let cautionTint = Palette.cautionTint
     static let dangerTint = Palette.dangerTint
     static let dangerWash = Palette.dangerWash
     static let dangerBorder = Palette.dangerBorder

@@ -240,6 +240,9 @@ private struct MediaSaveShare: View {
     @State private var saved = false
     @State private var exporting = false
     @State private var photosDenied = false
+    /// A save that failed for another reason (`docs/errors.md` §10.2 media.photoFailed,
+    /// media.exportFailed).
+    @State private var saveProblem: Problem?
 
     var body: some View {
         if !model.request.isPrivate, let page = model.shown, !page.isVideo,
@@ -270,7 +273,9 @@ private struct MediaSaveShare: View {
                     DeviceSetup.shared.refresh()
                     photosDenied = true
                     return
-                case .failed: return
+                case .failed(let error):
+                    saveProblem = Problem.photoSave(error)
+                    return
                 }
                 saved = true
                 AccessibilityNotification.Announcement(String(localized: "Saved to Photos")).post()
@@ -279,21 +284,23 @@ private struct MediaSaveShare: View {
             }
         }
         .sensoryFeedback(.success, trigger: saved) { _, now in now }
-        // docs/setup.md §4.15: Photos turned off for Hermes says so, with the way to turn it on.
-        .alert("Photos is off for Hermes", isPresented: $photosDenied) {
-            if DeviceSetup.shared.photos == .denied {
-                Button("Open Settings") { DeviceSetup.openSettings(.photos) }
-            }
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("\(DeviceSetup.settingsPath(for: .photos)) Until then you can share the picture instead.")
-        }
+        // docs/setup.md §4.15, docs/errors.md §12 `perm.photos`: Photos turned off for Hermes says
+        // so with the way to turn it on; blocked by Screen Time or a profile says who can allow it.
+        .modifier(PermissionOffAlert(
+            pane: .photos, restricted: DeviceSetup.shared.photos == .restricted, isPresented: $photosDenied,
+            fallback: String(localized: "Until then you can share the picture instead.")))
+        .modifier(SaveProblemAlert(problem: $saveProblem))
         #else
         MediaRoundButton(symbol: "arrow.down.to.line", label: label, size: size) { exporting = true }
             .fileExporter(isPresented: $exporting,
                           document: MediaFileDocument(data: data),
                           contentType: MediaFileType(path: page.item.media.src).flatMap { UTType($0.uniformType) } ?? .jpeg,
-                          defaultFilename: page.fileName) { _ in }
+                          defaultFilename: page.fileName) { result in
+                if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
+                    saveProblem = Problem.export(error, fileName: page.fileName)
+                }
+            }
+            .modifier(SaveProblemAlert(problem: $saveProblem))
         #endif
     }
 
@@ -312,10 +319,24 @@ private struct MediaSaveShare: View {
     }
 }
 
+/// A save that failed: the problem's headline, its cause and fix, and what to do instead.
+private struct SaveProblemAlert: ViewModifier {
+    @Binding var problem: Problem?
+
+    func body(content: Content) -> some View {
+        content.alert(problem?.headline ?? "", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } }),
+                      presenting: problem) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { problem in
+            Text([problem.explanation, problem.fallback].compactMap { $0 }.joined(separator: " "))
+        }
+    }
+}
+
 #if os(iOS)
 /// Adds a picture to Photos with add-only access: the app never reads the library.
 nonisolated enum PhotoSaver {
-    enum Outcome { case saved, denied, failed }
+    enum Outcome { case saved, denied, failed(any Error) }
 
     static func save(_ data: Data) async -> Outcome {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
@@ -326,7 +347,7 @@ nonisolated enum PhotoSaver {
             }
             return .saved
         } catch {
-            return .failed
+            return .failed(error)
         }
     }
 }
@@ -350,10 +371,13 @@ nonisolated struct MediaFileDocument: FileDocument {
 
 // MARK: States
 
-/// Why a picture or video didn't open, each with the design's own words and the fix where
-/// there is one (docs/widgets.md §9.2).
+/// Why a picture or video didn't open (docs/widgets.md §9.2): Bot Mode not being linked is a
+/// setup state with its own link button; everything else is the shared error card with its
+/// cause and fix (`docs/errors.md` §10.2).
 struct MediaStateView: View {
     let problem: MediaProblem
+    /// What went wrong behind `problem`, so the card can name the real cause.
+    var error: (any Error)?
     let fileName: String
     let video: Bool
     let references: ReferenceContext
@@ -382,55 +406,25 @@ struct MediaStateView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .couldntLoad, .couldntPlay:
-            StateMessage(symbol: symbol, title: title, message: message,
-                         actionTitle: String(localized: "Try Again"), action: retry)
         default:
-            StateMessage(symbol: symbol, title: title, message: message)
+            ScrollView {
+                HeldProblemCard(problem: Problem.media(problem, error: error, fileName: fileName, video: video,
+                                                       host: host, in: context),
+                                context: context) { action in
+                    if action == .tryAgain { retry() }
+                }
+                .frame(maxWidth: 520)
+                .padding(20)
+                .frame(maxWidth: .infinity)
+            }
+            .defaultScrollAnchor(.center)
+            .accessibilityIdentifier("media.problem")
         }
     }
 
-    private var symbol: String {
-        switch problem {
-        case .gone, .tooBig: video ? "video.fill" : "photo"
-        case .notAllowed: "lock.fill"
-        case .couldntLoad: "exclamationmark.triangle"
-        case .couldntPlay: "video.fill"
-        case .needsBotMode: "server.rack"
-        }
-    }
-
-    private var title: String {
-        switch problem {
-        case .gone: video ? String(localized: "This video is gone") : String(localized: "This picture is gone")
-        case .tooBig: String(localized: "This picture is too big to open")
-        case .notAllowed: String(localized: "Hermes doesn't share this file")
-        case .couldntLoad: String(localized: "Couldn't load this picture")
-        case .couldntPlay: String(localized: "Couldn't play this video")
-        case .needsBotMode: String(localized: "Bot Mode isn't linked")
-        }
-    }
-
-    private var message: String {
-        switch problem {
-        case .gone:
-            return String(localized: "\(fileName) isn't on the gateway anymore. Ask Hermes to send it again.")
-        case .tooBig(let bytes):
-            let size = bytes.formatted(.byteCount(style: .file))
-            return String(localized: "It's \(size), and the app opens pictures up to 50 MB. Ask Hermes for a smaller copy.")
-        case .notAllowed:
-            return String(localized: "The gateway keeps files like this one private, so the app can't open it.")
-        case .couldntLoad:
-            if let host { return String(localized: "Can't reach \(host). Try again later.") }
-            return references.workspace?.bot.baseURL.host().map { String(localized: "Can't reach Hermes at \($0).") }
-                ?? String(localized: "Check that Hermes is reachable, then try again.")
-        case .couldntPlay:
-            // A web video comes from its own server, which the gateway has no part in.
-            if let host { return String(localized: "Couldn't stream it from \(host). Try again later.") }
-            return String(localized: "The gateway stopped sending it. Check that Hermes is reachable, then try again.")
-        case .needsBotMode:
-            return ""
-        }
+    private var context: Problem.Context {
+        let bot = references.workspace?.bot
+        return Problem.Context(place: .backend, host: bot?.baseURL.host(), name: bot?.name)
     }
 }
 

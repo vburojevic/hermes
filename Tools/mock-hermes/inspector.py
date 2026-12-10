@@ -209,6 +209,8 @@ def install(backend_globals, gateway_module, chats_module, projects_module, dev_
             return run_terminal_turn(sid, text)
         if "where is it" in lower:
             return run_file_paths_turn(sid, text)
+        if "unreadable" in lower:
+            return run_unreadable_turn(sid, text)
         if "rewrite" in lower:
             return run_rewrite_turn(sid, text)
         return original(sid, text)
@@ -914,6 +916,20 @@ def run_file_paths_turn(sid, text):
     C.emit(sid, "message.start", {})
     answer = (f"I've written the form to `{ROOT}/src/components/BetaForm.tsx`, and the setup notes are in "
               f"[the README]({ROOT}/README.md). Run `npm run dev` and open `/beta` to try it.")
+    C.stream(sid, answer)
+    C.finish(sid, stored, answer)
+
+
+def run_unreadable_turn(sid, text):
+    """A reply that names a file Hermes keeps private (the Inspector opens it and gets the 403; a hidden name
+    like `.env` would never become a link) and
+    shows a picture that isn't there (the gateway answers 404), for docs/errors.md §10.2 and §10.3."""
+    stored = B["RUNTIME"][sid]["stored"]
+    G.add_message(stored, "user", text)
+    C.emit(sid, "session.info", {"running": True})
+    C.emit(sid, "message.start", {})
+    answer = (f"The keys are in [the config file]({ROOT}/config.yaml). Here's the launch screen I meant to attach:\n\n"
+              f"![The launch screen]({ROOT}/screens/launch.png)")
     C.stream(sid, answer)
     C.finish(sid, stored, answer)
 

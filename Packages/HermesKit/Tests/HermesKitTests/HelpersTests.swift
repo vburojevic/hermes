@@ -298,3 +298,31 @@ struct HelpersTests {
         #expect(tracker.helper("sa-2-x")?.status == .timeout)
     }
 }
+
+/// A failed helper's row gives Hermes's first line, never just "Failed".
+@Suite("Helpers: failure line")
+struct HelperFailureLineTests {
+    private func helper(_ text: String?) -> Helper {
+        var helper = Helper(id: "sa-0-a", goal: "Check", status: .failed)
+        helper.failureText = text
+        return helper
+    }
+
+    @Test func theFirstLineOfHermessWords() {
+        #expect(helper("Rate limited by the provider\nTraceback …").failureFirstLine == "Rate limited by the provider")
+    }
+
+    @Test func aLeadingFailedIsntSaidTwice() {
+        #expect(helper("Failed: tool error").failureFirstLine == "tool error")
+        #expect(helper("Failed").failureFirstLine == nil)
+    }
+
+    @Test func noWordsLeaveNoLine() {
+        #expect(helper(nil).failureFirstLine == nil)
+        #expect(helper("\n  \n").failureFirstLine == nil)
+    }
+
+    @Test func hiddenCharactersShow() {
+        #expect(helper("Denied \u{202E}txt").failureFirstLine?.contains("⟨U+202E⟩") == true)
+    }
+}

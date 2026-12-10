@@ -163,7 +163,18 @@ final class TurnActivityController {
             )
             observeToken(of: activity, workspace: workspace, session: session)
         } catch {
-            center.recordActivityError(error)
+            center.recordActivityError(Self.refusal(error), error)
+        }
+    }
+
+    /// The short cause Settings shows for a Live Activity that didn't start (`docs/errors.md`
+    /// §13.1 `push.liveActivities`).
+    private static func refusal(_ error: any Error) -> Problem.ActivityRefusal {
+        switch error as? ActivityAuthorizationError {
+        case .denied?: .off
+        case .globalMaximumExceeded?, .targetMaximumExceeded?: .tooMany
+        case .visibility?: .inBackground
+        default: .other
         }
     }
 
@@ -175,13 +186,19 @@ final class TurnActivityController {
             for await data in activity.pushTokenUpdates {
                 let token = data.map { String(format: "%02x", $0) }.joined()
                 guard let workspace else { return }
-                _ = try? await PushResponder.withSocket(workspace) { request in
-                    try await request("command.dispatch", [
-                        "name": .string("app-push"),
-                        "arg": .string("activity " + Self.json([
-                            "device_id": deviceID, "token": token, "session_id": session, "activity_id": activityID,
-                        ])),
-                    ])
+                do {
+                    _ = try await PushResponder.withSocket(workspace) { request in
+                        try await request("command.dispatch", [
+                            "name": .string("app-push"),
+                            "arg": .string("activity " + Self.json([
+                                "device_id": deviceID, "token": token, "session_id": session, "activity_id": activityID,
+                            ])),
+                        ])
+                    }
+                } catch {
+                    // The activity still updates while Hermes runs; only updates from the gateway
+                    // while it's away stop until the next token (`docs/errors.md` §15.5).
+                    PushCenter.logQuiet("Live Activity token", error)
                 }
             }
         }
@@ -192,10 +209,15 @@ final class TurnActivityController {
         guard let workspace = center.model?.workspaces[activity.attributes.gatewayID] else { return }
         let deviceID = center.shared.deviceID
         Task {
-            _ = try? await PushResponder.withSocket(workspace) { request in
-                try await request("command.dispatch", [
-                    "name": .string("app-push"), "arg": .string("activity " + Self.json(["device_id": deviceID])),
-                ])
+            do {
+                _ = try await PushResponder.withSocket(workspace) { request in
+                    try await request("command.dispatch", [
+                        "name": .string("app-push"), "arg": .string("activity " + Self.json(["device_id": deviceID])),
+                    ])
+                }
+            } catch {
+                // The gateway's updates for an ended activity go nowhere: iOS drops them.
+                PushCenter.logQuiet("Live Activity end", error)
             }
         }
     }
@@ -217,6 +239,7 @@ final class TurnActivityController {
     nonisolated private static var token: String? { PushShared.current.activityToken(creating: true) }
 
     private static func json(_ values: [String: String]) -> String {
+        // Encoding a dictionary of strings can't fail; the empty object is only the compiler's due.
         (try? String(data: JSONEncoder().encode(values), encoding: .utf8)) ?? "{}"
     }
 }

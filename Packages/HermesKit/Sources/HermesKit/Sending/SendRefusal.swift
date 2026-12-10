@@ -1,4 +1,5 @@
 import Foundation
+import HermesPush
 
 /// Why Hermes refused a message (4090 on `prompt.submit`, `data.reason`), in plain words, with
 /// the one thing that helps (`docs/chat.md` §4d). Hermes names the reason; the words are its own
@@ -111,22 +112,25 @@ public struct SendRefusal: Sendable, Equatable {
     public var line: String {
         switch reason {
         case .chatHeld:
-            return "Another Hermes process is answering in this chat right now (another Bot's message, or a routine). Your message sends when it's done."
+            return String(localized: "Another Hermes process is answering in this chat right now (another Bot's message, or a routine). Your message sends when it's done.")
         case .gatewayWorkUnresolved:
-            return "The gateway has unfinished work in this chat it couldn't confirm. Open the chat where the gateway runs (Hermes Desktop, or hermes chat --resume) to settle it. Nothing was sent."
+            return String(localized: "The gateway has unfinished work in this chat it couldn't confirm. Open the chat where the gateway runs (Hermes Desktop, or hermes chat --resume) to settle it. Nothing was sent.")
         case .ownerBusy(let imageRemoved):
             return imageRemoved
-                ? "The gateway is running a turn in this chat and can't queue a photo behind it. Your message sends, with its photo, when that turn ends."
-                : "The gateway is running a turn in this chat. Your message sends when that turn ends."
+                ? String(localized: "The gateway is running a turn in this chat and can't queue a photo behind it. Your message sends, with its photo, when that turn ends.")
+                : String(localized: "The gateway is running a turn in this chat. Your message sends when that turn ends.")
         case .ownerUnconfirmed:
-            return "The gateway is running a turn in this chat and didn't confirm your message in time. It may already be queued there: check the chat before sending it again."
+            return String(localized: "The gateway is running a turn in this chat and didn't confirm your message in time. It may already be queued there: check the chat before sending it again.")
         case .atLimit(let active, let limit):
             if let active, let limit {
-                return "Hermes is running as many chats at once as it's set to allow (\(active) of \(limit)). Your message sends when one finishes."
+                return String(localized: "Hermes is running as many chats at once as it's set to allow (\(String(active)) of \(String(limit))). Your message sends when one finishes.")
             }
-            return "Hermes is running as many chats at once as it's set to allow. Your message sends when one finishes."
+            return String(localized: "Hermes is running as many chats at once as it's set to allow. Your message sends when one finishes.")
         case .coordinationUnavailable, .other:
-            return Self.firstLine(of: message) ?? "Hermes refused this message."
+            // Hermes's own words, with invisible and reordering characters shown, wherever the
+            // line is read: the refusal row, the Up Next note and the tray.
+            return Self.firstLine(of: message).map { VisibleText.of($0) as String }
+                ?? String(localized: "Hermes refused this message.")
         }
     }
 

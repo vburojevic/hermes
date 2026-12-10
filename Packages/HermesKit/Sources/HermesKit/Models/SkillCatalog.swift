@@ -12,8 +12,9 @@ public struct SkillCatalog: Sendable, Equatable {
     }
 
     public private(set) var skills: [Skill] = []
-    /// Why the last read failed, while nothing newer has arrived.
-    public private(set) var failure: HermesError?
+    /// Why the last read failed, while nothing newer has arrived: its `skill.list` row
+    /// (`docs/errors.md` §14.4) and where it happened.
+    public private(set) var failure: Failure?
     /// The gateway address the list was read from; nil until the first answer.
     private var source: URL?
     /// A turn wrote a skill since the list was read.
@@ -45,13 +46,19 @@ public struct SkillCatalog: Sendable, Equatable {
     }
 
     /// A failed read keeps a list already read from the same address, and drops one from another.
-    public mutating func failed(_ error: HermesError, from address: URL) {
+    public mutating func failed(_ problem: Problem, in context: Problem.Context, from address: URL) {
         if source != address { skills = [] }
-        failure = error
+        failure = Failure(problem: problem, context: context)
         source = address
     }
 
     /// What the Skills page shows where the skills go (`docs/bots-groups-skills.md` §3).
+    /// A failed read's row and where it happened.
+    public struct Failure: Sendable, Equatable {
+        public let problem: Problem
+        public let context: Problem.Context
+    }
+
     public enum Shown: Sendable, Equatable {
         /// Skeleton cards: the first read is on its way, or the gateway is still connecting.
         case placeholders
@@ -59,7 +66,7 @@ public struct SkillCatalog: Sendable, Equatable {
         /// The gateway answered with no skills.
         case empty
         /// The read failed and there's nothing to show: why, and Try Again.
-        case failed(HermesError)
+        case failed(Problem, Problem.Context)
         /// The gateway can't be reached and nothing was read: "Skills show when it's back."
         case offline
     }
@@ -70,7 +77,7 @@ public struct SkillCatalog: Sendable, Equatable {
         if !skills.isEmpty, source == address { return .list }
         if isLoading { return .placeholders }
         if isUnreachable { return .offline }
-        if source == address, let failure { return .failed(failure) }
+        if source == address, let failure { return .failed(failure.problem, failure.context) }
         if isWaiting(for: address) { return .placeholders }
         return .empty
     }

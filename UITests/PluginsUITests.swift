@@ -79,8 +79,8 @@ final class PluginsUITests: XCTestCase {
         XCTAssertTrue(card.waitForNonExistence(timeout: 60), "Allow and Update didn't update")
     }
 
-    /// An install that can't reach GitHub says so in words, with Hermes's own message, Try Again
-    /// and the Terminal way round.
+    /// An install that can't reach GitHub says so in words on one shared card per profile, with
+    /// Details (the domain and code, never Hermes's raw text), Try Again and the Terminal way round.
     @MainActor
     func testAFailedInstallSaysWhy() async throws {
         try await mock.set("failing")
@@ -90,9 +90,20 @@ final class PluginsUITests: XCTestCase {
         install.tap()
         let words = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'couldn’t download it from GitHub'")).firstMatch
         XCTAssertTrue(words.waitForExistence(timeout: 60), "the failure isn't in words")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Could not resolve host'")).firstMatch.exists, "Hermes's message is missing")
+        let cards = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Hermes didn' AND label CONTAINS 't install it in '"))
+        XCTAssertGreaterThan(cards.count, 1, "every profile it failed in doesn't have its own card")
         XCTAssertTrue(app.buttons["Try Again"].exists)
-        XCTAssertTrue(app.staticTexts["hermes plugins install vburojevic/hermes-app-push --enable"].exists, "no Terminal commands")
+        keep(app, "install-failed")
+        let details = app.buttons["Details"].firstMatch
+        XCTAssertTrue(details.exists, "the card has no Details")
+        details.tap()
+        let code = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'GatewayRPCError 5026'")).firstMatch
+        XCTAssertTrue(code.waitForExistence(timeout: 10), "Details don't open to the domain and code")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Could not resolve host'")).firstMatch.exists,
+                       "Hermes's raw text is on screen")
+        let command = app.staticTexts["hermes plugins install vburojevic/hermes-app-push --enable"]
+        for _ in 0..<6 where !(command.exists && command.isHittable) { app.swipeUp() }
+        XCTAssertTrue(command.exists, "no Terminal commands")
     }
 
     /// Apps and Tools → Plugins without Bot Mode (`pluginsNeedsBotMode`): the card, and the app's
@@ -162,6 +173,47 @@ final class PluginsUITests: XCTestCase {
         try await mock.set("missing")
         let app = launch(["-HERMES_PLUGINS_FORGET", "YES"], botMode: false)
         XCTAssertFalse(app.staticTexts.matching(Self.askTitle).firstMatch.waitForExistence(timeout: 25), "asked without Bot Mode")
+    }
+
+    /// A plugin missing from Hermes and the Bots says so on its page, with Install
+    /// (`docs/errors.md` §11 `chk.plugin`). An iPad shows it in landscape.
+    @MainActor
+    func testAMissingPluginSaysItIsntInstalled() async throws {
+        try await mock.set("missing")
+        Self.landscapeOnIPad()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(["-HERMES_PLUGINS_ASKED", "YES", "-HERMES_PASTEBOARD", "none", "-HERMES_OPEN", "settings",
+                          "-HERMES_APPS_TOOLS", "plugins:profiles:hermes-app-push"])
+        let headline = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "isn't installed in")).firstMatch
+        XCTAssertTrue(headline.waitForExistence(timeout: 30), "no headline")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Install'")).firstMatch.exists, "no Install")
+        keep(app, "plugin-missing")
+    }
+
+    /// Without Bot Mode the plugin page says the gateway isn't connected and how to set it up.
+    @MainActor
+    func testAPluginPageWithoutBotModeSaysHowToConnect() async throws {
+        Self.landscapeOnIPad()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(["-HERMES_PASTEBOARD", "none", "-HERMES_OPEN", "settings",
+                          "-HERMES_APPS_TOOLS", "plugins:profiles:hermes-app-push"],
+                         botMode: false)
+        let setUp = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Set Up Bot Mode'")).firstMatch
+        XCTAssertTrue(setUp.waitForExistence(timeout: 30), "no Set Up Bot Mode")
+        keep(app, "plugin-no-bot-mode")
+    }
+
+    private static func landscapeOnIPad() {
+        if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
+    }
+
+    /// The screen, kept in the result bundle for the proof.
+    @MainActor
+    private func keep(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 }
 

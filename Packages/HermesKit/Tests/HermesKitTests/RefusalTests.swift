@@ -42,7 +42,7 @@ struct RefusalTests {
 
     @Test func aProxyThatGaveUpSaysBusy() {
         #expect(BackendClient.Failure.http(502, nil).errorDescription == "Hermes didn't answer in time: it's busy right now. Try again in a moment.")
-        #expect(BackendClient.Failure.http(500, nil).errorDescription == "The Hermes backend answered 500.")
+        #expect(BackendClient.Failure.http(500, nil).errorDescription == "Bot Mode's backend answered internal server error (500).")
         #expect(BackendClient.Failure.http(502, "Upstream said no").errorDescription == "Upstream said no")
     }
 }

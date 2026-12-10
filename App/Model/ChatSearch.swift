@@ -150,14 +150,22 @@ final class ChatSearch {
             }
             defer { titles.cancel() }
             do {
-                found = try await fullText(text, filter: filter, roster: roster, workspace: workspace)
+                let answer = try await fullText(text, filter: filter, roster: roster, workspace: workspace)
+                found = answer.hits
+                if !answer.silentBots.isEmpty {
+                    failure = ProblemRow.text(.searchBotSilent(bots: answer.silentBots))
+                }
                 titles.cancel()
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
-                // Titles still match: show them, and say why that's all (`docs/setup.md` §4.7).
-                failure = String(localized: "Couldn't search what was said (\(error.localizedDescription)). Showing titles that match.")
+                // Titles still match: show them, and say why that's all in short, never the
+                // system's text (`docs/setup.md` §4.7, `docs/errors.md` §8.6 search.content).
+                let bot = workspace.bot
+                let context = bot.backend.map { Problem.Context($0.url, place: .backend, name: bot.name) }
+                    ?? Problem.Context(place: .backend, name: bot.name)
+                failure = ProblemRow.text(.searchContentFailed(cause: Problem.chat(error, in: context)))
                 found = Self.titleHits(text, filter: filter, in: workspace)
             }
         } else {
@@ -195,9 +203,10 @@ final class ChatSearch {
 
     /// The gateway's search: the default profile, and each Bot's for All and Bots. Only Tasks
     /// finds scheduled runs; every other filter leaves them out.
-    private func fullText(_ text: String, filter: Filter, roster: BotRoster, workspace: BotWorkspace) async throws -> [Hit] {
+    private func fullText(_ text: String, filter: Filter, roster: BotRoster, workspace: BotWorkspace) async throws -> (hits: [Hit], silentBots: [String]) {
         let profile = workspace.bot.profileName
         var found: [Hit] = []
+        var silent: [String] = []
         switch filter {
         case .chats:
             found = try await roster.searchSessions(text, limit: 40, profile: profile, sources: [], excludeSources: [SessionSearch.taskSource])
@@ -216,22 +225,25 @@ final class ChatSearch {
             }
             // One search per Bot (its profile), in parallel.
             let bots = roster.visibleBots.filter { !$0.isDefault }.map(\.name)
-            let perBot = try await withThrowingTaskGroup(of: [Hit].self) { group in
+            // A Bot that doesn't answer leaves its chats out, and the line says which
+            // (`docs/errors.md` §8.6 search.botSilent).
+            let perBot = try await withThrowingTaskGroup(of: (name: String, hits: [Hit]?).self) { group in
                 for name in bots {
                     group.addTask {
-                        let results = (try? await roster.searchSessions(text, limit: 10, profile: name, sources: [],
-                                                                         excludeSources: [SessionSearch.taskSource])) ?? []
-                        return results.map { Hit(result: $0, botName: name) }
+                        let results = try? await roster.searchSessions(text, limit: 10, profile: name, sources: [],
+                                                                        excludeSources: [SessionSearch.taskSource])
+                        return (name, results?.map { Hit(result: $0, botName: name) })
                     }
                 }
-                var all: [Hit] = []
-                for try await hits in group { all += hits }
+                var all: [(name: String, hits: [Hit]?)] = []
+                for try await answer in group { all.append(answer) }
                 return all
             }
-            found += perBot
+            found += perBot.flatMap { $0.hits ?? [] }
+            silent = bots.filter { name in perBot.contains { $0.name == name && $0.hits == nil } }
             found = RowTime.ordered(found, pinned: { _ in false }) { self.time(of: $0) }
         }
-        return found
+        return (found, silent)
     }
 
     private func matchingProjects(_ text: String, in workspace: BotWorkspace) -> [HermesProject] {

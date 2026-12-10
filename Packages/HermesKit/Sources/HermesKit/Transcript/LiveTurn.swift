@@ -139,7 +139,7 @@ public struct LiveTurn: Sendable, Equatable {
             flushNarration()
             turn.steps.append(.subagent(SubagentActivity(
                 id: id ?? "\(turn.id)-s\(turn.steps.count)",
-                goal: goal ?? "Subagent",
+                goal: goal ?? String(localized: "Subagent"),
                 status: .running
             )))
 
@@ -200,7 +200,8 @@ public struct LiveTurn: Sendable, Equatable {
 
         case .failed(let message):
             if turn.providerProblem == nil { turn.providerProblem = ProviderProblem.from(message: message) }
-            let fallback = pendingText.isEmpty ? "Hermes couldn't finish this reply." : "The reply was cut short."
+            let fallback = pendingText.isEmpty
+                ? String(localized: "Hermes couldn't finish this reply.") : String(localized: "The reply was cut short.")
             finish(.failed(message ?? fallback), now: now)
 
         case .held(let hold):
@@ -211,7 +212,7 @@ public struct LiveTurn: Sendable, Equatable {
             finish(.stopped, now: now)
 
         case .interrupted(let message):
-            finish(.failed(message ?? "The gateway restarted before the reply finished."), now: now)
+            finish(.failed(message ?? String(localized: "The gateway restarted before the reply finished.")), now: now)
 
         case .replayTruncated:
             needsReload = true

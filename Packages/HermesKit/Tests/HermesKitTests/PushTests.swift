@@ -293,7 +293,7 @@ import Testing
         let device = AppPushClient.Device(id: "dev-1", token: "ab12", topic: "co.caffeinatedcode.hermes.dev", environment: "development",
                                           publicKey: "B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=", platform: "ios", name: "iPhone", appVersion: "1.0")
         let registration = try await client.register(device, preferences: PushPreferences())
-        #expect(registration == .init(installationID: "inst_x", gatewayName: "mac", relay: "ok", version: "1.0.0"))
+        #expect(registration == .init(installationID: "inst_x", gatewayName: "mac", relay: .ok, version: "1.0.0"))
         let status = try await client.status(deviceID: "dev-1")
         #expect(status.registered && status.open == 3 && status.installationID == "inst_x")
         let sent = await calls.all

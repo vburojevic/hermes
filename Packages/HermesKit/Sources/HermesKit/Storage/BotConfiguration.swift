@@ -281,15 +281,6 @@ public enum BotModeStop: Hashable, Sendable {
     /// page. Bot Mode needs the token pasted in Edit Gateway.
     case tokenWithheld
 
-    /// What the person does about `tokenWithheld`, under "Sign in to see your Bots".
-    public static var tokenWithheldSteps: String {
-        String(localized: "Hermes doesn't share its session token with apps. On the computer running Hermes, copy it from webapp/session-token in its Hermes folder (usually ~/.hermes), then sign in to Bot Mode with Session token.")
-    }
-
-    /// The code on the error a sign-in check throws for `tokenWithheld`, so the editor can tell
-    /// it from a backend that isn't running.
-    public static let tokenWithheldCode = "token_withheld"
-
     /// What a failed connect means once the address was checked. `signInRefused` when the
     /// backend answered 401 to Bot Mode's credential; `tokenNotFound` when Bot Mode signs in by
     /// itself and the backend's page carried no session token. An address that didn't answer,

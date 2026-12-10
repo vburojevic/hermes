@@ -42,7 +42,9 @@ final class ProjectsModel {
     private(set) var running: Set<String> = []
     /// The gateway's default folder (for "No Project").
     private(set) var defaultFolder: String?
-    private(set) var lastError: String?
+    /// Why the last read of the projects failed, kept raw so the screen can say why
+    /// (`docs/errors.md` §14.5 `project.change`).
+    private(set) var loadFailure: (any Error)?
 
     /// Projects pinned to the sidebar, in pin order (kept on this device, like the desktop's).
     private(set) var pinnedIDs: [String]
@@ -62,8 +64,10 @@ final class ProjectsModel {
     /// Delete Project… waiting for its confirmation.
     var deleting: String?
     /// Why the last Archive, Restore, Delete or Add Folder from a menu, the Archived list or a
-    /// confirmation failed, shown in `ProjectSheets`' alert (`docs/projects.md` §4).
-    var failure: String?
+    /// confirmation failed, shown in `ProjectSheets`' alert (`docs/projects.md` §4,
+    /// `docs/errors.md` §14.5): what didn't happen and the short cause, with Try Again.
+    var failure: Problem?
+    @ObservationIgnored private var failedAction: (() async throws -> Void)?
 
     /// Chats this device just started in a project, before the tree has caught up.
     @ObservationIgnored private var placedSessions: [String: String] = [:]
@@ -289,13 +293,14 @@ final class ProjectsModel {
             }
             apply(tree: freshTree, projects: freshList)
             isAvailable = true
-            lastError = nil
+            loadFailure = nil
         } catch let error as GatewayRPCError where error.code == -32601 {
             isAvailable = false
+            loadFailure = nil
         } catch is CancellationError {
             return
         } catch {
-            lastError = error.localizedDescription
+            loadFailure = error
         }
         hasLoaded = true
         await refreshRunning()
@@ -363,7 +368,7 @@ final class ProjectsModel {
                 publish()
             }
         } catch {
-            lastError = error.localizedDescription
+            loadFailure = error
         }
     }
 
@@ -524,14 +529,33 @@ final class ProjectsModel {
     }
 
     /// Runs a project action started from a menu or a confirmation, keeping why it failed for
-    /// the alert. A cancelled one says nothing.
-    func attempt(_ action: () async throws -> Void) async {
+    /// the alert, worded by `describe` ("Couldn't archive Site"). A cancelled one says nothing.
+    func attempt(
+        _ describe: @escaping (any Error, Problem.Context) -> Problem,
+        _ action: @escaping () async throws -> Void
+    ) async {
         do {
             try await action()
+            failedAction = nil
         } catch is CancellationError {
         } catch {
-            failure = error.localizedDescription
+            let context = workspace?.problemContext(for: error) ?? Problem.Context(place: .backend)
+            failedAction = { [weak self] in await self?.attempt(describe, action) }
+            failure = describe(error, context)
         }
+    }
+
+    /// Try Again on the alert: the action that failed, once more.
+    func retryFailure() async {
+        guard let failedAction else { return }
+        self.failedAction = nil
+        try? await failedAction()
+    }
+
+    /// Archive, Restore or Delete, worded for the alert.
+    func attempt(_ verb: String, project id: String, _ action: @escaping () async throws -> Void) async {
+        let name = project(id)?.name ?? String(localized: "the project")
+        await attempt({ Problem.projectChange($0, verb: verb, project: name, in: $1) }, action)
     }
 
     private func leaveProjectHome(_ id: String) {
