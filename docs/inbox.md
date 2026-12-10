@@ -378,12 +378,31 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
 
 ## 5. Lists: filters, menus, swipes, counts
 
-- **Filters** (Chats mode): one filter button (`inboxFilterMenu`; `InboxFilterButton`) with a
+- **Filters** (Chats and Bots): one filter button (`inboxFilterMenu`; `InboxFilterButton`) with a
   menu: a Show section, then Only Unread n, Only Needs You n, Only Running n (one at a time;
   turning the one that's on off shows everything again), then Mark All as Read. On iPhone it
   leads the root's bottom toolbar, on iPad it sits in the sidebar's toolbar, on the Mac in the
   source list's titlebar and as View ▸ Filter. For anything but This App with no Only the button
   fills, and VoiceOver reads both choices ("This App", "Other Platforms, Unread").
+  Bots has the same Only choices, without Show. Each tab keeps its own Only choice. Bots filters
+  include visible Bots and group chats on this gateway, not hidden Bots; counts and Mark All as
+  Read cover that same scope. A waiting approval, question or key belongs to Needs You, not
+  Running; routines and Bots with a live background worker belong to Running. Group chats use the
+  same locally known waiting request and working members as their roster rows; closed rooms do
+  not gain a new live activity subscription.
+  Bots search narrows these results further, and keyboard navigation follows their filtered order.
+  In either tab, the active filter has a heading, its scope and Clear filter. Matching rows keep
+  their faces, previews, badges and actions inside the existing rounded surface and hairline;
+  Increase Contrast strengthens the edge. Clearing the filter restores the plain list.
+- **Needs You** rows in Chats and Bots expand on tap without opening a chat or submitting an
+  answer. An attached chat's verified approval offers Deny and Allow Once beside its whole
+  command; flagged approvals, memory saves and payments remain on their full chat card. A single,
+  single-select clarification offers its choices inline. Multi-question and multi-select cards,
+  secrets, and requests whose full card is not loaded offer Open Chat instead. Open Chat also
+  takes a custom answer to the owning conversation. Answers use the conversation's existing
+  request-id checks and response path; changed or expired cards cannot receive a stale tap.
+  Group chats retain their existing navigation. This view uses the existing activity feed, not a
+  separate ledger or history service, and does not attach to unopened chats to discover requests.
 - **Show** picks which chats the list holds, by the session's `source`
   ([sessions-and-models.md](sessions-and-models.md) §1; `SessionOrigin`, `InboxShow`):
   - **This App**, the default: chats started here, in Hermes Desktop or another API client (no
@@ -417,8 +436,8 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
   the list where it was left. With one list for both modes every switch replaced each row, and
   AppKit compared and measured the whole list again, which held up the window for a quarter of a
   second or more. While Bots shows, the chats list keeps what it showed before the switch, with
-  no search results in it (entering Bots clears the search). Bots mode hides the toolbar's filter
-  button instead of taking it out, so a switch doesn't build the toolbar again. iPhone and iPad
+  no search results in it (entering Bots clears the search). The filter button stays in the
+  toolbar in both modes, so a switch doesn't build it again. iPhone and iPad
   keep one list for every mode.
 - **Empty lists** (`CaughtUpState`): an Only with nothing in it shows "You're all caught up". A
   Show that holds nothing, once every page is in, says so, with or without an Only: "No chats

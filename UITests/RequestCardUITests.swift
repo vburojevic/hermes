@@ -220,6 +220,64 @@ final class RequestCardUITests: XCTestCase {
         XCTAssertEqual(status, 200, "the mock had no open \(method) (restart it after pulling)")
     }
 
+    @MainActor
+    func testNeedsYouExpansionDoesNotAnswerUntilAllowIsTapped() async throws {
+        let app = try await launch(["-HERMES_OPEN", "bot:researcher", "-welcome.checklist.hidden", "YES"])
+        try type(app, "approve older")
+        app.buttons["Send"].tap()
+        let ready = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Allow Once,'")).firstMatch.waitForExistence(timeout: 60)
+        keep("inline-approval-precondition")
+        XCTAssertTrue(ready)
+        try showBotNeedsYou(app)
+        let expand = app.buttons["needsYou.expand"].firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["needsYou.allow"].exists)
+        expand.tap()
+        XCTAssertTrue(app.buttons["needsYou.allow"].waitForExistence(timeout: 10))
+        expand.tap()
+        XCTAssertFalse(app.buttons["needsYou.allow"].exists)
+        XCTAssertTrue(expand.exists, "collapsing must not settle the request")
+        expand.tap()
+        app.buttons["needsYou.allow"].tap()
+        XCTAssertTrue(expand.waitForNonExistence(timeout: 20))
+    }
+
+    @MainActor
+    func testNeedsYouClarificationHasInlineChoicesAndCustomAnswerRoute() async throws {
+        let app = try await launch(["-HERMES_OPEN", "bot:researcher", "-welcome.checklist.hidden", "YES"])
+        try type(app, "clarify dose older")
+        app.buttons["Send"].tap()
+        let ready = app.descendants(matching: .any)["requestCard"].waitForExistence(timeout: 60)
+        keep("inline-clarification-precondition")
+        XCTAssertTrue(ready)
+        try showBotNeedsYou(app)
+        let expand = app.buttons["needsYou.expand"].firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: 20))
+        expand.tap()
+        XCTAssertTrue(app.buttons["needsYou.choice"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["needsYou.openChat"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["requestCard"].waitForExistence(timeout: 20))
+        try type(app, "With lunch")
+        app.buttons["Send answer"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["requestCard"].waitForNonExistence(timeout: 20))
+    }
+
+    @MainActor
+    private func showBotNeedsYou(_ app: XCUIApplication) throws {
+        let bots = app.buttons["Bots"].firstMatch
+        if !bots.isHittable {
+            let back = app.navigationBars.buttons.firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 10))
+            back.tap()
+        }
+        XCTAssertTrue(bots.waitForExistence(timeout: 20))
+        bots.tap()
+        app.buttons["inbox.filter"].firstMatch.tap()
+        let needsYou = app.buttons.matching(NSPredicate(format: "label == 'Needs You' OR label BEGINSWITH 'Needs You,'")).firstMatch
+        XCTAssertTrue(needsYou.waitForExistence(timeout: 5))
+        needsYou.tap()
+    }
+
     /// `POST /api/mock/<path>` on the mock backend, with the dashboard's session token; its status.
     private func mock(_ path: String, _ body: [String: String]) async throws -> Int? {
         let backend = URL(string: (Bundle(for: RequestCardUITests.self).object(forInfoDictionaryKey: "HermesMockBackend") as? String)

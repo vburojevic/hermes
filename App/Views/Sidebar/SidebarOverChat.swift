@@ -50,15 +50,13 @@ struct SidebarOverChat: View {
     private var topRow: some View {
         HStack(spacing: 4) {
             Spacer(minLength: 0)
-            if workspace.sidebarMode == .chats || workspace.roster == nil {
-                InboxFilterButton(workspace: workspace)
-                    .labelStyle(.iconOnly)
-                    .menuStyle(.button)
-                    .menuIndicator(.hidden)
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(Theme.secondaryText)
-                    .frame(width: 28, height: 28)
-            }
+            InboxFilterButton(workspace: workspace)
+                .labelStyle(.iconOnly)
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+                .buttonStyle(.borderless)
+                .foregroundStyle(Theme.secondaryText)
+                .frame(width: 28, height: 28)
             Button(action: close) {
                 Image(systemName: "sidebar.left")
                     .font(.system(size: 15))

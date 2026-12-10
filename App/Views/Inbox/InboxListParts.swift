@@ -3,6 +3,50 @@ import SwiftUI
 
 // MARK: - Filters
 
+/// The active choice stays visible after the menu closes, above the same surfaced rows in both tabs.
+struct InboxFilterSummary: View {
+    @Bindable var workspace: BotWorkspace
+    let bots: Bool
+
+    private var filter: InboxFilter { bots ? workspace.botInboxFilter : workspace.inboxFilter }
+
+    var body: some View {
+        if filter != .all {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: filter.symbol)
+                    .font(.title3)
+                    .foregroundStyle(filter == .needsYou ? Theme.warning : Theme.primaryText)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(filter.title)
+                        .font(.headline)
+                        .foregroundStyle(Theme.primaryText)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(bots ? String(localized: "Bots and group chats") : workspace.inboxShow.title)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.secondaryText)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    if bots { workspace.botInboxFilter = .all } else { workspace.inboxFilter = .all }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(Theme.secondaryText)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear filter")
+                .accessibilityIdentifier("inbox.filter.clear")
+            }
+            .padding(.top, 16)
+            .padding(.bottom, 8)
+            .modifier(SidebarRowInsets())
+        }
+    }
+}
+
 /// The list's filter menu (`docs/inbox.md` §5): which chats show, then Only Unread, Needs You or
 /// Running, then Mark All as Read. The sidebar's filter button, iPhone's bottom bar and the Mac's
 /// View ▸ Filter menu all show it.
@@ -10,38 +54,40 @@ struct InboxFilterMenuContent: View {
     @Bindable var workspace: BotWorkspace
 
     var body: some View {
-        Section("Show") {
-            Picker("Show", selection: $workspace.inboxShow) {
-                ForEach(InboxShow.allCases, id: \.self) { show in
-                    Label(show.title, systemImage: show.symbol).tag(show)
+        if !workspace.filtersBots {
+            Section("Show") {
+                Picker("Show", selection: $workspace.inboxShow) {
+                    ForEach(InboxShow.allCases, id: \.self) { show in
+                        Label(show.title, systemImage: show.symbol).tag(show)
+                    }
                 }
+                .pickerStyle(.inline)
+                .labelsHidden()
             }
-            .pickerStyle(.inline)
-            .labelsHidden()
         }
         Section("Only") {
             ForEach([InboxFilter.unread, .needsYou, .running], id: \.self) { filter in
                 Toggle(isOn: only(filter)) {
-                    Text(filter.title)
-                    let count = workspace.count(for: filter)
+                    Label(filter.title, systemImage: filter.symbol)
+                    let count = workspace.sidebarCount(for: filter)
                     if count > 0 { Text("\(count)") }
                 }
             }
         }
         Section {
             Button("Mark All as Read", systemImage: "envelope.open") {
-                Task { await workspace.unread.markAllRead(workspace.unreadChatKeys) }
+                Task { await workspace.unread.markAllRead(workspace.sidebarUnreadKeys) }
             }
-            .disabled(workspace.unreadChatKeys.isEmpty)
+            .disabled(workspace.sidebarUnreadKeys.isEmpty)
         }
     }
 
     /// One filter on at a time; turning the one that's on off shows everything again.
     private func only(_ filter: InboxFilter) -> Binding<Bool> {
         Binding {
-            workspace.inboxFilter == filter
+            workspace.sidebarFilter == filter
         } set: { on in
-            workspace.inboxFilter = on ? filter : .all
+            workspace.sidebarFilter = on ? filter : .all
         }
     }
 }
@@ -52,13 +98,12 @@ struct InboxFilterButton: View {
     @Bindable var workspace: BotWorkspace
 
     private var isNarrowed: Bool {
-        workspace.inboxShow != .thisApp || workspace.inboxFilter != .all
+        (!workspace.filtersBots && workspace.inboxShow != .thisApp) || workspace.sidebarFilter != .all
     }
 
     private var value: String {
-        workspace.inboxFilter == .all
-            ? workspace.inboxShow.title
-            : "\(workspace.inboxShow.title), \(workspace.inboxFilter.title)"
+        let scope = workspace.filtersBots ? String(localized: "Bots") : workspace.inboxShow.title
+        return workspace.sidebarFilter == .all ? scope : "\(scope), \(workspace.sidebarFilter.title)"
     }
 
     var body: some View {
@@ -82,18 +127,18 @@ struct CaughtUpState: View {
     private let title: String
     private let message: String
 
-    init(filter: InboxFilter) {
+    init(filter: InboxFilter, bots: Bool = false) {
         symbol = "checkmark.circle.fill"
         switch filter {
         case .unread, .all:
             title = String(localized: "You’re all caught up")
-            message = String(localized: "Nothing unread in your chats.")
+            message = bots ? String(localized: "Nothing unread from your Bots or group chats.") : String(localized: "Nothing unread in your chats.")
         case .needsYou:
             title = String(localized: "Nothing needs you")
-            message = String(localized: "Hermes isn’t waiting on you in any chat.")
+            message = bots ? String(localized: "Your Bots and group chats aren’t waiting on you.") : String(localized: "Hermes isn’t waiting on you in any chat.")
         case .running:
             title = String(localized: "Nothing running")
-            message = String(localized: "No chat is running right now.")
+            message = bots ? String(localized: "No Bot or group chat is running right now.") : String(localized: "No chat is running right now.")
         }
     }
 
