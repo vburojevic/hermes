@@ -365,6 +365,17 @@ struct ProviderProblemTests {
         #expect(events == [.providerProblem(ProviderProblem(kind: .notConfigured)), .failed("No inference provider configured.")])
     }
 
+    @Test func anAgentThatCouldNotStartNamesItsProvider() {
+        // Hermes 1.0's agent build failure carries the provider's surface on the session `error`.
+        let events = decode("error", #"{"message": "Agent init failed: 401", "error_surface": {"layer": "auth", "code": "auth", "provider": "anthropic", "provider_label": "Anthropic", "auth_kind": "api_key", "api_key_env": "ANTHROPIC_API_KEY"}}"#)
+        #expect(events == [
+            .providerProblem(ProviderProblem(kind: .key(envVar: "ANTHROPIC_API_KEY"), provider: "anthropic", providerLabel: "Anthropic")),
+            .failed("Agent init failed: 401"),
+        ])
+        let overloaded = decode("error", #"{"message": "Agent init failed: 529", "error_surface": {"layer": "provider", "code": "overloaded"}}"#)
+        #expect(overloaded == [.failed("Agent init failed: 529")])
+    }
+
     @Test func aSignInComesFromOAuth() {
         let problem = ProviderProblem.from(surface: JSONValue.parse(#"{"layer": "auth", "provider": "openai-codex", "provider_label": "OpenAI Codex", "auth_kind": "oauth"}"#))
         #expect(problem?.kind == .signIn)

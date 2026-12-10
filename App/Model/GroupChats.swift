@@ -297,8 +297,7 @@ final class GroupRooms {
 final class GroupChatModel {
     struct PendingApproval: Equatable {
         var memberID: String
-        var taskID: String
-        var executionGeneration: JSONValue
+        var attempt: RoomAttempt
         var requestID: String
         var request: ApprovalRequest
     }
@@ -311,7 +310,8 @@ final class GroupChatModel {
     private(set) var hasReadLog = false
     private(set) var isWorking = false
     private(set) var pendingApproval: PendingApproval?
-    private(set) var retryTask: String?
+    /// A member's turn that didn't finish, which Retry runs again.
+    private(set) var retryTask: RoomAttempt?
     private(set) var error: String?
     var draft = "" {
         didSet {
@@ -502,20 +502,20 @@ final class GroupChatModel {
     private func readDriverStatus(_ status: JSONValue?) {
         isWorking = (status?["working"]?.boolValue ?? false) || !RoomTranscript.isSettled(events) || pendingPosts.contains { !$0.isTaken }
         var approval: PendingApproval?
-        var retry: String?
+        var retry: RoomAttempt?
         if case .array(let actions)? = status?["pending_actions"] {
             for action in actions {
                 switch action["kind"]?.stringValue {
                 case "approval":
-                    guard let taskID = action["task_id"]?.stringValue, let requestID = action["request_id"]?.stringValue,
-                          let memberID = action["member_id"]?.stringValue, let details = action["approval"],
+                    guard let attempt = RoomAttempt(action: action), let requestID = action["request_id"]?.stringValue,
+                          let memberID = attempt.memberID, let details = action["approval"],
                           let data = try? JSONEncoder().encode(details),
                           var request = try? JSONDecoder().decode(ApprovalRequest.self, from: data) else { continue }
                     // Rooms take once or deny.
                     request.choices = [.once, .deny]
-                    approval = PendingApproval(memberID: memberID, taskID: taskID, executionGeneration: action["execution_generation"] ?? .number(0), requestID: requestID, request: request)
+                    approval = PendingApproval(memberID: memberID, attempt: attempt, requestID: requestID, request: request)
                 case "retry":
-                    retry = action["task_id"]?.stringValue
+                    retry = RoomAttempt(action: action)
                 default:
                     break
                 }
@@ -707,24 +707,28 @@ final class GroupChatModel {
         guard let roster, let approval = pendingApproval, approval.requestID == requestID else { return }
         pendingApproval = nil
         Task {
-            _ = try? await roster.request("groups.approve", [
-                "room_id": .string(room.id),
-                "member_id": .string(approval.memberID),
-                "task_id": .string(approval.taskID),
-                "execution_generation": approval.executionGeneration,
-                "choice": .string(choice == .deny ? "deny" : "once"),
-                "request_id": .string(approval.requestID),
-            ])
+            var params = approval.attempt.params(roomID: room.id)
+            params["choice"] = .string(choice == .deny ? "deny" : "once")
+            params["request_id"] = .string(approval.requestID)
+            _ = try? await roster.request("groups.approve", params)
             await poll()
         }
     }
 
     func retry() {
-        guard let roster, let task = retryTask else { return }
+        guard let roster, let attempt = retryTask else { return }
         retryTask = nil
         Task {
-            _ = try? await roster.request("groups.retry", ["room_id": .string(room.id), "task_id": .string(task)])
+            var refusal: String?
+            do {
+                _ = try await roster.request("groups.retry", attempt.params(roomID: room.id))
+            } catch {
+                refusal = (error as? GatewayRPCError).map { RoomAttempt.retryRefusal($0.message) } ?? error.localizedDescription
+            }
             await poll()
+            // Refused (it finished, or was retried on another device): said after the read, which
+            // shows whether Retry still applies and would otherwise clear the note.
+            if let refusal { self.error = String(localized: "Hermes didn't retry that turn: \(refusal)") }
         }
     }
 }

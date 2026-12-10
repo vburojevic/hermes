@@ -19,6 +19,9 @@ public struct BackendStatus: Sendable, Equatable {
     public var gatewayRunning: Bool?
     /// Hermes is rebuilding its search index (`fts_rebuild`, present only while it does).
     public var searchIndexRebuilding = false
+    /// Hermes Agent 1.0's backend is still starting the gateway its chats run on
+    /// (`session_relay.state` is `starting`; older backends don't send it).
+    public var gatewayStarting = false
 
     public var supportsPassword: Bool { authProviders.contains("basic") }
 
@@ -33,6 +36,7 @@ public struct BackendStatus: Sendable, Equatable {
         installID = json["install_id"]?.stringValue
         gatewayRunning = json["gateway_running"]?.boolValue
         if case .object? = json["fts_rebuild"] { searchIndexRebuilding = true }
+        gatewayStarting = json["session_relay"]?["state"]?.stringValue == "starting"
     }
 }
 

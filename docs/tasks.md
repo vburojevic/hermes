@@ -45,6 +45,7 @@ Fields the app reads from a job (`CronJob`): `id`, `name`, `prompt`, `schedule_d
 | Pause / Resume / Delete | `cron.manage {action: "pause" \| "resume" \| "remove", profile, name: <job id>}` | `name` takes the job id; a bare name can be ambiguous. Delete asks first |
 | Run Now | `POST /api/cron/jobs/{id}/trigger?profile=<bot>` | Backend REST; the socket has no call for it |
 | Failures | `success: false` with `error` | Shown in an alert |
+| Refusals in plain words | Run Now: 503 `gateway_unavailable: …`, 409 already running. Pause: "Cannot pause … has finished" | `RoutineRefusal`. With no gateway running the Bot's routines, the alert says to start it and try again; when the gateway took the request and didn't answer (`control_socket_no_answer`), that the run may still start, so check its runs first (Hermes doesn't retry, so a tap never runs it twice). A run already going says so. Pausing a routine that has finished says there's nothing left to pause, and the row goes back as it was. Other refusals keep Hermes's words |
 
 A routine's row reads `job_id` (or `id`), `name` (the `[bot:…]` tag removed), `prompt_preview`,
 `schedule`, `deliver`, `enabled`, `state`, `next_run_at`, `last_run_at`, `last_status` (`error` or

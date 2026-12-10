@@ -31,15 +31,18 @@ public enum SessionWire {
         public var provider: String?
         public var reasoningEffort: String?
         public var cwd: String?
+        /// The name `/new <name>` gave it. Both dispatchers' creates store `title`.
+        public var title: String?
 
         public init(requestKey: String, profile: String? = nil, model: String? = nil, provider: String? = nil,
-                    reasoningEffort: String? = nil, cwd: String? = nil) {
+                    reasoningEffort: String? = nil, cwd: String? = nil, title: String? = nil) {
             self.requestKey = requestKey
             self.profile = profile
             self.model = model
             self.provider = provider
             self.reasoningEffort = reasoningEffort
             self.cwd = cwd
+            self.title = title
         }
     }
 
@@ -62,6 +65,9 @@ public enum SessionWire {
         if let provider = chat.provider { params["provider"] = .string(provider) }
         if let effort = chat.reasoningEffort { params[sessionAuthority ? "reasoning" : "reasoning_effort"] = .string(effort) }
         if let cwd = chat.cwd { params["cwd"] = .string(cwd) }
+        if let title = chat.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            params["title"] = .string(title)
+        }
         return params
     }
 
@@ -73,5 +79,20 @@ public enum SessionWire {
         guard sessionAuthority else { return SessionCall(method: "session.activate", params: params) }
         if let profile { params["profile"] = .string(profile) }
         return SessionCall(method: "session.resume", params: params)
+    }
+
+    /// `session.steer` or `session.redirect` for a running turn (`docs/chat.md` §4c). The legacy
+    /// dispatcher takes the session and the text. The session authority's contract
+    /// (`gateway/session_busy_controls.py` `correct`) takes only `session_id`, `profile`, `text` and
+    /// `execution_generation`, and refuses a call without the generation as `invalid_params`, so
+    /// a correction that can't name the turn's generation never goes.
+    public static func correction(sessionID: String, text: String, profile: String?, generation: Int?,
+                                  sessionAuthority: Bool) throws -> [String: JSONValue] {
+        var params: [String: JSONValue] = ["session_id": .string(sessionID), "text": .string(text)]
+        guard sessionAuthority else { return params }
+        guard let generation else { throw GatewaySocket.Failure.missingExecutionGeneration }
+        params["execution_generation"] = .number(Double(generation))
+        if let profile { params["profile"] = .string(profile) }
+        return params
     }
 }

@@ -328,14 +328,24 @@ final class CheckpointsModel {
                 alert = result.error ?? String(localized: "Hermes couldn't put the files back.")
                 return
             }
-            // The gateway dropped the newest turn; the rest go one by one.
+            // The gateway dropped the newest turn; the rest go one by one, or in one rewind on a
+            // gateway with the session authority, which has no `session.undo` (§2).
             var dropped = removed.isEmpty ? 0 : 1
-            for _ in removed.dropFirst() {
-                do {
-                    try await client.dropLastTurn(sessionID: runtime)
-                    dropped += 1
-                } catch {
-                    break
+            if removed.count > 1, let mutation = try? await conversation.gatewayRosterForCheckpoints?
+                .sessionMutation(profile: conversation.gatewayProfileForCheckpoints) {
+                if let oldest = removed.first.flatMap({ SessionMutation.storedMessageID(rowID: $0.userID) }),
+                   (try? await mutation.apply(sessionID: runtime, operation: "rewind",
+                                              payload: ["target_message_id": .number(Double(oldest))])) != nil {
+                    dropped = removed.count
+                }
+            } else {
+                for _ in removed.dropFirst() {
+                    do {
+                        try await client.dropLastTurn(sessionID: runtime)
+                        dropped += 1
+                    } catch {
+                        break
+                    }
                 }
             }
             let first = removed.count - dropped

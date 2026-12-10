@@ -165,6 +165,15 @@ ROTATION = {"blips": 0, "refuse": False, "log": False}
 TICKETS = {}       # ws ticket -> expiry
 SESSIONS_AUTH = {} # access cookie -> username
 STATUS_EXTRA = {}  # fields setup.py adds to /api/status (gateway_running, fts_rebuild)
+COLD_START = {"until": 0.0}  # --cold-start: when the relayed gateway is up
+
+
+def relay_snapshot():
+    """`/api/status.session_relay` (web_server_session_relay.py@v1.0.0 `SessionRelay.snapshot`): `starting`
+    until the keeper reaches the gateway, then `ready`. Bounded codes only, never the detail."""
+    starting = time.time() < COLD_START["until"]
+    return {"mode": "gateway", "state": "starting" if starting else "ready", "reason": None,
+            "since": NOW if starting else COLD_START["until"] or NOW, "local_sockets": 0}
 HTTP_ROUTES = {}   # (method, path) -> fn(query, body) -> (status, json): REST added by modules (projects.py)
 PUBLIC_ROUTES = {}  # path -> fn(query) -> (status, content_type, bytes): pages a browser opens without the token
 PATTERN_ROUTES = []  # (method, compiled regex, fn(match, query, body) -> (status, json)): REST with ids in the path (kanban.py)
@@ -1250,7 +1259,44 @@ def after_turn(sid, runner):
     start_turn(sid, nxt["text"], runner)
 
 
+def relay_correction(params, verb):
+    """Hermes 1.0's `session.steer` and `session.redirect` (gateway/session_busy_controls.py `correct`):
+    exactly `{session_id, profile?, text, execution_generation}` with a whole-number generation, else
+    `invalid_params`; taken only into the turn that generation names, else `stale_generation`. Before its
+    agent is built a steer latches for it (`queued`) and a redirect has nothing to queue behind
+    (`rejected`, `delivered: false`). Answers carry the generation and the authority's epoch, or None when
+    this isn't the 1.0 mode and the older handlers answer."""
+    if not CONFIG.get("session_relay"):
+        return None
+    def refuse(reason):
+        print(f"[backend] session.{verb} refused {reason}", flush=True)
+        raise RPCError(4001, reason, {"reason": reason})
+    text = params.get("text")
+    generation = params.get("execution_generation")
+    if (set(params) - {"session_id", "profile", "text", "execution_generation"}
+            or not isinstance(text, str) or not text.strip() or type(generation) is not int):
+        refuse("invalid_params")
+    sid, runtime = runtime_for(params)
+    text = text.strip()
+    with LOCK:
+        if not runtime["running"] or generation != runtime.get("generation", 0):
+            refuse("stale_generation")
+        fence = {"text": text, "execution_generation": generation, "authority_epoch": 1}
+        if time.time() - runtime.get("turn_started", 0) < runtime.get("agent_build_s", 0.5):
+            if verb == "steer":
+                runtime.setdefault("steers", []).append(text)
+                return {"status": "queued", **fence}
+            return {"status": "rejected", **fence, "delivered": False}
+        if verb == "steer":
+            runtime.setdefault("steers", []).append(text)
+            return {"status": "queued", **fence}
+        redirect_or_steer(runtime, text)
+        return {"status": "redirected", **fence}
+
+
 def method_session_redirect(params):
+    if (answer := relay_correction(params, "redirect")) is not None:
+        return answer
     sid, runtime = runtime_for(params)
     text = (params.get("text") or "").strip()
     with LOCK:
@@ -1276,6 +1322,8 @@ def redirect_or_steer(runtime, text):
 
 
 def method_session_steer(params):
+    if (answer := relay_correction(params, "steer")) is not None:
+        return answer
     sid, runtime = runtime_for(params)
     text = (params.get("text") or "").strip()
     if not text:
@@ -2709,7 +2757,9 @@ def queue_snapshot(runtime):
         running = [runtime.get("inflight") or {}] if runtime.get("running") else []
         return {"pending": [{"status": "started", "text": entry.get("user", ""), "steering": False}
                             for entry in running]
-                + [{"status": "queued", "text": entry["text"], "steering": False} for entry in queue]}
+                + [{"status": "queued", "text": entry["text"], "steering": False,
+                    **({"display_kind": entry["display_kind"]} if entry.get("display_kind") else {})}
+                   for entry in queue]}
     return {"queued": {"user": queue[0]["text"]} if queue else None}
 
 
@@ -3293,6 +3343,9 @@ def method_cron_manage(params):
             del jobs[job["job_id"]]
             return {"success": True, "message": f"Cron job '{job['name']}' removed.",
                     "removed_job": {"id": job["job_id"], "name": job["name"], "schedule": job["schedule"]}}
+        if action == "pause" and "finished" in job["name"].lower():
+            # cron/jobs.py pause_job: a finished job has nothing to pause (the tool's error).
+            return {"success": False, "error": f"Cannot pause '{job['name']}': it has finished and has no scheduled runs left."}
         if action in ("pause", "resume"):
             job["enabled"] = action == "resume"
             job["state"] = "scheduled" if job["enabled"] else "paused"
@@ -3507,9 +3560,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.end_headers()
                     return self.wfile.write(data)
             providers = CONFIG.get("auth_providers") or (["basic"] if CONFIG["password"] else [])
+            extra = {"session_relay": relay_snapshot()} if CONFIG.get("session_relay") else {}
             return self.send_json(200, {"version": CONFIG["hermes_version"], "auth_required": bool(providers),
                                         "auth_providers": providers,
-                                        "install_id": "mock-install-0001", "gateway_running": True, **STATUS_EXTRA})
+                                        "install_id": "mock-install-0001", "gateway_running": True,
+                                        **extra, **STATUS_EXTRA})
         if url.path == "/api/health":
             return self.send_json(200, {"ok": True})
         public = PUBLIC_ROUTES.get(url.path)
@@ -3872,6 +3927,15 @@ class Handler(BaseHTTPRequestHandler):
             if not running:
                 return self.send_json(404, {"detail": "Nothing running"})
             answer = busy_submit(running[0], body.get("text") or "queued after Stop", True)
+            if body.get("hidden"):
+                # Model-facing text (a widget intent, a goal control) that Hermes lists with
+                # `display_kind: hidden` and no client shows as the person's message.
+                with LOCK:
+                    held = RUNTIME[running[0]].get("queue") or []
+                    if held:
+                        held[-1]["display_kind"] = "hidden"
+                        if held[-1].get("row"):
+                            held[-1]["row"]["display_kind"] = "hidden"
             print(f"[backend] queue-elsewhere {RUNTIME[running[0]]['stored']} ({profile}): {answer['status']}, "
                   f"{len(RUNTIME[running[0]].get('queue', []))} held", flush=True)
             return self.send_json(200, {"ok": True, **answer})
@@ -4018,6 +4082,15 @@ class Handler(BaseHTTPRequestHandler):
             job = CRON.get(profile, {}).get(match.group(1))
             if job is None:
                 return self.send_json(404, {"detail": "Job not found"})
+            # Run Now's refusals (hermes_cli/web_server_cron.py _run_cron_job_on_gateway and
+            # web_routers/cron.py _trigger_cron_job_sync), by words in the routine's name.
+            name = job["name"].lower()
+            if "gateway down" in name:
+                return self.send_json(503, {"detail": "gateway_unavailable: gateway_stopped:not_ready"})
+            if "no answer" in name:
+                return self.send_json(503, {"detail": "gateway_unavailable: control_socket_no_answer"})
+            if "already running" in name:
+                return self.send_json(409, {"detail": "Job is already running or was claimed by another scheduler"})
             job["last_run_at"] = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
             job["last_status"] = "ok"
             if job["deliver"].startswith("bot-chat"):
@@ -4050,6 +4123,10 @@ class Handler(BaseHTTPRequestHandler):
             return peer.close(4401, "unauthorized")
         if time.time() < DROP["refuse_until"]:
             return peer.cut()
+        # Hermes Agent 1.0 holds a new socket until the gateway it relays to is up
+        # (web_server_session_relay.py `_resolve_gateway`, up to `_SETTLE_S`).
+        if (cold := COLD_START["until"] - time.time()) > 0:
+            time.sleep(cold)
         with LOCK:
             CLIENTS.add(peer)
         ready = {"heartbeat": True, "replay_epoch": EPOCH}
@@ -4191,6 +4268,9 @@ def main():
                         help="Hermes Agent 1.0.0: the socket is relayed to the gateway, which rewrites old request "
                              "shapes, then asks that socket's prompts as relay-prompt- server requests; implies "
                              "--session-authority and --hermes-version 1.0.0")
+    parser.add_argument("--cold-start", type=float, default=0, metavar="SECONDS",
+                        help="with --session-relay: the gateway takes this long to come up after the backend starts; "
+                             "/api/status says session_relay starting and new sockets wait for it")
     parser.add_argument("--prompt-shape", choices=["auto", "events", "server-request"], default="auto",
                         help="how a turn asks for approvals and answers: events (approval.request and clarify.request, "
                              "Hermes 0.23.4's session authority), server-request (the older JSON-RPC request), or auto "
@@ -4295,6 +4375,9 @@ def main():
         if args.hermes_version == parser.get_default("hermes_version"):
             args.hermes_version = "1.0.0"
         CONFIG["session_relay"] = True
+        COLD_START["until"] = NOW + args.cold_start if args.cold_start > 0 else 0.0
+    elif args.cold_start:
+        parser.error("--cold-start needs --session-relay")
     CONFIG["hermes_version"] = args.hermes_version
     if args.session_authority:
         version = [int("".join(itertools.takewhile(str.isdigit, part)) or 0)
@@ -4418,6 +4501,13 @@ def main():
         setup = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(setup)
         setup.install(globals(), gateway, states=[s for s in (args.setup or "").split(",") if s])
+        if CONFIG.get("session_authority"):
+            # The authority's session.mutate and session.detach (docs/development.md): after every module
+            # whose session.resume, branch, undo or move it replaces.
+            spec = importlib.util.spec_from_file_location("mock_mutations", here / "mutations.py")
+            mutations = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mutations)
+            mutations.install(globals(), gateway, chats, projects)
         if args.running_task:
             gateway.start_job_run(gateway.JOBS["job_brief"], seconds=None, started=time.time() - 20)
         print(f"[mock-backend] API server on http://{args.host}:{args.gateway_port}, sharing chats with the socket", flush=True)

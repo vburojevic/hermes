@@ -18,7 +18,7 @@ design's component names, used in code comments.
 | Mode (chip label) | What it does | Hermes call | In the chat |
 |---|---|---|---|
 | **Steer** | Hermes reads it after the current step and keeps going | Gateway protocol: `session.steer {session_id, text}`; `queued` means accepted, not read yet. API server: `POST /v1/runs/{id}/steer {input}` | A dashed bubble with a spinner, then the read bubble and a "Read your note" step in the timeline (§2) |
-| **Redirect** | Stops the current step and changes course | `session.redirect {session_id, text}` (gateway protocol only) | `redirectMark`, the message captioned "Redirect", then a new running turn (§3) |
+| **Redirect** | Stops the current step and changes course | `session.redirect {session_id, text}` (gateway protocol only). On Hermes 1.0 both corrections also name the running turn's `execution_generation` (from its events; the app waits up to 5 s for them), and Hermes takes them only into that turn. Without one they wait in Up Next for the next turn, "Hermes was still starting the reply, so it sends next" | `redirectMark`, the message captioned "Redirect", then a new running turn (§3) |
 | **Send Next** | Waits until this reply is done, then sends it as the next turn | Held by the app in the queue tray; sent with `prompt.submit {session_id, text, queued: true}` over the gateway protocol (plus the message's `submission_id` on the session authority, §4), or as a new `/v1/runs` turn | Nothing until it sends; then the bubble captioned "Sent from the queue" (§4) |
 | **Ask Aside** | A quick answer on the side; the turn keeps going | `prompt.btw {session_id, text}` → `{task_id}`, answered by `btw.complete {task_id, question, text}` | The side answer after the chat (`asideCard`): "Aside", the question, "Answering…" then the answer, and Dismiss |
 | **Run in Background** (chip: "Background") | Another Hermes works on it; the result lands here | `prompt.background {session_id, text}` → `{task_id}`, answered by `background.complete {task_id, text}` | The bubble captioned "Run in Background", "Working in the background: …" (`backgroundStarted`), then "Finished in the background" with Open (`backgroundCard`) |
@@ -202,8 +202,10 @@ design's component names, used in code comments.
   steer while it compacts, or one it queued behind a turn this device hadn't seen) shows first in
   the tray, read-only, marked "on <gateway name>" (`queueItemOnGateway`). After a reconnect the app
   reads it from `session.resume` (`queued`), shows one held message, and expects it as the next
-  turn. When an attach finds Hermes holding nothing the tray showed, Hermes either ran it while
-  the app was away or let the chat go: a session no socket came back to within 20 s is closed with
+  turn. A held row Hermes lists as `display_kind: hidden` (model-facing text, such as a widget
+  intent or a goal control) is never shown as the person's message and doesn't count. When an
+  attach finds Hermes holding nothing the tray showed, Hermes either ran it while the app was
+  away or let the chat go: a session no socket came back to within 20 s is closed with
   its queue, and the next `session.resume` sets aside the rows it kept for messages that never ran
   (`retire_undrained_queue_rows`). The stored chat says which, as after Stop: a message whose own
   turn is stored ran and stays gone (messages Hermes joined into one turn ran together); the rest come back to the top of Up Next, in order and whole

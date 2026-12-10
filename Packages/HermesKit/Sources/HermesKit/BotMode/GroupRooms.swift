@@ -110,6 +110,58 @@ public struct RoomEvent: Hashable, Sendable {
     }
 }
 
+/// The exact attempt of a member's turn a room's pending action names (`driver_status`
+/// `pending_actions`: `{kind, member_id, task_id, execution_generation}`). `groups.retry`,
+/// `groups.discard` and `groups.approve` fence on all of it: Hermes 1.0's session authority refuses
+/// one without the member or with a generation under 1, so the app never makes one up
+/// (`docs/bots-groups-skills.md` §2). A Hermes before the fields sends only the task.
+public struct RoomAttempt: Hashable, Sendable {
+    public var taskID: String
+    public var memberID: String?
+    public var executionGeneration: Int?
+
+    public init(taskID: String, memberID: String? = nil, executionGeneration: Int? = nil) {
+        self.taskID = taskID
+        self.memberID = memberID
+        self.executionGeneration = executionGeneration
+    }
+
+    public init?(action: JSONValue) {
+        guard let taskID = action["task_id"]?.stringValue, !taskID.isEmpty else { return nil }
+        let generation = action["execution_generation"]?.truncatedIntValue
+        self.init(taskID: taskID, memberID: action["member_id"]?.stringValue,
+                  executionGeneration: generation.flatMap { $0 >= 1 ? $0 : nil })
+    }
+
+    /// Why Hermes didn't retry, in words. Hermes 1.0 refuses `groups.retry` with the session
+    /// authority's bare reason as the message (`tui_gateway/methods_groups.py`, error 5118); older
+    /// Hermes already says it in a sentence, which shows as it came.
+    public static func retryRefusal(_ message: String) -> String {
+        switch message.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "stale_generation", "no retryable room task matches task_id":
+            String(localized: "it already finished or was retried on another device.")
+        case "session_busy":
+            String(localized: "it may still be running. Try again once it stops.")
+        case "unknown_execution":
+            String(localized: "Hermes can't tell yet whether it started.")
+        case "invalid_params":
+            String(localized: "this Hermes needs to know which attempt to retry, and the room didn't say.")
+        case "permission_denied":
+            String(localized: "that Bot is no longer in this group chat.")
+        default:
+            message
+        }
+    }
+
+    /// The fields that name this attempt in a `groups.*` call, only those Hermes sent.
+    public func params(roomID: String) -> [String: JSONValue] {
+        var params: [String: JSONValue] = ["room_id": .string(roomID), "task_id": .string(taskID)]
+        if let memberID { params["member_id"] = .string(memberID) }
+        if let executionGeneration { params["execution_generation"] = .number(Double(executionGeneration)) }
+        return params
+    }
+}
+
 /// One page of a room's log (`groups.log`, Hermes' `read_events`): the events after `since_seq`,
 /// oldest first, at most `limit` of them and 2 MiB, with where the next page starts.
 public struct RoomLogPage: Sendable {

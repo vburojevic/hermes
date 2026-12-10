@@ -38,7 +38,7 @@ yet). `rollback.*` ignore the profile, so none is sent; unknown parameters are r
 | What changed since a checkpoint | `rollback.diff {session_id, hash}` | `stat` (`git diff --stat`) and `diff` (unified, checkpoint on the minus side, now on the plus side, **capped at 4000 characters**). The app parses both (§1.2) |
 | Undo a turn / Restore All | `rollback.restore {session_id, hash}` | Restores the folder and drops the chat's **newest** user turn (`history_removed` = messages dropped). **Refused while a turn runs** (4009) |
 | Restore one file | `rollback.restore {session_id, hash, file_path}` | Only that file; the chat is untouched. Allowed mid-turn |
-| Drop more turns | `session.undo {session_id, intent: "undo"}` | Once per extra turn when going back further than the last turn (§3) |
+| Drop more turns | `session.undo {session_id, intent: "undo"}` | Once per extra turn when going back further than the last turn (§3). Hermes 1.0 has no `session.undo`: one `session.mutate` with `operation: "rewind"` and `payload: {target_message_id}` (the oldest dropped turn's stored id) drops them all, fenced as in [chat.md](chat.md) §4 |
 | Turn checkpoints on | `PUT /api/config {config: {checkpoints: {enabled: true}}, profile}` (REST) | `config.set` rejects this key. Off by default |
 | Make the open chat read it | `session.close {session_id}`, then resume | A chat's agent reads `checkpoints.enabled` only when it is built, so the open chat is reattached once idle |
 
@@ -140,8 +140,9 @@ so their split is approximate; a stat path shortened to `.../tail` can't be rest
     that leaves the chat ("removes 2 turns from this chat:").
   - Restoring an older checkpoint **rewinds the chat to match**. The gateway drops only the newest
     turn, so the app then calls `session.undo` once for each further turn, back to and including
-    the checkpoint's own. A checkpoint from elsewhere still costs the newest turn. If a
-    `session.undo` fails, the note says how many turns stayed.
+    the checkpoint's own (on Hermes 1.0, one `rewind` to that turn). A checkpoint from elsewhere
+    still costs the newest turn. If a `session.undo` or the rewind fails, the note says how many
+    turns stayed.
 - **Mac** (`macCheckpoints`): one 820 × 560 window sheet with the timeline on the left and the
   selected checkpoint's files and diff on the right ("3 files differ from now"). Restore per file,
   then Done / Restore All… in the footer, which says how many turns Restore All also removes.
