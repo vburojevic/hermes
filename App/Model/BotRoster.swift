@@ -565,9 +565,10 @@ final class BotRoster {
             }
             guard isCurrent() else { return }
             if await client.credential == nil {
-                // Addresses the Keychain can't confirm yet: Bot Mode waits for them, rather than
-                // signing in wherever bots.json points. The gateway's retries try again.
-                guard let bot = workspace?.bot, store.isVerified(bot) else {
+                // Addresses the Keychain can't confirm yet, or a sign-in it refused to read: Bot
+                // Mode waits for them, rather than signing in wherever bots.json points or asking
+                // for a sign-in that is saved. The gateway's retries try again.
+                guard let bot = workspace?.bot, store.foundNone(.backendCredential, for: bot) else {
                     state = .failed(Problem.of(HermesError.keychainUnavailable, in: problemContext))
                     return
                 }
