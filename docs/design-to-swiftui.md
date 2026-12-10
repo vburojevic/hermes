@@ -220,7 +220,11 @@ code field. The Mac reads the pasteboard when asked.
   (`screens/ipad/navigation-ax5.elyx`). Below AX1 nothing changes, so the Mac's footer looks as
   before. A shorter line at those sizes lost: it dropped the version or the reason
   where reading is hardest and needed a second place for the rest.
-- Not built yet: the toolbar shrinking while scrolling (frame `chatReplyMinimized`).
+- Not built yet: the toolbar shrinking while scrolling (frame `chatReplyMinimized`). Until it
+  is, the chat's top bar opts out of the system's own shrinking (`keepsTopBarShown`). iOS 27
+  shrinks a navigation bar on scroll by itself, and counted a chat opening at its newest message
+  as a scroll down: now and then the bar and its title were gone at launch and came back only
+  when the person scrolled up.
 - One `NavigationSplitView` (`MainView` in `RootView`; balanced, sidebar 240–380 pt, ideally 290)
   on every platform. The sidebar floats as inset glass by default on the current SDK. A window
   taller than wide or under 700 pt (an iPad, or the iPhone Duo's inner display, in portrait)

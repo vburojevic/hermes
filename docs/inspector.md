@@ -75,7 +75,8 @@ follows its behaviour where this doc is silent.
   window's size and size class, never the device or its orientation):
   - In a regular-width window wider than tall and at least 700 pt wide (landscape), the panel sits
     beside the chat with the same widths as on the Mac, and the sidebar hides while it's open (the
-    toolbar's sidebar button brings it back).
+    toolbar's sidebar button brings it back). The window's width decides, not the chat's: a chat
+    beside the sidebar on the Duo's inner display is only 661 pt wide and still gets the column.
   - A column narrower than 585 pt (the Duo's inner display in landscape, where 60% of the window
     gives it 570 pt) moves + from the tab row into the strip's … menu as New Tab, which opens the
     same `openMenu` (`duoInnerInspector`). An iPad's column keeps its 600 pt and its +. The Mac

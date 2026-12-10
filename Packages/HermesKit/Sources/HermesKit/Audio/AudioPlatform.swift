@@ -77,8 +77,9 @@ public final class LiveAudioPlatform: AudioPlatform {
     public func apply(_ profile: AudioSessionProfile, graph: AudioGraph) async throws {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(Self.category(profile.category), mode: Self.mode(profile.mode), options: Self.options(profile.options))
-        if profile.category == .playAndRecord {
+        let taken = AudioGraph.isSimulated ? profile.playbackOnly : profile
+        try session.setCategory(Self.category(taken.category), mode: Self.mode(taken.mode), options: Self.options(taken.options))
+        if taken.category == .playAndRecord {
             // Haptics and the sounds Talk plays still work while the microphone is on.
             try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         }

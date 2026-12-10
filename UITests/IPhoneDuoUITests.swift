@@ -284,7 +284,7 @@ final class IPhoneDuoUITests: XCTestCase {
                 display = .inner
             } else if abs(long - 678) <= 4, abs(short - 466) <= 4 {
                 display = .outer
-            } else if abs(window.height - 669) <= 6 || abs(window.height - 951) <= 6, window.width < 500 {
+            } else if isDuoSplitHalf(window.size) {
                 display = .splitHalf
             } else {
                 return nil
@@ -398,4 +398,11 @@ final class IPhoneDuoUITests: XCTestCase {
         if notNow.waitForExistence(timeout: 8) { notNow.tap() }
         return app
     }
+}
+
+/// A Split View half on the iPhone Duo's inner display: about 472 × 669 standing wide, or under 400
+/// wide and 951 tall standing upright. The narrow bound keeps out an iPhone 17 Pro Max, whose
+/// 440 × 956 window is within a few points of the inner display's height.
+nonisolated func isDuoSplitHalf(_ size: CGSize) -> Bool {
+    (abs(size.height - 669) <= 6 && size.width < 500) || (abs(size.height - 951) <= 6 && size.width < 400)
 }

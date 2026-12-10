@@ -177,6 +177,16 @@ View half about 472 wide) and skips on any other device, so it can run in the wh
     views side by side takes a drag that neither `axe` nor XCUITest makes reliably, so the halves
     are checked only when a run starts in Split View, arranged by hand on a device or by a person
     on the simulator.
+- **A chat's title that never came.** A Bot's chat now and then opened without its title in the
+  book, so the test waited out its 60 seconds. iOS 27 had shrunk the top bar away: it counted the
+  chat opening at its newest message as a scroll down, and only a scroll up brings the bar back.
+  The chat's bar now opts out (`keepsTopBarShown`, `docs/design-to-swiftui.md` §6).
+- **The layout tests.** `UITests/DuoLayoutUITests.swift` checks Talk and the Inspector in a
+  window wider than tall. On the iPhone Duo it takes the pose as the shell left it and never turns
+  the device, so run it open or in the book. Talk is the panel beside the chat, and the Inspector
+  is the column (§3) even beside the sidebar, with New Tab in its … menu. Talk's clips used to
+  start a recording session, and the system's microphone alert covered the panel; with the clips
+  the session now only plays (`docs/development.md`).
 - **Second views linger.** A second view New Window opened stays after the app quits, and its pill
   covers later screenshots. Reinstall the app (`xcrun simctl uninstall`, then `install`) before a
   run that should start from one view.
