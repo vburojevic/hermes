@@ -1842,7 +1842,7 @@ def main():
     parser.add_argument("--port", type=int, default=18642)
     parser.add_argument("--key", default="dev-key-0123456789abcdef")
     parser.add_argument("--no-widgets", action="store_true", help="a gateway without the hermes-app-widgets plugin")
-    parser.add_argument("--widgets-version", choices=["1.6.0", "1.5.0"], default="1.6.0",
+    parser.add_argument("--widgets-version", choices=["1.6.1", "1.6.0", "1.5.0"], default="1.6.1",
                         help="the widgets plugin's version: 1.5.0 has no `/app-widgets client` (widgets.py)")
     parser.add_argument("--starve", metavar="MIN-MAX",
                         help="a Mac too loaded to run Hermes, from launch: answers come in bursts every MIN-MAX seconds (starve.py)")
