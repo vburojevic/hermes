@@ -31,6 +31,10 @@ The first public beta, for iPhone, iPad and Mac.
   notifications, pairing links only Hermes opens, and content that can't approve commands or reach
   your network.
 
+### Build 2612100354 (December 10, 2026)
+
+- **Plugins:** push and widgets run on Hermes Agent 1.0.0 without the old session store
+
 ### Build 2612092311 (December 9, 2026)
 
 - **iPhone and iPad:** Settings and the sidebar follow the window's size, and key hints a hardware keyboard
