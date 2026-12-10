@@ -131,6 +131,16 @@ struct GatewaySetupTests {
         #expect(GatewaySetup.botMode(facts()).detail == "Linked · 3 Bots")
     }
 
+    @Test func checkAgainConnectsAStoppedBotModeAgain() {
+        // A refused sign-in sends nothing until the person asks: Check Again lifts the stop.
+        #expect(GatewaySetupFacts.BotMode.stopped(Problem.botRefused(in: Self.backend)).checkAgainReconnects)
+        #expect(GatewaySetupFacts.BotMode.stopped(Self.timedOut).checkAgainReconnects)
+        // Nothing to lift: a link that's up or on its way isn't dropped, and there's none to try.
+        #expect(!GatewaySetupFacts.BotMode.online.checkAgainReconnects)
+        #expect(!GatewaySetupFacts.BotMode.connecting.checkAgainReconnects)
+        #expect(!GatewaySetupFacts.BotMode.notLinked.checkAgainReconnects)
+    }
+
     @Test func botModeFeaturesSayWhatTheyNeed() {
         for check in [GatewaySetup.memory, GatewaySetup.board, GatewaySetup.projects, GatewaySetup.learned, GatewaySetup.groupChats] {
             let status = check(facts(.notLinked))

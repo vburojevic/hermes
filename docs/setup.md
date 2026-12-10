@@ -99,8 +99,9 @@ Buttons are verbs in title case: Turn On, Install…, Check Again, Learn More.
   when the page or the row appears and again when Bot Mode connects or drops; each read lands as it
   comes back and gives up after 20 s, and a status waiting on a read says Checking… the first time
   round.
-- **Check Again** reads everything again: a toolbar button on iPhone and iPad (glass, beside Done on
-  iPad), a button beside the count on the Mac, with ⌘R. ⌘R is the Chat menu's Reload Conversation,
+- **Check Again** reads everything again, and first connects a stopped Bot Mode once more (§4.1): a
+  toolbar button on iPhone and iPad (glass, beside Done on iPad), and pull to refresh there; a
+  button beside the count on the Mac, with ⌘R. ⌘R is the Chat menu's Reload Conversation,
   so while Setup is the Settings tab shown, the list or a feature's page, that item reads Check
   Again and runs it (the `tryAgain` focused value), and ⌘R never reloads the chat behind the
   Settings window; the item is dimmed while a check runs. During the first check the button is
@@ -177,11 +178,18 @@ that failed on an address that turned out (`BackendClient.check()`) to be the ga
 (above) sets `BotRoster.stop`. Then no retry, poll or network change sends anything:
 `BackendClient` itself fails signed-in requests and opens no socket (`connectGatewaySocket`) while
 `isRefused`, so the backend hears about two requests and then nothing. The stop lifts when the
-address, the sign-in
-or Bot Mode changes, when Save in Edit Gateway signs in with the same sign-in (the backend may
-have been fixed since), or when the person asks again (Check Again in Settings → Setup, Retry, a
-reconnect). Before, a refused sign-in was asked again every few seconds for as long as the app
-ran.
+address, the sign-in or Bot Mode changes, when Save in Edit Gateway signs in with the same sign-in
+(the backend may have been fixed since), or when the person asks again (Retry, a reconnect, or
+Check Again anywhere in Settings → Setup). Before, a refused sign-in was asked again every few
+seconds for as long as the app ran.
+
+Every Check Again the person asks for in Setup goes through `SetupCenter.checkAgain()`: the list's
+button, ⌘R and pull to refresh, the stop's card, and Check Again on a feature's page, Bot Mode's
+included. While Bot Mode is stopped (`GatewaySetupFacts.BotMode.checkAgainReconnects`) it first
+connects once more (`BotRoster.reconnectNow`, which lifts the stop), then reads everything again.
+The checks the page runs by itself, when it appears or Bot Mode connects or drops, never lift
+the stop. Before, Check Again on Bot Mode's own page only read the page again and sent the backend
+nothing, so the stop never lifted there.
 
 **A gateway's Webapp keeps its token to itself.** From Hermes 0.23 the gateway serves Bot Mode from
 its Webapp listener, whose start page never carries the session token (`html_token=False`,
