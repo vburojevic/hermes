@@ -773,6 +773,38 @@ struct BackendRotationIntegrationTests {
         try await rotate(["refuse": false])
     }
 
+    @Test func aSocketOpensWithTheRestartedBackendsNewToken() async throws {
+        let client = try await signedIn(rereads: true)
+        let before = await client.credential
+        try await rotate([:])
+
+        let socket = try await client.connectGatewaySocket()
+        await socket.close()
+        #expect(await client.isRefused == false)
+        #expect(await client.credential != before)
+    }
+
+    /// A refused socket stops sockets and requests alike, and Check Again opens one once the
+    /// backend takes the token again.
+    @Test func aRefusedSocketStopsUntilCheckAgain() async throws {
+        let client = try await signedIn(rereads: true)
+        try await rotate(["refuse": true])
+
+        await #expect(throws: BackendClient.Failure.signInRequired) {
+            _ = try await client.connectGatewaySocket()
+        }
+        #expect(await client.isRefused)
+        try await rotate(["refuse": false])
+        await #expect(throws: BackendClient.Failure.signInRequired) {
+            _ = try await client.connectGatewaySocket()
+        }
+
+        await client.allowRequests()
+        let socket = try await client.connectGatewaySocket()
+        await socket.close()
+        #expect(await client.isRefused == false)
+    }
+
     /// A pasted token isn't the page's to change: a new one on the backend is a refusal.
     @Test func aPastedTokenIsNotReadAgain() async throws {
         let client = try await signedIn(rereads: false)

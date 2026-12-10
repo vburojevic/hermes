@@ -580,7 +580,7 @@ final class BotRoster {
             watchForStartingHermes(generation: generation)
             let socket: GatewaySocket
             do {
-                socket = try await openSocket()
+                socket = try await client.connectGatewaySocket()
                 endStartingWatch()
             } catch {
                 endStartingWatch()
@@ -647,6 +647,15 @@ final class BotRoster {
         } catch is CancellationError {
         } catch {
             guard isCurrent() else { return }
+            // The backend refused the sign-in, on the socket or a request, after the one re-read
+            // of an Automatic link's token: stop until Check Again or a new sign-in, rather than
+            // knock and read the start page every few seconds (`docs/setup.md` §4.1).
+            if (error as? BackendClient.Failure) == .signInRequired, await client.isRefused {
+                guard isCurrent() else { return }
+                endPause()
+                stopTrying(.refused)
+                return
+            }
             // Linked to sign in by itself, but the backend is gated: it refuses Bot Mode until a
             // token or a password is chosen in Edit Gateway, so stop here (`docs/setup.md` §4.1).
             if link.signIn == .automatic, Self.mayNeedPassword(error), await backendAsksForSignIn() {
@@ -771,29 +780,6 @@ final class BotRoster {
             try? await Task.sleep(for: .milliseconds(250))
         }
         return version
-    }
-
-    /// Opens `/api/ws`. A local backend's token changes on restart, so on a refusal the
-    /// token is read again once.
-    private func openSocket() async throws -> GatewaySocket {
-        do {
-            let socket = GatewaySocket(url: try await client.gatewaySocketURL())
-            try await socket.connect()
-            return socket
-        } catch {
-            guard link.signIn == .automatic, Self.isAuthFailure(error) else { throw error }
-            _ = try await client.discoverSessionToken()
-            let socket = GatewaySocket(url: try await client.gatewaySocketURL())
-            try await socket.connect()
-            return socket
-        }
-    }
-
-    private static func isAuthFailure(_ error: any Error) -> Bool {
-        if let failure = error as? BackendClient.Failure, failure == .signInRequired { return true }
-        if (error as? GatewaySocket.Failure)?.closeKind == .signInRefused { return true }
-        if let urlError = error as? URLError, urlError.code == .badServerResponse { return true } // handshake refused
-        return false
     }
 
     private func handleConnectFailure(_ error: any Error) {
@@ -1536,7 +1522,9 @@ final class BotRoster {
         }
         guard !isTornDown else { return }
         workspace?.checkConnectionNow()
-        // A rejected sign-in needs the person, not a retry loop: stop until something changes.
+        // A rejected sign-in needs the person, not a retry loop: stop until something changes. An
+        // Automatic link reconnects once, since its token may have rotated, and a refusal of the
+        // token read again stops it there (`connect`).
         if (error as? GatewaySocket.Failure)?.closeKind == .signInRefused, link.signIn != .automatic {
             stopTrying(.refused)
             return
