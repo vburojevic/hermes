@@ -96,8 +96,8 @@ public actor BackendClient {
     public nonisolated let baseURL: URL
     public private(set) var credential: BackendCredential?
     /// The backend refused this credential. Until the credential changes or `allowRequests()`,
-    /// signed-in requests fail here without reaching the backend: a refused sign-in never turns
-    /// into a request every few seconds (`docs/setup.md` §4.1).
+    /// signed-in requests and `/api/ws` fail here without reaching the backend: a refused sign-in
+    /// never turns into a request or a socket every few seconds (`docs/setup.md` §4.1).
     public private(set) var isRefused = false
     private let session: URLSession
     private let onCredentialChange: (@Sendable (BackendCredential) -> Void)?
@@ -276,6 +276,41 @@ public actor BackendClient {
     /// The `/api/ws` URL with this credential attached (`?token=` or a one-time `?ticket=`).
     public func gatewaySocketURL() async throws -> URL {
         try await socketURL(path: "api/ws")
+    }
+
+    /// Opens `/api/ws` under the same stop as every signed-in request (`docs/setup.md` §4.1): a
+    /// sign-in the socket refuses (close 4401) stops requests and sockets alike until the
+    /// credential changes or `allowRequests()`. An Automatic link reads the start page again once
+    /// first, for a token `hermes serve` rotated on restart; a handshake refused before the socket
+    /// opened gets that one re-read too, but isn't counted as a refusal. Throws
+    /// `Failure.signInRequired` once refused.
+    public func connectGatewaySocket() async throws -> GatewaySocket {
+        func attempt() async throws -> GatewaySocket {
+            try Task.checkCancellation()
+            if isRefused { throw Refusal.latched }
+            let sentAt = tokenRereads
+            let socket = GatewaySocket(url: try await gatewaySocketURL())
+            do {
+                try await socket.connect()
+            } catch let failure as GatewaySocket.Failure where failure.closeKind == .signInRefused {
+                try Task.checkCancellation()
+                throw recordRefusal(sentAt: sentAt)
+            }
+            if sentAt == tokenRereads { rereadAwaitsSuccess = false }
+            return socket
+        }
+        do {
+            return try await attempt()
+        } catch let refusal as Refusal {
+            guard rereadsSessionToken, await rereadSessionToken(after: refusal) else { throw Failure.signInRequired }
+        } catch let error as URLError where error.code == .badServerResponse && rereadsSessionToken {
+            guard !isRefused, await rereadSessionToken(after: .answered(sentAt: tokenRereads)) else { throw error }
+        }
+        do {
+            return try await attempt()
+        } catch is Refusal {
+            throw Failure.signInRequired
+        }
     }
 
     /// A WebSocket URL on this backend with the credential attached: the session token, or a
@@ -703,6 +738,14 @@ public actor BackendClient {
         }
     }
 
+    /// The backend refused a request or socket sent after `sentAt` re-reads. It stops what follows
+    /// only when no re-read finished since: a refusal of a token since read again says nothing
+    /// about the new one.
+    private func recordRefusal(sentAt: Int) -> Refusal {
+        if sentAt == tokenRereads { isRefused = true }
+        return .answered(sentAt: sentAt)
+    }
+
     private func readSessionTokenAgain() async -> Bool {
         defer {
             tokenRereads += 1
@@ -793,9 +836,7 @@ public actor BackendClient {
             if path == "auth/password-login" { throw Failure.invalidCredentials }
             guard authenticated else { throw Failure.signInRequired }
             // After `absorbCookies`, whose cleared cookies would otherwise lift the stop at once.
-            // A 401 to a request sent with a token since read again says nothing about the new one.
-            if sentAt == tokenRereads { isRefused = true }
-            throw Refusal.answered(sentAt: sentAt)
+            throw recordRefusal(sentAt: sentAt)
         case 429:
             throw Failure.rateLimited
         default:

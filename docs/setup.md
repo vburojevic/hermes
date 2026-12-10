@@ -175,8 +175,9 @@ always did.
 for its sign-in (at connect or mid-session, 4401), a gated backend refusing Automatic, a connect
 that failed on an address that turned out (`BackendClient.check()`) to be the gateway's, or Save
 (above) sets `BotRoster.stop`. Then no retry, poll or network change sends anything:
-`BackendClient` itself fails signed-in requests without sending them while `isRefused`, so the
-backend hears about two requests and then nothing. The stop lifts when the address, the sign-in
+`BackendClient` itself fails signed-in requests and opens no socket (`connectGatewaySocket`) while
+`isRefused`, so the backend hears about two requests and then nothing. The stop lifts when the
+address, the sign-in
 or Bot Mode changes, when Save in Edit Gateway signs in with the same sign-in (the backend may
 have been fixed since), or when the person asks again (Check Again in Settings → Setup, Retry, a
 reconnect). Before, a refused sign-in was asked again every few seconds for as long as the app
@@ -206,6 +207,14 @@ Only a second 401, or a page without a token, counts as refused: the backend hea
 requests and one page read, and then nothing, as above. Token and password links stop at the
 first 401. Before, one passing 401 on an Automatic link stopped every call, and the chat showed
 "The backend refused Bot Mode's sign-in…" while the backend was fine.
+
+Bot Mode's socket goes through the same stop (`BackendClient.connectGatewaySocket`): a close for
+its sign-in (4401) is a 401. On an Automatic link it reads the page once and opens one more socket
+with the token it found; a second 4401 stops sockets and signed-in requests alike, and Bot Mode
+stops with "… refused Bot Mode's session token" (`bot.refused`) until Check Again or a new
+sign-in, which allow one more round, re-read included. A socket that opened vouches for its token,
+so a 4401 after a later restart reads the page again. Before, an Automatic link whose sign-in was
+refused reconnected for as long as the app ran: two sockets and one page read every 15 seconds.
 
 Where the stop shows, as drawn:
 
