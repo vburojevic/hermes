@@ -100,6 +100,21 @@ public struct FoldLayout: Equatable, Sendable {
         return fold.maxY
     }
 
+    /// Where a window's sheet opens (`docs/iphone-duo-design.md` §1).
+    public enum SheetPlacement: Equatable, Sendable {
+        /// Wherever the system puts it: flat, closed, tabletop and every other device.
+        case automatic
+        /// Centered in the trailing half, clear of the fold (`duoBookSheet`).
+        case trailing
+    }
+
+    /// Beside a fold running down the screen (book), a sheet centers in the trailing half, where
+    /// the design puts it and where the system gives it a vertical bar; left alone, it opened in
+    /// the leading half. Anywhere else the system places it.
+    public var sheetPlacement: SheetPlacement {
+        split == .sideBySide ? .trailing : .automatic
+    }
+
     /// `count` columns of one width, `spacing` apart, across the screen's width. Beside a fold
     /// running down the screen, the leading region takes half of them (the smaller half when the
     /// count is odd) and the trailing region the rest: leading columns start at the leading edge

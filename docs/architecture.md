@@ -132,10 +132,11 @@ gets depends on the device, and only New Window ever asks for another
   The system offers no signal before a request that a display can't take a window, so Hermes
   asks and answers what comes back. If it refuses, Hermes stays in this window and says "Open
   iPhone Duo to use a second window" for 4 s (`duoOuterNewWindow`, 12 pt above the composer, read
-  out by VoiceOver). A request that carries something to show would open it here instead and say
-  "Opened in this window" (`duoOuterOpenedHere`), but no iOS request carries content yet, so only
-  the debug flag shows that notice. Neither notice appears when the system grants the window. Not
-  verified on hardware.
+  out by VoiceOver). The notice never appears when the system grants the window, and on the
+  simulator it never refused one, so the notice shows only on a refusal (`UISceneErrorCode`
+  `requestDenied` or `multipleScenesNotSupported`). No iOS request carries content to open, so
+  the design's "Opened in this window" (`duoOuterOpenedHere`) isn't built. Not verified on
+  hardware.
 - **Mac.** `openWindow(id:)` as before: a Mac always has room for another window. The Inspector,
   Talk and Settings windows exist only there. Not re-verified by the iPhone Duo work.
 

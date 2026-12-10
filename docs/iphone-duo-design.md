@@ -59,7 +59,7 @@ Files are in the design project's `screens/duo/` unless the row says otherwise.
 | Chat list, outer | `root.elyx` `duoOuterChats`, `duoOuterLandscapeChats` | Gateway menu and Settings to the top of the bar; Filter, Search and New Chat to its foot; bottom fade 80 pt | "Gateways", "Settings", "Filter", "Search", "New Chat" |
 | Chat, outer | `root.elyx` `duoOuterChat`, `duoOuterLandscapeChat` | Back, New Chat pinned (`.topBarPinnedTrailing`), Routines and More; the picker stays at the top; the composer insets beside the bar | "Back, 3 unread", "New Chat", "Routines", "More", "Model" |
 | Inner portrait | `root.elyx` `duoInnerPortrait`, `duoInnerPortraitSidebar` | The iPad split view, sidebar hidden behind its button and shown over the dimmed chat | "Show Sidebar", "Model", "New Chat", "Inspector"; open: "Hide Sidebar", "Filter", "Gateways", "Settings", "Chats", "Bots" |
-| Inner landscape | `root.elyx` `duoInnerLandscape` | Sidebar beside the chat; the chat's bar vertical with Routines, Inspector and More | "Hide Sidebar", "Filter", "Model", "New Chat", "Routines", "Inspector", "More" |
+| Inner landscape | `root.elyx` `duoInnerLandscape` | Sidebar beside the chat; the chat's bar vertical with Routines, Inspector and More. From AX1 up the sidebar's connection line and Settings (`ipadFooterStatusAx`) are its list's last row rather than pinned, with a state such as "Bots are offline" as a row above them ([inbox.md](inbox.md) §6) | "Hide Sidebar", "Filter", "Model", "New Chat", "Routines", "Inspector", "More" |
 | Split View halves | `root.elyx` `duoSplitLeading`, `duoSplitTrailing` | The iPhone stack; the bar on the half's outer edge | As the outer chat list and chat |
 | Outer, AX5 | `root-ax5.elyx` `duoOuterChatsAx5`, `duoOuterChatAx5`, `duoOuterLandscapeChatsAx5`, `duoOuterLandscapeChatAx5` | The bar and picker keep their size (Large Content Viewer); Think shows its symbol only | As above |
 | Group chat, outer | `bars.elyx` `duoOuterGroupChat` | Members and Group Settings into the side bar under Back | "Back, 3 unread", "Members", "Group Settings", "Launch crew, 4 Bots" |
@@ -74,8 +74,8 @@ Files are in the design project's `screens/duo/` unless the row says otherwise.
 | Covers | `covers.elyx` Setup, camera, picture viewer and pass code, each `duoOuter…`, `duoOuterLandscape…`, `duoInner…`; AX5 in `covers-ax5.elyx` | Full-bleed background, controls in the safe area, side bar status only. Pass code gets the label "Pass code" (it is decorative today) | Setup: "Step 1 of 3", "Later", "Continue". Picture: "Close", "Picture 2 of 12", "Save to Photos", "Share". Pass: "Pass code", "Done" |
 | Inspector | `covers.elyx` `duoInnerInspector`, `duoOuterInspectorSheet`, `duoInnerPortraitInspectorSheet`; `covers-ax5.elyx` `duoOuterInspectorSheetAx5` | Inner landscape: a trailing column, New Tab into More. Outer: a medium-detent sheet (large at AX5). Inner portrait: a centered form sheet | The tabs, the address, "Take Over", "Stop" |
 | New Window, outer | `windows.elyx` `duoOuterNewWindow` | When the system cannot place a second window, show `memoryNotice` 12 pt above the composer for 4 s and announce it | "Open iPhone Duo to use a second window" |
-| Opened in this window, outer | `windows.elyx` `duoOuterOpenedHere` | A request with content opens it in this window and shows the notice | "Opened in this window" |
-| New Window, outer, AX5 | `windows-ax5.elyx` `duoOuterNewWindowAx5`, `duoOuterOpenedHereAx5` | The notice wraps upward from above the taller composer | As outer |
+| Opened in this window, outer | `windows.elyx` `duoOuterOpenedHere` | Not built: no iOS request carries content, so nothing reaches this notice (§4) | None |
+| New Window, outer, AX5 | `windows-ax5.elyx` `duoOuterNewWindowAx5` | The notice wraps upward from above the taller composer (`duoOuterOpenedHereAx5` is not built, §4) | As outer |
 | Two windows, inner | `windows.elyx` `duoInnerTwoWindows` | `openWindow(id: HermesApp.mainWindow)` as today; each half gets the iPhone stack and its own bar | Left: "Gateways", "Settings", "Filter", "Search", "New Chat". Right: "Back, 3 unread", "New Chat", "Routines", "More", "Model" |
 | Talk, outer | `talk.elyx` `duoOuterTalk` | Full screen in the column left of the side bar; the side bar hides the app's items | "Minimise", "Hermes, 2:14", "Transcript", "Mute", "Audio: AirPods", "Type", "Captions, Off", "End call" |
 | Talk, outer landscape | `talk.elyx` `duoOuterLandscapeTalk` | With `verticalSizeClass == .compact`, `TalkScreen` lays out an `HStack`: the compact 84 pt face in its own column, the words and controls beside it | As outer |
@@ -92,17 +92,21 @@ what does the notice say?
 
 The answer: New Window stays enabled on every display. On the outer display a plain request shows
 the passing notice "Open iPhone Duo to use a second window" (`Memory.memoryNotice`, glyph
-`rectangle.on.rectangle`); a request that carries content (Open in New Window on a chat, ⌘Return in
-Open Quickly, a dropped chat) opens it in the current window and shows "Opened in this window". The
-inner display opens a second window. Launch, a notification, a link and a widget always reuse the
+`rectangle.on.rectangle`) when the system refuses it. The design also has "Opened in this window"
+for a request that carries content (Open in New Window on a chat, ⌘Return in Open Quickly, a
+dropped chat), but no iOS request carries content, so that notice isn't built. The inner display
+opens a second window. Launch, a notification, a link and a widget always reuse the
 open window. The notice says "open" because Apple's Human Interface Guidelines do: "A hinge in the
 center lets people open and close the device."
 
 What the system does (seen on the iOS 27.1 simulator runtime, Xcode 27.2): the outer display grants
 the request. New Window opens a second view of the app there and the system shows its "2 Views
 Open" pill, so the notice never appears on the outer display; it shows only where the system
-refuses (`WindowRouter.requestNewWindow`, whose fallback runs on the error handler alone). The
-second view stays after the app quits until it is closed or the app is reinstalled.
+refuses (`WindowRouter.requestNewWindow`, whose fallback runs on the error handler alone). That
+handler stays: the SDK documents a refusal (`UISceneErrorCode` `requestDenied`, and
+`multipleScenesNotSupported` where the app can't have a second window), and nothing says
+beforehand which a display will answer. The second view stays after the app quits until it is
+closed or the app is reinstalled.
 
 ## 5. Notes on the design files
 
@@ -158,9 +162,8 @@ View half about 472 wide) and skips on any other device, so it can run in the wh
   partly folded gives tabletop upright and book turned. Never use Device Hub for a test run.
 - **What it records instead of failing.** These results go into the test's log, with a screenshot,
   rather than failing it:
-  - The outer display: New Window, which the system grants there (§4), and the Add Gateway sheet,
-    which keeps its bar across the top where call 7 puts Cancel and Connect in the side bar. The
-    test checks both buttons can be tapped and writes where they sit.
+  - The outer display: New Window, which the system grants there (§4). The Add Gateway sheet's
+    Cancel and Connect are checked in the side bar (call 7).
   - The inner display, either orientation: Settings, which call 4 wants in two columns but which
     comes out one list in the sheet; the test writes how many columns it found. New Window, which
     the iOS 27.1 runtime opens as a second full-screen view rather than Split View halves.
@@ -168,13 +171,22 @@ View half about 472 wide) and skips on any other device, so it can run in the wh
     across it; the test writes where the words, Mute and End call sit against the fold. A Bot's
     chat, whose transcript §3 keeps above the fold but which runs across it; the test writes its
     frame. The composer below the fold is checked.
-  - The book: the Add Gateway sheet, which §1 centers in the right half but which opens in the
-    leading half; the test writes which half it sits in. Settings, whose columns are written as on
-    the inner display, and whose Done is written where it ends up when it doesn't settle.
+  - The book: Settings, whose columns are written as on the inner display. The Add Gateway sheet
+    and Settings are checked in the right half (§1).
   - A Split View half: the Add Gateway sheet, written as on the outer display. Arranging the two
     views side by side takes a drag that neither `axe` nor XCUITest makes reliably, so the halves
     are checked only when a run starts in Split View, arranged by hand on a device or by a person
     on the simulator.
+- **A chat's title that never came.** A Bot's chat now and then opened without its title in the
+  book, so the test waited out its 60 seconds. iOS 27 had shrunk the top bar away: it counted the
+  chat opening at its newest message as a scroll down, and only a scroll up brings the bar back.
+  The chat's bar now opts out (`keepsTopBarShown`, `docs/design-to-swiftui.md` §6).
+- **The layout tests.** `UITests/DuoLayoutUITests.swift` checks Talk and the Inspector in a
+  window wider than tall. On the iPhone Duo it takes the pose as the shell left it and never turns
+  the device, so run it open or in the book. Talk is the panel beside the chat, and the Inspector
+  is the column (§3) even beside the sidebar, with New Tab in its … menu. Talk's clips used to
+  start a recording session, and the system's microphone alert covered the panel; with the clips
+  the session now only plays (`docs/development.md`).
 - **Second views linger.** A second view New Window opened stays after the app quits, and its pill
   covers later screenshots. Reinstall the app (`xcrun simctl uninstall`, then `install`) before a
   run that should start from one view.

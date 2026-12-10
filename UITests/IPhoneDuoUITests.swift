@@ -106,10 +106,9 @@ final class IPhoneDuoUITests: XCTestCase {
         try onThisPose(["-HERMES_OPEN", "settings"]) { app, pose in
             let done = app.buttons["Done"].firstMatch
             XCTAssertTrue(done.waitForExistence(timeout: 60), "Settings didn't open")
-            // In the book, Settings opens in the leading half rather than centered in the right
-            // half (§1), a known defect: where Done ends up is recorded, not failed.
-            if !settle(done, failing: !pose.isBook) {
-                record("Settings in the \(pose.name): Done didn't settle, at \(done.frame)")
+            settle(done)
+            if pose.isBook {
+                XCTAssertGreaterThanOrEqual(done.frame.minX, pose.window.midX, "Settings isn't in the book's right half (§1)")
             }
             attach("duo-\(pose.name)-settings", on: pose)
             // The chat list's bar stays under the sheet, so only Settings' own bars count.
@@ -129,10 +128,9 @@ final class IPhoneDuoUITests: XCTestCase {
         }
     }
 
-    /// A Cancel and Connect sheet: across a centered sheet's top on the inner display (§2 call 7).
-    /// Call 7 puts both in the side bar on the outer display and a Split View half; the sheet
-    /// still keeps its bar across the top there, a known defect, so the test checks the buttons
-    /// can be tapped and records where they sit without failing on it.
+    /// A Cancel and Connect sheet: across a centered sheet's top on the inner display, in the side
+    /// bar on the outer display (§2 call 7), and centered in the right half of the book (§1). A
+    /// Split View half is recorded: it can't be arranged reliably (§7).
     @MainActor
     func testASheet() throws {
         try onThisPose(["-HERMES_OPEN", "add-gateway"]) { app, pose in
@@ -143,11 +141,10 @@ final class IPhoneDuoUITests: XCTestCase {
             settle(cancel)
             attach("duo-\(pose.name)-sheet", on: pose)
             if pose.isBook {
-                // §1 centers a sheet in the right half of the book; it opens in the leading half,
-                // a known defect: recorded, not failed.
                 XCTAssertTrue(cancel.isHittable, "Cancel can't be tapped")
                 XCTAssertTrue(connect.isHittable, "Connect can't be tapped")
                 let half = connect.frame.maxX <= pose.window.midX ? "leading half" : cancel.frame.minX >= pose.window.midX ? "right half" : "across the fold"
+                XCTAssertEqual(half, "right half", "the sheet isn't in the book's right half")
                 record("sheet in the \(pose.name): Cancel at \(cancel.frame), Connect at \(connect.frame), in the \(half)")
             } else if pose.display == .inner {
                 XCTAssertEqual(cancel.frame.midY, connect.frame.midY, accuracy: 4, "Cancel and Connect aren't across the sheet's top")
@@ -160,6 +157,9 @@ final class IPhoneDuoUITests: XCTestCase {
                 XCTAssertTrue(cancel.isHittable, "Cancel can't be tapped")
                 XCTAssertTrue(connect.isHittable, "Connect can't be tapped")
                 let bar = abs(cancel.frame.midX - connect.frame.midX) <= 4 ? "side bar" : "bar across the top"
+                if pose.display == .outer {
+                    XCTAssertEqual(bar, "side bar", "Cancel and Connect aren't in the outer display's side bar")
+                }
                 record("sheet on the \(pose.name): Cancel at \(cancel.frame), Connect at \(connect.frame), in the \(bar)")
             }
         }
@@ -284,7 +284,7 @@ final class IPhoneDuoUITests: XCTestCase {
                 display = .inner
             } else if abs(long - 678) <= 4, abs(short - 466) <= 4 {
                 display = .outer
-            } else if abs(window.height - 669) <= 6 || abs(window.height - 951) <= 6, window.width < 500 {
+            } else if isDuoSplitHalf(window.size) {
                 display = .splitHalf
             } else {
                 return nil
@@ -333,8 +333,7 @@ final class IPhoneDuoUITests: XCTestCase {
     /// Waits until the element can be tapped and its frame holds still between two checks, so the
     /// window has finished laying out before the test reads its geometry.
     @MainActor
-    @discardableResult
-    private func settle(_ element: XCUIElement, timeout: TimeInterval = 10, failing: Bool = true) -> Bool {
+    private func settle(_ element: XCUIElement, timeout: TimeInterval = 10) {
         var last = CGRect.null
         let still = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             MainActor.assumeIsolated {
@@ -344,11 +343,7 @@ final class IPhoneDuoUITests: XCTestCase {
                 return frame == last
             }
         }, object: nil)
-        let settled = XCTWaiter().wait(for: [still], timeout: timeout) == .completed
-        if failing {
-            XCTAssertTrue(settled, "the layout didn't settle")
-        }
-        return settled
+        XCTAssertTrue(XCTWaiter().wait(for: [still], timeout: timeout) == .completed, "the layout didn't settle")
     }
 
     /// Notes what the run saw in the test's log, where the report reads it.
@@ -403,4 +398,11 @@ final class IPhoneDuoUITests: XCTestCase {
         if notNow.waitForExistence(timeout: 8) { notNow.tap() }
         return app
     }
+}
+
+/// A Split View half on the iPhone Duo's inner display: about 472 × 669 standing wide, or under 400
+/// wide and 951 tall standing upright. The narrow bound keeps out an iPhone 17 Pro Max, whose
+/// 440 × 956 window is within a few points of the inner display's height.
+nonisolated func isDuoSplitHalf(_ size: CGSize) -> Bool {
+    (abs(size.height - 669) <= 6 && size.width < 500) || (abs(size.height - 951) <= 6 && size.width < 400)
 }

@@ -44,6 +44,8 @@ struct ChatScreen: View {
     /// Whether the chat's bar runs down the side, on the iPhone Duo (`docs/chat.md` §4).
     @State private var barIsVertical = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// The window's width, measured around the split view's columns; 0 outside a window's root.
+    @Environment(\.windowWidth) private var windowWidth
     /// Where the bottom bar begins in the window: the Bot's open cards end 12 pt above it.
     @State private var barTop: CGFloat?
     /// The cards pill and the chat's layer in the window, for laying the open panel over the pill.
@@ -62,13 +64,15 @@ struct ChatScreen: View {
 
     /// The Inspector sits beside the chat on the Mac, and on iPad and the iPhone Duo's inner
     /// display where the window is wider than tall; elsewhere it opens as a sheet. The window's
-    /// size decides, never the device (`docs/inspector.md` §1, `WindowLayout.inspectorPlacement`).
+    /// size decides, never the device (`docs/inspector.md` §1, `WindowLayout.inspectorPlacement`),
+    /// and never the chat's own width: the sidebar steps aside while the column shows, so a chat
+    /// beside the sidebar (661 pt on the Duo's inner display) still gets the column.
     private var usesInspectorPanel: Bool {
         #if os(macOS)
         true
         #else
         WindowLayout.inspectorPlacement(
-            width: screenSize.width, height: screenSize.height,
+            width: windowWidth > 0 ? windowWidth : screenSize.width, height: screenSize.height,
             isRegularWidth: horizontalSizeClass == .regular,
             isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
         ) == .column
@@ -237,6 +241,7 @@ struct ChatScreen: View {
         }
         .navigationTitle(navigationTitle)
         .toolbarTitleDisplayMode(.inline)
+        .keepsTopBarShown()
         .task(id: conversation.id) {
             conversation.loadIfNeeded()
         }

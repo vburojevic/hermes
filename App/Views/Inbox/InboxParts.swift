@@ -292,7 +292,7 @@ struct InboxTimeText: View {
     static func spoken(_ date: Date) -> String {
         switch InboxTime(date) {
         case .now: String(localized: "now")
-        case .minutes(let minutes): String(localized: "\(minutes) minutes ago")
+        case .minutes(let minutes): String(localized: "\(SpokenTime.minutes(minutes)) ago")
         default: words(InboxTime(date))
         }
     }
