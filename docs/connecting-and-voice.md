@@ -236,6 +236,13 @@ The sheet also explains how to turn the API server on: a snippet for `~/.hermes/
   the saved ones. While the Keychain can't be read yet, nothing is read and the gateway says
   "Hermes can't read this gateway's key from the Keychain right now". It tries again on its own,
   as the app comes back, and when the device unlocks.
+- A key or sign-in is called missing ("No API key is saved", Bot Mode's sign-in ask) only when its
+  addresses checked out and the Keychain answered that nothing is saved (`BotStore.foundNone`). A
+  read the Keychain refuses (an item saved before the protection class above, read at a locked
+  wake; a Keychain that fails for a moment) reads as "can't read the key right now" too, and the
+  gateway keeps trying: its checks, the app coming to the front and the device unlocking read it
+  again (`BotStore.needsAnotherRead`). The refusal is logged as its OSStatus alone, in the
+  connection log.
 - Removing a gateway deletes its key, its Bot Mode credential, its cached transcripts and sent
   images, its Inspector tabs and its web data on this device. Its chats stay on the gateway.
 - Its web data (the Preview's cookies and storage, and the in-app browser's sign-ins) goes at the
