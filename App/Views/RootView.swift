@@ -212,7 +212,7 @@ struct RootView: View {
             Text(app.storageError ?? "")
         }
         .onOpenURL { url in
-            if !openChatLink(url), !openBoardLink(url) { router.open(url) }
+            if !openShareLink(url), !openChatLink(url), !openBoardLink(url) { router.open(url) }
         }
         #if os(iOS)
         .modifier(WindowNoticeOverlay(notice: $router.windowNotice))
@@ -330,6 +330,15 @@ struct RootView: View {
                     #endif
             }
         }
+    }
+
+    /// `hermesapp://share?id=<uuid>` (the Share Extension, `docs/composer.md` §8): delivers a share
+    /// the person confirmed with Send in the share sheet. Carries only the staged share's UUID; an
+    /// unknown id does nothing.
+    private func openShareLink(_ url: URL) -> Bool {
+        guard let link = ShareLink(url: url, acceptedSchemes: PairingLink.acceptedSchemes) else { return false }
+        ShareInbox.shared.deliver(id: link.id, in: app, window: router.windowID)
+        return true
     }
 
     /// `hermesapp://chat?gateway=<id>&session=<id>` (a Live Activity's tap, `docs/notifications.md`

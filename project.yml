@@ -78,6 +78,8 @@ targets:
         destinationFilters: [iOS]
       - target: HermesWidgets
         destinationFilters: [iOS]
+      - target: HermesShare
+        destinationFilters: [iOS]
       - package: HermesMacSupport
         product: HermesMacSupport
       - package: WebRTC
@@ -253,6 +255,37 @@ targets:
           "CODE_SIGN_STYLE[sdk=iphoneos*]": Manual
           "CODE_SIGN_IDENTITY[sdk=iphoneos*]": Apple Distribution
           "PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]": Hermes Widgets App Store
+
+  HermesShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Share
+        excludes: ["*.plist", "*.entitlements"]
+    dependencies:
+      - package: HermesKit
+        product: HermesPush
+      - sdk: Intents.framework
+      - sdk: UniformTypeIdentifiers.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(HERMES_APP_BUNDLE_ID).Share
+        PRODUCT_NAME: HermesShare
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Share/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: Hermes
+        CODE_SIGN_ENTITLEMENTS: Share/Share.entitlements
+        HERMES_URL_SCHEME: hermesapp
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+      configs:
+        Debug:
+          HERMES_URL_SCHEME: hermesapp-dev
+        Release:
+          HERMES_URL_SCHEME: hermesapp
+          "CODE_SIGN_STYLE[sdk=iphoneos*]": Manual
+          "CODE_SIGN_IDENTITY[sdk=iphoneos*]": Apple Distribution
+          "PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]": Hermes Share App Store
 
   # UI tests against the mock gateway (docs/development.md): start Tools/mock-hermes/backend.py first.
   HermesUITests:

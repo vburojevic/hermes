@@ -250,3 +250,25 @@ its states, audio and system integration, is in [voice.md](voice.md) §4.
 
 Dictation and voice messages need the microphone ([setup.md](setup.md) §4.15); the camera button
 needs the camera. Talk's setup is [voice.md](voice.md) §6.1.
+
+## 8. Sharing into Hermes
+
+On iPhone and iPad, the `HermesShare` Share Extension puts Hermes in the system share sheet for
+links, text, photos, PDFs and files.
+
+- **Destination picker:** lists Bots first (preferred gateway and primary Bot first, with their
+  faces from the App Group), then recent chats. Destinations that cannot accept the shared
+  attachment type (for example, images or binary files on a gateway without uploads) are omitted.
+  If the share sheet opens from a donated `INSendMessageIntent` suggestion, that Bot or chat is
+  pre-selected when compatible.
+- **Compose sheet, never auto-send:** the sheet shows the shared link, photo thumbnails, file
+  names and sizes, or text excerpt alongside a note field. Nothing goes out until the person taps
+  Send.
+- **Limits and staging:** photos are scaled to 1600 px JPEG (`ImageIO`) and capped at 10 per
+  message; files are capped at 20 MB each (`FileUpload.appLimit`). On Send, the extension writes
+  the manifest and attachments into the shared App Group container (`ShareStore`) and hands Hermes
+  only `<scheme>://share?id=<uuid>` (`ShareLink`). Hermes routes to the chosen Bot or chat and
+  submits through the normal composer upload path; if the gateway is offline, the share stays in
+  the composer ready to send when back online. Staged shares older than 7 days are pruned.
+- **Shortcuts:** `SendToBotIntent` ("Send to Hermes" / "Send to <Bot> in Hermes") opens the
+  chosen Bot's chat with the message staged in the composer for review.

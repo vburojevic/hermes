@@ -31,6 +31,38 @@ struct StartTalkIntent: AppIntent {
     }
 }
 
+/// Opens a Bot's chat with a message staged in the composer (`docs/composer.md` §8): Siri and
+/// Shortcuts ("Send to Hermes", "Send to Ada in Hermes"). Stages into the composer without
+/// auto-sending so the person reviews before sending.
+struct SendToBotIntent: AppIntent {
+    static let title: LocalizedStringResource = "Send to Bot"
+    static let description = IntentDescription("Opens Hermes to a Bot with your message ready to send.")
+    static var supportedModes: IntentModes { .foreground(.immediate) }
+
+    @Parameter(title: "Bot") var bot: BotEntity?
+    @Parameter(title: "Message") var message: String?
+
+    init() {}
+
+    init(bot: BotEntity?, message: String? = nil) {
+        self.bot = bot
+        self.message = message
+    }
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Send \(\.$message) to \(\.$bot)")
+    }
+
+    func perform() async throws -> some IntentResult {
+        #if !HERMES_WIDGET
+        let name = bot?.id
+        let text = message
+        await MainActor.run { ShareInbox.shared.requestShortcut(botProfile: name, text: text) }
+        #endif
+        return .result()
+    }
+}
+
 /// A Bot to call: its profile name and title.
 struct BotEntity: AppEntity {
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Bot"

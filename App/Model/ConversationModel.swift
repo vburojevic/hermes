@@ -1,5 +1,6 @@
 import Foundation
 import HermesKit
+import HermesPush
 import Observation
 import SwiftUI
 
@@ -2172,6 +2173,30 @@ final class ConversationModel: Identifiable {
     /// Flashes a row (a quote's source, or the passage just quoted).
     func flash(_ rowID: String, why: QuotedReply.Flash = .shown) {
         flashRequest = FlashRequest(rowID: rowID, count: (flashRequest?.count ?? 0) + 1, why: why)
+    }
+
+    /// Stages content handed off from the Share Extension or the "Send to Bot" shortcut
+    /// (`docs/composer.md` §8). When `autoSend` is true (the person already tapped Send in the
+    /// share sheet) and the chat can send or queue, it submits through the normal composer path;
+    /// otherwise the shared item stays in the composer ready to send once back online.
+    func receiveShared(text: String, images: [ImageAttachment], files newFiles: [FileAttachment], autoSend: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !images.isEmpty || !newFiles.isEmpty else { return }
+
+        if !trimmed.isEmpty {
+            let existing = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            draft = existing.isEmpty ? trimmed : "\(existing)\n\n\(trimmed)"
+        }
+        if !images.isEmpty {
+            let room = max(0, ShareMessageComposer.maxImages - attachments.count)
+            attachments.append(contentsOf: images.prefix(room))
+        }
+        if !newFiles.isEmpty {
+            files.append(contentsOf: newFiles)
+        }
+        if autoSend, canSend || canQueue {
+            send()
+        }
     }
 
     func send() {

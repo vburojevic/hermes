@@ -241,6 +241,7 @@ final class PushCenter {
                 await check(workspace)
             }
         }
+        ShareInbox.shared.syncCatalog(from: model)
         #if os(iOS)
         // Each gateway hears the chat open on it in a visible scene, or none: two scenes on two
         // gateways each have theirs on screen.
