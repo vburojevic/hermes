@@ -254,6 +254,17 @@ command box (docs/quick-actions.md §1), so the box caps its height and scrolls.
 the message (say "approve elsewhere legacy") the events are an older gateway's:
 `approval.responded` after this device's answer, and nothing when another device answers.
 
+"approve" with a photo (`-HERMES_PASTEBOARD image:<path> -HERMES_DRAFT approve`, then ⌘V in the
+composer and Send: `-HERMES_ATTACH` at launch can come before the gateway says the chat takes
+pictures) asks on the chat's session stream, as Hermes 1.0.0 does: the lean prompt (`run_id`,
+`request_id`, `choices`, `timeout_s`, no generation), answered with `POST /v1/runs/{id}/approval`
+and `{choice, request_id}`, refused as Hermes refuses it (400 `invalid_approval_choice`, 409
+`approval_not_pending` and, once the run is over, `approval_not_active`); unanswered, it's denied
+after 300 s. "approve unnamed" leaves the run off `run.started`, so the turn never learns it and the
+answer goes to the run the approval names; "approve unnamed nowhere" leaves it off the approval too,
+which Hermes 1.0.0 never does, so the app can only say it can't answer (docs/errors.md §8.4
+`approve.noRun`).
+
 "clarify" asks a question mid-turn as Hermes does over the API server: a running clarify step, the
 prompt in the run's `pending_controls` and a `clarify.request` on its events, then
 `clarify.settled` when it stops waiting, and the reply says what was picked. "clarify quiet" lists

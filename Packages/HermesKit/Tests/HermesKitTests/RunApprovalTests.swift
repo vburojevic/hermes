@@ -211,4 +211,110 @@ struct RunApprovalTests {
         approvals.endAll()
         #expect(!approvals.isSettled("p1"))
     }
+
+    // MARK: - Hermes 1.0.0's lean approval, on a chat's session stream
+
+    /// What Hermes 1.0.0 sends on `POST /api/sessions/{id}/chat/stream` for an approval:
+    /// `_approval_request_event` over the gate's `approval_data`, with the session queue's
+    /// `session_id`, `run_id`, `seq` and `ts` (`gateway/platforms/api_server.py`). No generation.
+    private static func leanFrame(runID: String? = "run_7f3a", flagged: Bool = false) -> ServerSentEvent {
+        let run = runID.map { #""run_id": "\#($0)", "# } ?? ""
+        let flags = flagged
+            ? #""allow_permanent": false, "allow_session": false, "smart_denied": true, "choices": ["once", "deny"]"#
+            : #""allow_permanent": true, "allow_session": true, "choices": ["once", "session", "always", "deny"]"#
+        return ServerSentEvent(event: "approval.request", data: #"""
+        {"command": "rm -rf ./build", "pattern_key": "rm_rf", "pattern_keys": ["rm_rf"], "description": "Recursive delete",
+         \#(flags), "request_id": "9c1e0b", "timeout_s": 300, "event": "approval.request", \#(run)"timestamp": 1765400000.5,
+         "message_id": "msg_1", "session_id": "s1", "seq": 6, "ts": 1765400000.5}
+        """#)
+    }
+
+    @Test func aLeanApprovalNamesItsRunAndPrompt() throws {
+        let event = try #require(SessionStreamDecoder.decode(Self.leanFrame()).first)
+        guard case .approvalRequested(let approval) = event.event else {
+            Issue.record("not an approval")
+            return
+        }
+        #expect(event.seq == 6)
+        #expect(approval.runID == "run_7f3a")
+        #expect(approval.requestID == "9c1e0b")
+        #expect(approval.gatewayRequestID == nil)
+        #expect(approval.executionGeneration == nil)
+        #expect(approval.timeout == 300)
+        #expect(approval.patternKeys == ["rm_rf"])
+        #expect(approval.choices == [.once, .session, .always, .deny])
+        // Without a generation, the answer is the `{choice, request_id}` Hermes 1.0.0 takes.
+        #expect(RunPromptAnswer.approval(approval, choice: .session).body(generation: nil)
+            == ["choice": .string("session"), "request_id": .string("9c1e0b")])
+    }
+
+    @Test func aFlaggedLeanApprovalOffersOnlyOnce() throws {
+        let event = try #require(SessionStreamDecoder.decode(Self.leanFrame(flagged: true)).first)
+        guard case .approvalRequested(let approval) = event.event else {
+            Issue.record("not an approval")
+            return
+        }
+        #expect(approval.smartDenied)
+        #expect(approval.choices == [.once, .deny])
+    }
+
+    @Test func aRunsOwnEventNamesItsRunToo() throws {
+        let frame = ServerSentEvent(data: #"""
+        {"event": "approval.request", "run_id": "run_1", "request_id": "p1", "execution_generation": 2, "command": "ls", "choices": ["once", "deny"], "seq": 3}
+        """#)
+        let event = try #require(RunEventDecoder.decode(frame).first?.event)
+        guard case .approvalRequested(let approval) = event else {
+            Issue.record("not an approval")
+            return
+        }
+        #expect(approval.runID == "run_1")
+        #expect(approval.executionGeneration == 2)
+    }
+
+    @Test func withoutALiveRunTheAnswerGoesToTheRunItNamed() throws {
+        let event = try #require(SessionStreamDecoder.decode(Self.leanFrame()).first)
+        // The turn never heard `run.started`: it has no run of its own.
+        var live = LiveTurn(id: "t", sessionID: "s1")
+        live.apply(event)
+        let approval = try #require(live.approval)
+        #expect(live.runID == nil)
+        #expect(approval.answeringRun(turnRunID: live.runID) == "run_7f3a")
+        // An answer that didn't go can bring the card back on this turn, and retry meanwhile.
+        #expect(live.isTurn(ofRun: "run_7f3a"))
+    }
+
+    @Test func theRunTheApprovalNamedWinsOverTheTurns() throws {
+        let event = try #require(SessionStreamDecoder.decode(Self.leanFrame()).first)
+        var live = LiveTurn(id: "t", sessionID: "s1")
+        live.apply(SequencedTurnEvent(seq: 1, event: .runStarted(runID: "run_other")))
+        live.apply(event)
+        let approval = try #require(live.approval)
+        #expect(approval.answeringRun(turnRunID: live.runID) == "run_7f3a")
+        // A turn that is another run's isn't this answer's: it doesn't retry or bring a card back there.
+        #expect(!live.isTurn(ofRun: "run_7f3a"))
+        #expect(live.isTurn(ofRun: "run_other"))
+    }
+
+    @Test func anApprovalNamingNoRunUsesTheTurns() throws {
+        let event = try #require(SessionStreamDecoder.decode(Self.leanFrame(runID: nil)).first)
+        var live = LiveTurn(id: "t", sessionID: "s1")
+        live.apply(event)
+        let approval = try #require(live.approval)
+        #expect(approval.runID == nil)
+        // Neither says: there is nowhere to send it, and the app says so (`approve.noRun`).
+        #expect(approval.answeringRun(turnRunID: live.runID) == nil)
+        live.apply(SequencedTurnEvent(seq: 7, event: .runStarted(runID: "run_late")))
+        #expect(approval.answeringRun(turnRunID: live.runID) == "run_late")
+    }
+
+    @Test func anAnswerWithNowhereToGoSaysSoWithoutTryAgain() {
+        let problem = Problem.answerNoRun
+        #expect(problem.id == "approve.noRun")
+        #expect(problem.tone == .warning)
+        #expect(!problem.actions.contains(.tryAgain))
+        #expect(problem.message.contains("didn't go"))
+        // Updating Hermes ends the run that asked, so the fix never offers to answer this one again.
+        #expect(problem.fix.contains { $0.contains("can't be answered") })
+        #expect(!problem.fix.contains { $0.contains("answer again") })
+    }
 }

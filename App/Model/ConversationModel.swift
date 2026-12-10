@@ -4344,7 +4344,9 @@ final class ConversationModel: Identifiable {
                 continue
             case .listen, .watchStatus:
                 if case .success(let running) = status {
-                    if let approval = running.approval, live?.approval == nil, !runApprovals.isSettled(approval.id) {
+                    if var approval = running.approval, live?.approval == nil, !runApprovals.isSettled(approval.id) {
+                        // Its status lists it without the run: this is the run its answer goes to.
+                        approval.runID = approval.runID ?? runID
                         apply(.approvalRequested(approval))
                     }
                     applyRunQuestions(running, runID: runID, readAt: readAt)
@@ -5228,13 +5230,23 @@ final class ConversationModel: Identifiable {
             respondInBotChat(to: approval, with: choice, landed: landed, again: again)
             return
         }
-        guard let runID = live?.runID, let client = workspace?.client else { return }
+        // The run that asked, as its event named it: a session stream's approval can come to a turn
+        // that never learned its run (`docs/chat.md` §2). Nothing goes without both, and the card
+        // stays up to be answered (`docs/errors.md` §8.4 approve.noRoster, approve.noRun).
+        guard let client = workspace?.client else {
+            showBanner(.answerNotSent(gateway: gatewayName))
+            return
+        }
+        guard let runID = approval.answeringRun(turnRunID: live?.runID) else {
+            showBanner(.answerNoRun)
+            return
+        }
         runApprovals.answer(approval.id)
         apply(.approvalResolved(requestID: approval.requestID))
         sendRunAnswer(.approval(approval, choice: choice), runID: runID, client: client, about: approval.summary, landed: landed) { [weak self] cause in
             guard let self else { return }
             // The card comes back with the cause and Try Again; a turn that ended has no card to answer.
-            guard self.live?.runID == runID, self.isWorking, self.runApprovals.unanswer(approval.id) else {
+            guard self.live?.isTurn(ofRun: runID) == true, self.isWorking, self.runApprovals.unanswer(approval.id) else {
                 self.showBanner(Problem.answerFailed(cause).withoutButtons)
                 return
             }
@@ -5265,7 +5277,8 @@ final class ConversationModel: Identifiable {
                         addReceipt(String(localized: "Hermes stopped waiting before your answer got there · \(summary)"), symbol: "clock")
                     }
                     return
-                } catch let error as HermesError where error.isTransient && Date.now.timeIntervalSince(began) < 240 && self.live?.runID == runID {
+                } catch let error as HermesError where error.isTransient && Date.now.timeIntervalSince(began) < 240
+                            && self.live?.isTurn(ofRun: runID) == true {
                     try? await Task.sleep(for: .seconds(min(30, 2 << min(attempt, 4))))
                 } catch {
                     failed(problem(error))
