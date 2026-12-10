@@ -514,8 +514,13 @@ that opens to them, and consecutive subagents share one row.
 The multimodal session stream sends `run.started`, `assistant.delta`, `assistant.commentary`,
 `tool.started`, `tool.completed`, `tool.failed`, `approval.request`, `assistant.completed` and
 `run.completed`; a dropped connection there ends the turn unless the run's status says it already
-finished. A run whose status Hermes no longer has (404: kept for an hour, and not over a restart)
-ended unheard, and the stored chat says how (`TurnRecovery`, above).
+finished. Its `approval.request` names its run (Hermes 1.0.0: `run_id`, `request_id`, `choices`,
+`timeout_s`, no `execution_generation`), and the answer goes to that run as `{choice, request_id}`
+with `POST /v1/runs/{run_id}/approval`, even when the turn never learned its run from
+`run.started`. With no run named or known, or no gateway connected, nothing goes and no receipt
+shows: the card stays up and a banner says why (`approve.noRun`, `approve.noRoster` in
+[errors.md](errors.md) §8.4). A run whose status Hermes no longer has (404: kept for an hour, and
+not over a restart) ended unheard, and the stored chat says how (`TurnRecovery`, above).
 
 Hermes keeps a run's events only while something listens: 300 s after the run was created, with
 no subscriber, it sweeps them, even while the run goes on, and drops the run's later events; the

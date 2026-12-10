@@ -27,6 +27,12 @@ public struct LiveTurn: Sendable, Equatable {
     /// Reload may find cut off (`AssistantTurn.settledAfterLoss`).
     public private(set) var cutOff: Set<String> = []
 
+    /// Whether this is `runID`'s turn: its own, or a turn that never learned its run's id (a
+    /// session stream's `run.started` that didn't come), whose approvals name the run themselves.
+    public func isTurn(ofRun runID: String) -> Bool {
+        (self.runID ?? runID) == runID
+    }
+
     public init(id: String, sessionID: String?, startedAt: Date = .now) {
         self.turn = AssistantTurn(id: id, state: .streaming, startedAt: startedAt)
         self.sessionID = sessionID

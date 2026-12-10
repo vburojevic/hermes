@@ -32,6 +32,17 @@ extension Problem {
             headline: headline, actions: retries ? [.tryAgain] : [])
     }
 
+    /// An approval whose run neither its event nor the turn named (`approve.noRun`): there's no
+    /// `/v1/runs/{id}/approval` to send it to, so nothing goes and the card stays up. An older
+    /// Hermes's session stream can leave both out. This request can't be answered at all, so the
+    /// fix says what still helps: Stop, or update Hermes for the next one.
+    public static var answerNoRun: Problem {
+        Problem(
+            "approve.noRun", .chat, "§8.4", tone: .warning,
+            headline: String(localized: "Hermes didn't say which turn is waiting, so your answer didn't go"),
+            fix: [String(localized: "This request can't be answered from the app. Stop the reply, or update Hermes so the next one can be.")])
+    }
+
     /// An answer kept on this device until the gateway is back (`approve.queued`,
     /// `approve.noRoster`). It goes to that request only, if Hermes still waits for it. Once it
     /// has waited a while, `cause` is why the gateway or Bot Mode is away, as their own rows say it.

@@ -60,8 +60,11 @@ struct TurnEventDecodingTests {
 
 
         """)
+        // The run that asked is kept, so the answer goes to it (docs/chat.md §2).
+        var asked = ApprovalRequest(requestID: "abc", command: "rm -rf ./build", description: "Recursive delete", choices: [.once, .session, .always, .deny])
+        asked.runID = "run_1"
         #expect(events.map(\.event) == [
-            .approvalRequested(ApprovalRequest(requestID: "abc", command: "rm -rf ./build", description: "Recursive delete", choices: [.once, .session, .always, .deny])),
+            .approvalRequested(asked),
             .approvalResolved(requestID: "abc"),
             .failed("boom"),
         ])
