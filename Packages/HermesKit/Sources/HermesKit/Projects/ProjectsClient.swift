@@ -167,11 +167,7 @@ public struct ProjectsClient: Sendable {
     /// `sessionKey` is the stored session id.
     public func moveSession(sessionKey: String, to cwd: String) async throws -> WorkspaceMove {
         let result = try await call("session.workspace.move", ["session_key": .string(sessionKey), "cwd": .string(cwd)])
-        return WorkspaceMove(
-            cwd: result["cwd"]?.stringValue ?? cwd,
-            branch: result["branch"]?.stringValue ?? "",
-            gitRepoRoot: result["git_repo_root"]?.stringValue ?? ""
-        )
+        return WorkspaceMove(result: result, asked: cwd)
     }
 
     /// Chats Hermes is running now, by stored session id.

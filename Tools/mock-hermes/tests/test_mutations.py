@@ -1,0 +1,126 @@
+"""The session authority's `session.mutate` and `session.detach` (mutations.py), shaped like Hermes's own
+(gateway/session_controls.py@v1.0.0:822-870, 1007-1028): the fences `session.resume` carries, exact
+params, a lost race refused with the fresh fences, `session_busy` mid-turn, a retry applied once, and the
+old one-call methods answering -32601.
+
+    python3 -I -m unittest discover -s Tools/mock-hermes/tests -p test_mutations.py
+"""
+
+import time
+import unittest
+
+from test_sending import MockCase, TOKEN
+
+
+class Mutations(MockCase):
+    flags = ("--session-relay",)
+
+    def messages(self, stored):
+        status, page = self.call("GET", f"/api/sessions/{stored}/messages", port=self.gateway)
+        self.assertEqual(status, 200)
+        return page["data"]
+
+    def chat_with_a_turn(self):
+        ws, sid, stored = self.open_chat()
+        self.submit(ws, sid, "hello", submission_id=f"turn-{time.time()}")
+        self.until_event(ws, "message.complete")
+        time.sleep(0.3)
+        return ws, sid, stored
+
+    def fences(self, ws, stored):
+        return self.rpc(ws, "session.resume", {"session_id": stored, "omit_messages": True})["result"]
+
+    def mutate(self, ws, snapshot, operation, payload, request_id, **override):
+        params = {"session_id": snapshot["session_id"], "request_id": request_id,
+                  "expected_revision": snapshot["revision"], "expected_generation": snapshot["execution_generation"],
+                  "operation": operation, "payload": payload, **override}
+        return self.rpc(ws, "session.mutate", params)
+
+    def test_resume_carries_fences_and_no_turn_start(self):
+        ws, _sid, stored = self.chat_with_a_turn()
+        snapshot = self.fences(ws, stored)
+        for key in ("subscription_id", "revision", "execution_generation", "stored_session_id"):
+            self.assertIn(key, snapshot)
+        self.assertEqual(snapshot["stored_session_id"], stored)
+        self.assertNotIn("turn_started_at", snapshot)
+        self.assertNotIn("inflight", snapshot)
+
+    def test_branch_copies_through_a_message_and_bumps_the_revision(self):
+        ws, _sid, stored = self.chat_with_a_turn()
+        rows = self.messages(stored)
+        snapshot = self.fences(ws, stored)
+        answer = self.mutate(ws, snapshot, "branch", {"through_message_id": rows[0]["id"]}, "branch-1")
+        child = answer["result"]["branched_session_id"]
+        self.assertEqual(answer["result"]["copied_messages"], 1)
+        self.assertEqual([row["content"] for row in self.messages(child)], [rows[0]["content"]])
+        self.assertEqual(self.fences(ws, stored)["revision"], snapshot["revision"] + 1)
+
+    def test_the_same_request_id_is_applied_once(self):
+        ws, _sid, stored = self.chat_with_a_turn()
+        rows = self.messages(stored)
+        snapshot = self.fences(ws, stored)
+        first = self.mutate(ws, snapshot, "branch", {"through_message_id": rows[0]["id"]}, "once")
+        again = self.mutate(ws, snapshot, "branch", {"through_message_id": rows[0]["id"]}, "once")
+        self.assertEqual(first["result"], again["result"])
+
+    def test_a_lost_race_is_refused_with_the_fresh_fences(self):
+        ws, _sid, stored = self.chat_with_a_turn()
+        snapshot = self.fences(ws, stored)
+        self.rpc(ws, "mock.mutate.conflict", {"count": 1})
+        answer = self.mutate(ws, snapshot, "rewind", {"target_message_id": self.messages(stored)[0]["id"]}, "race")
+        code, reason, _ = self.refusal(answer)
+        self.assertEqual((code, reason), (4001, "revision_conflict"))
+        data = answer["error"]["data"]
+        retried = self.mutate(ws, snapshot, "rewind", {"target_message_id": self.messages(stored)[0]["id"]}, "race",
+                              expected_revision=data["revision"], expected_generation=data["execution_generation"])
+        self.assertGreaterEqual(retried["result"]["rewound_count"], 1)
+        self.assertEqual(self.messages(stored), [])
+
+    def test_a_stale_generation_and_extra_fields_are_refused(self):
+        ws, _sid, stored = self.chat_with_a_turn()
+        snapshot = self.fences(ws, stored)
+        stale = self.mutate(ws, snapshot, "branch", {}, "stale", expected_generation=snapshot["execution_generation"] + 5)
+        self.assertEqual(self.refusal(stale)[:2], (4001, "stale_generation"))
+        extra = self.mutate(ws, snapshot, "branch", {}, "extra", count=1)
+        self.assertEqual(self.refusal(extra)[:2], (4001, "invalid_params"))
+
+    def test_only_policy_operations_must_name_the_generation(self):
+        # gateway/session_mutations.py@v1.0.0:153-158: `expected_generation` is optional, except for _POLICY.
+        ws, _sid, stored = self.chat_with_a_turn()
+        snapshot = self.fences(ws, stored)
+        params = {"session_id": snapshot["session_id"], "request_id": "no-generation",
+                  "expected_revision": snapshot["revision"], "operation": "workspace", "payload": {"cwd": "~"}}
+        self.assertEqual(self.refusal(self.rpc(ws, "session.mutate", params))[:2], (4001, "invalid_params"))
+        branched = self.rpc(ws, "session.mutate", {**params, "operation": "branch", "payload": {}})
+        self.assertIn("result", branched)
+
+    def test_a_running_turn_refuses_with_session_busy(self):
+        ws, sid, stored = self.open_chat()
+        self.submit(ws, sid, "slow please", submission_id="slow-1")
+        self.until_event(ws, "message.start")
+        snapshot = self.fences(ws, stored)
+        answer = self.mutate(ws, snapshot, "workspace", {"cwd": "~"}, "busy")
+        self.assertEqual(self.refusal(answer)[:2], (4001, "session_busy"))
+        self.rpc(ws, "session.interrupt", {"session_id": sid})
+
+    def test_detach_takes_exactly_its_subscription(self):
+        ws, _sid, stored = self.chat_with_a_turn()
+        snapshot = self.fences(ws, stored)
+        loose = self.rpc(ws, "session.detach", {"session_id": snapshot["session_id"], "subscription_id": "sub_other"})
+        self.assertFalse(loose["result"]["detached"])
+        extra = self.rpc(ws, "session.detach", {"session_id": snapshot["session_id"],
+                                                "subscription_id": snapshot["subscription_id"], "force": True})
+        self.assertEqual(self.refusal(extra)[:2], (4001, "invalid_params"))
+        answer = self.rpc(ws, "session.detach", {"session_id": snapshot["session_id"],
+                                                 "subscription_id": snapshot["subscription_id"]})
+        self.assertTrue(answer["result"]["detached"])
+
+    def test_the_old_one_call_methods_are_unknown(self):
+        ws, sid, _stored = self.open_chat()
+        for method in ("session.branch", "session.undo", "session.close", "session.workspace.move"):
+            answer = self.rpc(ws, method, {"session_id": sid})
+            self.assertEqual(answer["error"]["code"], -32601, method)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -484,6 +484,19 @@ public struct WorkspaceMove: Hashable, Sendable {
     public var cwd: String
     public var branch: String
     public var gitRepoRoot: String
+
+    public init(cwd: String, branch: String, gitRepoRoot: String) {
+        self.cwd = cwd
+        self.branch = branch
+        self.gitRepoRoot = gitRepoRoot
+    }
+
+    /// The answer to `session.workspace.move`, or to Hermes 1.0's `session.mutate` `workspace`,
+    /// whose `branch` and `git_repo_root` are null outside a repository.
+    public init(result: JSONValue, asked cwd: String) {
+        self.init(cwd: result["cwd"]?.stringValue ?? cwd, branch: result["branch"]?.stringValue ?? "",
+                  gitRepoRoot: result["git_repo_root"]?.stringValue ?? "")
+    }
 }
 
 /// A chat Hermes is running now (`session.active_list`).

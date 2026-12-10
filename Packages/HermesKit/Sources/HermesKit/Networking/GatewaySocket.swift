@@ -463,7 +463,12 @@ public actor GatewaySocket {
         if let refused = AccessRefusal.refused(task, error: error) { return refused }
         switch task.closeCode.rawValue {
         case 4401: return Failure.closed("The Hermes backend rejected the sign-in. Sign in again in Settings.")
-        case 4403: return Failure.closed("The Hermes backend refused this connection (host or origin not allowed).")
+        // Hermes Agent 1.0's relay also closes with 4403 when a socket's ticket names another Bot's
+        // profile than the one it asks for (`web_server_session_relay.py` `TicketProfileMismatch`).
+        case 4403: return Failure.closed("The Hermes backend refused this connection (host or origin not allowed, or a ticket for another Bot).")
+        // The relay's gateway socket ended without a close: nothing is wrong with this device, so
+        // the roster reconnects as for any other drop.
+        case 4514: return Failure.closed("The Hermes backend lost its link to the gateway.")
         default: return error
         }
     }
@@ -534,9 +539,10 @@ public actor GatewaySocket {
 
     static let heartbeatInterval: Double = 10
     /// How long an opened socket may take to say `gateway.ready` (a busy Mac's backend can take most
-    /// of a minute). One that can't connect at all fails sooner: the upgrade request times out after
-    /// 15 s and closes the wait.
-    static let readyTimeout: Double = 60
+    /// of a minute, and Hermes Agent 1.0's relay waits up to 60 s for a gateway that's starting,
+    /// `_SETTLE_S`, before it says anything). One that can't connect at all fails sooner: the
+    /// upgrade request times out after 15 s and closes the wait.
+    static let readyTimeout: Double = 90
     static let staleAfter: Double = 75
     /// The longest a quiet socket is kept for a backend that's stalled (Hermes's dashboard was seen
     /// frozen for 349 s). A new socket couldn't get in any sooner: it waits on the same loop.

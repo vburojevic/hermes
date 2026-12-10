@@ -28,8 +28,11 @@ public enum FollowUpStatus: String, Sendable, Equatable {
 public enum GatewayQueue {
     public static func queuedPrompt(in snapshot: JSONValue) -> String? {
         if case .array(let pending)? = snapshot["pending"] {
-            // A photo-only admission can have no text and still be held.
-            guard let head = pending.first(where: { $0["status"]?.stringValue == "queued" }) else { return nil }
+            // A photo-only admission can have no text and still be held. A `hidden` one is
+            // model-facing text (a widget intent, a goal control) that is never the person's message.
+            guard let head = pending.first(where: {
+                $0["status"]?.stringValue == "queued" && $0["display_kind"]?.stringValue != "hidden"
+            }) else { return nil }
             return head["text"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         }
         let text = (snapshot["queued"]?["user"] ?? snapshot["queued_prompt"]?["user"])?.stringValue?

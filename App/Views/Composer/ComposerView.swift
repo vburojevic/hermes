@@ -115,7 +115,9 @@ struct ComposerView: View {
             switch roster.state {
             case .online: return busy
             // A busy Mac is in the placeholder already.
-            case .connecting, .idle: return isWaitingOnBusyMac ? String(localized: "Connecting…") : busy ?? String(localized: "Connecting…")
+            case .connecting, .idle:
+                if roster.isStartingHermes { return String(localized: "Starting Hermes…") }
+                return isWaitingOnBusyMac ? String(localized: "Connecting…") : busy ?? String(localized: "Connecting…")
             case .signInRequired: return String(localized: "Sign-in needed")
             // Offline is no reason not to write: what's sent waits for the Mac (`docs/chat.md` §4).
             case .failed: return String(localized: "Offline · messages wait for \(workspace.bot.name)")
@@ -1509,14 +1511,12 @@ private struct EffortMenu: View {
     @Bindable var conversation: ConversationModel
     let workspace: BotWorkspace
 
-    private static let levels: [ReasoningEffort] = [.off, .minimal, .low, .medium, .high, .xhigh, .max]
-
     var body: some View {
         Menu {
-            Picker("Reasoning", selection: $conversation.reasoningEffort) {
+            Picker("Reasoning", selection: selection) {
                 Text("Auto").tag(nil as ReasoningEffort?)
                 Divider()
-                ForEach(Self.levels) { level in
+                ForEach(conversation.offeredEfforts) { level in
                     Text(Self.title(for: level)).tag(Optional(level))
                 }
             }
@@ -1529,14 +1529,20 @@ private struct EffortMenu: View {
         .menuIndicator(.hidden)
         .help("Reasoning effort")
         .accessibilityLabel("Reasoning effort")
-        .accessibilityValue(conversation.reasoningEffort.map(Self.title(for:)) ?? String(localized: "Auto"))
+        .accessibilityValue(conversation.effectiveEffort.map(Self.title(for:)) ?? String(localized: "Auto"))
         .accessibilityShowsLargeContentViewer {
             Label(title, systemImage: symbol)
         }
     }
 
+    /// The menu checks the level Hermes runs, which is the one asked for unless the model
+    /// doesn't declare it.
+    private var selection: Binding<ReasoningEffort?> {
+        Binding(get: { conversation.effectiveEffort }, set: { conversation.reasoningEffort = $0 })
+    }
+
     private var title: String {
-        conversation.reasoningEffort.map { String(localized: "Think: \(Self.title(for: $0))") } ?? String(localized: "Think")
+        conversation.effectiveEffort.map { String(localized: "Think: \(Self.title(for: $0))") } ?? String(localized: "Think")
     }
 
     private var symbol: String { conversation.reasoningEffort == nil ? "lightbulb" : "lightbulb.fill" }
