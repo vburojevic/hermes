@@ -405,6 +405,17 @@ final class SetupCenter {
         if checking == task { checking = nil }
     }
 
+    /// Check Again, as the person asks it anywhere in Setup: a stopped Bot Mode connects once
+    /// more first, which lifts a refused sign-in's stop, then everything is read again
+    /// (`docs/setup.md` §4.1). The checks the page runs by itself go through `check()` and never
+    /// lift the stop.
+    func checkAgain() async {
+        if let roster = workspace?.roster, botMode.checkAgainReconnects {
+            await roster.reconnectNow()
+        }
+        await check()
+    }
+
     /// Whether Bot Mode was connected when the last check started.
     @ObservationIgnored private var checkedConnected = false
 

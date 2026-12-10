@@ -14,6 +14,15 @@ public struct GatewaySetupFacts: Sendable, Equatable {
         /// (`docs/errors.md` §7.2).
         case stopped(Problem)
         case online
+
+        /// Whether a Check Again the person taps connects Bot Mode again first. Only a stopped
+        /// Bot Mode does: a refused sign-in sends nothing more until someone asks, and a
+        /// backend that isn't answering is tried now rather than after its wait
+        /// (`docs/setup.md` §4.1). Checks the app runs by itself never reconnect.
+        public var checkAgainReconnects: Bool {
+            if case .stopped = self { return true }
+            return false
+        }
     }
 
     /// `GET /api/hermes/update/check`.
