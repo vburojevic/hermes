@@ -212,15 +212,19 @@ A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (t
   provider as you speak (`WS /api/audio/transcribe-stream`). The device still hears voice activity
   and decides when a turn ends: Hermes takes one socket per utterance and never ends one itself.
   When the person's near voice starts (`TalkEars`, so a TV never streams to a paid provider) the
-  socket opens with `{"sample_rate": 16000}`, then the turn streams as
-  16 kHz int16 mono from half a second before it started; `partial` carries everything heard so
-  far, and the turn's end sends `{"eos": true}` and waits up to 10 s for `final`. A turn the
-  socket lost (Hermes reports provider failures only after `eos`) goes whole to
-  `POST /api/audio/transcribe`, as Hermes Desktop does. "No live STT for the configured provider",
-  or two turns in a row the gateway couldn't transcribe, switch the rest of the call to the
-  device's transcriber, and the call says why. A call checks voice-config's `stt.streaming` before
-  it starts, so a gateway that can't never gets the audio. Only OpenAI, xAI and ElevenLabs stream
-  in Hermes, all paid; voice messages and dictation always transcribe on the device.
+  socket opens with `{"sample_rate": 16000}`, then the turn streams as 16 kHz int16 mono from half a
+  second before it started; `partial` carries everything heard so far, and the turn's end sends
+  `{"eos": true}` and waits up to 10 s for `final`. A near voice that lowers the Bot mid-reply opens
+  a turn too (`OverBotTurn`), so the gateway's "stop" stops the reply as the device's does; while
+  the Bot speaks the audio passes through the same `NearGate` as the device's transcriber, and a
+  turn the Bot comes back up from (a cough, no words) or that has no words when the Bot finishes is
+  dropped, its socket closed. A turn the socket lost (Hermes reports provider failures only after
+  `eos`) goes whole to `POST /api/audio/transcribe`, as Hermes Desktop does. "No live STT for the
+  configured provider", or two turns in a row the gateway couldn't transcribe, switch the rest of
+  the call to the device's transcriber, and the call says why. A call checks voice-config's
+  `stt.streaming` before it starts, so a gateway that can't never gets the audio. Only OpenAI, xAI
+  and ElevenLabs stream in Hermes, all paid; voice messages and dictation always transcribe on the
+  device.
 - **What Talk hears** (`TalkEars`, in HermesKit): every 20 ms level of the echo-cancelled input
   (`SpeechInput` `.frames`, dBFS), the words with their times, and the Bot's own output level.
   Nothing is polled: the frames are the clock.
@@ -722,15 +726,16 @@ the Bot keeps talking through all of it and dips at most briefly, and "stop" (sa
 arm's length) cuts it every time. Then the same with AirPods, and with the phone on the table a
 metre away. The Bot never stops for its own voice at full volume on the speaker.
 
-Checked on the mock in a simulator (`-HERMES_VOICE_INPUT` clips): a spoken turn goes with its
-voice fields, an approval is asked aloud and answered by voice, the reply is read in the Bot's
-gateway voice, "stop" cuts a long reply and the next turn says it was interrupted, a clarify
-question is answered by "the second one", Realtime that can't connect falls back to Hermes
-Voice, and a TV as loud as the person playing over a long reply (`loud-tv`, no words) neither
-stops it nor makes a turn, and the call offers Voice Isolation. The mock's audio routes have their
-own tests (`Tools/mock-hermes/tests`). Voice messages: hold to record and let go to send, lock then Pause into Review, play back
-and send from there, slide left to cancel; a message sent while Hermes works waits in Up Next;
-messages from elsewhere are fetched from `/api/files/stream` and drawn as bubbles; "send it as
-audio" to a Bot plays its `text_to_speech` reply as a strip; VoiceOver's adjust (the accessibility
-increment and decrement, sent as VoiceOver sends them) moves a playing voice message and a Bot's
-audio 5 s forward and back. A real VoiceOver pass on a device stays welcome.
+Checked on the mock in a simulator (`-HERMES_VOICE_INPUT` clips): a spoken turn goes with its voice
+fields, an approval is asked aloud and answered by voice, the reply is read in the Bot's gateway
+voice, "stop" cuts a long reply (heard by the gateway too, with Transcribe on: The gateway) and the
+next turn says it was interrupted, a clarify question is answered by "the second one", Realtime that
+can't connect falls back to Hermes Voice, and a TV as loud as the person playing over a long reply
+(`loud-tv`, no words) neither stops it nor makes a turn, and the call offers Voice Isolation. The
+mock's audio routes have their own tests (`Tools/mock-hermes/tests`). Voice messages: hold to record
+and let go to send, lock then Pause into Review, play back and send from there, slide left to
+cancel; a message sent while Hermes works waits in Up Next; messages from elsewhere are fetched from
+`/api/files/stream` and drawn as bubbles; "send it as audio" to a Bot plays its `text_to_speech`
+reply as a strip; VoiceOver's adjust (the accessibility increment and decrement, sent as VoiceOver
+sends them) moves a playing voice message and a Bot's audio 5 s forward and back. A real VoiceOver
+pass on a device stays welcome.

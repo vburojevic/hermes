@@ -93,6 +93,10 @@ final class HermesVoiceEngine {
     @ObservationIgnored private var contextualStrings: [String] = []
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var ears = TalkEars()
+    /// A gateway turn opened over the Bot, so its words ("stop") can stop it.
+    @ObservationIgnored private var overBot = OverBotTurn()
+    /// Opening and dropping turns run one after another, in the order the ears decided them.
+    @ObservationIgnored private var turnCalls: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var prefersSpeaker = true
     @ObservationIgnored private var endingTurn = false
@@ -289,6 +293,7 @@ final class HermesVoiceEngine {
         guard let lease, let gateway = input as? GatewayTranscriber else { return }
         let attempt = generation
         input = nil
+        overBot = OverBotTurn()
         await gateway.cancel()
         onTranscriptionFellBack?(why)
         do {
@@ -315,7 +320,10 @@ final class HermesVoiceEngine {
         cueChain = nil
         tasks.forEach { $0.cancel() }
         tasks = []
+        turnCalls?.cancel()
+        turnCalls = nil
         ears = TalkEars(pause: pause)
+        overBot = OverBotTurn()
         if isMuted { setMuted(false) }
         let input = input
         let player = player
@@ -427,9 +435,9 @@ final class HermesVoiceEngine {
                 Self.logger.info("\(self.isLoudRoom ? "loud room" : "room quieter", privacy: .public): ceiling \(ceiling) dB, person \(person) dB")
             }
             if !wasHearing, ears.isHearingPerson, !ears.isBotSpeaking {
-                Task { await input?.personStarted() }
+                callInput { await $0.personStarted() }
             }
-            (input as? SpeechInput)?.setGate(ears.gateThreshold)
+            input?.setGate(ears.gateThreshold)
         case .level(let level):
             inputLevel = level
         case .failed, .unavailable:
@@ -449,10 +457,35 @@ final class HermesVoiceEngine {
             case .duck: player?.duck(true)
             case .restore: player?.duck(false)
             case .bargeIn: bargeInNow()
-            case .discardHeard: Task { await input?.dropTurn() }
+            case .discardHeard: callInput { await $0.dropTurn() }
             case .endTurn: Task { await endTurn() }
             case nil: break
             }
+            overBotStep(overBot.decided(decision.action, botSpeaking: ears.isBotSpeaking))
+        }
+    }
+
+    /// The gateway hears only a turn that's open: a near voice over the Bot opens one, and the
+    /// Bot coming back up without being stopped drops it (`docs/voice.md` §4.2).
+    /// The device hears everything already, and its turns over the Bot are the ears' to keep.
+    private func overBotStep(_ step: OverBotTurn.Step?) {
+        guard input is GatewayTranscriber else { return }
+        switch step {
+        case .open?: callInput { await $0.personStarted() }
+        case .drop?: callInput { await $0.dropTurn() }
+        case nil: break
+        }
+    }
+
+    /// Runs `call` on the transcriber after the calls before it, so a turn opened and then
+    /// dropped is never dropped first and left open.
+    private func callInput(_ call: @escaping @Sendable (any TalkTranscriber) async -> Void) {
+        guard let input else { return }
+        let previous = turnCalls
+        turnCalls = Task {
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await call(input)
         }
     }
 
@@ -499,7 +532,9 @@ final class HermesVoiceEngine {
             // Words heard over the Bot that didn't stop it ("mm-hm") are dropped; what someone
             // stopping it says is their turn.
             apply(ears.botStopped(at: now))
+            overBotStep(overBot.botStopped(keptWords: ears.hasTurnWords, personTalking: ears.isHearingPerson))
         }
+        input?.setGate(ears.gateThreshold)
     }
 
     private func bargeInNow() {
