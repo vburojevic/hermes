@@ -118,6 +118,9 @@ struct FollowUpRecord: Identifiable, Equatable {
     /// Sent while Hermes asked a question the words didn't answer: Hermes reads it only once the
     /// question is answered (`followUpBubbleAfterAnswer`, `docs/quick-actions.md` §7).
     var whileQuestionWaits = false
+    /// The gateway whose answer to this steer was lost 30 seconds ago and hasn't said since
+    /// (`docs/errors.md` §8.5 follow.steerUnknown).
+    var noWordFrom: String?
 
     init(text: String, state: State, turnID: String?, wasRedirect: Bool = false, answerLost: Bool = false, whileQuestionWaits: Bool = false) {
         id = "followup-\(UUID().uuidString)"
@@ -133,6 +136,8 @@ struct FollowUpRecord: Identifiable, Equatable {
     var caption: FollowUpBubbleCaption? {
         let mode: FollowUpMode = wasRedirect ? .redirect : .steer
         switch state {
+        case .steerWaiting where noWordFrom != nil:
+            return FollowUpBubbleCaption(symbol: mode.symbol, text: Problem.steerUnknown(gateway: noWordFrom ?? "").headline)
         case .steerWaiting where whileQuestionWaits:
             return FollowUpBubbleCaption(symbol: "arrow.turn.up.right", text: String(localized: "Sent as a message · Hermes reads it after you answer"))
         case .steerWaiting:
@@ -228,14 +233,13 @@ enum FollowUpCaption: Equatable {
     }
 }
 
-/// A refusal shown above the composer (`refusedBanner`): Hermes's words, and the message Try Again
-/// sends from Up Next (nil: it's back in the field). `offersRetry` is false where sending again
-/// can't help now (`refusedBannerSettle`): only the gateway settles it, or Hermes no longer has the
-/// chat.
+/// A refusal shown above the composer (`refusalRow`, `ProblemRow`'s refusal style): its row,
+/// and the message Try Again sends from Up Next (nil: it's back in the field). The row offers Try
+/// Again only where sending again can help now (`refusalOffersRetry`): never where only the
+/// gateway settles it, or Hermes no longer has the chat.
 struct RefusedNotice: Equatable {
-    let line: String
+    let problem: Problem
     let heldItemID: UUID?
-    let offersRetry: Bool
 }
 
 /// One message waiting in the queue tray (Send Next).

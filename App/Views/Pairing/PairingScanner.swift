@@ -8,7 +8,6 @@ import VisionKit
 /// the same sheet: the camera gives way to the connect step without the sheet closing.
 struct PairingScannerSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var access = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var found: PairingLink?
@@ -90,24 +89,30 @@ struct PairingScannerSheet: View {
             case .notDetermined:
                 Spinner(size: .regular)
             default:
-                VStack(spacing: 16) {
-                    unavailable(
-                        "Camera access is off",
-                        detail: "Allow Hermes to use the camera in Settings, or scan the code with the Camera app."
-                    )
-                    Button("Open Settings") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-                    }
+                cameraOff
+            }
+        }
+    }
+
+    /// The camera is off for Hermes, or blocked by Screen Time or a profile, which Settings can't
+    /// change: the common words with the way to turn it on, and the Camera app meanwhile
+    /// (`docs/errors.md` §12 `perm.camera`).
+    private var cameraOff: some View {
+        let words = DeviceSetup.offWords(.camera, restricted: access == .restricted)
+        let meanwhile = String(localized: "Meanwhile you can scan the code with the Camera app.")
+        return VStack(spacing: 16) {
+            unavailable(words.headline, detail: [words.path, meanwhile].compactMap(\.self).joined(separator: " "))
+            if words.opensSettings {
+                Button("Open Settings") { DeviceSetup.openSettings(.camera) }
                     .prominentGlassButton()
-                }
             }
         }
     }
 
     private var unsupported: some View {
         unavailable(
-            "This device can't scan codes",
-            detail: "Open the Camera app and point it at the code instead; Hermes opens from there."
+            String(localized: "This device can't scan codes"),
+            detail: String(localized: "Open the Camera app and point it at the code instead; Hermes opens from there.")
         )
     }
 
@@ -189,7 +194,7 @@ struct PairingScannerSheet: View {
             : String(localized: "This code needs a newer Hermes.")).post()
     }
 
-    private func unavailable(_ title: LocalizedStringKey, detail: LocalizedStringKey) -> some View {
+    private func unavailable(_ title: String, detail: String) -> some View {
         ContentUnavailableView {
             Label(title, systemImage: "qrcode.viewfinder")
         } description: {

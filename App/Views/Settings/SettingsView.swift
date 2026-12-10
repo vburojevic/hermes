@@ -548,7 +548,7 @@ private struct GatewayRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let status = workspace.map(ConnectionStatus.init)
+        let status = workspace.map { ConnectionStatus($0) }
         Group {
             if inSidebar {
                 HStack(spacing: 12) {

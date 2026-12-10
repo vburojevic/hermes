@@ -239,7 +239,7 @@ struct HermesClientTests {
     ])
     func tailnetHostsSuggestTailscale(host: String, isTailnet: Bool) {
         #expect(HermesError.isTailnet(host) == isTailnet)
-        let suggestion = HermesError.unreachable(host: host, reason: .cannotConnect).recoverySuggestion ?? ""
+        let suggestion = HermesError.unreachable(host: host, reason: .noRoute).recoverySuggestion ?? ""
         #expect(suggestion.contains("Tailscale") == isTailnet)
     }
 
@@ -305,7 +305,7 @@ struct HermesClientTests {
         (URLError.Code.cannotFindHost, HermesError.Reason.nameNotFound),
         (.dnsLookupFailed, .nameNotFound),
         (.cannotConnectToHost, .cannotConnect),
-        (.badServerResponse, .cannotConnect),
+        (.badServerResponse, .badResponse),
     ])
     func connectFailuresMapToTheirReason(code: URLError.Code, reason: HermesError.Reason) {
         #expect(HermesError.from(urlError: URLError(code), host: "mac.example.com") == .unreachable(host: "mac.example.com", reason: reason))
@@ -313,14 +313,14 @@ struct HermesClientTests {
 
     @Test func aNameThatCantBeFoundSaysSo() {
         let error = HermesError.unreachable(host: "hermes-gateway.invalid", reason: .nameNotFound)
-        #expect(error.errorDescription == "This device can't find hermes-gateway.invalid.")
+        #expect(error.errorDescription == "Can't find hermes-gateway.invalid.")
         #expect(error.isTransient)
         #expect(!error.isTimeout)
-        #expect(HermesError.unreachable(host: "mac", reason: .cannotConnect).errorDescription == "Can't reach Hermes at mac.")
+        #expect(HermesError.unreachable(host: "mac", reason: .cannotConnect).errorDescription == "Hermes isn't answering at mac.")
     }
 
-    /// On a tailnet the name is Tailscale's to look up (MagicDNS): Tailscale is on, its resolver
-    /// isn't, so the fix is Tailscale's DNS setting, not turning Tailscale on.
+    /// On a tailnet the name is Tailscale's to look up (MagicDNS), so the fix starts with Tailscale
+    /// and its DNS setting; any other name is checked in Edit Gateway.
     @Test(arguments: [
         ("mac.tail0c7d3.ts.net", true),
         ("hermes-mini.tail0c7d3.ts.net", true),
@@ -330,11 +330,13 @@ struct HermesClientTests {
     func aNameThatCantBeFoundSuggestsItsFix(host: String, isTailnet: Bool) {
         let suggestion = HermesError.unreachable(host: host, reason: .nameNotFound).recoverySuggestion ?? ""
         if isTailnet {
-            #expect(suggestion == "Tailscale can't look up tailnet names on this device. In the Tailscale menu, turn Use Tailscale DNS settings off and on again, or reconnect Tailscale.")
+            #expect(suggestion.contains("MagicDNS is off."))
+            #expect(suggestion.contains("turn on Use Tailscale DNS in its settings"))
         } else {
-            #expect(suggestion == "Check the spelling of the address, and that this device's network can look up names.")
+            #expect(suggestion.hasPrefix("No server by that name answered."))
+            #expect(suggestion.contains("Check the address in Edit Gateway."))
+            #expect(!suggestion.contains("Tailscale"))
         }
-        #expect(!suggestion.contains("turn on Tailscale"))
     }
 
     /// A setting in the way says which, and where to change it.

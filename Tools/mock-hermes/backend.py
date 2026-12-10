@@ -202,6 +202,39 @@ def rotate_token(body):
         return {"ok": True, "blips": ROTATION["blips"], "refuse": ROTATION["refuse"]}
 
 
+# `POST /api/mock/fail {status, reason, message, page, slow, close, path, seconds}`: the backend
+# answers every request (or those under `path`) with the failure the error catalog names
+# (docs/errors.md §17.1), until `seconds` pass (none: until the next `{}`). `/api/mock/*` always
+# answers. See `failure_answer`.
+FAIL = {"status": 0, "reason": None, "message": None, "page": False, "slow": 0.0, "close": 0, "path": None,
+        "until": 0.0}
+CLOSE_REASONS = {4401: "unauthorized", 4403: "forbidden", 1011: "internal error", 1001: "going away"}
+
+
+def configure_failure(body):
+    """`POST /api/mock/fail`'s body; `{}` clears it. A `close` code also closes every open socket
+    with it now."""
+    seconds = float(body.get("seconds") or 0)
+    with LOCK:
+        FAIL.update(status=int(body.get("status") or 0), reason=body.get("reason"), message=body.get("message"),
+                    page=bool(body.get("page")), slow=float(body.get("slow") or 0),
+                    close=int(body.get("close") or 0), path=body.get("path") or None,
+                    until=time.time() + seconds if seconds else float("inf"))
+        if not FAIL["status"] and not FAIL["slow"] and not FAIL["close"]:
+            FAIL["until"] = 0.0
+        peers = list(CLIENTS) if FAIL["close"] else []
+        answer = {key: value for key, value in FAIL.items() if key != "until"}
+    for peer in peers:
+        peer.close(FAIL["close"], str(body.get("reason") or CLOSE_REASONS.get(FAIL["close"], "")))
+    return answer
+
+
+def current_failure():
+    """The switched-on failure, or None once it has run out."""
+    with LOCK:
+        return dict(FAIL) if time.time() < FAIL["until"] else None
+
+
 def ws_max_bytes():
     """The largest socket message Hermes reads: uvicorn's 16 MiB default before 0.23.1, then 384 MiB
     (hermes-agent `hermes_cli/web_server_boundary.py`, `_DESKTOP_ATTACHMENT_WS_MAX_BYTES`)."""
@@ -218,12 +251,12 @@ GATEWAY = []  # server.py itself, when it runs alongside: the default profile's 
 
 
 # Mock-only: shared with server.py when it runs alongside (`/api/mock/fail-reads`).
-FAILED_READS = {"count": 0}
+FAILED_READS = {"count": 0, "unread": False}
 
 
-def take_failed_read() -> bool:
+def take_failed_read(unread: bool = False) -> bool:
     target = GATEWAY[0].FAILED_READS if GATEWAY else FAILED_READS
-    if target["count"] <= 0:
+    if target["count"] <= 0 or (unread and not target.get("unread")):
         return False
     target["count"] -= 1
     return True
@@ -3499,6 +3532,9 @@ class Handler(BaseHTTPRequestHandler):
             print("[backend] cookies sent:", " ".join(names), flush=True)
 
     def authorized(self, query=None):
+        fail = current_failure()
+        if fail and fail["status"] == 401 and not fail["page"]:
+            return False  # `POST /api/mock/fail {"status": 401}`: the session token or sign-in refused
         if CONFIG["password"]:
             self.note_cookie_names()
             if WEBAPP["gateway"] and self.webapp_refusal() is None:
@@ -3519,11 +3555,63 @@ class Handler(BaseHTTPRequestHandler):
             print("[backend] refused a signed-in call:", self.command, urlparse(self.path).path, flush=True)
         return not refused and token == CONFIG["token"]
 
+    def failure_answer(self, path):
+        """Answers with the switched-on failure, if any (`POST /api/mock/fail`), and says whether it did.
+        Called once the request's body has been read.
+
+        - 401: the refusal a wrong session token or sign-in gets, through `authorized`, so the
+          socket closes 4401 as Hermes closes it. `/api/status`, which needs no sign-in, still answers.
+        - Any other status: `{"detail": message or reason}` when there's one (503 with a reason is
+          Hermes's own refusal); without one, 404 is FastAPI's `{"detail": "Not Found"}` (a Hermes
+          without the route) and the rest have no body (a proxy that gave up).
+        - `page`: a web server's or proxy's HTML page instead, on every path: something other than
+          Hermes on the port.
+        - `slow`: every answer waits this long first; with no status, then answers as usual.
+        - `path`: only the requests under it fail (`/api/plugins/kanban/` for the Board alone).
+        - `close`: sockets close with this code (4401, 4403, 1011…) right after they open, and the
+          open ones close when it's switched on. Sockets are left to `close` and `authorized`.
+        """
+        fail = current_failure()
+        if not fail or path.startswith("/api/mock/") or (fail["path"] and not path.startswith(fail["path"])):
+            return False
+        if fail["slow"]:
+            time.sleep(fail["slow"])
+        status = fail["status"]
+        if not status or path == "/api/ws" or path in WS_ROUTES:
+            return False
+        if fail["page"]:
+            phrase = self.responses.get(status, ("Error",))[0]
+            data = (f"<html>\r\n<head><title>{status} {phrase}</title></head>\r\n<body>\r\n<center><h1>"
+                    f"{status} {phrase}</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n").encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return True
+        if status == 401:
+            if path == "/api/status":
+                return False
+            self.send_json(401, {"detail": "Unauthorized"})
+            return True
+        if fail["reason"] or fail["message"]:
+            self.send_json(status, {"detail": fail["message"] or fail["reason"]})
+            return True
+        if status == 404:
+            self.send_json(404, {"detail": "Not Found"})
+            return True
+        self.send_response(status)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return True
+
     def do_HEAD(self):
         # Hermes's file routes answer HEAD as GET without the body (`/api/files/stream`,
         # `/api/fs/download`): the app reads a picture's size before reading it.
         url = urlparse(self.path)
         query = parse_qs(url.query)
+        if self.failure_answer(url.path):
+            return
         if not self.authorized():
             return self.send_json(401, {"detail": "Unauthorized"})
         if url.path == "/api/files/stream" and "FILE_STREAM" in globals():
@@ -3543,6 +3631,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer_as_api_server(url)
         query = parse_qs(url.query)
         wait_out_stall()
+        if self.failure_answer(url.path):
+            return
         if url.path == "/api/ws":
             return self.websocket(query)
         if url.path in WS_ROUTES:
@@ -3674,6 +3764,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer_as_api_server(url)
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+        if self.failure_answer(url.path):
+            return
         if not self.authorized():
             return self.send_json(401, {"detail": "Unauthorized"})
         route = HTTP_ROUTES.get(("PUT", url.path))
@@ -3689,6 +3781,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer_as_api_server(url)
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+        if self.failure_answer(url.path):
+            return
         if not self.authorized():
             return self.send_json(401, {"detail": "Unauthorized"})
         route = HTTP_ROUTES.get(("DELETE", url.path))
@@ -3704,12 +3798,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer_as_api_server(url)
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+        if self.failure_answer(url.path):
+            return
         if not self.authorized():
             return self.send_json(401, {"detail": "Unauthorized"})
         if self.pattern_route("PATCH", url.path, parse_qs(url.query), body):
             return
         match = re.fullmatch(r"/api/sessions/([^/]+)", url.path)
-        if match and body.get("unread") is False and take_failed_read():
+        if match and isinstance(body.get("unread"), bool) and take_failed_read(body["unread"]):
             return self.send_json(503, {"detail": "Gateway busy"})
         if not match:
             return self.send_json(404, {"detail": "Not Found"})
@@ -3763,7 +3859,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, STARVE.configure(body))
         if url.path == "/api/mock/rotate-token":
             return self.send_json(200, rotate_token(body))
+        if url.path == "/api/mock/fail":
+            return self.send_json(200, configure_failure(body))
         wait_out_stall()
+        if self.failure_answer(url.path):
+            return
         if url.path.startswith("/mock-provider/") and "MOCK_PROVIDER" in globals():
             # audio.py: the speech provider client-direct voice-config points at, so voice
             # previews never reach a real one. It takes the provider key, not the session.
@@ -4006,10 +4106,12 @@ class Handler(BaseHTTPRequestHandler):
                 peer.frozen = True
             return self.send_json(200, {"ok": True, "frozen": len(peers)})
         if url.path == "/api/mock/fail-reads":
-            # Mock-only: the next N read marks are refused with 503 (a busy gateway), on both servers.
+            # Mock-only: the next N read marks are refused with 503 (a busy gateway), on both servers;
+            # `unread: true` refuses Mark as Unread too.
             target = GATEWAY[0].FAILED_READS if GATEWAY else FAILED_READS
             target["count"] = max(0, int(body.get("count") or 0))
-            return self.send_json(200, {"ok": True, "count": target["count"]})
+            target["unread"] = body.get("unread") is True
+            return self.send_json(200, {"ok": True, "count": target["count"], "unread": target["unread"]})
         if url.path == "/api/mock/message-agent":
             # Mock-only: another Bot's `message_agent`, delivered off-socket like Hermes' one-shot CLI.
             if body.get("from") not in PROFILES or body.get("to") not in PROFILES:
@@ -4123,6 +4225,9 @@ class Handler(BaseHTTPRequestHandler):
             return peer.close(4401, "unauthorized")
         if time.time() < DROP["refuse_until"]:
             return peer.cut()
+        fail = current_failure()
+        if fail and fail["close"]:
+            return peer.close(fail["close"], str(fail["reason"] or CLOSE_REASONS.get(fail["close"], "")))
         # Hermes Agent 1.0 holds a new socket until the gateway it relays to is up
         # (web_server_session_relay.py `_resolve_gateway`, up to `_SETTLE_S`).
         if (cold := COLD_START["until"] - time.time()) > 0:
@@ -4343,11 +4448,12 @@ def main():
     parser.add_argument("--push-relay", default="simctl",
                         help="where push notices go (push.py): simctl (the simulator that registered), a relay URL, "
                              "or none (no plugin)")
-    parser.add_argument("--app-plugins", choices=["current", "missing", "partial", "old", "widened", "off", "failing"],
+    parser.add_argument("--app-plugins", choices=["current", "missing", "partial", "old", "widened", "off", "failing", "unreadable", "gone"],
                         help="the app's own plugins per profile (app_plugins.py): current (the default), missing (the "
                              "default with --push-relay none), partial (Ada and Scout lack them), old (the previous "
                              "versions, same access), widened (widgets 1.1.0: the pin adds a hook), off (push off in the "
-                             "root) or failing (missing, and installs can't reach GitHub)")
+                             "root), failing (missing, and installs can't reach GitHub), unreadable (Ada's list fails) or "
+                             "gone (missing, and the pinned commit is no longer on GitHub)")
     parser.add_argument("--plugin-catalog", choices=["feed", "none"], default="feed",
                         help="the catalog feed at /docs/api/plugin-catalog.json (plugin_hub.py): served (the default) or 404")
     parser.add_argument("--setup", metavar="STATES",
@@ -4358,7 +4464,7 @@ def main():
                              "a 199-event room (chats.py)")
     parser.add_argument("--no-widgets", action="store_true",
                         help="a gateway without the hermes-app-widgets plugin (widgets.py)")
-    parser.add_argument("--widgets-version", choices=["1.6.0", "1.5.0"], default="1.6.0",
+    parser.add_argument("--widgets-version", choices=["1.6.1", "1.6.0", "1.5.0"], default="1.6.1",
                         help="the widgets plugin's version: 1.5.0 has no `/app-widgets client` (widgets.py)")
     args = parser.parse_args()
     CONFIG["password"] = args.password

@@ -46,26 +46,4 @@ public struct BotModeWarning: Hashable, Sendable {
             return nil
         }
     }
-
-    /// Settings → Setup's card once Bot Mode stopped trying, nil while it hasn't.
-    public static func stopped(_ botMode: GatewaySetupFacts.BotMode) -> BotModeWarning? {
-        switch botMode {
-        case .refused(let address):
-            return BotModeWarning(
-                title: String(localized: "The backend refused Bot Mode's sign-in"),
-                body: String(localized: "Check the username and password, or the session token. Bot Mode stopped trying until you do. Chats still work."),
-                source: String(localized: "From the backend at \(address)"),
-                fix: SetupFix(title: String(localized: "Edit Sign-In…"), action: .signIn)
-            )
-        case .wrongServer(let address):
-            return BotModeWarning(
-                title: String(localized: "Bot Mode's address is the gateway, not its backend"),
-                body: String(localized: "\(address) answered as Hermes's API server, so the sign-in could never work. Bot Mode stopped trying. Chats still work."),
-                source: String(localized: "From \(address)"),
-                fix: SetupFix(title: String(localized: "Edit Backend…"), action: .linkBotMode)
-            )
-        default:
-            return nil
-        }
-    }
 }

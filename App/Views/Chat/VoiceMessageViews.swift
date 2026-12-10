@@ -79,7 +79,8 @@ final class ClipModel {
     private(set) var levels: [Float] = []
     private(set) var duration: TimeInterval?
     private(set) var isLoading = false
-    private(set) var failure: String?
+    /// Why the clip didn't load or play (`docs/errors.md` §9.3).
+    private(set) var failure: Problem?
     /// The file on this device, once it's here.
     private(set) var localURL: URL?
     /// Dragging along the waveform: where the finger is, 0…1.
@@ -123,7 +124,7 @@ final class ClipModel {
             }
             failure = nil
         } catch {
-            failure = error.localizedDescription
+            failure = Problem.clipLoad(error)
         }
     }
 
@@ -131,7 +132,7 @@ final class ClipModel {
         if localURL == nil { await load(backend: backend) }
         guard let localURL else { return }
         await player.toggle(id, url: localURL)
-        if let problem = player.failure, problem.id == id { failure = problem.message }
+        if let played = player.failure, played.id == id { failure = played.problem }
     }
 
     func seek(to fraction: Double, backend: BackendClient?) async {
@@ -259,9 +260,9 @@ struct VoiceMessageBubble: View {
                 }
             }
             if let failure = clip.failure {
-                Text(failure)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.danger)
+                ClipFailureLine(problem: failure, tint: Theme.danger) {
+                    Task { await clip.toggle(backend: backend) }
+                }
             }
             if !entry.text.isEmpty {
                 transcript
@@ -286,7 +287,7 @@ struct VoiceMessageBubble: View {
         .fileExporter(isPresented: $exporting, item: clip.localURL.map(AudioFileItem.init), contentTypes: [.mpeg4Audio], defaultFilename: (path as NSString).lastPathComponent) { _ in }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: VoiceTranscription.spokenLabel(duration: clip.duration.map(Waveform.time), text: entry.text, state: transcription)))
-        .accessibilityValue(clip.isPlaying ? Text("Playing, \(clip.timeLabel)") : Text(verbatim: ""))
+        .accessibilityValue(ClipFailureLine.accessibilityValue(clip))
         .accessibilityAction { Task { await clip.toggle(backend: backend) } }
         .accessibilityAdjustableAction { direction in
             Task { await clip.skip(by: direction == .increment ? 5 : -5, backend: backend) }
@@ -381,9 +382,9 @@ struct ListenStrip: View {
             .padding(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 12))
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             if let failure = clip.failure {
-                Text(failure)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.secondaryText)
+                ClipFailureLine(problem: failure, tint: Theme.secondaryText) {
+                    Task { await clip.toggle(backend: backend) }
+                }
             }
         }
         // Fetched when played: a tool's file can be long.
@@ -392,11 +393,45 @@ struct ListenStrip: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(audio.isVoice ? Text("Voice message, \(clip.duration.map(Waveform.time) ?? "")") : Text("Audio, \(audio.fileName)"))
-        .accessibilityValue(clip.isPlaying ? Text("Playing, \(clip.timeLabel)") : Text(verbatim: ""))
+        .accessibilityValue(ClipFailureLine.accessibilityValue(clip))
         .accessibilityAction { Task { await clip.toggle(backend: backend) } }
         .accessibilityAdjustableAction { direction in
             Task { await clip.skip(by: direction == .increment ? 5 : -5, backend: backend) }
         }
+    }
+}
+
+/// The line under a clip that didn't load or play: what failed, why, and Try Again
+/// (`docs/errors.md` §9.3, `voice.clipLoad` and `voice.clipPlay`).
+private struct ClipFailureLine: View {
+    let problem: Problem
+    let tint: Color
+    let retry: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(Self.words(problem))
+                .font(.footnote)
+                .foregroundStyle(tint)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if problem.actions.contains(.tryAgain) {
+                Button("Try Again", action: retry)
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.primaryText)
+            }
+        }
+    }
+
+    static func words(_ problem: Problem) -> String {
+        [problem.headline, problem.cause].compactMap { $0 }.joined(separator: ". ")
+    }
+
+    /// The clips are one VoiceOver element each: the failure is read as its value, and the
+    /// default action (play) tries again.
+    static func accessibilityValue(_ clip: ClipModel) -> Text {
+        if let failure = clip.failure { return Text(verbatim: words(failure)) }
+        return clip.isPlaying ? Text("Playing, \(clip.timeLabel)") : Text(verbatim: "")
     }
 }
 

@@ -16,7 +16,8 @@ final class DictationController {
         case listening
         /// The microphone is off for Hermes.
         case denied
-        case failed(String)
+        /// Why it stopped, in the app's words (`docs/errors.md` §9.3).
+        case failed(Problem)
     }
 
     private(set) var state: State = .idle
@@ -40,8 +41,8 @@ final class DictationController {
 
     var isActive: Bool { state == .preparing || state == .listening }
 
-    var failure: String? {
-        if case .failed(let message) = state { return message }
+    var failure: Problem? {
+        if case .failed(let problem) = state { return problem }
         return nil
     }
 
@@ -70,7 +71,8 @@ final class DictationController {
             return
         }
         guard !superseded() else { return }
-        let configuration = SpeechInput.Configuration(model: .dictation, locale: locale ?? .current, contextualStrings: contextualStrings)
+        let configuration = SpeechInput.Configuration(
+            model: .dictation, locale: locale ?? .current, contextualStrings: contextualStrings, device: VoiceSetup.deviceKind)
         do {
             let prepared = try await SpeechInput.prepare(configuration) { [weak self] fraction in
                 Task { @MainActor in
@@ -109,15 +111,13 @@ final class DictationController {
                     }
                 }
             }
-        } catch AudioCoordinatorError.busy {
-            guard !superseded() else { return }
-            await tearDown()
-            state = .failed(String(localized: "Dictation is off during a call. Talking is the input."))
         } catch {
             guard !superseded() else { return }
             await tearDown()
             downloadProgress = nil
-            state = .failed(error.localizedDescription)
+            // A held microphone names its holder; anything else says what stopped, never the
+            // system's "The operation couldn't be completed".
+            state = .failed(Problem.dictationFailed(error, device: VoiceSetup.deviceKind))
         }
     }
 
@@ -165,8 +165,8 @@ final class DictationController {
             levels.append(level)
         case .frames, .unavailable:
             break
-        case .failed(let message):
-            state = .failed(message)
+        case .failed(let cause):
+            state = .failed(Problem.dictationFailed(cause: cause))
             Task { await tearDown() }
         }
     }

@@ -17,10 +17,12 @@ struct ChangesTabView: View {
                 .padding(.bottom, 8)
             ScrollView {
                 VStack(spacing: 10) {
-                    if let error = model.loadError {
-                        inlineError(error)
+                    if let problem = model.loadProblem {
+                        HeldProblemCard(problem: problem, context: inspector.problemContext) { action in
+                            if action == .tryAgain { Task { await model.refresh() } }
+                        }
                     }
-                    if model.files.isEmpty, !model.isLoading, model.loadError == nil {
+                    if model.files.isEmpty, !model.isLoading, model.loadProblem == nil {
                         Text(emptyText)
                             .font(.subheadline)
                             .foregroundStyle(Theme.secondaryText)
@@ -28,7 +30,7 @@ struct ChangesTabView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 40)
                     }
-                    if model.files.isEmpty, model.isLoading, model.loadError == nil {
+                    if model.files.isEmpty, model.isLoading, model.loadProblem == nil {
                         SkeletonRows(count: 3, twoLines: false)
                             .padding(.horizontal, 6)
                     }
@@ -45,6 +47,10 @@ struct ChangesTabView: View {
                             .contextMenu {
                                 Button("Open File", systemImage: "doc") { inspector.openFile(file) }
                             }
+                    } else if let problem = model.diffProblem {
+                        HeldProblemCard(problem: problem, context: inspector.problemContext) { action in
+                            if action == .tryAgain { Task { await model.reloadDiff() } }
+                        }
                     }
                 }
                 .padding(.horizontal, 10)
@@ -92,15 +98,6 @@ struct ChangesTabView: View {
             if model.isLoading, !model.files.isEmpty { Spinner() }
         }
         .frame(minHeight: 32)
-    }
-
-    private func inlineError(_ text: String) -> some View {
-        Text(text)
-            .font(.footnote)
-            .foregroundStyle(Theme.danger)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
-            .background(Theme.dangerWash, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
@@ -216,12 +213,13 @@ private struct ShipBar: View {
                 .disabled(model.isDrafting || model.stagedCount == 0)
                 .help(model.draftedByHermes ? "Draft another message" : "Hermes writes the message from what's staged")
             }
-            if let error = model.shipError {
-                Text(error)
+            if let problem = model.shipProblem {
+                HeldProblemCard(problem: problem, context: inspector.problemContext)
+            } else if let note = model.shipNote {
+                Text(note)
                     .font(.footnote)
-                    .foregroundStyle(Theme.danger)
+                    .foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
             } else if let blocker = model.pullRequestBlocker {
                 Text(blocker)
                     .font(.footnote)

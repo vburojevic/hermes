@@ -29,7 +29,12 @@ struct ProjectSheets: ViewModifier {
                 FolderPickerSheet(workspace: workspace, title: String(localized: "Add Folder")) { path in
                     projects.addingFolder = nil
                     guard let path, let project = projects.project(target.id) else { return }
-                    Task { await projects.attempt { try await projects.addFolder(path, to: project) } }
+                    let folder = URL(fileURLWithPath: path).lastPathComponent
+                    Task {
+                        await projects.attempt({ Problem.projectAddFolder($0, folder: folder, in: $1) }) {
+                            try await projects.addFolder(path, to: project)
+                        }
+                    }
                 }
             }
             .sheet(item: $projects.movingSession) { session in
@@ -51,19 +56,25 @@ struct ProjectSheets: ViewModifier {
             ) { id in
                 Button("Cancel", role: .cancel) {}
                 Button("Delete", role: .destructive) {
-                    Task { await projects.attempt { try await projects.delete(id) } }
+                    Task { await projects.attempt(String(localized: "delete"), project: id) { try await projects.delete(id) } }
                 }
             } message: { _ in
                 Text("The chats stay in Chats.")
             }
             .alert(
-                "Something went wrong",
+                projects.failure?.headline ?? "",
                 isPresented: Binding(get: { projects.failure != nil }, set: { if !$0 { projects.failure = nil } }),
                 presenting: projects.failure
-            ) { _ in
+            ) { problem in
+                if problem.actions.contains(.tryAgain) {
+                    Button("Try Again") { Task { await projects.retryFailure() } }
+                }
+                if let detail = problem.detail {
+                    Button("Copy Details") { Pasteboard.copy(detail.text) }
+                }
                 Button("OK", role: .cancel) {}
-            } message: { failure in
-                Text(failure)
+            } message: { problem in
+                Text(problem.explanation ?? "")
             }
             .onChange(of: projects.editing != nil || projects.movingSession != nil || projects.runInConversation != nil) { _, presenting in
                 if presenting { Keyboard.dismiss() }

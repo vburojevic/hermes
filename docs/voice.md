@@ -40,6 +40,10 @@ spoken answers, which reply is read), `Packages/HermesKit/Sources/HermesMarkdown
   reads), keep recording (appended), Delete or Send.
 - A hold under 0.6 s with no words isn't sent: "Hold to record" shows in the field for 2 s.
 - A call, Siri or a phone call takes the microphone: the recording pauses into Review.
+- A recording that can't start or can't be kept says what failed and why, never the system's
+  words (`docs/errors.md` §9.3): who holds the microphone ("Can't record a voice message", "A call
+  is using the microphone."), the device's audio, or no space. A recording that couldn't be kept
+  stays in Review to try again.
 
 **Capture:** the coordinator's recording role (with AirPods high-quality recording when Studio
 quality is on). One input tap feeds the encoder (`VoiceFileWriter`: AAC mono, 24 kHz, 32 kbps,
@@ -104,7 +108,9 @@ Paths inside code blocks are examples and stay text; the same file twice plays o
 
 **Playback** (`ClipPlayer`): one clip at a time, on the coordinator's playback role, through the
 one engine (`AVAudioPlayerNode` → `AVAudioUnitTimePitch`). A call or the headphones coming out
-pause it; an engine restart picks up where it was.
+pause it; an engine restart picks up where it was. A clip that can't load or play says why under
+its waveform, with Try Again ("Couldn't load this voice message" and the gateway's cause, or a
+damaged file; `docs/errors.md` §9.3).
 
 **Replies in kind** (Settings → Voice & Audio → Voice replies: When I Speak, Always, Never;
 `VoiceReplies`): each reply after a voice message, until the person writes again, opens with a
@@ -206,15 +212,19 @@ A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (t
   provider as you speak (`WS /api/audio/transcribe-stream`). The device still hears voice activity
   and decides when a turn ends: Hermes takes one socket per utterance and never ends one itself.
   When the person's near voice starts (`TalkEars`, so a TV never streams to a paid provider) the
-  socket opens with `{"sample_rate": 16000}`, then the turn streams as
-  16 kHz int16 mono from half a second before it started; `partial` carries everything heard so
-  far, and the turn's end sends `{"eos": true}` and waits up to 10 s for `final`. A turn the
-  socket lost (Hermes reports provider failures only after `eos`) goes whole to
-  `POST /api/audio/transcribe`, as Hermes Desktop does. "No live STT for the configured provider",
-  or two turns in a row the gateway couldn't transcribe, switch the rest of the call to the
-  device's transcriber, and the call says why. A call checks voice-config's `stt.streaming` before
-  it starts, so a gateway that can't never gets the audio. Only OpenAI, xAI and ElevenLabs stream
-  in Hermes, all paid; voice messages and dictation always transcribe on the device.
+  socket opens with `{"sample_rate": 16000}`, then the turn streams as 16 kHz int16 mono from half a
+  second before it started; `partial` carries everything heard so far, and the turn's end sends
+  `{"eos": true}` and waits up to 10 s for `final`. A near voice that lowers the Bot mid-reply opens
+  a turn too (`OverBotTurn`), so the gateway's "stop" stops the reply as the device's does; while
+  the Bot speaks the audio passes through the same `NearGate` as the device's transcriber, and a
+  turn the Bot comes back up from (a cough, no words) or that has no words when the Bot finishes is
+  dropped, its socket closed. A turn the socket lost (Hermes reports provider failures only after
+  `eos`) goes whole to `POST /api/audio/transcribe`, as Hermes Desktop does. "No live STT for the
+  configured provider", or two turns in a row the gateway couldn't transcribe, switch the rest of
+  the call to the device's transcriber, and the call says why. A call checks voice-config's
+  `stt.streaming` before it starts, so a gateway that can't never gets the audio. Only OpenAI, xAI
+  and ElevenLabs stream in Hermes, all paid; voice messages and dictation always transcribe on the
+  device.
 - **What Talk hears** (`TalkEars`, in HermesKit): every 20 ms level of the echo-cancelled input
   (`SpeechInput` `.frames`, dBFS), the words with their times, and the Bot's own output level.
   Nothing is polled: the frames are the clock.
@@ -300,8 +310,9 @@ A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (t
 | Question | A clarify question or setup choice read out with its choices, answered by voice ("the second one") or on the card | |
 | Needs you to type | Secrets, sudo, vault and sign-ins: "I need you to type that", the card docks; never spoken | |
 | On hold | A phone call or Siri has the audio; the call carries on after with a tone | |
-| Offline, failed | Try Again and End | |
-| Microphone off | Open Settings and Type Instead | |
+| Offline, failed | What failed and its fix in the problem card (`docs/errors.md` §9.1), with Try Again and End. "Can't reach <Bot>" only when the connection is the cause; a refused key, Bot Mode's sign-in or Hermes's own reason says that instead. What was said stays as a draft | |
+| Microphone off | Why, in the problem card, with Open Settings and Type Instead | |
+| Couldn't transcribe | The gateway couldn't turn a turn into words: "Couldn't transcribe it" with the reason: Hermes's refusal of the whole recording, or the live stream's message when the refusal has no words of its own. The audio is kept and Try Again transcribes it again, so no words are lost and nothing empty is sent. Words heard for a later turn let the lost one go, so it's never sent after the conversation moved on (`LostTalkTurn`) | |
 | Waiting for Bot Mode | A call from outside the app that can't start yet (§4.4): the face, "Not started yet", the spinner (after 0.5 s) and "Waiting for Bot Mode", "The call starts as soon as Bot Mode connects.", "Hermes stops waiting after a minute."; Cancel | `talkWaiting` |
 | Didn't start: timed out | Bot Mode didn't connect within the minute: "Bot Mode isn't connected", "<Bot> can't take the call until Bot Mode connects."; Try Again (another minute) and Cancel | `talkWaitTimedOut` |
 | Didn't start: no such Bot | Bot Mode is connected and the gateway's list has no Bot with that name: "No Bot called <name>"; Cancel | `talkNoBot` |
@@ -400,6 +411,8 @@ A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (t
   menu bar (`TalkMenuBar`: who, the state, Mute, Show Call, End Call; Show Call and Cancel Call
   while it waits). No `AVAudioSession`: voice processing on the engine, with other audio ducked moderately.
   Every state has its buttons, including Try Again and Open Settings.
+- **Both:** the panel and the window show the same problem card, setup note and Type Instead as
+  the iPhone layout (§4.3).
 
 ### 4.6 "Hey Hermes"
 
@@ -426,15 +439,23 @@ Settings → Voice & Audio → Hey Hermes (off by default) starts a call by voic
 - **The setup** (`voice.wake`, only while it's on, §6.1): listening; the gateway's microphone
   listens; another device is listening (one detector per gateway); waiting for charging; off on
   the gateway (Turn On); kept for another surface (`wake_word.surface`); no engine or no voice on
-  the gateway (Hermes's hint); can't check on a Hermes without `wake.*`.
+  the gateway (Hermes's hint); can't check on a Hermes without `wake.*`, or, when the check failed
+  for another reason, that reason; didn't start here, with the cause.
+- **When it fails:** a line under the switch says so ("“Hey Hermes” isn't listening" and the
+  cause: no wake word on that Hermes, the microphone off for Hermes, the gateway's reason) with
+  Try Again; the setup row shows the same cause, and its Check Again tries again. While something
+  else has the microphone the line reads "Paused while <who> uses the microphone"
+  (`docs/errors.md` §9.4).
 
 ## 5. Dictation
 
 The composer's (`docs/composer.md` §3): on the device (`DictationTranscriber`, punctuation and
 emoji, with the chat's Bot, project and skill names as contextual strings), so it works offline.
 Words land at the caret, lighter until final, and typing carries on; the model's download shows
-its progress; failures show with Try Again. The language is picked from the dictation row (a
-long press on the microphone records a voice message instead). Group chats have it too.
+its progress; a failure shows in the dictation row with what stopped and why ("Dictation stopped"
+and the cause, or who has the microphone; `docs/errors.md` §9.3), with Try Again. The language is
+picked from the dictation row (a long press on the microphone records a voice message instead).
+Group chats have it too.
 
 ## 6. Voices and settings
 
@@ -529,8 +550,11 @@ key: an xAI gateway signed in to xAI Grok speaks through `speak-stream`/`POST /a
 transcribes voice messages through `POST /api/audio/transcribe`. Keys typed in the app go straight to
 `PUT /api/env` and are kept nowhere. Can't reach Bot Mode: "Can't check", with how to turn it on.
 Steps name the `hermes` command (`hermes -p <bot> …` for a Bot) and link the Hermes docs
-(`user-guide/features/tts`, `voice-mode`), with Check Again. A key Hermes refuses (400: a pinned
-key, a name it won't take) shows Hermes's own sentence. Checked when a chat or call opens (at most
+(`user-guide/features/tts`, `voice-mode`), with Check Again. A key or change Hermes refuses (400: a
+pinned key, a name it won't take) shows Hermes's own sentence; one made while the gateway is down
+says "Can't reach <gateway>. Nothing changed", and one without Bot Mode says to set it up
+(`docs/errors.md` §9.4). Only a gateway without the method is told it may need a newer Hermes
+Agent; any other failed read says what happened. Checked when a chat or call opens (at most
 every ten minutes), on Check Again, and again whenever Talk or Listen falls back.
 
 ## 7. One audio coordinator
@@ -702,15 +726,16 @@ the Bot keeps talking through all of it and dips at most briefly, and "stop" (sa
 arm's length) cuts it every time. Then the same with AirPods, and with the phone on the table a
 metre away. The Bot never stops for its own voice at full volume on the speaker.
 
-Checked on the mock in a simulator (`-HERMES_VOICE_INPUT` clips): a spoken turn goes with its
-voice fields, an approval is asked aloud and answered by voice, the reply is read in the Bot's
-gateway voice, "stop" cuts a long reply and the next turn says it was interrupted, a clarify
-question is answered by "the second one", Realtime that can't connect falls back to Hermes
-Voice, and a TV as loud as the person playing over a long reply (`loud-tv`, no words) neither
-stops it nor makes a turn, and the call offers Voice Isolation. The mock's audio routes have their
-own tests (`Tools/mock-hermes/tests`). Voice messages: hold to record and let go to send, lock then Pause into Review, play back
-and send from there, slide left to cancel; a message sent while Hermes works waits in Up Next;
-messages from elsewhere are fetched from `/api/files/stream` and drawn as bubbles; "send it as
-audio" to a Bot plays its `text_to_speech` reply as a strip; VoiceOver's adjust (the accessibility
-increment and decrement, sent as VoiceOver sends them) moves a playing voice message and a Bot's
-audio 5 s forward and back. A real VoiceOver pass on a device stays welcome.
+Checked on the mock in a simulator (`-HERMES_VOICE_INPUT` clips): a spoken turn goes with its voice
+fields, an approval is asked aloud and answered by voice, the reply is read in the Bot's gateway
+voice, "stop" cuts a long reply (heard by the gateway too, with Transcribe on: The gateway) and the
+next turn says it was interrupted, a clarify question is answered by "the second one", Realtime that
+can't connect falls back to Hermes Voice, and a TV as loud as the person playing over a long reply
+(`loud-tv`, no words) neither stops it nor makes a turn, and the call offers Voice Isolation. The
+mock's audio routes have their own tests (`Tools/mock-hermes/tests`). Voice messages: hold to record
+and let go to send, lock then Pause into Review, play back and send from there, slide left to
+cancel; a message sent while Hermes works waits in Up Next; messages from elsewhere are fetched from
+`/api/files/stream` and drawn as bubbles; "send it as audio" to a Bot plays its `text_to_speech`
+reply as a strip; VoiceOver's adjust (the accessibility increment and decrement, sent as VoiceOver
+sends them) moves a playing voice message and a Bot's audio 5 s forward and back. A real VoiceOver
+pass on a device stays welcome.

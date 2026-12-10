@@ -19,8 +19,11 @@ public enum ReplyLanding: Sendable, Equatable {
 extension AssistantTurn {
     /// Where VoiceOver lands on this turn (`ReplyLanding`). The view's own state comes in: whether
     /// the steps are open, the token use shows, Board cards show (the chat has a Board) and the
-    /// reply is the latest on its branch, which is where the context notice shows.
-    public func landing(stepsOpen: Bool, showsUsage: Bool, showsCards: Bool, isLatestOnBranch: Bool) -> ReplyLanding? {
+    /// reply is the latest on its branch, which is where the context notice shows. `failureBelow`:
+    /// the chat's own failure row says why under the reply, so the reply draws no line of its own.
+    public func landing(
+        stepsOpen: Bool, showsUsage: Bool, showsCards: Bool, isLatestOnBranch: Bool, failureBelow: Bool = false
+    ) -> ReplyLanding? {
         let finished = !isWorking
         if isLatestOnBranch, finished, let percent = usage?.contextPercent, percent >= 80 { return .context }
         if finished, showsCards, !addedCards.isEmpty { return .cards }
@@ -38,7 +41,7 @@ extension AssistantTurn {
         case .streaming, .waitingForApproval:
             break
         case .failed:
-            return .failure
+            if !failureBelow { return .failure }
         }
         if reading(stepsOpen: stepsOpen) != nil { return .reply }
         return showsWork ? .header : nil

@@ -16,6 +16,14 @@ struct AppPluginConsentCard: View {
         }.min { !AppPlugin.version($0, isAtLeast: $1) }
     }
 
+    /// `plugin.consent`: an unknown version is left out rather than shown as a bare "v".
+    private var stays: String {
+        if let current {
+            return String(localized: "It stays at v\(current) until you allow it. The app updates it in Hermes and every Bot.")
+        }
+        return String(localized: "It stays at the version it has until you allow it. The app updates it in Hermes and every Bot.")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("This update asks for more access")
@@ -37,7 +45,7 @@ struct AppPluginConsentCard: View {
                 }
                 .accessibilityElement(children: .combine)
             }
-            Text("It stays at v\(current ?? "") until you allow it. The app updates it in Hermes and every Bot.")
+            Text(stays)
                 .font(.footnote)
                 .foregroundStyle(Theme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)

@@ -20,6 +20,11 @@ carry the latest reads; plugin 1.4.7's ``unmarked`` chats count only once read, 
 (the gateway's ``SESSION_GONE``, Hermes' ``on_session_delete``) leaves every badge. ``GET /api/mock/push-state`` shows what it recorded,
 ``POST /api/mock/read {chats, rooms}`` plays a read on another device, ``POST /api/mock/badge {badge}``
 sends every device a badge-only push now.
+
+The relay's health (docs/errors.md §13.1 ``push.relay``, ``push.malformed``): ``POST /api/mock/push-relay
+{"relay": …}`` makes ``register`` and ``status`` answer it from then on: ``ok``; ``missing``, the field left
+out as an older plugin does; ``error: <words>``, the plugin's own words for a failing relay ("error: relay
+HTTP 503", "error: relay rate limit"); or ``malformed``, every ``/app-push`` answer a line that isn't JSON.
 """
 from __future__ import annotations
 
@@ -56,7 +61,7 @@ ROOM_MESSAGE_SETTLE = 5.0  # the plugin's: a Bot's streamed message notifies aft
 READ_TTL, NOTICE_READS, READ_MIN_INTERVAL, CLEARED_MAX, PUSH_DEBOUNCE = 6 * 3600, 12, 30, 40, 3.0
 DUE: set = set()        # (read | badge, device) pushes waiting
 LOCK = threading.RLock()
-RELAY = {"mode": "simctl", "installation": None, "secret": None}
+RELAY = {"mode": "simctl", "installation": None, "secret": None, "health": "ok"}
 GATEWAY = {"id": "inst_mock" + uuid.uuid4().hex[:6], "name": "Mock Gateway"}
 notices = None
 
@@ -102,6 +107,9 @@ def command(arg: str) -> str:
         log(f"/app-push {name} from {str(args.get('device_id') or '-')[:8]}")
         if handler is None:
             raise ValueError(f"unknown command: {name}")
+        if RELAY["health"] == "malformed":
+            # An answer the app can't read: what a broken or much older plugin prints.
+            return "app-push: done"
         return json.dumps(handler(args))
     except Exception as error:  # noqa: BLE001 — answer like the plugin
         return json.dumps({"ok": False, "error": str(error)})
@@ -116,7 +124,35 @@ def cmd_register(args):
             "simulator": args.get("simulator"),
             "preferences": {**DEFAULT_PREFERENCES, **(args.get("preferences") or {})}}
     log(f"registered {args.get('name') or device_id} ({'simulator ' + args['simulator'][:8] if args.get('simulator') else 'device'})")
-    return {"ok": True, "version": VERSION, "gateway": GATEWAY, "relay": "ok", "devices": len(STATE["devices"])}
+    return {"ok": True, "version": VERSION, "gateway": GATEWAY, **relay_fields("register"),
+            "devices": len(STATE["devices"])}
+
+
+def relay_fields(command_name):
+    """How ``register`` (``relay``: "ok" or "error: <why>") and ``status`` (``relay_error``: null or the
+    words) report the relay, as the plugin does, or nothing at all for ``missing``."""
+    health = RELAY["health"]
+    if health == "missing":
+        return {}
+    words = health[len("error:"):].strip() if health.startswith("error:") else None
+    if command_name == "register":
+        return {"relay": f"error: {words}" if words else "ok"}
+    return {"relay_error": words}
+
+
+def set_relay_health(value):
+    """Sets what ``register`` and ``status`` say about the relay; refuses anything else, like a route would."""
+    if not isinstance(value, str):
+        raise ValueError("relay must be ok, missing, malformed or error: <words>")
+    value = value.strip()
+    if value in ("ok", "missing", "malformed"):
+        RELAY["health"] = value
+    elif value.startswith("error:") and value[len("error:"):].strip():
+        RELAY["health"] = "error: " + value[len("error:"):].strip()
+    else:
+        raise ValueError("relay must be ok, missing, malformed or error: <words>")
+    log(f"relay health: {RELAY['health']}")
+    return RELAY["health"]
 
 
 def cmd_unregister(args):
@@ -316,7 +352,7 @@ def cmd_status(args):
     with LOCK:
         device = STATE["devices"].get(args.get("device_id") or "")
         return {"ok": True, "version": VERSION, "gateway": GATEWAY, "relay_url": RELAY["mode"], "relay_registered": True,
-                "relay_error": None, "devices": len(STATE["devices"]), "registered": device is not None,
+                **relay_fields("status"), "devices": len(STATE["devices"]), "registered": device is not None,
                 "preferences": device["preferences"] if device else None, "open": open_total(),
                 **({"read": read} if read else {})}
 
@@ -954,7 +990,15 @@ def install(backend_globals, gateway_module=None, relay_mode="simctl", gateway_n
             threading.Thread(target=relay, args=(device, notices.badge_request(device, count)), daemon=True).start()
         return 200, {"ok": True, "devices": len(devices)}
 
+    def push_relay(query, body):
+        # Mock-only: what the plugin says about the relay from now on (docs/errors.md §13.1 push.relay).
+        try:
+            return 200, {"ok": True, "relay": set_relay_health(body.get("relay"))}
+        except ValueError as error:
+            return 400, {"ok": False, "error": str(error)}
+
     backend_globals["HTTP_ROUTES"][("GET", "/api/mock/push-state")] = push_state
+    backend_globals["HTTP_ROUTES"][("POST", "/api/mock/push-relay")] = push_relay
     backend_globals["HTTP_ROUTES"][("POST", "/api/mock/read")] = mock_read
     backend_globals["HTTP_ROUTES"][("POST", "/api/mock/badge")] = mock_badge
 

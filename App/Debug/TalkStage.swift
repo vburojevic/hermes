@@ -17,6 +17,7 @@ final class TalkStage: TalkDisplay {
     var caption: (settled: String, lighter: String)?
     var hint: String?
     var notice: String?
+    var problem: Problem?
     var setupNote: SetupStatus?
     var isLoudRoom = false
     var showsCaptions = true
@@ -64,8 +65,19 @@ final class TalkStage: TalkDisplay {
         loud.route = AudioRoute(output: .speaker, name: "Speaker")
         let muted = TalkStage(.listening, status: "Muted", caption: ("You're muted", ""), hint: "Tap Mute to talk again")
         muted.isMuted = true
-        let microphone = TalkStage(.noMicrophone, status: "Microphone is off", caption: ("", "Hermes needs the microphone to hear you. Speech is turned into text on this device."))
-        return [listening, working, speaking, approval, card, bot, loud, muted, microphone]
+        let microphone = TalkStage(.noMicrophone, status: "Microphone off")
+        microphone.problem = .talkNoMicrophone(speaker: "Hermes")
+        // A key the gateway turned down: its own words, not "Can't reach" (`docs/errors.md` §9.1).
+        let offline = TalkStage(.offline, status: "Offline")
+        let gateway = Problem.Context(host: "studio-mac", port: 8642, name: "Studio Mac", device: VoiceSetup.deviceKind)
+        offline.problem = .talkOffline(cause: .of(HermesError.unauthorized, in: gateway), bot: "Hermes")
+        offline.status = offline.problem?.status ?? "Offline"
+        let stopped = TalkStage(.failed("busy"), status: "Stopped")
+        stopped.problem = .talkStopped(cause: Problem.voiceCause(AudioCoordinatorError.busy(.recording), device: VoiceSetup.deviceKind))
+        // The gateway lost a turn's words: kept, with Try Again above the call (`docs/errors.md` §9.3).
+        let lost = TalkStage(.listening, status: "Listening", hint: "Pause when you’re done")
+        lost.problem = .transcribeLost(reason: "The gateway didn't finish the words in time.")
+        return [listening, working, speaking, approval, card, bot, loud, muted, microphone, offline, stopped, lost]
     }
 }
 #endif

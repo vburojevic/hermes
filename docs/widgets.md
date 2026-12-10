@@ -102,8 +102,8 @@ open block waits.
 
 `WidgetReader.read` decides between drawing a widget and showing its text:
 
-1. An unknown `type`, or a `v` above 1, shows `fallback_text` with "Update Hermes to see this
-   widget" in the widget menu.
+1. An unknown `type`, or a `v` above 1, shows `fallback_text` with "Update the Hermes app to see
+   this widget" and how to update under it (`docs/errors.md` §13.3 `widget.unknownType`).
 2. The payload is validated against the full JSON Schema 2020-12 schemas (`JSONSchemaValidator`,
    no dependency; every keyword the schemas use, `unevaluatedProperties` annotations included,
    formats as assertions).
@@ -406,7 +406,9 @@ the card.
 ### 9.2 When it doesn't open
 
 Each page that can't show its picture or video says why (`MediaStateView`), in the viewer and in
-the File tab alike:
+the File tab alike. Each state is the app's shared problem card (`Problem.media`,
+docs/errors.md §10.2), so a refusal, a failed load and a missing file read like every other
+failure in the app, and the card keeps the problem the person saw while Try Again runs:
 
 - **Gone** (404): "This picture is gone" or "This video is gone", "<name> isn't on the gateway
   anymore. Ask Hermes to send it again."
@@ -417,11 +419,14 @@ the File tab alike:
   has no size cap (§9.3).
 - **Not allowed** (403): "Hermes doesn't share this file", "The gateway keeps files like this one
   private, so the app can't open it."
-- **Couldn't load:** "Couldn't load this picture", "Can't reach Hermes at <host>.", with Try
-  Again; a video that stops coming reads "Couldn't play this video", with Try Again, which
-  carries on from where it stopped. A web picture or video names its own server instead of
-  Hermes: "Can't reach <host>. Try again later." and "Couldn't stream it from <host>. Try again
-  later." The gateway has no part in fetching them.
+- **Couldn't load:** "Couldn't load this picture" with the real cause and Try Again: "Can't
+  reach Hermes at <host>." when the gateway is out of reach, "<gateway> failed to send it (502)."
+  for a server error, the key's fix when Hermes turns the key down (401), and "This file isn't
+  a picture this app can show. Ask Hermes to send it as a PNG or JPEG." when it doesn't decode;
+  a video that stops coming reads "Couldn't play this video", with Try Again, which carries on
+  from where it stopped. A web picture or video names its own server instead of Hermes: "Can't
+  reach <host>. Try again later." and "Couldn't stream it from <host>. Try again later." The
+  gateway has no part in fetching them.
 - **Bot Mode isn't linked:** a file on the gateway needs Bot Mode (docs/setup.md §4.1); the state
   links it in Edit Gateway and has Check Again.
 - **Unloadable:** an address the app doesn't read (plain http, another scheme) shows the
@@ -480,6 +485,9 @@ only as long as the view that streams it.
 - **The flag:** widgets are on for a gateway when the `widget` tool is in its tool list: `GET
   /v1/toolsets` (`data[].tools`), or the socket's `tools.list` in Bot Mode. It's checked on every
   connect. There is no installer here: the app's plugin installation covers `hermes-app-widgets`.
+  Only a list that answered without the tool means the plugin is missing. When neither list could
+  be read, Setup says "Couldn't check widgets on <Bot>" with the cause and Check Again
+  (`widget.readFailed`, [errors.md](errors.md) §13.3), never that the plugin isn't installed.
 - **Marking the app's chats:** Hermes can't tell the app's sessions from Desktop's or any OpenAI
   client's by platform, so before a chat's first prompt over the socket the app runs
   `/app-widgets session {"session_id": <runtime id>, "stored_session_id": <stored id>}`
@@ -546,7 +554,7 @@ only as long as the view that streams it.
   and so does one whose text Hermes changed before the hook sees it (a message with `@` references
   or images, a skill invocation), or one that ran more than 10 minutes after its marker. A plugin
   older than 1.6.0 answers "unknown command 'client'", and its turns stay unattributed until the
-  app moves it to its pin, 1.6.0 ([plugins.md](plugins.md) §2.1). The app's own HTTP chats and
+  app moves it to its pin, 1.6.1 ([plugins.md](plugins.md) §2.1). The app's own HTTP chats and
   replies from a notification carry no marker either, because the app announces its client only
   before a socket `prompt.submit`. Turns the app didn't send (routines, other clients) stay
   unattributed until Hermes tells plugins which client sent a turn (upstream

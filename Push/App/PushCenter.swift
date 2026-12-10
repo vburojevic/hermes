@@ -1,6 +1,7 @@
 import HermesKit
 import HermesPush
 import Observation
+import os
 import SwiftUI
 import UserNotifications
 #if os(iOS)
@@ -19,13 +20,22 @@ import AppKit
 @Observable
 final class PushCenter {
     static let shared = PushCenter()
+    static let log = Logger(subsystem: "co.caffeinatedcode.hermes", category: "push")
+
+    /// A push call whose failure has no row of its own (`docs/errors.md` §15.5): its domain and
+    /// code only, since a `URLError`'s description carries the address.
+    static func logQuiet(_ what: StaticString, _ error: any Error) {
+        let failure = error as NSError
+        log.notice("\(String(describing: what), privacy: .public) failed: \(failure.domain, privacy: .public) \(failure.code, privacy: .public)")
+    }
 
     /// What push looks like for one gateway.
     enum GatewayState: Equatable {
         case unknown
         case checking
-        /// The plugin answered (and, on iPhone, has this device). `relay` is a relay problem, if any.
-        case on(relay: String?)
+        /// The plugin answered (and, on iPhone, has this device). `relay` says whether it can reach
+        /// the push relay, or that it didn't say (`docs/errors.md` §13.1 push.relay).
+        case on(relay: AppPushClient.RelayHealth)
         /// The plugin answered, but this iPhone isn't on its list: no permission, or no push
         /// address from Apple yet (`docs/setup.md` §4.13). Why, in words.
         case notRegistered(String)
@@ -40,9 +50,16 @@ final class PushCenter {
         /// (`docs/notifications.md` §5).
         case needsSignIn
         case offline
-        case failed(String)
+        /// The check failed: the plugin's refusal, an answer this app can't read, or the connection.
+        case failed(Problem)
 
         var isOn: Bool { if case .on = self { true } else { false } }
+
+        /// The relay's row while push is on but the relay is down or unchecked.
+        func relayProblem(gateway: String) -> Problem? {
+            guard case .on(let relay) = self else { return nil }
+            return Problem.pushRelay(relay, gateway: gateway)
+        }
     }
 
     /// Why the permission sheet is showing.
@@ -55,7 +72,11 @@ final class PushCenter {
     private(set) var showPreviews: UNShowPreviewsSetting = .always
     private(set) var timeSensitive: UNNotificationSetting = .notSupported
     private(set) var deviceToken: String?
-    private(set) var tokenError: String?
+    /// Why Apple gave this device no push address, and its domain and code for Copy Details.
+    private(set) var tokenError: (text: String, detail: Problem.Detail)?
+    /// Notices the Notification Service couldn't open here, so they showed only the relay's text
+    /// (`docs/errors.md` §13.2 push.undecryptable). Read on each return to the app.
+    private(set) var unreadable: PushShared.UnreadableNotices?
     private(set) var gatewayStates: [UUID: GatewayState] = [:]
     var preferences: PushPreferences {
         didSet {
@@ -78,8 +99,27 @@ final class PushCenter {
     var setupGateway: UUID?
     /// Settings → Notifications, from the system's "Hermes Notification Settings" link.
     var showSettings = false
-    /// Why the last Live Activity couldn't start (Settings shows it).
-    private(set) var activityError: String?
+    #if DEBUG
+    /// `-HERMES_PUSH_STATE authorized,denied,askFailed,timeSensitiveOff,unreadable:<reason>,noAnswer`
+    /// (`docs/development.md`): the push states a simulator or a Mac can't reach by itself, for
+    /// screenshots. `authorized` reads notifications as on (with a stand-in push address on a
+    /// simulator that gets none), `denied` and `askFailed` answer Turn On Notifications without
+    /// asking the system, `timeSensitiveOff` reads Time Sensitive as off, `unreadable:` counts three notices
+    /// that couldn't be opened (`malformed`, `noKey`, `newerVersion`, `timedOut`) and `noAnswer`
+    /// has Set Up Push stop waiting at once.
+    static let debugStates: Set<String> = Set(
+        (UserDefaults.standard.string(forKey: "HERMES_PUSH_STATE") ?? "").split(separator: ",").map(String.init))
+    private var debugUnreadableNoted = false
+    /// The words of a notice `-HERMES_PUSH_OPEN answer:` posted, shown in the app too, since a
+    /// simulator without a window never draws the banner (`docs/errors.md` §13.2).
+    var debugPosted: PostedWords?
+    struct PostedWords {
+        let title: String
+        let body: String
+    }
+    #endif
+    /// Why the last Live Activity couldn't start, and its domain and code (Settings shows it).
+    private(set) var activityError: (text: String, detail: Problem.Detail)?
     /// Chats the app is showing, by gateway: no banner for these (their card docks instead).
     private(set) var isActive = false
     /// A moment to ask came while the app wasn't in front: on iPhone a long reply or an
@@ -155,6 +195,16 @@ final class PushCenter {
         registerCategories()
         #if os(iOS)
         activities = TurnActivityController(center: self)
+        #endif
+        #if os(iOS) && DEBUG && targetEnvironment(simulator)
+        // The mock relay delivers through simctl, so any address does when Apple gives none. Its
+        // own task: a fresh simulator can leave the permission check below waiting.
+        if Self.debugStates.contains("authorized") {
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                if deviceToken == nil { didRegister(deviceToken: Data(repeating: 0xAB, count: 32)) }
+            }
+        }
         #endif
         Task {
             await refreshAuthorization()
@@ -265,25 +315,78 @@ final class PushCenter {
     // MARK: - Permission
 
     func refreshAuthorization() async {
+        #if DEBUG
+        // Before the system's answer too: a fresh simulator can take its time with it.
+        applyDebugStates()
+        #endif
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         authorization = settings.authorizationStatus
         timeSensitive = settings.timeSensitiveSetting
         #if os(iOS)
         showPreviews = settings.showPreviewsSetting
         #endif
+        #if DEBUG
+        applyDebugStates()
+        #endif
+        unreadable = shared.unreadableNotices
+    }
+
+    #if DEBUG
+    private func applyDebugStates() {
+        if Self.debugStates.contains("authorized") { authorization = .authorized }
+        if Self.debugStates.contains("timeSensitiveOff") { timeSensitive = .disabled }
+        if !debugUnreadableNoted, let reason = Self.debugStates.lazy.compactMap({ $0.hasPrefix("unreadable:") ? PushShared.UnreadableNotices.Reason(rawValue: String($0.dropFirst("unreadable:".count))) : nil }).first {
+            debugUnreadableNoted = true
+            for _ in 0..<3 { shared.noteUnreadable(reason, version: reason == .newerVersion ? 2 : 1) }
+        }
+        unreadable = shared.unreadableNotices
+    }
+    #endif
+
+    /// Check Again on the unreadable notices row: forgets the count and checks every gateway
+    /// again, which sends this device's keys to the ones that lost them.
+    func checkUnreadableAgain() {
+        shared.clearUnreadable()
+        unreadable = nil
+        guard let model else { return }
+        for id in model.workspaces.keys { Task { [weak self] in await self?.recheck(id) } }
     }
 
     /// Turn On Notifications. Time Sensitive comes from the entitlement, not an option here
     /// (`UNAuthorizationOptionTimeSensitive` only ever worked in iOS 15.0).
-    func requestAuthorization() async {
-        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(
-            options: [.alert, .sound, .badge, .providesAppNotificationSettings]
-        )) ?? false
+    /// Asks the system for notifications. Nil when they're on; otherwise why not, and the
+    /// permission sheet stays open on it (`docs/errors.md` §12 perm.notificationsPrime).
+    @discardableResult
+    func requestAuthorization() async -> Problem? {
+        let granted: Bool
+        var failure: (any Error)?
+        do {
+            #if DEBUG
+            if Self.debugStates.contains("askFailed") {
+                throw NSError(domain: UNErrorDomain, code: UNError.Code.notificationsNotAllowed.rawValue)
+            }
+            if Self.debugStates.contains("denied") {
+                await refreshAuthorization()
+                return .notificationsOff
+            }
+            #endif
+            granted = try await UNUserNotificationCenter.current().requestAuthorization(
+                options: [.alert, .sound, .badge, .providesAppNotificationSettings])
+        } catch {
+            Self.logQuiet("notification permission", error)
+            failure = error
+            granted = false
+        }
         await refreshAuthorization()
         #if os(iOS)
         if granted { UIApplication.shared.registerForRemoteNotifications() }
         #endif
-        prime = nil
+        if granted {
+            prime = nil
+            return nil
+        }
+        if let failure, authorization == .notDetermined { return .notificationsAskFailed(failure) }
+        return .notificationsOff
     }
 
     /// A moment worth asking in: the first approval, a turn that ran over 30 s, or leaving while
@@ -368,14 +471,14 @@ final class PushCenter {
     }
 
     func didFailToRegister(_ error: any Error) {
-        tokenError = error.localizedDescription
+        tokenError = Problem.pushAddressFailed(error)
     }
 
     /// Why this device isn't on a gateway's list, for its row.
     private var notRegisteredReason: String {
         if authorization == .notDetermined { return String(localized: "Notifications aren't on for Hermes yet: turn them on above.") }
         if !canNotify { return String(localized: "Notifications are off for Hermes on this device.") }
-        if let tokenError { return String(localized: "Apple didn't give this device a push address: \(tokenError)") }
+        if let tokenError { return tokenError.text }
         return String(localized: "Waiting for Apple to give this device a push address.")
     }
 
@@ -384,6 +487,7 @@ final class PushCenter {
         #if targetEnvironment(simulator)
         return "development"
         #else
+        // A profile that can't be read falls back to the environment this kind of build signs for.
         if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
            let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .isoLatin1),
            let start = text.range(of: "<plist"), let end = text.range(of: "</plist>"),
@@ -442,7 +546,7 @@ final class PushCenter {
         }
         registering.insert(id)
         defer { registering.remove(id) }
-        if gatewayStates[id] != .on(relay: nil) { gatewayStates[id] = .checking }
+        if gatewayStates[id] != .on(relay: .ok) { gatewayStates[id] = .checking }
         let client = AppPushClient { method, params in try await roster.request(method, params, timeout: .seconds(20)) }
         do {
             #if os(iOS)
@@ -461,15 +565,22 @@ final class PushCenter {
                     registration = try await client.register(device(token: token, key: right), preferences: preferences)
                 }
                 if stoppedMeanwhile(id) {
-                    // Stop Notifications while the register was on its way: the stop wins.
-                    _ = try? await client.unregister(deviceID: shared.deviceID)
+                    // Stop Notifications while the register was on its way: the stop wins. A failed
+                    // unregister is only logged: the gateway drops this device at its next send,
+                    // when the relay says the address is off its list.
+                    do {
+                        _ = try await client.unregister(deviceID: shared.deviceID)
+                    } catch {
+                        let failure = error as NSError
+                        Self.log.error("unregister after a stop failed: \(failure.domain, privacy: .public) \(failure.code, privacy: .public)")
+                    }
                     return
                 }
                 shared.remember(installationID: registration.installationID, appID: id, name: workspace.bot.name)
                 if !registration.installationID.isEmpty { shared.registeredOwnKey(installation: registration.installationID) }
                 notePluginVersion(registration.version, of: workspace)
                 registerCategories()
-                gatewayStates[id] = .on(relay: registration.relay == "ok" ? nil : registration.relay)
+                gatewayStates[id] = .on(relay: registration.relay)
                 renderFaces(for: workspace)
             } else {
                 let status = try await client.status(deviceID: shared.deviceID)
@@ -481,7 +592,7 @@ final class PushCenter {
                 // The plugin is there, but without permission or a push address this iPhone can't
                 // register: that isn't "Push on" (`docs/setup.md` §4.13).
                 if status.registered, canNotify {
-                    gatewayStates[id] = .on(relay: status.relayError)
+                    gatewayStates[id] = .on(relay: status.relay)
                 } else {
                     gatewayStates[id] = .notRegistered(notRegisteredReason)
                 }
@@ -496,7 +607,7 @@ final class PushCenter {
                 if let reads = status.reads { followReads(reads, in: workspace) }
                 await applyBadge()
             }
-            gatewayStates[id] = .on(relay: status.relayError)
+            gatewayStates[id] = .on(relay: status.relay)
             #endif
             registeredAt[id] = .now
             failedChecks[id] = nil
@@ -504,9 +615,16 @@ final class PushCenter {
             if stoppedMeanwhile(id) { return }
             gatewayStates[id] = .notInstalled
             retryLater(id)
-        } catch {
+        } catch let failure as AppPushClient.Failure {
             if stoppedMeanwhile(id) { return }
-            gatewayStates[id] = .failed(error.localizedDescription)
+            gatewayStates[id] = .failed(Problem.pushCheckFailed(
+                failure, version: pluginVersions[id], in: workspace.problemContext(for: failure)))
+            retryLater(id)
+        } catch {
+            // A socket, timeout or URL error: its short cause, never the system's text (§13.1).
+            if stoppedMeanwhile(id) { return }
+            gatewayStates[id] = .failed(Problem.pushCheckFailed(
+                error, version: pluginVersions[id], in: workspace.problemContext(for: error)))
             retryLater(id)
         }
     }
@@ -558,6 +676,8 @@ final class PushCenter {
         switch gatewayStates[id] {
         case .offline?: row = .offline
         case .failed?: row = .failed
+        // A relay that's down or unchecked: the plugin answered, so ask it again at once.
+        case .on(relay: let relay)? where relay != .ok: row = .failed
         case .notRegistered?: row = .notRegistered
         default: return
         }
@@ -643,10 +763,22 @@ final class PushCenter {
     private func keepOff(_ workspace: BotWorkspace) async {
         guard let roster = workspace.roster, roster.state.isOnline else { return }
         let client = AppPushClient { try await roster.request($0, $1, timeout: .seconds(20)) }
-        guard let status = try? await client.status(deviceID: shared.deviceID), status.registered,
-              // Set Up while the status was on its way: the device goes back on, not off.
-              shared.isPushStopped(appID: workspace.id) else { return }
-        _ = try? await client.unregister(deviceID: shared.deviceID)
+        // Either call failing leaves the stop for the next time the gateway connects; the row already
+        // says Stopped, which is what the person asked for.
+        let status: AppPushClient.Status
+        do {
+            status = try await client.status(deviceID: shared.deviceID)
+        } catch {
+            Self.logQuiet("keeping push off", error)
+            return
+        }
+        // Set Up while the status was on its way: the device goes back on, not off.
+        guard status.registered, shared.isPushStopped(appID: workspace.id) else { return }
+        do {
+            _ = try await client.unregister(deviceID: shared.deviceID)
+        } catch {
+            Self.logQuiet("keeping push off", error)
+        }
     }
 
     private func device(token: String, key: PushDeviceKey) -> AppPushClient.Device {
@@ -683,7 +815,15 @@ final class PushCenter {
         checksAgain.removeValue(forKey: workspace.id)?.cancel()
         checkingAgain.remove(workspace.id)
         if let roster = workspace.roster, roster.state.isOnline {
-            Task { _ = try? await AppPushClient { try await roster.request($0, $1) }.unregister(deviceID: deviceID) }
+            Task {
+                do {
+                    _ = try await AppPushClient { try await roster.request($0, $1) }.unregister(deviceID: deviceID)
+                } catch {
+                    // Kept off anyway: a stop is sent again when the gateway is next online
+                    // (`keepOff`), and a removed gateway drops this device at its next send.
+                    Self.logQuiet("leaving push", error)
+                }
+            }
         }
         if removed {
             shared.forget(appID: workspace.id)
@@ -722,7 +862,13 @@ final class PushCenter {
             let deviceID = shared.deviceID
             for workspace in model.workspaces.values where gatewayStates[workspace.id]?.isOn == true {
                 guard let roster = workspace.roster, roster.state.isOnline else { continue }
-                _ = try? await AppPushClient { try await roster.request($0, $1) }.setPreferences(preferences, deviceID: deviceID)
+                do {
+                    _ = try await AppPushClient { try await roster.request($0, $1) }.setPreferences(preferences, deviceID: deviceID)
+                } catch {
+                    // The preferences go again with the next registration, so a missed sync heals
+                    // the next time this gateway is checked.
+                    Self.logQuiet("push preferences", error)
+                }
             }
         }
     }
@@ -775,9 +921,15 @@ final class PushCenter {
         for (id, chat) in chats {
             guard let workspace = model.workspaces[id], let roster = workspace.roster, roster.state.isOnline else { continue }
             lastPresence[id] = (chat, .now)
-            let answer = try? await AppPushClient { try await roster.request($0, $1) }.setPresence(
-                .foreground, deviceID: deviceID, visibleChat: chat
-            )
+            let answer: AppPushClient.PresenceAnswer?
+            do {
+                answer = try await AppPushClient { try await roster.request($0, $1) }.setPresence(
+                    .foreground, deviceID: deviceID, visibleChat: chat)
+            } catch {
+                // Presence only keeps the open chat from bannering; it stays quiet (§15.5).
+                Self.logQuiet("presence", error)
+                answer = nil
+            }
             if let answer, let installation = installationID(for: workspace.id) {
                 shared.recordOpen(answer.open, gateway: installation)
             }
@@ -817,10 +969,18 @@ final class PushCenter {
         let shown = shared.badge
         Task {
             for (gateway, roster, chats, badge, others) in targets where roster.state.isOnline {
-                let answer = try? await AppPushClient { try await roster.request($0, $1, timeout: .seconds(5)) }
-                    .setPresence(.away, deviceID: deviceID, sync: chats, unread: badge?.unread, muted: badge?.muted,
-                                 listed: badge?.listed, unmarked: badge?.unmarked, badgeOthers: badge == nil ? nil : others,
-                                 badge: badge == nil ? nil : shown)
+                let answer: AppPushClient.PresenceAnswer?
+                do {
+                    answer = try await AppPushClient { try await roster.request($0, $1, timeout: .seconds(5)) }
+                        .setPresence(.away, deviceID: deviceID, sync: chats, unread: badge?.unread, muted: badge?.muted,
+                                     listed: badge?.listed, unmarked: badge?.unmarked, badgeOthers: badge == nil ? nil : others,
+                                     badge: badge == nil ? nil : shown)
+                } catch {
+                    // The app is leaving, so nothing could show it; the next notice carries the
+                    // gateway's count, and presence and read sync stay quiet (§15.5).
+                    Self.logQuiet("presence on leaving", error)
+                    answer = nil
+                }
                 // The open requests as they are now: a count kept from a notice hours ago (a request
                 // answered elsewhere while the phone slept) leaves the icon here.
                 if let answer, let installation = installationID(for: gateway) {
@@ -850,10 +1010,16 @@ final class PushCenter {
         guard let model else { return }
         let deviceID = shared.deviceID
         for workspace in model.workspaces.values where gatewayStates[workspace.id]?.isOn == true {
-            guard let roster = workspace.roster, roster.state.isOnline,
-                  let status = try? await AppPushClient(transport: { try await roster.request($0, $1) }).status(deviceID: deviceID),
-                  let installation = status.installationID
-            else { continue }
+            guard let roster = workspace.roster, roster.state.isOnline else { continue }
+            let status: AppPushClient.Status
+            do {
+                status = try await AppPushClient(transport: { try await roster.request($0, $1) }).status(deviceID: deviceID)
+            } catch {
+                // The badge keeps its last count until the next check; badges stay quiet (§15.5).
+                Self.logQuiet("badge refresh", error)
+                continue
+            }
+            guard let installation = status.installationID else { continue }
             shared.recordOpen(status.open, gateway: installation)
             if let reads = status.reads { followReads(reads, in: workspace) }
         }
@@ -869,7 +1035,12 @@ final class PushCenter {
         ConnectionLog.logger.notice("badge: set \(self.shared.badge, privacy: .public) (\(self.shared.badgeMode.rawValue, privacy: .public))")
         #endif
         #if os(iOS)
-        try? await UNUserNotificationCenter.current().setBadgeCount(shared.badge)
+        do {
+            try await UNUserNotificationCenter.current().setBadgeCount(shared.badge)
+        } catch {
+            // The next notice sets the badge itself; badges stay quiet (§15.5).
+            Self.logQuiet("badge", error)
+        }
         #else
         let badge = shared.badge
         NSApp.dockTile.badgeLabel = badge > 0 ? "\(badge)" : nil
@@ -1110,8 +1281,9 @@ final class PushCenter {
         return String(localized: "New Chat")
     }
 
-    func recordActivityError(_ error: any Error) {
-        activityError = error.localizedDescription
+    func recordActivityError(_ refusal: Problem.ActivityRefusal, _ error: any Error) {
+        let failure = error as NSError
+        activityError = (Problem.liveActivityFailed(refusal), Problem.Detail(domain: failure.domain, code: failure.code))
     }
 
     // MARK: - Faces
@@ -1129,6 +1301,7 @@ final class PushCenter {
         for bot in roster.profiles {
             guard let url = shared.faceURL(gateway: workspace.id, bot: bot.name) else { continue }
             let appearance = roster.appearance(for: bot)
+            // A face that isn't on disk yet has no date, so it's drawn now.
             if !restyle, let fresh = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                Date.now.timeIntervalSince(fresh) < 86_400 { continue }
             // The notification avatar (36 pt): the body's 40 × 40 box, at 3×.
@@ -1145,8 +1318,13 @@ final class PushCenter {
             .frame(width: size, height: size, alignment: .top))
             renderer.scale = 3
             guard let data = renderer.uiImage?.pngData() else { continue }
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: url, options: .atomic)
+            } catch {
+                // Without the file the notice shows the system's initials; drawn again next time.
+                Self.logQuiet("a Bot's notification face", error)
+            }
         }
         if restyle { shared.defaults.set(style, forKey: styleKey) }
         #endif

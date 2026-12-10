@@ -102,6 +102,9 @@ struct SetupStatusTests {
 
 @Suite("Gateway setup checks")
 struct GatewaySetupTests {
+    static let backend = Problem.Context(URL(string: "http://studio.local:9119")!, place: .backend, name: "Studio Mac", device: .iphone)
+    static let timedOut = Problem.of(HermesError.unreachable(host: "studio.local", reason: .timedOut), in: backend)
+
     private func facts(_ botMode: GatewaySetupFacts.BotMode = .online, config: JSONValue? = nil) -> GatewaySetupFacts {
         var facts = GatewaySetupFacts(gatewayName: "Studio Mac", gatewayOnline: true, botMode: botMode)
         facts.config = config
@@ -118,10 +121,12 @@ struct GatewaySetupTests {
         #expect(GatewaySetup.botMode(facts(.notLinked)).state == .notSetUp)
         #expect(GatewaySetup.botMode(facts(.notLinked)).fix != nil)
         #expect(GatewaySetup.botMode(facts(.notLinked)).steps.first?.command == "hermes serve")
-        #expect(GatewaySetup.botMode(facts(.signInNeeded)).fix?.title == "Sign In…")
-        let offline = GatewaySetup.botMode(facts(.unreachable("Bots are offline")))
+        #expect(GatewaySetup.botMode(facts(.stopped(Problem.botSignInMissing(in: Self.backend)))).fix?.title == "Sign In…")
+        let offline = GatewaySetup.botMode(facts(.stopped(Self.timedOut)))
         #expect(offline.state == .unknown)
-        #expect(offline.detail == "Bots are offline")
+        #expect(offline.detail?.hasPrefix(Self.timedOut.message) == true)
+        // Retrying is the row's own Check Again, never a fix that opens Edit Gateway.
+        #expect(offline.fix == nil)
         #expect(GatewaySetup.botMode(facts()).state == .ready)
         #expect(GatewaySetup.botMode(facts()).detail == "Linked · 3 Bots")
     }
@@ -132,7 +137,7 @@ struct GatewaySetupTests {
             #expect(status.state == .notSetUp)
             #expect(status.fix?.title == "Link Bot Mode…")
             #expect(check(facts(.connecting)).state == .checking)
-            #expect(check(facts(.unreachable("x"))).state == .unknown)
+            #expect(check(facts(.stopped(Self.timedOut))).state == .unknown)
         }
         let search = GatewaySetup.search(facts(.notLinked))
         #expect(search.state == .limited)

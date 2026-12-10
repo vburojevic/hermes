@@ -403,13 +403,23 @@ public enum HiddenSuggestionsSync: Hashable, Sendable {
         case .iCloudUnavailable:
             return SetupStatus(id: Self.id, state: .limited, title: title,
                                detail: String(localized: "iCloud is off or signed out on this device."),
-                               fallback: fallback, steps: [SetupStep(Self.iCloudPath)])
+                               fallback: fallback, fix: Self.iCloudFix, steps: [SetupStep(Self.iCloudPath)])
         case .notInThisBuild:
             // Nothing the person can set up, so it doesn't count as something to set up.
             return SetupStatus(id: Self.id, state: .ready, title: title,
                                detail: String(localized: "This version of Hermes keeps them on this device."),
                                fallback: fallback)
         }
+    }
+
+    /// iOS opens Settings, a tap from iCloud (`docs/errors.md` §12 `perm.iCloud`). A Mac app
+    /// can't open the iCloud pane, so there the steps stand alone.
+    static var iCloudFix: SetupFix? {
+        #if os(macOS)
+        nil
+        #else
+        .openSettings
+        #endif
     }
 
     static var iCloudPath: String {

@@ -24,16 +24,19 @@ struct AppPluginsTests {
         }
     }
 
-    /// Widgets 1.6.0 adds the `client` command with 1.5.0's access, so a gateway with 1.5.0 updates to it
-    /// without the consent card.
-    @Test func widgets150UpdatesQuietlyTo160() {
+    /// Widgets 1.6.1 reads compacted chats through Hermes's storage interface with 1.6.0's access, and
+    /// 1.6.0 added the `client` command with 1.5.0's, so a gateway with either updates to it without the
+    /// consent card.
+    @Test func widgetsUpdateQuietlyTo161() {
         let widgets = AppPlugin.widgets
-        #expect(widgets.version == "1.6.0" && widgets.minimumVersion == "1.6.0")
-        #expect(widgets.ref == "929b6f60affee11a1fef017c73d97052f984011e")
+        #expect(widgets.version == "1.6.1" && widgets.minimumVersion == "1.6.1")
+        #expect(widgets.ref == "79a6f96acc473680f83605b473cb2291535d05b3")
+        #expect(widgets.state(in: [row("hermes-app-widgets", version: "1.6.0")]) == .outdated(version: "1.6.0"))
         #expect(widgets.state(in: [row("hermes-app-widgets", version: "1.5.0")]) == .outdated(version: "1.5.0"))
-        #expect(widgets.widening(from: "1.5.0") == nil, "1.6.0 asks for no more access than 1.5.0")
+        #expect(widgets.widening(from: "1.6.0") == nil, "1.6.1 asks for no more access than 1.6.0")
+        #expect(widgets.widening(from: "1.5.0") == nil, "nor than 1.5.0")
         #expect(widgets.widening(from: "1.4.0") == nil, "nor than 1.4.0")
-        #expect(widgets.state(in: [row("hermes-app-widgets", version: "1.6.0")]) == .current(version: "1.6.0"))
+        #expect(widgets.state(in: [row("hermes-app-widgets", version: "1.6.1")]) == .current(version: "1.6.1"))
     }
 
     @Test func versionsCompareByNumber() {
@@ -67,7 +70,7 @@ struct AppPluginsTests {
             "writer": [row("hermes-app-push", version: "1.1.0")],
             "default": [],
         ]
-        let survey = await AppPluginsSurvey.read(profiles: ["ops", "writer", "default", "scout"], plugins: [newer]) { profile in
+        let survey = await AppPluginsSurvey.read(profiles: ["ops", "writer", "default", "scout"], plugins: [newer], gateway: "Studio") { profile in
             if profile == "scout" { throw GatewayRPCError(code: 4064, message: "profile 'scout' not found") }
             return installed[profile] ?? []
         }
@@ -77,13 +80,27 @@ struct AppPluginsTests {
         #expect(survey.profilesWith(newer) == ["writer"])
         #expect(!survey.isCurrent)
 
-        let done = await AppPluginsSurvey.read(profiles: ["default"], plugins: [newer]) { _ in [row("hermes-app-push", version: "1.1.0")] }
+        let done = await AppPluginsSurvey.read(profiles: ["default"], plugins: [newer], gateway: "Studio") { _ in [row("hermes-app-push", version: "1.1.0")] }
         #expect(done.isCurrent && done.plan().isEmpty)
+    }
+
+    /// A read its caller stopped records no failure: a stopped check isn't a profile that
+    /// couldn't be read (`docs/errors.md` §11.1 `plugin.gapFailed`).
+    @Test func aReadStoppedPartwayRecordsNoFailure() async {
+        let push = push
+        let survey = await Task {
+            await AppPluginsSurvey.read(profiles: ["default", "ops"], plugins: [push], gateway: "Studio") { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                throw CancellationError()
+            }
+        }.value
+        #expect(survey.failures.isEmpty)
+        #expect(survey.entries.isEmpty)
     }
 
     /// Keeping current leaves a copy someone turned off; the person's Install or Turn On turns it on.
     @Test func aCopyTurnedOffIsTurnedOnOnlyWhenAsked() async {
-        let survey = await AppPluginsSurvey.read(profiles: ["default", "ops"], plugins: [push]) { profile in
+        let survey = await AppPluginsSurvey.read(profiles: ["default", "ops"], plugins: [push], gateway: "Studio") { profile in
             [row("hermes-app-push", version: push.version, status: profile == "default" ? "not enabled" : "enabled")]
         }
         #expect(survey.plan().isEmpty)
@@ -107,9 +124,17 @@ struct AppPluginsTests {
         let ready = AppPluginStatus.of(push, in: survey(["default": current, "ops": current]), restartPending: false)
         #expect(ready == .current(profiles: ["default", "ops"]) && ready.isReady)
         #expect(AppPluginStatus.of(push, in: survey(["default": current]), restartPending: false,
-                                   installFailures: ["ops": "already exists"]) == .failed("already exists"))
-        let unread = AppPluginsSurvey(entries: [], failures: ["scout": "profile 'scout' not found"])
-        #expect(AppPluginStatus.of(push, in: unread, restartPending: false) == .failed("profile 'scout' not found"))
+                                   installFailures: ["ops": .refused("already exists")]) == .failed("already exists"))
+        // A profile that couldn't be read is never Ready and never "Hermes didn't install it".
+        let unread = AppPluginsSurvey(entries: [], failures: ["scout": .notConnected(gateway: "Studio", reading: true)])
+        #expect(AppPluginStatus.of(push, in: unread, restartPending: false) == .failed("Couldn't check plugins in scout"))
+        // A read Hermes refused says the same, never the raw refusal.
+        let refused = AppPluginsSurvey(entries: [], failures: ["writer": .refused("[Errno 13] Permission denied: 'plugins'")])
+        #expect(AppPluginStatus.of(push, in: refused, restartPending: false, title: { _ in "Ada" })
+                == .failed("Couldn't check plugins in Ada"))
+        let dropped = PluginFailure.notConnected(gateway: "Studio")
+        #expect(AppPluginStatus.of(push, in: survey(["default": current]), restartPending: false,
+                                   installFailures: ["ops": dropped]) == .failed("Bot Mode isn't connected to Studio."))
     }
 
     /// Turning on is plugins.manage toggle in that profile, not a reinstall.

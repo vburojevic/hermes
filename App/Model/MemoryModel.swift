@@ -46,7 +46,14 @@ final class MemoryModel {
     private(set) var pendingUnavailable = false
     private(set) var hasLoadedPending = false
     private(set) var isLoading = false
-    private(set) var loadError: String?
+    /// Why the last read failed, kept raw so the screen says why (`docs/errors.md` §14.5).
+    private(set) var loadFailure: (any Error)?
+    /// `memory.load`: "Couldn't read memory" and the short cause, when nothing is shown yet.
+    var loadProblem: (problem: Problem, context: Problem.Context)? {
+        guard let loadFailure, list == nil else { return nil }
+        let context = workspace.problemContext(for: loadFailure)
+        return (Problem.memoryLoad(loadFailure, in: context), context)
+    }
     /// What the gateway refused, said once: what was put back, and why.
     var refusal: RefusedChange?
     /// An edit the gateway refused after its sheet closed: the sheet opens again with the text.
@@ -178,9 +185,9 @@ final class MemoryModel {
         async let reviews: Void = includingPending ? loadPending() : ()
         do {
             gatewayList = try await entries
-            loadError = nil
+            loadFailure = nil
         } catch {
-            loadError = error.localizedDescription
+            loadFailure = error
         }
         self.settings = try? await settings
         self.status = try? await status
@@ -231,7 +238,7 @@ final class MemoryModel {
             }
             return .unknown
         } catch {
-            return .error(error.localizedDescription)
+            return .error(Problem.changeCause(error, in: workspace.problemContext(for: error)))
         }
     }
 
@@ -304,7 +311,8 @@ final class MemoryModel {
             entryChanges.settle(token, for: entry.id)
             return .saved
         } catch {
-            let message = error.localizedDescription
+            // Hermes's words, so a stale edit is still known as one; anything else is its short cause.
+            let message = Problem.changeCause(error, in: workspace.problemContext(for: error))
             if Self.isStale(message) { await reloadEntries() }
             guard entryChanges.settle(token, for: entry.id) else { return .refused(message) }
             return refuseEdit(entry, at: index, text: text, message)
@@ -467,7 +475,7 @@ final class MemoryModel {
     }
 
     private func refuse(_ title: String, _ error: any Error) {
-        let note = RefusedChange(title, error: error)
+        let note = RefusedChange(title, error: error, in: workspace.problemContext(for: error))
         refusal = note
         AccessibilityNotification.Announcement("\(note.title). \(note.message)").post()
     }

@@ -31,6 +31,24 @@ The first public beta, for iPhone, iPad and Mac.
   notifications, pairing links only Hermes opens, and content that can't approve commands or reach
   your network.
 
+### Build 2612101442 (December 10, 2026)
+
+- **Errors:** every failure is diagnosed step by step and explained with its real cause and fix
+- **Errors:** approvals, helpers, processes, models and commands say what went wrong, why and how to fix it
+- **Inspector:** a localhost page that is offline, times out or can't be found says why instead of blaming the dev server
+- **Voice:** a Talk turn Hermes couldn't transcribe gives Hermes's refusal, and later words let it go
+- **Chat:** a failed reply says why once, and Hermes's refusal shows hidden characters in Up Next
+- **Connections:** a gateway, pairing, setup or Bot Mode failure says what happened, why and the fix
+- **Relay:** update ws to 8.23.1 through convex 1.51.2
+- **Bot Mode:** a refused sign-in stops reconnecting until Check Again or a new sign-in
+- **Connecting:** a key the Keychain can't read right now no longer shows as missing, and connects once it can
+- **Plugins:** the app moves push to 1.4.10 and widgets to 1.6.1, which read chats through Hermes's storage interface
+- **Talk:** saying stop interrupts a reply when the gateway transcribes
+
+### Build 2612100354 (December 10, 2026)
+
+- **Plugins:** push and widgets run on Hermes Agent 1.0.0 without the old session store
+
 ### Build 2612092311 (December 9, 2026)
 
 - **iPhone and iPad:** Settings and the sidebar follow the window's size, and key hints a hardware keyboard

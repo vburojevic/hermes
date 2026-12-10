@@ -93,8 +93,8 @@ class ClientCommand(unittest.TestCase):
     def test_an_empty_renders_list_is_allowed(self):
         self.assertTrue(self.run_command(args(client=client(renders=[])))["ok"])
 
-    def test_status_says_1_6_0(self):
-        self.assertEqual(json.loads(self.widgets.command("status {}"))["version"], "1.6.0")
+    def test_status_says_the_pinned_1_6_1(self):
+        self.assertEqual(json.loads(self.widgets.command("status {}"))["version"], "1.6.1")
 
 
 class OlderPlugin(unittest.TestCase):

@@ -130,11 +130,11 @@ it, and so do pictures and videos kept on the gateway, in a card's viewer and th
 | State | Told by | The app shows |
 |---|---|---|
 | Not set up | no link (`bot.backend == nil`) | What Bot Mode adds, Link Bot Mode… (Edit Gateway), the steps below |
-| Not set up | `BotRoster.State.signInRequired`: a REST 401, socket close 4401 | Sign In… (Edit Gateway) |
-| Not set up | `BotRoster.stop == .refused`: the backend refused a token or password, or takes none Bot Mode can use | "Sign-in refused, so Bot Mode stopped trying." `botModeRefused`: why, Edit Sign-In… and Check Again |
-| Not set up | `BotRoster.stop == .wrongServer`: the address answered as the gateway's API server | "The address is the gateway, not its backend." `botModeWrongServer`: why, Edit Backend… and Check Again |
-| Not set up | `BotRoster.stop == .tokenWithheld`: an Automatic link to a backend that takes no sign-in, whose start page carries no session token, answers 404, or 503 with Hermes's reason (a gateway's Webapp, Hermes 0.23 and later) | "Sign in to see your Bots" with the steps (copy `webapp/session-token` from its Hermes folder, usually `~/.hermes`, sign in with Session token) and Sign In… (Edit Gateway); Settings → Setup reads "needs you to sign in again" |
-| Can't check | `BotRoster.State.failed(reason)` | The roster's reason, "Chats still work.", Edit Gateway… and `hermes serve` |
+| Not set up | `BotRoster.State.signInRequired`: a REST 401, socket close 4401 | `bot.signInMissing` (`docs/errors.md` §7.2): "Sign in to Bot Mode on <name>", Sign In… (Edit Gateway) |
+| Not set up | `BotRoster.stop == .refused`: the backend refused a token or password, or takes none Bot Mode can use | `bot.refused`: why, Edit Sign-In… and Check Again |
+| Not set up | `BotRoster.stop == .wrongServer`: the address answered as the gateway's API server | `bot.wrongServer`: "Bot Mode's address is the gateway, not its backend", why, Edit Backend… and Check Again |
+| Not set up | `BotRoster.stop == .tokenWithheld`: an Automatic link to a backend that takes no sign-in, whose start page carries no session token, answers 404, or 503 with Hermes's reason (a gateway's Webapp, Hermes 0.23 and later) | `bot.tokenWithheld`: "Bot Mode needs the session token", why, the steps (copy `webapp/session-token` from its Hermes folder, usually `~/.hermes`, sign in with Session token), Sign In… (Edit Gateway) and Copy Steps |
+| Can't check | `BotRoster.State.failed(reason)` | The cause's own row (`bot.urlError`, `docs/errors.md` §7.2), "Chats still work.", and its fix; `hermes serve` only when nothing answered on the port |
 | Ready | roster online | "Linked · 5 Bots" |
 
 Set up: `hermes serve` on the gateway's computer. From another device the backend needs a
@@ -175,26 +175,27 @@ always did.
 for its sign-in (at connect or mid-session, 4401), a gated backend refusing Automatic, a connect
 that failed on an address that turned out (`BackendClient.check()`) to be the gateway's, or Save
 (above) sets `BotRoster.stop`. Then no retry, poll or network change sends anything:
-`BackendClient` itself fails signed-in requests without sending them while `isRefused`, so the
-backend hears about two requests and then nothing. The stop lifts when the address, the sign-in
+`BackendClient` itself fails signed-in requests and opens no socket (`connectGatewaySocket`) while
+`isRefused`, so the backend hears about two requests and then nothing. The stop lifts when the
+address, the sign-in
 or Bot Mode changes, when Save in Edit Gateway signs in with the same sign-in (the backend may
 have been fixed since), or when the person asks again (Check Again in Settings → Setup, Retry, a
 reconnect). Before, a refused sign-in was asked again every few seconds for as long as the app
 ran.
 
-**A gateway's Webapp keeps its token to itself.** From Hermes 0.23 the gateway serves Bot Mode
-from its Webapp listener, whose start page never carries the session token (`html_token=False`,
+**A gateway's Webapp keeps its token to itself.** From Hermes 0.23 the gateway serves Bot Mode from
+its Webapp listener, whose start page never carries the session token (`html_token=False`,
 `withhold_session_token`): with the Webapp built the page has no token, without it `GET /` answers
-404 "The Webapp is not built. Run: hermes webapp", and when `hermes update` couldn't rebuild it,
-503 with that reason (a proxy's 503 has none, so it stays busy). `/api/status` still says
-`auth_required: false`, so Edit Gateway offers Automatic. Hermes has no way for an app to trade
-the gateway's API key for that token; Hermes Desktop asks for it too. So when Automatic finds no
-token on such a backend, Bot Mode stops (`.tokenWithheld`) and asks for it instead of retrying:
-the sidebar and the Bots page read "Sign in to see your Bots" with the steps, and Sign In… opens
+404 "The Webapp is not built. Run: hermes webapp", and when `hermes update` couldn't rebuild it, 503
+with that reason (a proxy's 503 has none, so it stays busy). `/api/status` still says
+`auth_required: false`, so Edit Gateway offers Automatic. Hermes has no way for an app to trade the
+gateway's API key for that token; Hermes Desktop asks for it too. So when Automatic finds no token
+on such a backend, Bot Mode stops (`.tokenWithheld`) and asks for it instead of retrying: the
+sidebar and the Bots page read "Bot Mode needs the session token" with the steps, and Sign In… opens
 Edit Gateway, where Session token takes the token from `webapp/session-token` in the gateway's
-Hermes folder (usually `~/.hermes`). Save with that sign-in lifts the stop. Before, the app
-retried Automatic every few seconds and showed "Bots offline" with "The Hermes backend answered
-404." for as long as it ran.
+Hermes folder (usually `~/.hermes`). Save with that sign-in lifts the stop. Before, the app retried
+Automatic every few seconds and showed "Bots offline" with "The Hermes backend answered 404." for as
+long as it ran.
 
 An Automatic link reads its session token from the backend's start page, and Hermes mints a new
 one each time `hermes serve` starts, so one 401 to a signed-in call isn't a refusal yet.
@@ -207,20 +208,26 @@ requests and one page read, and then nothing, as above. Token and password links
 first 401. Before, one passing 401 on an Automatic link stopped every call, and the chat showed
 "The backend refused Bot Mode's sign-in…" while the backend was fine.
 
+Bot Mode's socket goes through the same stop (`BackendClient.connectGatewaySocket`): a close for
+its sign-in (4401) is a 401. On an Automatic link it reads the page once and opens one more socket
+with the token it found; a second 4401 stops sockets and signed-in requests alike, and Bot Mode
+stops with "… refused Bot Mode's session token" (`bot.refused`) until Check Again or a new
+sign-in, which allow one more round, re-read included. A socket that opened vouches for its token,
+so a 4401 after a later restart reads the page again. Before, an Automatic link whose sign-in was
+refused reconnected for as long as the app ran: two sockets and one page read every 15 seconds.
+
 Where the stop shows, as drawn:
 
-- Settings → Setup: Bot Mode's row, Not set up with "Sign-in refused, so Bot Mode stopped
-  trying." and Edit Sign-In…, or "The address is the gateway, not its backend." and Edit
-  Backend…, the same on every device, and a warm card at the top of Features (`botModeRefused`,
-  `botModeWrongServer`, `BotModeWarning.stopped`).
-- Settings' gateway list, after a refused sign-in or a withheld token: "Bot Mode can't sign in"
-  in place of the address on iPhone and iPad, after it on the Mac.
-- Features that need Bot Mode keep the nearest state they already have: a refused sign-in reads
-  as "needs you to sign in again", the gateway's address as "isn't answering". Their pages
-  (`BotModeSetupMessage`) take the card's headline and its fix button.
-- The sidebar, Search and the connection line add nothing: the design doesn't draw a stop
-  there. A withheld token is the one exception: it is the roster's sign-in state, so the sidebar
-  and the Bots page show "Sign in to see your Bots" with the steps and Sign In…, as for a 401.
+- Settings → Setup: Bot Mode's row, Not set up with the stop's row from `docs/errors.md` §7.2
+  (headline, cause and fix) and its one fix (Edit Sign-In…, Edit Backend…, Sign In…), the same
+  on every device, and the stop's card at the top of Features (`ProblemCard`) with Check Again.
+- Settings' gateway list, after Bot Mode stopped: the problem's status words ("Needs you ·
+  Sign-in needed", "Needs you · Wrong address") in place of the address on iPhone and iPad,
+  after it on the Mac (`docs/errors.md` §5.3).
+- Features that need Bot Mode say "Needs Bot Mode: <the short cause>" with the cause's fix
+  (`bot.featureRows`). Their pages (`BotModeSetupMessage`) take the card's headline and its fix.
+- The sidebar and the Bots page show the same card: the headline, why, the fix, its button and
+  "Chats still work.". Search and the connection line add nothing.
 
 When signing in by itself (Automatic) fails and `/api/status.auth_required` is true, Bot Mode
 stops (`.refused`), as above: Settings shows "Bot Mode can't sign in to this backend", whose
@@ -527,7 +534,9 @@ Partly set up, Hermes sends lists, numbers and choices as text; the row opens th
 to install it (`pluginReview`, [plugins.md](plugins.md) §2.1), or `hermes plugins install
 vburojevic/hermes-app-widgets --enable`. Missing, older or turned off in some Bots: Partly set up,
 with the plugins page's words, and the page lists each profile; an update that asks for more access
-shows its consent card there. [widgets.md](widgets.md) has the rest.
+shows its consent card there. A tool list that couldn't be read is Can't check, "Couldn't check
+widgets on <Bot>" with the cause ([errors.md](errors.md) §13.3), never Not set up.
+[widgets.md](widgets.md) has the rest.
 
 ### 4.15 Permissions on this device
 

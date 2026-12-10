@@ -18,6 +18,8 @@ struct MarkdownView: View, Equatable {
     var selectsWhole = false
     @Environment(\.references) private var references
     @Environment(\.markdownBodyFont) private var bodyFont
+    /// A link the app won't open, said at the tap (`docs/errors.md` §10.2 link.blocked).
+    @State private var blockedLink: Problem?
     @Environment(\.displayScale) private var displayScale
     #if os(iOS)
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -45,8 +47,16 @@ struct MarkdownView: View, Equatable {
                     references.openInInspector(path)
                     return .handled
                 }
-                return WebLink.opensFromChat(url) ? .systemAction : .discarded
+                if WebLink.opensFromChat(url) { return .systemAction }
+                blockedLink = Problem.linkBlocked(url)
+                return .discarded
             })
+            .alert(blockedLink?.headline ?? "", isPresented: Binding(get: { blockedLink != nil }, set: { if !$0 { blockedLink = nil } }),
+                   presenting: blockedLink) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { problem in
+                Text(problem.explanation ?? "")
+            }
     }
 
     @ViewBuilder
@@ -655,7 +665,7 @@ private struct MarkdownImage: View {
                         .scaledToFit()
                         .transition(.opacity)
                 } else if failed {
-                    Label("Image unavailable", systemImage: "photo").foregroundStyle(Theme.tertiaryText)
+                    Self.placeholder(Problem.inlinePicture(MediaUndecodable(), in: Problem.Context(place: .backend)).pictureNote)
                 } else {
                     Theme.surface.frame(height: 160)
                 }
@@ -673,7 +683,7 @@ private struct MarkdownImage: View {
                 RemoteImage(url: url, transaction: Transaction(animation: .smooth(duration: 0.3))) { phase in
                     switch phase {
                     case .success(let image): image.resizable().scaledToFit().transition(.opacity)
-                    case .failure: Label("Image unavailable", systemImage: "photo").foregroundStyle(Theme.tertiaryText)
+                    case .failure(let error): Self.placeholder(Problem.inlinePicture(error, host: url.host(), in: Problem.Context(place: .gateway)).pictureNote)
                     case .empty: Theme.surface.frame(height: 160)
                     }
                 }
@@ -681,12 +691,12 @@ private struct MarkdownImage: View {
                 GatewayFileImage(source: .path(path), fits: CGSize(width: 480, height: 480), transaction: Transaction(animation: .smooth(duration: 0.3))) { phase in
                     switch phase {
                     case .success(let image): image.resizable().scaledToFit().transition(.opacity)
-                    case .failure: Label("Image unavailable", systemImage: "photo").foregroundStyle(Theme.tertiaryText)
+                    case .failure(let note): Self.placeholder(note)
                     case .empty: Theme.surface.frame(height: 160)
                     }
                 }
             } else {
-                Label("Image", systemImage: "photo").foregroundStyle(Theme.tertiaryText)
+                Self.placeholder(Problem.inlineBlocked().pictureNote)
             }
         }
         .frame(maxWidth: 480, maxHeight: 480, alignment: .leading)
@@ -699,6 +709,14 @@ private struct MarkdownImage: View {
                 failed = image == nil
             }
         }
+    }
+
+    /// A picture that isn't shown says why in one line (`docs/errors.md` §10.2).
+    private static func placeholder(_ note: String) -> some View {
+        Label(note, systemImage: "photo")
+            .font(.subheadline)
+            .foregroundStyle(Theme.secondaryText)
+            .accessibilityIdentifier("markdown.imageProblem")
     }
 
     /// A picture file on the gateway the image names: only a picture's extension, so a reply

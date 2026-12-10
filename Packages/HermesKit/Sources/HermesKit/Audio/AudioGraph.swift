@@ -383,8 +383,8 @@ public enum AudioGraphError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .noInput: "The microphone isn't available."
-        case .inputChanging: "The microphone is switching to another device. Try again in a moment."
+        case .noInput: String(localized: "The microphone isn't available.")
+        case .inputChanging: String(localized: "The microphone is switching to another device. Try again in a moment.")
         }
     }
 }

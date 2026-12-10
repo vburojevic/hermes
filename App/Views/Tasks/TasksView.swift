@@ -13,6 +13,7 @@ struct TasksView: View {
     /// The task Delete is asking about (`docs/tasks.md` §1).
     @State private var deleting: CronJob?
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(WindowRouter.self) private var router: WindowRouter?
 
     /// iPad (regular width) and Mac: the list beside the selected task (`ipadTasks`, `macTasks`).
     private var usesSplit: Bool {
@@ -55,6 +56,9 @@ struct TasksView: View {
                 // Read when Tasks opens and again whenever the gateway comes online (a late
                 // connect, a reconnect, a new address). Offline, a read only says why the list is
                 // empty: a list already shown stays as it is.
+                // The model never keeps the workspace alive.
+                let owner = workspace
+                model.problemContext = { [weak owner] error in owner?.problemContext(for: error) ?? Problem.Context() }
                 guard workspace.connection.isOnline || model.jobs.isEmpty else { return }
                 await model.load(client: workspace.client)
             }
@@ -111,15 +115,22 @@ struct TasksView: View {
 
     @ViewBuilder
     private var states: some View {
-        if let error = model.loadError, model.jobs.isEmpty {
-            StateMessage(
-                symbol: "calendar.badge.exclamationmark",
-                title: String(localized: "Couldn't load tasks"),
-                message: error.errorDescription,
-                actionTitle: String(localized: "Try Again")
-            ) {
-                Task { await model.load(client: workspace.client) }
+        if let error = model.loadFailure, model.jobs.isEmpty {
+            // Why the list didn't load, with its cause and fix (`docs/errors.md` §14.4).
+            let context = workspace.problemContext(for: error)
+            ScrollView {
+                HeldProblemCard(problem: Problem.tasksLoad(error, in: context), context: context, size: .screen) { action in
+                    if action.readsAgain {
+                        Task { await model.load(client: workspace.client) }
+                    } else if action.editsGateway {
+                        router?.sheet = .editGateway(workspace.bot)
+                    }
+                }
+                .frame(maxWidth: 520)
+                .padding(16)
+                .frame(maxWidth: .infinity)
             }
+            .accessibilityIdentifier("tasks.loadProblem")
         } else if model.jobs.isEmpty && model.isLoading {
             loading
         } else if model.jobs.isEmpty {

@@ -41,16 +41,19 @@ nonisolated struct FileAttachment: Identifiable, Equatable, Sendable {
         return text
     }
 
-    enum LoadError: LocalizedError {
+    /// Why a picked file didn't load, with the system's error when there was one, so the
+    /// refusal can say why (`docs/errors.md` §10.1).
+    enum LoadError: Error {
         case tooLarge(String)
-        case unreadable(String)
+        case unreadable(String, (any Error)?)
         case notDownloaded(String)
 
-        var errorDescription: String? {
+        /// The "Can't Attach" line for this file.
+        var problem: Problem {
             switch self {
-            case .tooLarge(let name): String(localized: "“\(name)” is too large to send. Files can be up to 20 MB.")
-            case .unreadable(let name): String(localized: "“\(name)” couldn't be read.")
-            case .notDownloaded(let name): String(localized: "“\(name)” couldn't be downloaded. Check your connection and attach it again.")
+            case .tooLarge(let name): Problem.attachTooLarge(name: name)
+            case .unreadable(let name, let error): Problem.attachUnreadable(name: name, error: error)
+            case .notDownloaded(let name): Problem.attachNotDownloaded(name: name)
             }
         }
     }
@@ -76,14 +79,20 @@ nonisolated struct FileAttachment: Identifiable, Equatable, Sendable {
         let name = FileUpload.uploadName(url.lastPathComponent, isFolder: isFolder)
         if FileUpload.isOver(values?.fileSize, limit: limit) { throw LoadError.tooLarge(name) }
 
-        var outcome: Result<Data, LoadError> = .failure(.unreadable(name))
+        var outcome: Result<Data, LoadError> = .failure(.unreadable(name, nil))
         var coordinationError: NSError?
         NSFileCoordinator().coordinate(readingItemAt: url, options: isFolder ? .forUploading : [], error: &coordinationError) { readable in
             if FileUpload.isOver(try? readable.resourceValues(forKeys: [.fileSizeKey]).fileSize, limit: limit) {
                 outcome = .failure(.tooLarge(name))
                 return
             }
-            guard let data = try? Data(contentsOf: readable) else { return }
+            let data: Data
+            do {
+                data = try Data(contentsOf: readable)
+            } catch {
+                outcome = .failure(.unreadable(name, error))
+                return
+            }
             if FileUpload.isOver(data.count, limit: limit) {
                 outcome = .failure(.tooLarge(name))
             } else {
@@ -93,8 +102,56 @@ nonisolated struct FileAttachment: Identifiable, Equatable, Sendable {
         if let coordinationError {
             // Logged as domain and code: the description carries the file's path.
             logger.error("attach: a picked file couldn't be read (\(coordinationError.domain, privacy: .public) \(coordinationError.code, privacy: .public))")
-            throw values?.isUbiquitousItem == true ? LoadError.notDownloaded(name) : LoadError.unreadable(name)
+            throw values?.isUbiquitousItem == true ? LoadError.notDownloaded(name) : LoadError.unreadable(name, coordinationError)
         }
         return (name, try outcome.get())
+    }
+}
+
+// MARK: - Attaching (`docs/errors.md` §10.1)
+
+extension ConversationModel {
+    /// Picked, pasted or dropped files: images become pictures where the chat sends them,
+    /// anything else goes as a file. The API server can only take files it can read as text.
+    /// What can't be attached is said, one line per file, never dropped.
+    func attachFiles(_ urls: [URL]) async {
+        var problems: [Problem] = []
+        for url in urls {
+            if UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true, supportsImages {
+                let data = await Task.detached(priority: .userInitiated) { try? FileAttachment.read(url).data }.value
+                if let data, let attachment = await ImageAttachment.make(from: data) {
+                    attachments.append(attachment)
+                    continue
+                }
+            }
+            do {
+                let file = try await Task.detached { try FileAttachment.load(url) }.value
+                if !usesGateway, file.inlineText == nil {
+                    problems.append(.attachNotText(name: file.name))
+                    continue
+                }
+                files.append(file)
+            } catch let error as FileAttachment.LoadError {
+                problems.append(error.problem)
+            } catch {
+                problems.append(.attachUnreadable(name: url.lastPathComponent, error: error))
+            }
+        }
+        attachProblems += problems
+    }
+
+    /// Picture bytes from the photo picker, the camera, a paste or a drop. A picture that
+    /// doesn't load or decode is said, so it never just goes missing. `name` is the file's
+    /// name when there is one.
+    func attachPicture(_ data: Data?, name: String? = nil) async {
+        guard supportsImages else {
+            attachProblems.append(.attachNoPictures())
+            return
+        }
+        if let data, let attachment = await ImageAttachment.make(from: data) {
+            attachments.append(attachment)
+        } else {
+            attachProblems.append(.attachPicture(name: name))
+        }
     }
 }

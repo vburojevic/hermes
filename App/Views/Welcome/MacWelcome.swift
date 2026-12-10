@@ -19,7 +19,8 @@ final class LocalGateway {
 
     private(set) var state = State.looking
     private(set) var isConnecting = false
-    var message: String?
+    /// Why Connect didn't, as its row from `docs/errors.md` §5.2.
+    var problem: Problem?
 
     /// `-HERMES_LOCAL_GATEWAY`, `-HERMES_LOCAL_BACKEND`, `-HERMES_LOCAL_HOME` point these at a
     /// mock gateway and a test folder (debug builds; never the real ~/.hermes in tests).
@@ -89,11 +90,11 @@ final class LocalGateway {
         isConnecting = true
         defer { isConnecting = false }
         guard let pid = LocalListener.recordedPID(inHome: home), LocalListener.listens(pid: pid, port: apiURL.port ?? 80) else {
-            message = String(localized: "Something other than Hermes Agent is answering on \(address). Quit it or restart Hermes Agent, then try again.")
+            problem = .welcomeOther(port: apiURL.port ?? 80)
             return
         }
         guard let key = Self.apiKey(in: home.appending(path: ".env")) else {
-            message = String(localized: "Hermes Agent on this Mac has no API key yet. Set API_SERVER_KEY in ~/.hermes/.env, restart it, then try again.")
+            problem = .welcomeNoKey
             return
         }
         let name = Host.current().localizedName ?? String(localized: "This Mac")
@@ -103,7 +104,9 @@ final class LocalGateway {
             _ = try await AppModel.probe(baseURL: apiURL, apiKey: key)
             try app.addBot(name: name, baseURL: apiURL, apiKey: key, accent: .gold, backend: backend)
         } catch {
-            message = (error as? HermesError)?.errorDescription ?? error.localizedDescription
+            // The cause's own row, with its fix (`conn.welcomeAlert`).
+            let error = await LocalNetworkAccess.explaining(error, reaching: apiURL)
+            problem = Problem.of(error, in: Problem.Context(apiURL, name: name, device: .mac))
         }
     }
 
@@ -151,10 +154,18 @@ struct MacWelcomeView: View {
             NavigationStack { GetHermesView() }
                 .frame(width: 520, height: 600)
         }
-        .alert("Couldn't Connect", isPresented: Binding(get: { local.message != nil }, set: { if !$0 { local.message = nil } })) {
+        .alert(
+            local.problem?.headline ?? "", isPresented: Binding(get: { local.problem != nil }, set: { if !$0 { local.problem = nil } }),
+            presenting: local.problem
+        ) { problem in
+            if problem.actions.contains(.checkAgain) {
+                Button("Look Again") { Task { await local.look() } }
+            }
             Button("OK", role: .cancel) {}
-        } message: {
-            Text(local.message ?? "")
+        } message: { problem in
+            // The fix names commands in Markdown code spans; the alert shows them without backticks.
+            let explanation = problem.explanation ?? ""
+            Text((try? AttributedString(markdown: explanation)) ?? AttributedString(explanation))
         }
     }
 

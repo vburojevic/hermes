@@ -106,6 +106,10 @@ public struct VoiceFacts: Sendable, Equatable {
     public var wake: WakeState?
     /// Why this device isn't listening now ("Listens while this iPhone is charging…").
     public var wakePause: String?
+    /// Why this device's "Hey Hermes" didn't start (`voice.wakeFailed`), in a sentence.
+    public var wakeFailure: String?
+    /// Why `wake.status` couldn't be read, when the gateway has the method (`voice.wakeUnknown`).
+    public var wakeReadFailure: String?
 
     public init(speechProvider: String = "edge", speechVoice: String? = nil, transcriptionProvider: String = "local",
                 realtimeVoice: String = "marin", keysSet: Set<String> = [], realtimeAvailable: Bool = false,

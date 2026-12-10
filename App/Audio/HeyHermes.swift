@@ -36,10 +36,27 @@ final class HeyHermes {
         case paused
         /// The gateway said no; the setup says why.
         case refused(WakeStart.Refusal)
+        /// It didn't start, with the cause in a sentence (`voice.wakeFailed`).
         case failed(String)
     }
 
-    private(set) var state: State = .off
+    private(set) var state: State = .off {
+        didSet { if state != .paused { pausedBy = nil } }
+    }
+    /// Who has the microphone while it waits, when it knows (`voice.wakeBusy`).
+    private(set) var pausedBy: AudioRole?
+
+    /// Why it didn't start, for the line under its switch and the setup (`docs/errors.md` §9.4).
+    var problem: Problem? {
+        guard case .failed(let cause) = state else { return nil }
+        return Problem.wakeFailed(cause: cause)
+    }
+
+    /// "Paused while a call uses the microphone", under its switch.
+    var pausedLine: String? {
+        guard state == .paused, let pausedBy else { return nil }
+        return Problem.wakeBusy(pausedBy)
+    }
     static let logger = Logger(subsystem: "co.caffeinatedcode.hermes", category: "audio")
 
     @ObservationIgnored private weak var workspace: BotWorkspace?
@@ -149,12 +166,14 @@ final class HeyHermes {
             } else {
                 await openMicrophone(on: roster, attempt: attempt)
             }
-        } catch let error as GatewayRPCError where error.code == -32601 {
+        } catch where Problem.isMissingMethod(error) {
+            guard attempt == generation else { return }
             state = .failed(String(localized: "This gateway's Hermes has no wake word. Update Hermes Agent."))
         } catch {
             guard attempt == generation else { return }
             Self.logger.error("wake.start failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
-            state = .failed(String(localized: "The gateway didn't start listening."))
+            // The gateway's own words for a refusal, or what stopped the request; never a guess.
+            state = .failed(Problem.shortCause(of: Problem.of(error)))
         }
         if let workspace = roster.workspace ?? workspace { await VoiceSetup.of(workspace).check(profile: nil) }
     }
@@ -195,9 +214,10 @@ final class HeyHermes {
             }
             attach(to: lease.graph, roster: roster)
             state = .listening
-        } catch AudioCoordinatorError.busy {
+        } catch AudioCoordinatorError.busy(let holder) {
             // A call or a recording has it: listen when it's done.
             state = .paused
+            pausedBy = holder
             retry = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(3))
                 guard !Task.isCancelled, let self, attempt == self.generation else { return }
@@ -205,7 +225,7 @@ final class HeyHermes {
             }
         } catch {
             Self.logger.error("wake microphone failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
-            state = .failed(error.localizedDescription)
+            state = .failed(Problem.voiceCause(error, device: VoiceSetup.deviceKind))
         }
     }
 
@@ -218,7 +238,7 @@ final class HeyHermes {
                 if let pcm = converter.convert(buffer) { continuation.yield(pcm) }
             }
         } catch {
-            state = .failed(error.localizedDescription)
+            state = .failed(Problem.voiceCause(error, device: VoiceSetup.deviceKind))
             return
         }
         #if DEBUG

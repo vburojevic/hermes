@@ -105,6 +105,9 @@ chat, and an older Hermes gets the command without a session, as before. `/app-w
   connected gateway, then checks again hourly, when the gateway comes back online and when the token
   changes. A check that finds no plugin or fails waits 30 s, then twice as long each time, up to an
   hour; the Set Up Push sheet asks at once.
+- `relay` in `register` and `relay_error` in `status` say whether the plugin can reach the
+  relay. An answer without the field reads as unknown, never as ok (`AppPushClient.RelayHealth`):
+  the row and Setup say "Couldn't check the push relay" with Check Again (§5).
 - `device_id` is this installation's id (survives updates, not reinstalls). The gateway's relay
   installation id names it in notices; the app keeps the mapping in its App Group.
 - Preference changes go to every gateway with push on, 0.6 s after the last change.
@@ -210,7 +213,10 @@ Mode lists it: that profile is who answered, with its own model, memory and pers
 says who replied. A tap still opens the chat it came from (§3). It also clears delivered notices
 for requests answered elsewhere and for chats read since (`read`, §2 Reading), adds the notice's
 chat to the unread list and sets the badge (§2, Badge). If anything fails or time runs out, the
-notification keeps the relay's kind-only text, never content.
+notification keeps the relay's kind-only text, never content. A notice it couldn't open (no key,
+a newer format, a damaged envelope, out of time) is counted in the App Group with its reason and
+envelope version (`PushShared.noteUnreadable`), and Settings → Notifications shows it with the
+reason's fix and Check Again (`docs/errors.md` §13.2 `push.undecryptable`).
 
 ### 1.6 Mac
 
@@ -532,7 +538,8 @@ Rules:
 - Hermes Agent 0.23 refuses an answer with a reason: `already_resolved` (answered elsewhere or
   timed out) is "Already answered"; `stale_generation` (the turn that asked ended or moved on) is
   "Hermes stopped waiting · The turn on Home Server ended before your answer got there."; any other
-  refusal is the quiet failure notification with Hermes's words as its body.
+  refusal is the quiet failure notification "Home Server didn't take your answer" with Hermes's
+  words as its body.
 - **Reply…** on a reply or a message sends a new message: a chat's as a new run on the API server
   (`POST /v1/runs`), a Bot Chat's with `session.resume` in the Bot's profile and `prompt.submit`, a
   room's with `groups.send`. Which of the first two is decided by the chat, as a tap is: a chat
@@ -557,11 +564,20 @@ Rules:
 - On the Mac, answers from its own notifications go straight back through the chat's live
   connection (`MacNotifier.handle`): Allow Once and Deny answer the approval card, a choice or a
   typed answer answers the question, and Reply… sends a message.
-- Only a failure leaves a notification, a quiet one: "Couldn't reach Home Server · Open Hermes to
-  answer.", "Already answered" when the request settled first, or one of the refusals above.
+- Only a failure leaves a notification, a quiet one, worded by the `push.answerFailed` and
+  `push.notSent` rows (docs/errors.md §13.2):
+  - An answer that never left the device: "Your answer didn't go out · Home Server didn't get it.
+    Open Hermes to answer." It never says "Already answered".
+  - Anything else that stopped it: "Your answer didn't go out" (or "Your reply didn't go out")
+    with the short cause, such as "Home Server is offline." or "Bot Mode needs you to sign in
+    again.", then "Open Hermes to answer."
+  - A gateway this device no longer knows, or a Live Activity that no longer names one: "Hermes on
+    this iPhone isn't connected to Home Server." A notice that needs Bot Mode on a gateway with
+    none linked says so.
+  - "Already answered" only when Hermes no longer had the request pending, and the refusals above.
 - Answering in the background needs the gateway reachable from the device (the same network,
-  Tailscale and so on). If it isn't, the failure notification says so; the app shows its offline
-  banner when opened.
+  Tailscale and so on). If it isn't, the failure notification gives that cause; the app shows its
+  offline banner when opened.
 
 ## 4. Live Activity and Dynamic Island
 
@@ -588,7 +604,9 @@ Rules:
     in Hermes" instead of an answer. A 0.23 prompt doesn't say whether the command was flagged, so
     one that offers neither Allow in This Chat nor Always Allow, or carries an edit, is treated as
     flagged.
-  - **Done:** the result line and whether it succeeded; it ends after 4 minutes.
+  - **Done:** the result line and whether it succeeded; it ends after 4 minutes. A turn that
+    didn't finish ends on "Didn't finish: " and its short cause (the §8 headline of
+    [errors.md](errors.md), at most 80 characters), or "Didn't finish: it was stopped".
 - Designs: `liveActivity`, `liveActivityNeedsYou`, `liveActivityDone`, `islandCompact`,
   `islandCompactNeedsYou`, `islandExpanded`. A Bot with a drawn face shows it in the Island; others
   show the Hermes wing.
@@ -615,7 +633,9 @@ Rules:
   in front is kept and asked about when they're back. Turn On Notifications calls
   `requestAuthorization([.alert, .sound, .badge, .providesAppNotificationSettings])`; Time Sensitive
   comes from the entitlement. Not Now waits 7 days and asks once more at the next moment, then only
-  from Settings.
+  from Settings. A no at the system's question keeps the sheet open on "Notifications are off",
+  the path to turn them on and Open Settings; a request that fails says "Couldn't ask for
+  notifications" with Try Again (`docs/errors.md` §12).
 - **Settings → Notifications** (`settingsNotifications`, `macSettingsNotifications`). The gateway
   decides what to send, so the preferences go to every gateway with push on (`PushPreferences`):
   - Needs you: Approvals and questions (on), Passwords and sign-ins (on).
@@ -646,14 +666,21 @@ Rules:
     Mode's own fix), never Check Again. A gateway whose Bot Mode reached the wrong server stays
     Offline, and its Check Again only checks; Bot Mode's own row says why. Failed and Not
     registered check again at once.
+  - A gateway whose plugin can't reach the relay, or didn't say, reads "On · The push relay isn't
+    answering" or "On · Couldn't check the push relay", and a card under that gateway gives the
+    cause, that until then what the gateway needs shows only while Hermes is open, and Check Again.
+    The relay's own words stay out of the row; Copy Details carries the HTTP status. A plugin
+    answer this app can't read names the plugin's version and offers Update when it's older than
+    the app needs (`docs/errors.md` §13.1).
   - The Settings row sums it up: "Approvals, replies, tasks · 2 of 3 gateways".
 - **Not asked yet** (`notificationsNotDetermined`): a card at the top with Turn On Notifications
   (ink) and the footer "Hermes asks when it first needs you. You can also turn notifications on
   here." The rows keep their places below it.
-- **Partly off** in iOS Settings (`notificationsSystemOff`): Time Sensitive off adds "Time
-  Sensitive is off for Hermes in iOS Settings, so a Focus holds them back." to the Needs you
-  footer; Live Activities off adds "Live Activities are off for Hermes in iOS Settings, so none
-  show." above the link, or says the last one failed to start.
+- **Partly off** in iOS Settings (`notificationsSystemOff`): Time Sensitive off adds "Time Sensitive
+  is off for Hermes in iOS Settings, so a Focus holds them back." and Open iOS Settings to the Needs
+  you footer, and Setup shows Notifications as Partly set up; Live Activities off adds "Live
+  Activities are off for Hermes in iOS Settings, so none show." above the link, or says the last one
+  failed to start.
 - **Denied** in the system settings (`settingsNotificationsOff`): a card at the top, a bell on
   orange, says Hermes can't reach the person when it needs an answer, and Open iOS Settings (ink;
   Open System Settings on the Mac) opens the system's settings for Hermes
@@ -680,8 +707,10 @@ Rules:
   there. It offers the install only once a check says the plugin is missing, and keeps the review
   from then on; until then (Set Up… on a stopped gateway) it shows its title, Close and a spinner
   after half a second (`pushSetupWaiting`, `PushSetupFlow`). A check that ends without push
-  (offline, not set up for want of permission or a push address, or an error) closes the sheet,
-  and the row says why, with Check Again. A gateway without Bot Mode is asked to link it first
+  (offline, not set up for want of permission or a push address, or an error) keeps the sheet open
+  on "Notifications aren't on for \(gateway) yet" and the row's reason, with Check Again. A plugin
+  that doesn't answer for 60 s ends the wait on "\(gateway) didn't finish turning on notifications",
+  with Check Again, which waits another 60 s. A gateway without Bot Mode is asked to link it first
   (Link Bot Mode…, the docs), with the commands. The first time Bot Mode connects, the one ask
   (`pluginsAsk`) offers push together with the app's other plugins.
 

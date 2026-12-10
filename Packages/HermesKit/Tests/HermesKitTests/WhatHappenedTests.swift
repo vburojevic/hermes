@@ -221,6 +221,10 @@ struct WhatHappenedTests {
         #expect(Notice.finishedLine([finished(.succeeded), finished(.succeeded)]) == "2 background tasks finished · all ok")
         #expect(Notice.finishedLine([finished(.succeeded), finished(.stopped), finished(.lost)])
                 == "3 background tasks finished · 1 ok, 1 stopped, 1 failed")
+        // A lost one names the cause, not just that it was lost (`docs/errors.md` §8.5 process.failed).
+        let lost = FinishedProcess(id: "l", command: "make build", outcome: .lost, output: "")
+        #expect(lost.line().hasSuffix("was lost when the gateway restarted"))
+        #expect(lost.status.hasPrefix("Lost when the gateway restarted"))
         let summary = Notice.finishedSummary([finished(.succeeded), finished(.failed(exitCode: 2))])
         #expect(summary?.parts.map(\.isFailure) == [false, true])
         // One with no details names nothing it doesn't know.

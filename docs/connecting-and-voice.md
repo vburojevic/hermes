@@ -141,6 +141,9 @@ Hermes link says "That isn't a Hermes pairing code."; a `hermesapp` link that is
   (iOS fails the first try while it asks for Local Network access). "Signing in to Bot Mode…" has
   20 s and reads the roster once. If only Bot Mode fails, **Connect Without Bot Mode** saves the
   gateway alone.
+- A failure shows its row from `docs/errors.md` (§5 for the gateway, §7 for Bot Mode) in a card:
+  what happened, why, the fix, and Check Again, which runs the step-by-step check against the
+  code's address and key. A Bot Mode row adds "Chats work without Bot Mode.".
 - An update keeps the saved gateway's Bot Mode when the code has none.
 
 Not built yet:
@@ -157,7 +160,7 @@ Not built yet:
 | Is the backend there, and does it need a sign-in? | `GET /api/status` | `auth_required`, `auth_providers` (`basic` = password), `version` |
 | Is a model provider set up? | `setup.status {profile?}` | Bot Mode only. `provider_configured`; `ready` is true or absent. Not configured → setup's model step (`docs/onboarding.md` §3) |
 | Can a new Bot answer? | `setup.runtime_check {profile}` | After New Bot: `ok: false` skips the Bot's hello |
-| Gateway status | local | The sidebar's gateway shows its state ("Connected to Hermes 0.21.6", "Connected · Studio Mac is busy, replies are slow", "Offline"). In the gateway menu the one in front says "Connected · Bot Mode" or similar; the others show their address |
+| Gateway status | local | The sidebar's gateway shows its state ("Connected to Hermes 0.21.6", "Connected · Studio Mac is busy, replies are slow", "Offline", "Can't reach · trying again", "Needs you · Key rejected", from `StatusWords`, `docs/errors.md` §5.3). In the gateway menu the one in front says "Connected · Bot Mode" or similar; the others show their address |
 
 Not used: `machine.facts`, `verification.status` (whether tests ran in a chat) and `onboarding.*`
 (Hermes Desktop's guided first chat and trial claim, not this app's onboarding).
@@ -201,7 +204,10 @@ Set Up Manually (Add Gateway, `BotEditorView`) takes:
 
 Saving checks first: the API server probe (§3), then, with Bot Mode, the backend's status, sign-in,
 socket and `profiles.list`. Cancelling during the check saves nothing. Plain `http` to an address
-that isn't local shows a warning under the address and under Bot Mode.
+that isn't local shows a warning under the address and under Bot Mode. A failed check shows its
+`docs/errors.md` row in a card under the fields (§6, `editor.*`), with Check Again for the typed
+address and key; a key the Keychain won't save reads `key.keychainWrite`, and a Webapp that keeps
+its session token reads `bot.tokenWithheld`, with the token steps only.
 
 The sheet also explains how to turn the API server on: a snippet for `~/.hermes/.env`
 (`API_SERVER_ENABLED=true`, `API_SERVER_KEY=<40 random characters made on the device>`,
@@ -230,6 +236,13 @@ The sheet also explains how to turn the API server on: a snippet for `~/.hermes/
   the saved ones. While the Keychain can't be read yet, nothing is read and the gateway says
   "Hermes can't read this gateway's key from the Keychain right now". It tries again on its own,
   as the app comes back, and when the device unlocks.
+- A key or sign-in is called missing ("No API key is saved", Bot Mode's sign-in ask) only when its
+  addresses checked out and the Keychain answered that nothing is saved (`BotStore.foundNone`). A
+  read the Keychain refuses (an item saved before the protection class above, read at a locked
+  wake; a Keychain that fails for a moment) reads as "can't read the key right now" too, and the
+  gateway keeps trying: its checks, the app coming to the front and the device unlocking read it
+  again (`BotStore.needsAnotherRead`). The refusal is logged as its OSStatus alone, in the
+  connection log.
 - Removing a gateway deletes its key, its Bot Mode credential, its cached transcripts and sent
   images, its Inspector tabs and its web data on this device. Its chats stay on the gateway.
 - Its web data (the Preview's cookies and storage, and the in-app browser's sign-ins) goes at the
@@ -365,13 +378,16 @@ an iPad scene in the background) stops until one does.
   network at all there are no attempts: the route coming back connects. For the first 20 s after a
   drop the app says "Reconnecting…", not offline.
 - **A name this device can't look up** (`URLError` `.cannotFindHost`, `.dnsLookupFailed`) says
-  so, apart from a gateway that refused the connection (`HermesError.Reason.nameNotFound`): "This
-  device can't find <host>.", for the gateway and the Bots alike (the Bots name the backend's own
-  host). For a tailnet name the fix is Tailscale's resolver, not Tailscale itself: Tailscale can be
-  connected while macOS has no MagicDNS resolver (`scutil --dns` lists no tailnet domain), so the
-  suggestion is to turn Use Tailscale DNS settings off and on in the Tailscale menu, or reconnect
-  Tailscale. Any other name: check its spelling and this device's network. It keeps retrying, as a
-  refused connection does: the resolver can come back by itself.
+  so, apart from a gateway that refused the connection (`HermesError.Reason.nameNotFound`): "Can't
+  find <host>", for the gateway and the Bots alike (the Bots name the backend's own host), as
+  `conn.dns` in `docs/errors.md` §5.2. For a tailnet name the fix is Tailscale's resolver, not
+  Tailscale itself: Tailscale can be connected while the device has no MagicDNS resolver (`scutil
+  --dns` lists no tailnet domain). With Tailscale up (`RouteWatcher.vpnUp`: a `utun` holds a
+  tailnet address, `TailscaleInterface`) the row says "MagicDNS isn't answering on this
+  <device>."; without it, that Tailscale or MagicDNS is off. Any other tunnel doesn't count.
+  The fix is to turn on Use Tailscale DNS, or use the gateway's 100.x address. Any other name:
+  check its spelling and this device's network. It keeps retrying, as a refused connection does:
+  the resolver can come back by itself.
 - A change of network route (`NWPathMonitor`) reconnects at once, or probes an open socket, which
   often dies silently on the old route. Coming to the front probes the socket unless it was heard
   from in the last 12 s.
@@ -414,7 +430,7 @@ an iPad scene in the background) stops until one does.
   shows its warning and doesn't connect by itself.
 - A gateway on `localhost` shows "Other devices can't reach this address" instead of a code.
 - The code is frosted until Show Code and frosted again after switching apps.
-- A wrong key fails with "Hermes rejected the API key"; a gateway without the needed capabilities
+- A wrong key fails with "<name> didn't accept the key"; a gateway without the needed capabilities
   asks for `hermes update`.
 - Stopping the mock backend shows "Reconnecting…", then offline; starting it again reconnects
   without a tap.
@@ -437,9 +453,9 @@ an iPad scene in the background) stops until one does.
 - A gateway at a name that can't be found
   (`-HERMES_BOOTSTRAP_URL https://hermes-gateway.invalid:18642`,
   `-HERMES_BOOTSTRAP_BACKEND https://hermes-backend.invalid:19119`; `https`, because plain `http`
-  to a name off the local network stops at "This connection must use HTTPS." first) says "This
-  device can't find hermes-gateway.invalid." and the Bots "This device can't find
-  hermes-backend.invalid.", never "Can't reach Hermes".
+  to a name off the local network stops at "This connection must use HTTPS." first) says "Can't
+  find hermes-gateway.invalid" and the Bots "Bot Mode: Can't find hermes-backend.invalid", never
+  "Can't reach Hermes". A `*.ts.net` name says what MagicDNS is doing and offers Check Again.
 - With the gateway unreachable, Talk says so, offers Try Again, and keeps what was said as
   the chat's draft.
 

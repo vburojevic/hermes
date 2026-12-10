@@ -266,9 +266,9 @@ struct ChatScreen: View {
             showsPermissions = false
         }
         .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
-            // A chat that can't send pictures doesn't take them (the composer's own drop says so).
-            guard conversation.supportsImages else { return false }
-            AttachmentLoader.load(providers) { conversation.attachments.append($0) }
+            // Every drop is taken, and what this chat can't send is said in the composer's
+            // "Can't Attach" alert, never refused silently (`docs/errors.md` §10.1).
+            AttachmentLoader.load(providers, into: conversation)
             return true
         }
         #if DEBUG
@@ -498,14 +498,8 @@ struct ChatScreen: View {
             // An existing chat on its way: no greeting, no centred composer, and the chat's shape
             // if it takes a moment.
             ChatSkeleton()
-        case .failed(let error) where conversation.isEmpty:
-            StateMessage(
-                symbol: "exclamationmark.bubble",
-                title: String(localized: "Couldn't load this chat"),
-                message: error.errorDescription,
-                actionTitle: String(localized: "Try Again"),
-                action: conversation.reload
-            )
+        case .failed(let problem) where conversation.isEmpty:
+            ChatLoadProblem(problem: problem, conversation: conversation)
         default:
             if conversation.isEmpty, let roster, let name = conversation.botName {
                 if roster.hasLoaded || roster.state.isOnline {
@@ -586,11 +580,11 @@ struct ChatScreen: View {
             GlassEffectContainer(spacing: 10) {
                 VStack(spacing: 10) {
                     if let notice = conversation.refusedNotice {
-                        RefusedBanner(notice: notice, onRetry: conversation.retryRefused) { conversation.refusedNotice = nil }
+                        ChatRefusalNotice(notice: notice, conversation: conversation)
                             .glassEffectID("refused", in: bottomGlass)
                             .transition(ComposerView.rowAppears)
                     } else if let banner = conversation.banner {
-                        ErrorBanner(error: banner) { conversation.banner = nil }
+                        ChatProblemBanner(problem: banner, conversation: conversation)
                             .glassEffectID("banner", in: bottomGlass)
                             .transition(ComposerView.rowAppears)
                     }
@@ -986,12 +980,8 @@ private struct BotModeBanner: View {
 
     var body: some View {
         switch roster.state {
-        case .failed(let message):
-            BotModeProblem(roster: roster, message: message, needsSignIn: false)
-                .padding(.horizontal, 12)
-                .frame(maxWidth: Theme.readableWidth + 40)
-        case .signInRequired(let message):
-            BotModeProblem(roster: roster, message: message, needsSignIn: true)
+        case .failed(let problem), .signInRequired(let problem):
+            BotModeProblem(roster: roster, problem: problem)
                 .padding(.horizontal, 12)
                 .frame(maxWidth: Theme.readableWidth + 40)
         default:
@@ -1014,41 +1004,37 @@ struct ConnectionBanner: View {
         if case .failed(let error) = workspace.connection, let refusal = error.accessRefusal {
             accessBanner(refusal)
         } else if case .failed(let error) = workspace.connection {
+            let problem = Problem.of(error, in: workspace.problemContext)
+            // Hermes's own words stay as it gave them; the app's own line names the gateway.
+            let headline = error.errorDescription == error.problem.message ? problem.message : error.errorDescription ?? problem.message
+            let action = problem.bannerAction
             HStack(spacing: 10) {
                 Image(systemName: "bolt.horizontal.circle")
                     .foregroundStyle(Theme.warning)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(error.errorDescription ?? "")
+                    Text(headline)
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Theme.primaryText)
-                    if let suggestion = error.recoverySuggestion {
-                        Text(suggestion)
+                    if let suggestion = error.recoverySuggestion(in: workspace.problemContext) {
+                        Text(problemCopy: suggestion)
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
                 }
                 Spacer(minLength: 8)
-                if error == .missingAPIKey || error == .unauthorized {
-                    Button("Edit Gateway") {
-                        router?.sheet = .editGateway(workspace.bot)
-                    }
+                Button(action.title) { perform(action) }
                     .cardButton()
                     .controlSize(.small)
-                } else if Self.isDeviceSetting(error) {
-                    // A setting on this device is in the way (`docs/setup.md` §4.15).
-                    Button("Open Settings") { DeviceSetup.openSettings(.localNetwork) }
-                        .cardButton()
-                        .controlSize(.small)
-                } else {
-                    Button("Retry") {
-                        Task { await workspace.connect() }
-                    }
-                    .cardButton()
-                    .controlSize(.small)
-                }
             }
             .padding(12)
             .glassEffect(.regular, in: .rect(cornerRadius: 16))
+            // The banner has room for one button, so the error's domain and code are a long press
+            // or a right-click away (`docs/errors.md` §5).
+            .contextMenu {
+                if let detail = problem.detail {
+                    Button("Copy Details", systemImage: "doc.on.doc") { Pasteboard.copy(detail.text) }
+                }
+            }
             .padding(.horizontal, 12)
             .padding(.top, 4)
             .frame(maxWidth: Theme.readableWidth + 40)
@@ -1106,89 +1092,14 @@ struct ConnectionBanner: View {
         }
     }
 
-    /// Local Network, Wi-Fi or Mobile Data turned off for Hermes.
-    static func isDeviceSetting(_ error: HermesError) -> Bool {
-        guard case .unreachable(_, let reason) = error else { return false }
-        return reason == .localNetworkDenied || reason == .mobileDataOff || reason == .wifiOff
-    }
-}
-
-/// Hermes refused a message for a reason the app can't wait out (`refusedBanner`,
-/// `docs/chat.md` §4d): its words, never red, Try Again where sending again can help, and Dismiss.
-struct RefusedBanner: View {
-    let notice: RefusedNotice
-    let onRetry: () -> Void
-    let onDismiss: () -> Void
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "hand.raised")
-                .foregroundStyle(Theme.secondaryText)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Hermes didn't take this message")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.primaryText)
-                Text(notice.line)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            // Not where sending again can't help now (`refusedBannerSettle`).
-            if notice.offersRetry {
-                Button("Try Again", action: onRetry)
-                    .prominentGlassButton()
-                    .controlSize(.small)
-            }
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(Theme.secondaryText)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                    .padding(.vertical, -14)
-                    .padding(.trailing, -10)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss")
+    /// The banner's button (`docs/errors.md` §2): Edit Gateway for a key, the Settings pane for
+    /// the cause it shows (`docs/setup.md` §4.15), otherwise one more connect.
+    private func perform(_ action: Problem.Action) {
+        switch action {
+        case .editGateway: router?.sheet = .editGateway(workspace.bot)
+        case .openSettings(let page): DeviceSetup.openSettings(page == .localNetwork ? .localNetwork : .app)
+        default: Task { await workspace.connect() }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .glassEffect(.regular, in: .rect(cornerRadius: 16))
-    }
-}
-
-/// A dismissible error above the composer.
-struct ErrorBanner: View {
-    let error: HermesError
-    let onDismiss: () -> Void
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "exclamationmark.circle.fill")
-                .foregroundStyle(Theme.danger)
-            Text(error.errorDescription ?? "")
-                .font(.footnote)
-                .foregroundStyle(Theme.primaryText)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(Theme.secondaryText)
-                    // 44pt to hit, without making the banner taller.
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                    .padding(.vertical, -14)
-                    .padding(.trailing, -10)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .glassEffect(.regular, in: .rect(cornerRadius: 16))
     }
 }
 

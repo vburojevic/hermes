@@ -23,6 +23,7 @@ struct ComposerView: View {
     @AppStorage(PreferenceKey.sendWithReturn) private var sendWithReturn = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(WindowRouter.self) private var router: WindowRouter?
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -33,6 +34,8 @@ struct ComposerView: View {
     @State private var showsCamera = false
     /// Camera access was turned off: the system camera would open black.
     @State private var showsCameraDenied = false
+    /// Screen Time or a profile blocks the camera, so Settings can't turn it on.
+    @State private var cameraRestricted = false
     @State private var dictation = DictationController()
     @State private var showsMicrophoneDenied = false
     /// Voice messages (`docs/voice.md` §2): the recorder, and the finger holding the microphone.
@@ -41,9 +44,10 @@ struct ComposerView: View {
     @State private var panelWidth: CGFloat = 360
     /// A press too short to be a message: "Hold to record" shows in the field for a moment.
     @State private var showsHoldHint = false
-    @State private var recordingFailure: String?
+    @State private var recordingFailure: Problem?
+    /// A finished recording that couldn't be kept: Try Again keeps and sends it.
+    @State private var unkeptRecording: VoiceRecorder.Recording?
     @State private var sentVoiceMessages = 0
-    @State private var attachError: String?
     @State private var slashSelection: SlashChoice.ID?
     /// Escape turned the query starting here back into plain text.
     @State private var dismissedQueryStart: Int?
@@ -155,32 +159,26 @@ struct ComposerView: View {
             photoSelection = []
             Task {
                 for item in items {
-                    if let data = try? await item.loadTransferable(type: Data.self),
-                       let attachment = await ImageAttachment.make(from: data) {
-                        conversation.attachments.append(attachment)
-                    }
+                    // A photo that didn't load is said, never dropped (`docs/errors.md` §10.1).
+                    await conversation.attachPicture(try? await item.loadTransferable(type: Data.self))
                 }
             }
         }
         .fileImporter(isPresented: $showsFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
-                Task { await attachFiles(urls) }
+                Task { await conversation.attachFiles(urls) }
             case .failure(let error):
                 // The picker couldn't hand the file over: said, never dropped (`docs/composer.md` §2).
                 if (error as? CocoaError)?.code != .userCancelled {
-                    attachError = String(localized: "What you picked couldn't be opened. Try picking it again.")
+                    conversation.attachProblems.append(.attachPickFailed(error))
                 }
             }
         }
         #if os(iOS)
         .fullScreenCover(isPresented: $showsCamera) {
             CameraPicker { data in
-                Task {
-                    if let attachment = await ImageAttachment.make(from: data) {
-                        conversation.attachments.append(attachment)
-                    }
-                }
+                Task { await conversation.attachPicture(data) }
             }
             .ignoresSafeArea()
         }
@@ -195,16 +193,21 @@ struct ComposerView: View {
         }
         // The Bot's face listens while the person dictates (`docs/bot-faces.md` §5.1).
         .onChange(of: dictation.isActive) { _, active in conversation.isDictating = active }
-        .alert("Can't Attach", isPresented: Binding(get: { attachError != nil }, set: { if !$0 { attachError = nil } })) {
+        // `docs/errors.md` §10.1: one line per file that couldn't be attached, and Set Up Bot Mode
+        // when Bot Mode is what would take it.
+        .alert(
+            Problem.attachTitle,
+            isPresented: Binding(get: { !conversation.attachProblems.isEmpty }, set: { if !$0 { conversation.attachProblems = [] } })
+        ) {
+            if conversation.attachProblems.contains(where: { $0.actions.contains(.setUpBotMode) }) {
+                Button(Problem.Action.setUpBotMode.title) { _ = conversation.perform(.setUpBotMode, router: router) }
+            }
             Button("OK", role: .cancel) {}
         } message: {
-            Text(attachError ?? "")
+            Text(Problem.attachMessage(conversation.attachProblems))
         }
-        .alert("Can't Send the Voice Message", isPresented: Binding(get: { recordingFailure != nil }, set: { if !$0 { recordingFailure = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(recordingFailure ?? "")
-        }
+        // `docs/errors.md` §9.3: what went wrong with the voice message, why, and Try Again.
+        .modifier(VoiceMessageAlert(failure: $recordingFailure, onRetry: retryRecording, onDismiss: { unkeptRecording = nil }))
         .sensoryFeedback(.success, trigger: sentVoiceMessages)
         .onChange(of: recorder.phase) { _, phase in
             // Locked, in Review or gone: the finger no longer drives the recording.
@@ -214,19 +217,15 @@ struct ComposerView: View {
             if let failure { recordingFailure = failure }
         }
         // `docs/setup.md` §4.15: the way to the setting on every platform.
-        .alert("Microphone is off for Hermes", isPresented: $showsMicrophoneDenied) {
-            Button("Open Settings") { DeviceSetup.openSettings(.microphone) }
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("\(DeviceSetup.settingsPath(for: .microphone)) Until then you can't dictate or send voice messages; you can keep typing.")
-        }
+        .modifier(PermissionOffAlert(
+            pane: .microphone, isPresented: $showsMicrophoneDenied,
+            fallback: String(localized: "Until then you can't dictate or send voice messages; you can keep typing.")))
         #if os(iOS)
-        .alert("Camera is off for Hermes", isPresented: $showsCameraDenied) {
-            Button("Open Settings") { DeviceSetup.openSettings(.camera) }
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("\(DeviceSetup.settingsPath(for: .camera)) You can still pick photos from your library.")
-        }
+        // Blocked by Screen Time or a profile says who can allow it, with no Open Settings
+        // (`docs/errors.md` §12 `perm.camera`).
+        .modifier(PermissionOffAlert(
+            pane: .camera, restricted: cameraRestricted, isPresented: $showsCameraDenied,
+            fallback: String(localized: "You can still pick photos from your library.")))
         #endif
         // The composer changes height in one step and what comes into it fades in (an eased
         // height would slide the field under a row still fading in); the chat above eases to
@@ -288,7 +287,7 @@ struct ComposerView: View {
             }
             guard !Task.isCancelled, !Self.attachedFromLaunch else { return }
             Self.attachedFromLaunch = true
-            await attachFiles(paths.split(separator: "|").map { URL(filePath: String($0)) })
+            await conversation.attachFiles(paths.split(separator: "|").map { URL(filePath: String($0)) })
         }
         #endif
         .task(id: pathToken) {
@@ -324,7 +323,6 @@ struct ComposerView: View {
             pathItems = []
             peek = nil
             skillPeek = nil
-            attachError = nil
             photoSelection = []
         }
         .onChange(of: field.query) { _, query in
@@ -472,7 +470,7 @@ struct ComposerView: View {
                         onKey: handleKey,
                         onPeek: { peek = $0 },
                         onPasteImages: pasteImages,
-                        onPasteFiles: { urls in await attachFiles(urls) }
+                        onPasteFiles: { urls in await conversation.attachFiles(urls) }
                     )
                     .padding(.horizontal, 18)
                     .padding(.top, 15)
@@ -518,7 +516,7 @@ struct ComposerView: View {
                         DictationRow(dictation: dictation, onCancel: cancelDictation, onDone: finishDictation, onLanguage: restartDictation)
                             .transition(.opacity.animation(reduceMotion ? nil : Theme.snappy))
                     } else if let failure = dictation.failure {
-                        DictationFailureRow(message: failure, onRetry: startDictation, onDismiss: dictation.dismissFailure)
+                        DictationFailureRow(problem: failure, onRetry: startDictation, onDismiss: dictation.dismissFailure)
                             .transition(.opacity.animation(reduceMotion ? nil : Theme.snappy))
                     } else {
                         controls
@@ -672,7 +670,7 @@ struct ComposerView: View {
                 hold: hold,
                 cancelDistance: panelWidth / 2,
                 onDictate: startDictation,
-                onRecord: startRecording,
+                onRecord: { startRecording() },
                 onSend: sendRecording,
                 onCancel: deleteRecording,
                 onLock: { recorder.lock() }
@@ -876,50 +874,20 @@ struct ComposerView: View {
 
     private func pasteImages(_ images: [PlatformImage]) {
         guard conversation.supportsImages else {
-            attachError = String(localized: "This chat can't send pictures. Turn on Bot Mode to send them.")
+            conversation.attachProblems.append(.attachNoPictures())
             return
         }
         Task {
             for image in images {
                 // Encoded off the main thread: a full-size photo took a noticeable moment.
                 #if os(iOS)
-                guard let data = await Task.detached(priority: .userInitiated, operation: { image.pngData() }).value else { continue }
+                let data = await Task.detached(priority: .userInitiated, operation: { image.pngData() }).value
                 #else
-                guard let data = image.tiffRepresentation else { continue }
+                let data = image.tiffRepresentation
                 #endif
-                if let attachment = await ImageAttachment.make(from: data) {
-                    conversation.attachments.append(attachment)
-                }
+                await conversation.attachPicture(data)
             }
         }
-    }
-
-    // MARK: Files
-
-    /// Images become image attachments; anything else goes as a file. The API server can only
-    /// take files it can read as text.
-    private func attachFiles(_ urls: [URL]) async {
-        var problems: [String] = []
-        for url in urls {
-            if UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true, conversation.supportsImages {
-                let data = await Task.detached(priority: .userInitiated) { try? FileAttachment.read(url).data }.value
-                if let data, let attachment = await ImageAttachment.make(from: data) {
-                    conversation.attachments.append(attachment)
-                    continue
-                }
-            }
-            do {
-                let file = try await Task.detached { try FileAttachment.load(url) }.value
-                if !conversation.usesGateway, file.inlineText == nil {
-                    problems.append(String(localized: "“\(file.name)” isn't text, and this chat can only send text files and PDFs. Turn on Bot Mode to send any file."))
-                    continue
-                }
-                conversation.files.append(file)
-            } catch {
-                problems.append(error.localizedDescription)
-            }
-        }
-        if !problems.isEmpty { attachError = problems.joined(separator: "\n") }
     }
 
     // MARK: Dictation
@@ -956,12 +924,12 @@ struct ComposerView: View {
 
     // MARK: Voice messages
 
-    private func startRecording() {
+    private func startRecording(locked: Bool = false) {
         if dictation.isActive { finishDictation() }
         focused.wrappedValue = false
         recorder.contextualStrings = SpeechVocabulary.words(workspace: workspace, conversation: conversation)
         Task {
-            if await !recorder.start() { showsMicrophoneDenied = true }
+            if await !recorder.start(locked: locked) { showsMicrophoneDenied = true }
         }
     }
 
@@ -992,16 +960,34 @@ struct ComposerView: View {
             let transcript = recording.transcript
             if transcript.isEmpty, !conversation.usesGateway {
                 try? FileManager.default.removeItem(at: recording.file)
-                recordingFailure = String(localized: "No words were heard in it, and this chat can only send words. Try again, or type.")
+                recordingFailure = .messageNoWords
                 return
             }
-            do {
-                let kept = try VoiceMessageStore.keep(recording.file, as: VoiceMessageFile.name())
-                conversation.sendVoiceMessage(transcript: transcript, recording: kept)
-                sentVoiceMessages += 1
-            } catch {
-                recordingFailure = error.localizedDescription
-            }
+            keepAndSend(recording)
+        }
+    }
+
+    /// Keeps the recording in the chat's store and sends it. When it can't be kept, the recording
+    /// stays for Try Again (`docs/errors.md` §9.3, `voice.messageKeep`).
+    private func keepAndSend(_ recording: VoiceRecorder.Recording) {
+        do {
+            let kept = try VoiceMessageStore.keep(recording.file, as: VoiceMessageFile.name())
+            unkeptRecording = nil
+            conversation.sendVoiceMessage(transcript: recording.transcript, recording: kept)
+            sentVoiceMessages += 1
+        } catch {
+            unkeptRecording = recording
+            recordingFailure = .messageKeep(error)
+        }
+    }
+
+    /// Try Again on the voice message alert: keep the recording again, or start a new one
+    /// hands-free, since no finger is holding the button.
+    private func retryRecording(_ problem: Problem) {
+        if problem.id == "voice.messageKeep", let recording = unkeptRecording {
+            keepAndSend(recording)
+        } else {
+            startRecording(locked: true)
         }
     }
 
@@ -1076,14 +1062,19 @@ struct ComposerView: View {
                 if DeviceCamera.isAvailable {
                     Button("Camera", systemImage: "camera") {
                         let access = AVCaptureDevice.authorizationStatus(for: .video)
-                        if access == .denied || access == .restricted { showsCameraDenied = true } else { showsCamera = true }
+                        if access == .denied || access == .restricted {
+                            cameraRestricted = access == .restricted
+                            showsCameraDenied = true
+                        } else {
+                            showsCamera = true
+                        }
                     }
                     .disabled(!conversation.supportsImages)
                 }
                 #endif
             } header: {
                 // Why they're greyed out (`docs/setup.md` §3).
-                if !conversation.supportsImages { Text("This model can't read pictures") }
+                if !conversation.supportsImages { Text("This chat can't send pictures.") }
             }
             Button("Files", systemImage: "folder") { showsFileImporter = true }
             if !conversation.isBotChat, conversation.usesGateway {
@@ -1107,12 +1098,8 @@ struct ComposerView: View {
                 Divider()
             }
             Button("Paste", systemImage: "doc.on.clipboard") {
-                guard let data = Pasteboard.imageData() else { return }
-                Task {
-                    if let attachment = await ImageAttachment.make(from: data) {
-                        conversation.attachments.append(attachment)
-                    }
-                }
+                let data = Pasteboard.imageData()
+                Task { await conversation.attachPicture(data) }
             }
             .disabled(!Pasteboard.hasImage || !conversation.supportsImages)
         } label: {
@@ -1412,13 +1399,51 @@ private struct DictationRow: View {
     }
 }
 
-/// Dictation couldn't start or stopped with an error: what happened, Try Again and close.
+/// The voice message alert (`docs/errors.md` §9.3): its own modifier, so the composer's long
+/// modifier chain stays within what the type checker can solve in time.
+private struct VoiceMessageAlert: ViewModifier {
+    @Binding var failure: Problem?
+    let onRetry: (Problem) -> Void
+    let onDismiss: () -> Void
+
+    private var isPresented: Binding<Bool> {
+        Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })
+    }
+
+    func body(content: Content) -> some View {
+        content.alert(failure?.headline ?? "", isPresented: isPresented, presenting: failure) { problem in
+            if problem.actions.contains(.tryAgain) {
+                Button("Try Again") { onRetry(problem) }
+            }
+            Button("OK", role: .cancel, action: onDismiss)
+        } message: { problem in
+            Text(Self.message(for: problem))
+        }
+    }
+
+    /// The cause, the fix and the fallback, one after another.
+    private static func message(for problem: Problem) -> String {
+        var parts: [String] = []
+        if let cause = problem.cause { parts.append(cause) }
+        parts += problem.fix
+        if let fallback = problem.fallback { parts.append(fallback) }
+        return parts.joined(separator: " ")
+    }
+}
+
+/// Dictation couldn't start or stopped with an error: what happened and why (`docs/errors.md`
+/// §9.3), Try Again when trying again can help, and close.
 private struct DictationFailureRow: View {
-    let message: String
+    let problem: Problem
     let onRetry: () -> Void
     let onDismiss: () -> Void
 
     @Environment(\.composerSizing) private var sizing
+
+    /// The cause, or the fix when the row has no cause ("Talking is the input.").
+    private var reason: String? {
+        problem.cause ?? problem.fix.first
+    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -1426,15 +1451,26 @@ private struct DictationFailureRow: View {
                 .composerGlyph(13, weight: .semibold)
                 .foregroundStyle(Theme.warning)
                 .accessibilityHidden(true)
-            Text(message)
-                .font(.footnote)
-                .foregroundStyle(Theme.secondaryText)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Try Again", action: onRetry)
-                .font(.footnote.weight(.semibold))
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.primaryText)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(problem.headline)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                if let reason {
+                    Text(reason)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.secondaryText)
+                }
+            }
+            .lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            // A call holding the microphone won't let go on a retry; Talk is the input then.
+            if problem.actions.contains(.tryAgain) {
+                Button("Try Again", action: onRetry)
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.primaryText)
+            }
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .composerGlyph(12, weight: .semibold)
@@ -1601,24 +1637,26 @@ struct AttachmentStrip: View {
     }
 }
 
-/// Loads dropped or pasted images from item providers.
+/// Loads dropped items from item providers into a chat: pictures as pictures, files through the
+/// same rules as picking them. What can't be attached is said in the "Can't Attach" alert
+/// (`docs/errors.md` §10.1 `file.dropRefused`).
 nonisolated enum AttachmentLoader {
-    static func load(_ providers: [NSItemProvider], add: @escaping @MainActor @Sendable (ImageAttachment) -> Void) {
+    static func load(_ providers: [NSItemProvider], into conversation: ConversationModel) {
         for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
-                    guard let data else { return }
+            let name = provider.suggestedName
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                _ = provider.loadObject(ofClass: URL.self) { url, error in
                     Task { @MainActor in
-                        if let attachment = await ImageAttachment.make(from: data) { add(attachment) }
+                        if let url {
+                            await conversation.attachFiles([url])
+                        } else {
+                            conversation.attachProblems.append(.attachPickFailed(error))
+                        }
                     }
                 }
-            } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url, let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image),
-                          let data = try? Data(contentsOf: url) else { return }
-                    Task { @MainActor in
-                        if let attachment = await ImageAttachment.make(from: data) { add(attachment) }
-                    }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    Task { @MainActor in await conversation.attachPicture(data, name: name) }
                 }
             }
         }

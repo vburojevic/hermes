@@ -44,6 +44,9 @@ final class TalkSession: Identifiable, TalkDisplay {
     private(set) var engine: Engine = .hermesVoice
     private(set) var phase: Phase = .connecting
     private(set) var startedAt: Date?
+    /// Why the gateway lost the last turn's words (`voice.transcribeLost`); its audio is kept for
+    /// Try Again, and nothing empty is sent.
+    private(set) var lostWords: String?
     /// A short note above the caption ("Switched to Hermes Voice"), for 6 s.
     private(set) var notice: String? {
         didSet {
@@ -194,10 +197,42 @@ final class TalkSession: Identifiable, TalkDisplay {
         case .question: return String(localized: "Question")
         case .needsTyping: return String(localized: "Needs you to type")
         case .onHold: return String(localized: "On hold")
-        case .offline: return String(localized: "Can't reach \(workspace.bot.name)")
-        case .noMicrophone: return String(localized: "Microphone is off")
-        case .failed: return String(localized: "Talk stopped")
+        // The card under the face says what failed; the state's name stays a word.
+        case .offline: return problem?.status ?? String(localized: "Offline")
+        case .noMicrophone: return String(localized: "Microphone off")
+        case .failed: return String(localized: "Stopped")
         }
+    }
+
+    /// What stopped the call, shown on its card (`docs/errors.md` §9.1). "Can't reach" only when
+    /// the cause is the connection; a refused key or sign-in says so instead.
+    var problem: Problem? {
+        switch phase {
+        case .offline: Problem.talkOffline(cause: offlineCause, bot: workspace.bot.name)
+        case .noMicrophone: Problem.talkNoMicrophone(speaker: speakerName, path: DeviceSetup.settingsPath(for: .microphone))
+        case .failed(let cause): Problem.talkStopped(cause: cause)
+        default: lostWords.map { Problem.transcribeLost(reason: $0) }
+        }
+    }
+
+    /// Why the gateway or Bot Mode isn't there, when the app knows; nil when it only knows it
+    /// isn't connected.
+    private var offlineCause: Problem? {
+        let device = VoiceSetup.deviceKind
+        if conversation.isBotChat {
+            guard let roster = workspace.roster, let backend = workspace.bot.backend else { return nil }
+            let context = Problem.Context(backend.url, place: .backend, name: workspace.bot.name, device: device)
+            switch roster.stop {
+            case .refused?: return Problem.of(BackendClient.Failure.signInRequired, in: context)
+            case .tokenWithheld?: return Problem.of(BackendClient.Failure.tokenNotFound, in: context)
+            case .wrongServer?: return Problem.of(BackendClient.Failure.notHermes, in: context)
+            case nil: break
+            }
+            if case .signInRequired = roster.state { return Problem.of(BackendClient.Failure.signInRequired, in: context) }
+            return nil
+        }
+        guard case .failed(let error) = workspace.connection else { return nil }
+        return Problem.of(error, in: Problem.Context(workspace.bot.baseURL, name: workspace.bot.name, device: device))
     }
 
     /// The big words: settled, then still changing (lighter). While speaking, the sentence being
@@ -229,12 +264,9 @@ final class TalkSession: Identifiable, TalkDisplay {
             return (String(localized: "I need you to type that. It's on the card below."), "")
         case .onHold:
             return ("", String(localized: "The call carries on when the other audio ends."))
-        case .offline:
-            return ("", String(localized: "Talk needs a connection to your gateway. What you said is kept as a draft."))
-        case .noMicrophone:
-            return ("", String(localized: "\(speakerName) needs the microphone to hear you. Speech is turned into text on this device."))
-        case .failed(let message):
-            return ("", message)
+        case .offline, .noMicrophone, .failed:
+            // Their card says what happened and how to fix it.
+            return nil
         }
     }
 
@@ -360,6 +392,7 @@ final class TalkSession: Identifiable, TalkDisplay {
             guard let self else { return }
             VoiceSetup.of(self.workspace).noteSpeechFailure(why, profile: self.conversation.botName)
         }
+        voice.onTranscriptionLost = { [weak self] why in self?.lostWords = why }
         voice.onTranscriptionFellBack = { [weak self] why in
             guard let self else { return }
             self.transcribesOnDevice = true
@@ -449,6 +482,12 @@ final class TalkSession: Identifiable, TalkDisplay {
 
     /// Offline or failed → Try Again; no microphone after the person fixed Settings.
     func retry() {
+        if problem?.id == "voice.transcribeLost" {
+            // The card comes back with the new reason if the gateway fails again.
+            lostWords = nil
+            voice.retryLostTurn()
+            return
+        }
         Task {
             if let roster = workspace.roster, conversation.isBotChat || !workspace.connection.isOnline {
                 await roster.reconnectNow()
@@ -677,6 +716,11 @@ final class TalkSession: Identifiable, TalkDisplay {
     private func deliver(_ words: String, endedAt: TimeInterval) {
         // Noise the transcriber wrote down as "." is nobody's turn.
         guard SpokenAnswers.hasWords(words) else { return }
+        // Words arrived (said again, or the lost turn tried again): the lost turn is settled.
+        if lostWords != nil {
+            lostWords = nil
+            voice.forgetLostTurn()
+        }
         noteShownApproval()
         if let approval = conversation.pendingApproval {
             answer(approval, with: words)
@@ -1078,6 +1122,8 @@ protocol TalkDisplay: AnyObject, Observable {
     var caption: (settled: String, lighter: String)? { get }
     var hint: String? { get }
     var notice: String? { get }
+    /// What stopped the call, with its fix, on a card in place of the caption.
+    var problem: Problem? { get }
     /// The room is as loud as the person: offer Voice Isolation.
     var isLoudRoom: Bool { get }
     /// Why the call can't use the gateway's voice, with how to set it up (`docs/voice.md` §6.1).

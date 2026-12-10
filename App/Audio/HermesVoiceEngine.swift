@@ -76,6 +76,9 @@ final class HermesVoiceEngine {
     var onVoiceFellBack: ((String) -> Void)?
     /// The gateway couldn't transcribe and the device took over, with Hermes's reason.
     var onTranscriptionFellBack: ((String) -> Void)?
+    /// A turn's words were lost on the gateway, with why (`voice.transcribeLost`). Its audio is
+    /// kept: `retryLostTurn()` sends it again.
+    var onTranscriptionLost: ((String) -> Void)?
     /// A phone call or Siri took the audio (true) or gave it back (false).
     var onInterruption: ((Bool) -> Void)?
     /// Muted or unmuted, from the call or the system (Realtime follows).
@@ -85,9 +88,15 @@ final class HermesVoiceEngine {
 
     @ObservationIgnored private var lease: AudioLease?
     @ObservationIgnored private var input: (any TalkTranscriber)?
+    /// The gateway transcriber holding a lost turn's audio, kept past a fall back to the device.
+    @ObservationIgnored private var lostTurnHolder: GatewayTranscriber?
     @ObservationIgnored private var contextualStrings: [String] = []
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var ears = TalkEars()
+    /// A gateway turn opened over the Bot, so its words ("stop") can stop it.
+    @ObservationIgnored private var overBot = OverBotTurn()
+    /// Opening and dropping turns run one after another, in the order the ears decided them.
+    @ObservationIgnored private var turnCalls: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var prefersSpeaker = true
     @ObservationIgnored private var endingTurn = false
@@ -200,7 +209,7 @@ final class HermesVoiceEngine {
         } catch {
             guard attempt == generation else { return false }
             await stop()
-            state = .failed(error.localizedDescription)
+            state = .failed(Problem.voiceCause(error, device: VoiceSetup.deviceKind))
             return false
         }
     }
@@ -254,12 +263,13 @@ final class HermesVoiceEngine {
             guard attempt == generation else { return }
             downloadProgress = nil
             await stop()
-            state = .failed(error.localizedDescription)
+            state = .failed(Problem.voiceCause(error, device: VoiceSetup.deviceKind))
         }
     }
 
     private var deviceConfiguration: SpeechInput.Configuration {
-        SpeechInput.Configuration(model: .conversation, locale: TalkPreferences.language ?? .current, contextualStrings: contextualStrings)
+        SpeechInput.Configuration(
+            model: .conversation, locale: TalkPreferences.language ?? .current, contextualStrings: contextualStrings, device: VoiceSetup.deviceKind)
     }
 
     /// The device's speech model, downloaded if it must be (the progress shows on the call).
@@ -283,6 +293,7 @@ final class HermesVoiceEngine {
         guard let lease, let gateway = input as? GatewayTranscriber else { return }
         let attempt = generation
         input = nil
+        overBot = OverBotTurn()
         await gateway.cancel()
         onTranscriptionFellBack?(why)
         do {
@@ -298,17 +309,21 @@ final class HermesVoiceEngine {
         } catch {
             guard attempt == generation else { return }
             downloadProgress = nil
-            state = .failed(error.localizedDescription)
+            state = .failed(Problem.voiceCause(error, device: VoiceSetup.deviceKind))
         }
     }
 
     func stop() async {
         generation += 1
+        lostTurnHolder = nil
         if let cueChain { lease?.graph.removePlayer(cueChain) }
         cueChain = nil
         tasks.forEach { $0.cancel() }
         tasks = []
+        turnCalls?.cancel()
+        turnCalls = nil
         ears = TalkEars(pause: pause)
+        overBot = OverBotTurn()
         if isMuted { setMuted(false) }
         let input = input
         let player = player
@@ -420,9 +435,9 @@ final class HermesVoiceEngine {
                 Self.logger.info("\(self.isLoudRoom ? "loud room" : "room quieter", privacy: .public): ceiling \(ceiling) dB, person \(person) dB")
             }
             if !wasHearing, ears.isHearingPerson, !ears.isBotSpeaking {
-                Task { await input?.personStarted() }
+                callInput { await $0.personStarted() }
             }
-            (input as? SpeechInput)?.setGate(ears.gateThreshold)
+            input?.setGate(ears.gateThreshold)
         case .level(let level):
             inputLevel = level
         case .failed, .unavailable:
@@ -442,10 +457,35 @@ final class HermesVoiceEngine {
             case .duck: player?.duck(true)
             case .restore: player?.duck(false)
             case .bargeIn: bargeInNow()
-            case .discardHeard: Task { await input?.dropTurn() }
+            case .discardHeard: callInput { await $0.dropTurn() }
             case .endTurn: Task { await endTurn() }
             case nil: break
             }
+            overBotStep(overBot.decided(decision.action, botSpeaking: ears.isBotSpeaking))
+        }
+    }
+
+    /// The gateway hears only a turn that's open: a near voice over the Bot opens one, and the
+    /// Bot coming back up without being stopped drops it (`docs/voice.md` §4.2).
+    /// The device hears everything already, and its turns over the Bot are the ears' to keep.
+    private func overBotStep(_ step: OverBotTurn.Step?) {
+        guard input is GatewayTranscriber else { return }
+        switch step {
+        case .open?: callInput { await $0.personStarted() }
+        case .drop?: callInput { await $0.dropTurn() }
+        case nil: break
+        }
+    }
+
+    /// Runs `call` on the transcriber after the calls before it, so a turn opened and then
+    /// dropped is never dropped first and left open.
+    private func callInput(_ call: @escaping @Sendable (any TalkTranscriber) async -> Void) {
+        guard let input else { return }
+        let previous = turnCalls
+        turnCalls = Task {
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await call(input)
         }
     }
 
@@ -492,7 +532,9 @@ final class HermesVoiceEngine {
             // Words heard over the Bot that didn't stop it ("mm-hm") are dropped; what someone
             // stopping it says is their turn.
             apply(ears.botStopped(at: now))
+            overBotStep(overBot.botStopped(keptWords: ears.hasTurnWords, personTalking: ears.isHearingPerson))
         }
+        input?.setGate(ears.gateThreshold)
     }
 
     private func bargeInNow() {
@@ -518,7 +560,42 @@ final class HermesVoiceEngine {
         ears.turnEnded(at: ProcessInfo.processInfo.systemUptime, sent: !words.isEmpty)
         heardFinal = ""
         heardVolatile = ""
-        guard !words.isEmpty else { return }
+        guard !words.isEmpty else {
+            // An empty turn is a cough, unless the gateway lost its words: then say so and keep
+            // the audio, never send nothing.
+            if let gateway = input as? GatewayTranscriber, let reason = await gateway.lostReason {
+                lostTurnHolder = gateway
+                onTranscriptionLost?(reason)
+            }
+            return
+        }
+        lostTurnHolder = nil
         onTurn?(words, endedAt)
+    }
+
+    /// Sends the lost turn's audio to the gateway again: its words go out as the turn, or the new
+    /// reason comes back through `onTranscriptionLost`.
+    func retryLostTurn() {
+        guard let gateway = lostTurnHolder else { return }
+        let attempt = generation
+        Task { [weak self] in
+            let words = await gateway.retryLost()
+            guard let self, attempt == self.generation, self.lostTurnHolder === gateway else { return }
+            if let words {
+                self.lostTurnHolder = nil
+                // No words back means nothing was said: nothing is sent.
+                guard !words.isEmpty else { return }
+                self.onTurn?(words, ProcessInfo.processInfo.systemUptime)
+            } else if let reason = await gateway.lostReason {
+                self.onTranscriptionLost?(reason)
+            }
+        }
+    }
+
+    /// Lets a lost turn go (the person dismissed it or spoke again).
+    func forgetLostTurn() {
+        guard let gateway = lostTurnHolder else { return }
+        lostTurnHolder = nil
+        Task { await gateway.forgetLost() }
     }
 }

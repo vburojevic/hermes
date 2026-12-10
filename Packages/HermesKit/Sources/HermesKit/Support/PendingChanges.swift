@@ -108,7 +108,23 @@ public struct RefusedChange: Identifiable, Sendable, Equatable {
     public init(_ title: String, error: any Error, undone: Bool = true) {
         self.title = title
         let reason = (error as? any LocalizedError)?.errorDescription ?? error.localizedDescription
-        message = undone ? "\(reason) \(String(localized: "It's back as it was."))" : reason
+        message = undone ? Self.undone(reason) : reason
+    }
+
+    /// The reason as Hermes said it, or the error's short cause when it said nothing
+    /// (`Problem.changeCause`).
+    public init(_ title: String, error: any Error, in context: Problem.Context, undone: Bool = true) {
+        self.title = title
+        let reason = Problem.changeCause(error, in: context)
+        message = undone ? Self.undone(reason) : reason
+    }
+
+    /// The reason as a sentence, then that it's back as it was: a gateway's bare "Gateway busy"
+    /// would otherwise run into the next sentence.
+    static func undone(_ reason: String) -> String {
+        let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ends = trimmed.last.map { ".!?…:".contains($0) } ?? true
+        return "\(trimmed)\(ends ? "" : ".") \(String(localized: "It's back as it was."))"
     }
 
     public init(_ title: String, message: String) {

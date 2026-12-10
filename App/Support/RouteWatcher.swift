@@ -25,6 +25,9 @@ final class RouteWatcher {
     /// activates on demand): only `unsatisfied` is down.
     private(set) var isUp = true
     private(set) var blocked: Blocked?
+    /// A VPN tunnel (Tailscale's `utun`) is up: a name that doesn't resolve then means MagicDNS
+    /// isn't answering, not that Tailscale is off (`docs/errors.md` §5 `chk.tailscale`).
+    private(set) var vpnUp = false
     private var signature: String?
     private var settle: Task<Void, Never>?
     private let monitor = NWPathMonitor()
@@ -46,7 +49,8 @@ final class RouteWatcher {
             default: nil
             }
             let isUp = path.status != .unsatisfied
-            Task { @MainActor in self?.update(signature, isUp: isUp, blocked: blocked) }
+            let vpnUp = TailscaleInterface.isUp()
+            Task { @MainActor in self?.update(signature, isUp: isUp, vpnUp: vpnUp, blocked: blocked) }
         }
         monitor.start(queue: DispatchQueue(label: label, qos: .utility))
     }
@@ -56,9 +60,10 @@ final class RouteWatcher {
         settle?.cancel()
     }
 
-    private func update(_ new: String, isUp: Bool, blocked: Blocked?) {
+    private func update(_ new: String, isUp: Bool, vpnUp: Bool, blocked: Blocked?) {
         if blocked != self.blocked { self.blocked = blocked }
         self.isUp = isUp
+        self.vpnUp = vpnUp
         guard new != signature else { return }
         let previous = signature
         signature = new
@@ -102,6 +107,20 @@ nonisolated enum LocalNetworkAccess {
         }
         connection.cancel()
         return denied
+    }
+
+    /// A failure to reach `url`, with the cause only this device knows: a gateway at a local
+    /// address that Local Network is off for reads as `localNetworkDenied`, not as a host that
+    /// can't be reached (`docs/errors.md` §5, `conn.localNetwork`). Anything else comes back as it was.
+    static func explaining(_ error: any Error, reaching url: URL) async -> any Error {
+        let failure = (error as? URLError).map { HermesError.from(urlError: $0, host: url.host() ?? "") } ?? error as? HermesError
+        guard case .unreachable(let host, let reason)? = failure else { return error }
+        switch reason {
+        case .offline, .cannotConnect, .noRoute, .nameNotFound, .timedOut, .other:
+            return await isDenied(for: url) ? HermesError.unreachable(host: host, reason: .localNetworkDenied) : error
+        default:
+            return error
+        }
     }
 
     nonisolated private final class Once: @unchecked Sendable {

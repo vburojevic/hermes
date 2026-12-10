@@ -52,6 +52,32 @@ final class BotWorkspace: Identifiable {
         if case .failed(let error) = connection { return error.accessRefusal }
         return nil
     }
+    /// The gateway's failure as the person reads it (`docs/errors.md` §5), named for this gateway
+    /// and this device.
+    var problem: Problem? {
+        guard case .failed(let error) = connection else { return nil }
+        return Problem.of(error, in: problemContext)
+    }
+    /// When the keeper tries the gateway again, while a failure it retries by itself shows
+    /// ("Can't reach · trying again in 8 s", `docs/errors.md` §5.3).
+    private(set) var retryAt: Date?
+
+    /// This gateway and this device, for the words of its problems: a VPN that's up turns a name
+    /// that can't be found into MagicDNS not answering.
+    var problemContext: Problem.Context {
+        var context = Problem.Context(bot.baseURL, name: bot.name, device: .current)
+        context.vpnUp = route?.vpnUp ?? false
+        return context
+    }
+
+    /// Drives an error view for this gateway: Check Again walks the connection ladder against its
+    /// address and key, and a ladder that finds nothing wrong connects again.
+    func problemPresenter(for problem: Problem, onAction: @escaping (Problem.Action) -> Void) -> ProblemPresenter {
+        ProblemPresenter(
+            problem: problem, url: bot.baseURL, context: problemContext,
+            environment: .gateway(bot.baseURL, apiKey: app?.apiKey(for: bot)), onAction: onAction,
+            onRecovered: { [weak self] in Task { await self?.connect() } })
+    }
     /// Decides `isBusy` from the signs and answers this workspace sees
     /// (`docs/connecting-and-voice.md` §3): the person's own turns are no sign, and busy clears by
     /// itself once answers are quick.
@@ -407,6 +433,17 @@ final class BotWorkspace: Identifiable {
     /// Counts the turns that wrote a skill, so a Skills page on screen reads its list again.
     private(set) var skillsGeneration = 0
 
+    /// Where an error happened, for its `Problem` row (`docs/errors.md` §5, §7.2): Bot Mode's
+    /// backend for its own failures, the gateway for the rest.
+    func problemContext(for error: any Error) -> Problem.Context {
+        let device = VoiceSetup.deviceKind
+        let overBotMode = error is BackendClient.Failure || error is GatewaySocket.Failure || error is GatewayRPCError
+        if overBotMode, let backend = bot.backend {
+            return Problem.Context(backend.url, place: .backend, name: bot.name, device: device)
+        }
+        return Problem.Context(bot.baseURL, name: bot.name, device: device)
+    }
+
     /// Reads the skills when this gateway's list hasn't been read yet (or the last read failed),
     /// or always with `force` (pull to refresh).
     func loadSkills(force: Bool = false) async {
@@ -420,7 +457,8 @@ final class BotWorkspace: Identifiable {
         } catch {
             // Skills closed before the answer: the next open asks again.
             guard !Task.isCancelled else { return }
-            skillCatalog.failed(error as? HermesError ?? .invalidResponse(error.localizedDescription), from: address)
+            let context = problemContext(for: error)
+            skillCatalog.failed(Problem.skillsList(error, in: context), in: context, from: address)
         }
     }
 
@@ -1194,10 +1232,12 @@ final class BotWorkspace: Identifiable {
     private func explained(_ failure: HermesError, endpoint: URL) async -> HermesError {
         guard case .unreachable(let host, let reason) = failure else { return failure }
         switch reason {
-        case .offline, .cannotConnect, .nameNotFound, .timedOut, .other:
+        case .offline, .cannotConnect, .noRoute, .nameNotFound, .timedOut, .other:
             if let blocked = route?.blocked { return .unreachable(host: host, reason: blocked.reason) }
             if await LocalNetworkAccess.isDenied(for: endpoint) { return .unreachable(host: host, reason: .localNetworkDenied) }
             return failure
+        case .insecure:
+            return await failure.checkingName()
         default:
             return failure
         }
@@ -1258,7 +1298,13 @@ final class BotWorkspace: Identifiable {
             // It answered (an error, not a timeout or a proxy giving up): not busy. Kept rows don't
             // hide a first read that failed.
             if !BackendClient.isSlowAnswer(error) { updateBusy { $0.reset() } }
-            if !hasFetchedSessions { connection = .failed(failure) }
+            guard !hasFetchedSessions else { return }
+            // Explained as a failed connect is, so a list read on iPad's open sidebar doesn't
+            // replace the name lookup's answer with the raw refusal.
+            let endpoint = bot.baseURL
+            let explained = await explained(failure, endpoint: endpoint)
+            guard !hasFetchedSessions, bot.baseURL == endpoint else { return }
+            connection = .failed(explained)
         }
     }
 
@@ -1390,17 +1436,19 @@ final class BotWorkspace: Identifiable {
         } catch is CancellationError {
         } catch {
             // The picker says so with Try Again, instead of "Loading models…" for ever.
-            modelOptionsError = error.localizedDescription
+            modelOptionsError = error
         }
     }
 
-    /// Why the last model list didn't load, while there's none to show.
-    private(set) var modelOptionsError: String?
+    /// Why the last model list didn't load, while there's none to show; the picker reads it as
+    /// its row (`docs/errors.md` §8.6 model.options), never as system text.
+    private(set) var modelOptionsError: (any Error)?
 
     /// Add Key… for a provider without one (`model.save_key`, over Bot Mode), then the models again.
     func saveProviderKey(_ key: String, slug: String) async throws {
         guard let roster, roster.isConnected else {
-            throw HermesError.invalidResponse(String(localized: "Bot Mode isn't connected, so the key can't go to \(bot.name) from here."))
+            // Said as Bot Mode being down, never as a response Hermes sent (`docs/errors.md` §8.6 model.keyOffline).
+            throw Problem.noBotModeKey(gateway: bot.name, signIn: false, provider: slug)
         }
         var params: [String: JSONValue] = ["slug": .string(slug), "api_key": .string(key)]
         if let profile = bot.profileName { params["profile"] = .string(profile) }
@@ -1593,6 +1641,7 @@ final class BotWorkspace: Identifiable {
             var misses = 0
             while !Task.isCancelled {
                 guard let delay = self?.nextCheck(after: misses) else { return }
+                self?.noteRetry(in: delay)
                 try? await Task.sleep(for: .seconds(delay), tolerance: .seconds(delay * 0.1))
                 guard !Task.isCancelled, let self else { return }
                 switch self.connection {
@@ -1646,12 +1695,29 @@ final class BotWorkspace: Identifiable {
     /// rather than at the next health check, so the app says "Offline" before a send fails.
     func checkConnectionNow() {
         guard keeper != nil, connection.isOnline else { return }
-        Task { _ = await isStillOnline() }
+        Task {
+            guard await !isStillOnline(), keeper != nil else { return }
+            // The keeper is mid-wait on its health interval: start its backoff now, so the retry
+            // and its countdown come in seconds rather than at the end of that wait.
+            stopKeepingConnected()
+            keepConnected()
+        }
     }
 
     func stopKeepingConnected() {
         keeper?.cancel()
         keeper = nil
+        if retryAt != nil { retryAt = nil }
+    }
+
+    /// Only a failure the keeper retries by itself has a time to show; anything else clears it.
+    private func noteRetry(in delay: Double) {
+        let next: Date? = if case .failed(let error) = connection, error.keepsChecking, route?.isUp != false {
+            .now.addingTimeInterval(delay)
+        } else {
+            nil
+        }
+        if next != retryAt { retryAt = next }
     }
 
     /// Seconds until the next look: online or waiting on the person, the health interval; a

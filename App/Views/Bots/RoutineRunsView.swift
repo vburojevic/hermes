@@ -15,12 +15,15 @@ struct RoutineRunsView: View {
 
     /// Nil until they're read.
     @State private var runs: [RoutineRun]?
-    @State private var failed = false
+    /// Why they didn't load (`routine.runsLoad`, `docs/errors.md` §14.4), while none are shown.
+    @State private var failure: Problem?
     @State private var expanded: Set<String> = []
     /// What each run said, read from its chat as its row shows.
     @State private var replies: [String: String] = [:]
     @State private var reading: Set<String> = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(AppModel.self) private var app: AppModel?
+    @Environment(WindowRouter.self) private var router: WindowRouter?
 
     var body: some View {
         content
@@ -41,14 +44,20 @@ struct RoutineRunsView: View {
                 title: String(localized: "No past runs yet"),
                 message: String(localized: "Runs that said something show here, newest first.")
             )
-        } else if failed {
-            StateMessage(
-                symbol: "exclamationmark.triangle",
-                title: String(localized: "Couldn't load past runs"),
-                message: roster.isConnected ? nil : String(localized: "Past runs need Bot Mode connected."),
-                actionTitle: String(localized: "Try Again"),
-                action: { Task { await load() } }
-            )
+        } else if let failure {
+            ScrollView {
+                HeldProblemCard(problem: failure, context: context, size: .screen) { action in
+                    if action.readsAgain {
+                        Task { await load() }
+                    } else if action.editsGateway, let bot = app?.workspaces[roster.botID]?.bot {
+                        router?.sheet = .editGateway(bot)
+                    }
+                }
+                .frame(maxWidth: 520)
+                .padding(16)
+                .frame(maxWidth: .infinity)
+            }
+            .accessibilityIdentifier("routineRuns.loadProblem")
         } else {
             SkeletonRows()
                 .padding()
@@ -107,6 +116,11 @@ struct RoutineRunsView: View {
 
     /// Reads what a run said from its chat, in the profile that keeps it. Rows read as they show,
     /// so a long history doesn't read every run at once.
+    /// Runs are read over Bot Mode, so a failure is worded for its backend (§7.2).
+    private var context: Problem.Context {
+        Problem.Context(roster.link.url, place: .backend, device: VoiceSetup.deviceKind)
+    }
+
     private func read(_ entry: RoutineRun) async {
         guard replies[entry.id] == nil, let id = entry.run.sessionID else { return }
         reading.insert(entry.id)
@@ -120,22 +134,23 @@ struct RoutineRunsView: View {
     /// Hermes keeps each routine's runs apart, so it reads them all and merges them. Most runs of
     /// a frequent routine say nothing, so it asks for Hermes's most and keeps the rest.
     private func load() async {
-        failed = false
+        failure = nil
         guard roster.isConnected else {
-            failed = runs == nil
+            if runs == nil { failure = Problem.routineRunsLoad(nil, in: context) }
             return
         }
         var loaded: [(routine: String, runs: [CronRun])] = []
-        var anyFailed = false
+        var lastError: (any Error)?
         for routine in routines {
-            if let runs = try? await roster.cronRuns(jobID: routine.id, profile: botName, limit: 100) {
+            do {
+                let runs = try await roster.cronRuns(jobID: routine.id, profile: botName, limit: 100)
                 loaded.append((routine: routine.title, runs: runs))
-            } else {
-                anyFailed = true
+            } catch {
+                lastError = error
             }
         }
-        if anyFailed, loaded.isEmpty, !routines.isEmpty {
-            failed = runs == nil
+        if let lastError, loaded.isEmpty, !routines.isEmpty {
+            if runs == nil { failure = Problem.routineRunsLoad(lastError, in: context) }
             return
         }
         runs = ScheduledRuns.merged(loaded)

@@ -19,7 +19,7 @@ struct WidgetSlot: View {
                 WidgetFallbackView(fallback: fallback)
             case nil:
                 if host.store.missing.contains(directive.id) {
-                    WidgetMissingCard(alt: directive.alt) {
+                    WidgetMissingCard(alt: directive.alt, problem: host.store.missingProblem[directive.id]) {
                         host.store.retryMissing(directive.id, conversation: host.conversation)
                     }
                 } else {
@@ -636,7 +636,20 @@ struct WidgetStatusLine: View {
                     .frame(minHeight: 32)
             }
         case .notSent:
-            note("wifi.slash", String(localized: "Not sent: you're offline"))
+            // Why it stayed here, and Try Again with the same answer (`docs/errors.md` §13.3).
+            let unsent = context.host?.store.unsent[context.payload.id]
+            HStack(spacing: 6) {
+                note("exclamationmark.circle", unsent?.line ?? String(localized: "Not sent"))
+                Spacer(minLength: 4)
+                if let unsent {
+                    Button("Try Again") { context.answer(unsent.answer) }
+                        .font(WidgetFont.label.weight(.semibold))
+                        .underline()
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Theme.primaryText)
+                        .frame(minHeight: 32)
+                }
+            }
         case .expired:
             let time = WidgetFormatter().time(context.payload.envelope.expiresAt ?? "") ?? ""
             note("hourglass", String(localized: "Expired at \(time) · nothing happened"))
@@ -929,8 +942,11 @@ private struct SkeletonGlow: View {
 }
 
 /// The directive's id has no payload on this device (`Parts.cardError`).
+/// `widget.missing` (`docs/errors.md` §13.3): the directive's `alt`, why it couldn't load (the
+/// chat didn't read, or answered without it) and what to do.
 struct WidgetMissingCard: View {
     let alt: String?
+    var problem: Problem?
     let retry: () -> Void
 
     @Environment(\.widgetDensity) private var density
@@ -941,14 +957,20 @@ struct WidgetMissingCard: View {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 13, weight: .medium))
                     .accessibilityHidden(true)
-                Text("Couldn't load this widget")
+                Text(problem?.headline ?? String(localized: "Couldn't load this widget"))
                     .font(WidgetFont.title)
             }
             .foregroundStyle(Theme.primaryText)
-            Text([alt, String(localized: "Not available on this device")].compactMap { $0 }.joined(separator: " · "))
+            Text([alt, problem?.cause ?? String(localized: "Not available on this device")].compactMap { $0 }.joined(separator: " · "))
                 .font(WidgetFont.label)
                 .foregroundStyle(Theme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
+            if let fix = problem?.fix, !fix.isEmpty {
+                Text(fix.joined(separator: " "))
+                    .font(WidgetFont.label)
+                    .foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Button("Try Again", action: retry)
                 .buttonStyle(WidgetActionButtonStyle(fillsWidth: false))
                 .modifier(VoiceOverLandingTarget())
@@ -971,11 +993,25 @@ struct WidgetFallbackView: View {
         VStack(alignment: .leading, spacing: 6) {
             MarkdownView(text: fallback.text ?? fallback.title ?? String(localized: "A widget this app can't show."))
                 .environment(\.voiceOverLandingEnds, false)
-            // Its last element, where VoiceOver lands when it ends a reply (`WidgetSlot`).
-            Label("Shown as text", systemImage: "info.circle")
+            // Its last element, where VoiceOver lands when it ends a reply (`WidgetSlot`). A kind
+            // this app doesn't draw says so where it's seen, with how to update
+            // (`docs/errors.md` §13.3 `widget.unknownType`).
+            if let update {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(update.headline, systemImage: "info.circle")
+                    Text(update.fix.joined(separator: " "))
+                }
                 .font(WidgetFont.caption)
                 .foregroundStyle(Theme.tertiaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
                 .modifier(VoiceOverLandingTarget())
+            } else {
+                Label("Shown as text", systemImage: "info.circle")
+                    .font(WidgetFont.caption)
+                    .foregroundStyle(Theme.tertiaryText)
+                    .modifier(VoiceOverLandingTarget())
+            }
         }
         .contextMenu {
             Button("Copy as Text", systemImage: "doc.on.doc") { Pasteboard.copy(fallback.text ?? "") }
@@ -983,9 +1019,16 @@ struct WidgetFallbackView: View {
         }
     }
 
+    private var update: Problem? {
+        switch fallback.reason {
+        case .unknownType, .newerVersion: .widgetUnknownType
+        case .invalid: nil
+        }
+    }
+
     private var reason: String {
         switch fallback.reason {
-        case .unknownType, .newerVersion: String(localized: "Update Hermes to see this widget")
+        case .unknownType, .newerVersion: Problem.widgetUnknownType.cause ?? ""
         case .invalid(let why): String(localized: "Shown as text: \(why)")
         }
     }
@@ -1083,7 +1126,7 @@ private struct WidgetAuthAlert: ViewModifier {
 
     func body(content: Content) -> some View {
         let problem = host?.store.authProblem[id]
-        content.alert(String(localized: "Not sent"), isPresented: Binding(get: { problem != nil }, set: { if !$0 { host?.store.authProblem[id] = nil } })) {
+        content.alert(problem?.problem.headline ?? String(localized: "Not sent"), isPresented: Binding(get: { problem != nil }, set: { if !$0 { host?.store.authProblem[id] = nil } })) {
             if problem?.opensSettings == true {
                 Button("Open Settings") { DeviceSetup.openSettings(.app) }
             }

@@ -108,8 +108,11 @@ it was made" for `origin`, else the target's platform name.
 - A routine created for one Bot appears only in that Bot's routines and, with Post results in the
   Bot Chat on, posts there (try Run Now against the mock backend).
 - A failed run shows "Last run failed" in the list and its error in the detail.
-- Open Tasks with the gateway stopped ("Couldn't load tasks"), then start it: the list fills in
-  by itself once the gateway connects, with no pull to refresh.
+- Open Tasks with the gateway stopped: a card says "Couldn't load tasks" with the short cause
+  ("Can't reach Hermes at <host>.", the gateway's own words for an error it sent) and Try Again,
+  never the raw system text ([errors.md](errors.md) §14.4 `task.load`). Start the gateway: the list
+  fills in by itself once it connects, with no pull to refresh. Routines and a routine's Past runs
+  show the same card with their own headline ("Couldn't load routines", "Couldn't load past runs").
 - On every device, a run row opens that run's chat in Chats.
 - Run Now (or the mock's `--running-task`): the row says "Starting…" until the mock's scheduler
   starts the run (8 s on), then "Running now", counting up; the detail's Recent runs leads with

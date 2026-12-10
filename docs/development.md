@@ -441,6 +441,30 @@ right token, a passing hiccup, and `{"refuse": true}` refuses every token from t
 backend that never takes the sign-in (`false` lifts it). Once the route is used, the mock logs
 each start page read and each refused call by path, never the token, so a refusal's cost can be
 counted ([setup.md](setup.md) §4.1).
+`POST /api/mock/fail {status, reason, message, page, slow, close, path, seconds}` on either mock makes
+it answer every request with a failure from the error catalog ([errors.md](errors.md) §17.1)
+until `seconds` pass, or until `{}` puts it back; `/api/mock/*` always answers. 401 refuses the
+key on the gateway and the session token or sign-in on the backend, whose sockets then close
+4401; the health check and `/api/status` still answer. 403, 404, 502 and 503 come with Hermes's
+error body when there's a `reason` or `message` (`"reason": "gateway_draining"` is a gateway
+restart, and on the backend the text becomes `detail`), and without one as a Hermes without the
+route (404) or a proxy that gave up (no body). `"page": true` answers with a web server's HTML
+page instead, as when something other than Hermes holds the port, and `"slow": 40` holds every
+answer that long first, alone or before the failure. On the backend `"close": 4403` (or 4401,
+1011…) closes the open sockets with that code and every new one right after it opens. A name
+that doesn't resolve needs no switch: point the app at `hermes-mock.invalid`. On either mock,
+`"path"` fails only the paths that start with it, so the app stays connected and only that read
+fails: `"/api/jobs"` on the gateway for Tasks' "Couldn't load tasks" (errors.md §14.4),
+`"/api/plugins/kanban/"` on the backend for the Board's "Couldn't load cards" (§14.5).
+
+`-HERMES_PROBLEM <size>[:<id>]` opens the error views on a page of their own ([errors.md](errors.md)
+§2.1), with sample problems and a stand-in network, so nothing has to break: `card`, `screen`,
+`banner`, `row` (in a chat), `toast` or `all`. Check Again walks the checks again, 0.7 s a step,
+and lands on the same failure. The id picks the problem: `conn.dns` (the default), `conn.refused`,
+`conn.timeout`, `conn.offline`, `conn.localNetwork`, `key.rejected`, `bot.dns`, `conn.lost`,
+`chat.tooLarge` or `chat.rateLimited`. Without one, `banner` shows `bot.dns` and `key.rejected`,
+and `row` shows `conn.lost` and `chat.tooLarge`. `-HERMES_GALLERY_LOOK` sets the look.
+
 `--token-flush SECONDS` on either mock holds each chat-list read (`GET /api/sessions`) that long
 while any run is under way, as Hermes does while it writes a running reply's token counts
 (`flush_for_read`, up to 5 s): the person's own turns then slow the chat list, which must never
@@ -449,8 +473,9 @@ read as a busy Mac ([connecting-and-voice.md](connecting-and-voice.md) §3). `PO
 `method` (default `prompt.submit`) with the request run (`taken: true`) or not; with `freeze: true`
 the request runs and its socket goes half-open, so the turn is stored and the app hears nothing
 (`docs/chat.md` §4b), and `POST
-/api/mock/fail-reads {count}` refuses the next `count` read marks with 503 on both servers, as a busy
-gateway does, for the read outbox (`docs/inbox.md` §4), and `POST
+/api/mock/fail-reads {count, unread}` refuses the next `count` read marks with 503 on both servers, as a busy
+gateway does, for the read outbox (`docs/inbox.md` §4); with `unread: true` Mark as Unread is
+refused too, so the row puts its dot back and says why ([errors.md](errors.md) §14.6), and `POST
 /api/mock/message-agent {from, to, text}` delivers another Bot's message off the socket (profile
 names: `researcher`, `writer` is Ada, `ops`), as Hermes's one-shot `hermes -p <bot> chat` does:
 the message is stored, then 12 s with no rows and no `session.active_list` entry, then the
@@ -615,6 +640,20 @@ stores it and refuses the turn as it runs instead (the `error` event shape). `PO
 as a tap would, and `-HERMES_PUSH_OPEN chatreply:<profile>:<session>` one about that chat, tagged
 with that profile, 8 s after launch (`chatreply:researcher:api_1760_welcome` is a chat the list
 holds; on the Mac it goes through what a click on the Mac's own notification runs).
+`-HERMES_PUSH_STATE <states>` (comma-separated, [errors.md](errors.md) §12-13) seeds the push
+states a simulator or a Mac can't reach by itself: `authorized` reads notifications as on (a
+simulator that gets no push address from Apple uses a stand-in, which the mock relay's simctl
+delivery doesn't need), `denied` and `askFailed` answer Turn On
+Notifications without asking the system (the permission sheet then says why, with
+`-HERMES_PUSH_OPEN prime`), `timeSensitiveOff` reads Time Sensitive as off (Settings →
+Notifications and Setup), `unreadable:<reason>` counts three notices that couldn't be opened
+(`malformed`, `noKey`, `newerVersion`, `timedOut`) and `noAnswer` has Set Up Push
+(`-HERMES_PUSH_OPEN setup`) stop waiting at once, as it does after a minute.
+`-HERMES_PUSH_OPEN answer:<session>` denies an approval in that chat 8 s after launch, as Deny on
+its notification would: with the backend mock failing before launch (`{"status": 503, "close":
+1011}`), the notification that the answer didn't go out follows ([errors.md](errors.md) §13.2),
+the Debug log has its words (`push: answer failed:`), and an alert in the app shows its title and
+body, for a simulator or Mac that never draws the banner.
 `-HERMES_FACE_CANVAS YES` draws every Bot face instead of playing resting faces on layers
 ([bot-faces.md](bot-faces.md) §3), to compare the two. Live indicators ([chat.md](chat.md) §4a):
 "ponder" thinks for about 14 s before a word (the live line's "Thinking… · 12s"); in the group chat
@@ -775,7 +814,8 @@ mid-build (`terminal.close`); "trailhead" or "deploy log" sends a message to Ada
 JSON error and tails the deploy log; "background tasks" ends five checks and stores their
 completion notices as Hermes does (above). Output carries ANSI codes, `\r` progress and Hermes's CWD
 marker. `POST /api/mock/processes/exit {process, code, reason}` ends one (by id or a word of its
-command) with no event, `…/close {process}` sends `terminal.close`, `…/reset` forgets them, and
+command) with no event; `reason` `failed_start` or `lost` is one that didn't start or was lost when
+the gateway restarted. `…/close {process}` sends `terminal.close`, `…/reset` forgets them, and
 `…/deliveries {persist}` lists later `message_agent` deliveries with `persist_on_release` (Hermes
 with upstream #136220) or without (Hermes 0.22, the default), for Settings → Setup's Bot-to-Bot row.
 `-HERMES_SEND_HERE <text> -HERMES_SEND_HERE_ROUNDS 1` sends it once into the open chat.
@@ -911,9 +951,10 @@ It also has helpers (`Tools/mock-hermes/helpers.py`), shaped like Hermes' backgr
 message with "helpers" (or "swift 6") runs a team of four: one auditing for over a minute, one done
 in seconds, one timing out, one waiting for a free slot; "nested helpers" runs a lead with three
 sub-helpers; add "slowly" for screenshots. A steer containing "late" lands after the helper's last
-step (missed) and one containing "reject" is rejected. "Swift 6 readiness check" has a saved past
-run. Debug flags, after `-HERMES_SEND`: `-HERMES_HELPERS team|helper:<n>|steer:<n>|stop:<n>`,
-`-HERMES_HELPERS_AFTER <seconds>` and `-HERMES_HELPERS_NOTE <text>` (sends the steer).
+step (missed), one containing "reject" is rejected and one containing "drop" fails with an
+internal error (not sent). "Swift 6 readiness check" has a saved past run. Debug flags, after
+`-HERMES_SEND`: `-HERMES_HELPERS team|helper:<n>|steer:<n>|stop:<n>`, `-HERMES_HELPERS_AFTER <seconds>`
+and `-HERMES_HELPERS_NOTE <text>` (sends the steer).
 
 And Apps and Tools (`Tools/mock-hermes/connections.py`): GitHub with two accounts and 38 tools
 (one blocked by the organization), Gmail, Linear signed out, Slack; Notion, Google Calendar and
@@ -1095,8 +1136,9 @@ Debug app from inside instead: `wait <s>`, `press <toolbar item>` (a Settings ta
 (points from the Settings window's top left, a screenshot's pixels halved), `click top-button` (a
 pushed page's back button), `key cmd+[`, `menu <title>` (a menu bar menu's items and shortcuts,
 which a locked or off-Space screen can't capture), `frame <width> <height>` (resizes the chats
-window), `item View > Show Sidebar` (chooses a menu item), `mainkey esc` (Esc in the chats window),
-`mainkey cmd+r` (⌘R there, then the menus, which answer from the key window's focused values),
+window), `item View > Show Sidebar` (chooses a menu item), `mainkey esc` (Esc in the chats
+window, or its sheet), `mainkey cmd+r` (⌘R there, then the menus, which answer from the key
+window's focused values),
 `mainkey tab|up|down|left|right|return` (typed into the chats window, as the project home's lanes
 read them), `key cmd+r` (⌘R in the Settings window, then the menus, as Setup's Check Again answers),
 `sidebar` (the sidebar button's action), `select group:<id>` or `select bot:<name>` (that sidebar
@@ -1185,7 +1227,11 @@ drafts, and the Bot Screen over RFB (`display.*`, `WS /api/display/ws`) with the
 the start so a Bot Chat with no Inspector tabs has one to open from its ··· menu. Its chat
 "Pricing card" has two versions of an HTML artifact. In a chat, "… sign-up" or "… beta" writes the
 page, starts `npm run dev`, opens it in the Preview and drives it (`preview.act`, `preview.read`);
-"pricing" adds an artifact version; "terminal" reads the Terminal. Mock-only: `POST
+"pricing" adds an artifact version; "terminal" reads the Terminal; "unreadable" answers with a link
+to the project's `config.yaml` (the Inspector opens it and gets Hermes's 403) and a picture that
+isn't there (a 404), for the file errors in [errors.md](errors.md) §10.2 and §10.3
+(`-HERMES_INSPECTOR_FILE config.yaml` opens that file in the chat's Inspector with no click,
+`-HERMES_INSPECTOR_FILE_AFTER <s>` later). Mock-only: `POST
 /api/mock/inspector/screen {action: evict|stop|start}` (close codes 4000 and 4001; Start Screen
 in the app is `display.start`), `{action: uninstall|install|unsupported|supported}` (the Screen's
 setup states, [setup.md](setup.md) §4.21), `GET …/screen/keys` (the keys the screen received
@@ -1387,7 +1433,8 @@ none`) has them nowhere, and `/app-push` answers 4018 until the root has it; `pa
 (`writer`) and Scout; `old` has the previous versions everywhere (push 1.1.0, widgets 1.5.0: the
 same access), so the app updates them quietly; `widened` has widgets 1.1.0, whose pin adds a hook,
 so the update waits for the consent card; `off` has the root's hermes-app-push turned off (Turn On);
-`failing` has them nowhere and every install fails like a gateway that can't reach GitHub. Installs
+`failing` has them nowhere and every install fails like a gateway that can't reach GitHub;
+`unreadable` has them everywhere but Ada's list fails (5026), so Setup shows Partly set up. `gone` has them nowhere and every pinned install fails like a commit GitHub no longer has (5026, "could not be fetched"), so the card offers Check for Updates on a Mac. Installs
 answer with an `activation` like Hermes's (hooks and commands now, tools and the prompt section
 from the next chat). `POST /api/mock/app-plugins
 {state}` sets it again while the app runs. Installs take 0.8 s, refuse like Hermes (5026 without
