@@ -24,6 +24,10 @@ struct RootView: View {
     @SceneStorage("window.gateway") private var storedGateway: String?
     /// The Mac window is minimized: off screen, though its scene phase never reaches background.
     @State private var isMinimized = false
+    #if os(iOS)
+    /// Where this window's sheets open: beside the iPhone Duo's fold in book, the trailing half.
+    @State private var sheetPlacement = FoldLayout.SheetPlacement.automatic
+    #endif
 
     /// This window's gateway: its own once the window is open, until then the one it restores.
     private var gatewayID: UUID? {
@@ -189,8 +193,14 @@ struct RootView: View {
             app.window(router.windowID, isVisible: phase != .background && !isMinimized)
             if phase == .active { app.didBecomeActive() }
         }
+        #if os(iOS)
+        .modifier(FoldSheetReading(placement: $sheetPlacement))
+        #endif
         .sheet(item: $router.sheet, onDismiss: router.sheetDidDismiss) { sheet in
             sheetContent(sheet)
+                #if os(iOS)
+                .modifier(FoldSheetPlacement(placement: sheetPlacement))
+                #endif
         }
         .modifier(SetupPresentation())
         .modifier(WhatsNewPresentation())
@@ -233,19 +243,14 @@ struct RootView: View {
         .motionProbe()
         #if os(iOS)
         .task { fillDebugPasteboard() }
-        // `-HERMES_NEW_WINDOW YES|openedHere`: New Window after 3 s, as ⌥⌘N runs it, or the notice
-        // a request with content shows (screenshots). Once per launch (`LaunchFlags`), so a window
-        // it opens doesn't ask again.
+        // `-HERMES_NEW_WINDOW YES`: New Window after 3 s, as ⌥⌘N runs it (screenshots). Once per
+        // launch (`LaunchFlags`), so a window it opens doesn't ask again.
         .task {
-            guard let flag = LaunchFlags.take("HERMES_NEW_WINDOW") else { return }
+            guard LaunchFlags.takeSwitch("HERMES_NEW_WINDOW") else { return }
             try? await Task.sleep(for: .seconds(3))
             // Whether the New Window command shows on this device (`HermesCommands`).
             Self.debugLogger.notice("New Window command shown: \(UIApplication.shared.supportsMultipleScenes)")
-            if flag == "openedHere" {
-                router.windowNotice = WindowNotice(notice: .openedHere)
-            } else {
-                WindowRouter.requestNewWindow(noticeIn: router)
-            }
+            WindowRouter.requestNewWindow(noticeIn: router)
         }
         #endif
         #if os(macOS)
@@ -1270,8 +1275,40 @@ private struct HeyHermesTrigger: Equatable {
 }
 
 #if os(iOS)
+/// Reads where this window's sheets open from the iPhone Duo's fold (`FoldLayout.sheetPlacement`,
+/// `docs/iphone-duo-design.md` §1), measured over the whole window. The fold's region is there
+/// from iOS 27.1; before it, sheets stay where the system puts them.
+private struct FoldSheetReading: ViewModifier {
+    @Binding var placement: FoldLayout.SheetPlacement
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27.1, *) {
+            content.onGeometryChange(for: FoldLayout.SheetPlacement.self) { proxy in
+                FoldLayout(size: proxy.size, divisions: proxy.reservedRegions(kind: .division).map(\.frame))
+                    .sheetPlacement
+            } action: { placement = $0 }
+        } else {
+            content
+        }
+    }
+}
+
+/// Puts a window's sheet where the fold asks: centered in the trailing half in book
+/// (`duoBookSheet`). Always applied, so folding with a sheet open moves it rather than rebuilding it.
+private struct FoldSheetPlacement: ViewModifier {
+    let placement: FoldLayout.SheetPlacement
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27, *) {
+            content.presentationPlacement(placement == .trailing ? .trailing : .automatic)
+        } else {
+            content
+        }
+    }
+}
+
 /// The notice a window request that fell back to this window shows (`memoryNotice`, the design's
-/// `duoOuterNewWindow` and `duoOuterOpenedHere`): one layer of Liquid Glass 12 pt above the
+/// `duoOuterNewWindow`): one layer of Liquid Glass 12 pt above the
 /// composer for 4 s, read out by VoiceOver, dismissed by a tap. It wraps upward at large text
 /// sizes and fades in place under Reduce Motion, as Memory's notices do.
 private struct WindowNoticeOverlay: ViewModifier {

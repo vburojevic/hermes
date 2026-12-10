@@ -38,6 +38,16 @@ struct SidebarView: View {
         ConnectionStatusPlacement(isAccessibilitySize: dynamicTypeSize.isAccessibilitySize, isSearching: isSearching)
     }
 
+    /// iPad and iPhone Duo: the footer pinned under the list, or from AX1 up the list's last row,
+    /// so a short sidebar keeps room for the list (`docs/inbox.md` §6).
+    private var footerPlacement: SidebarFooterPlacement {
+        #if os(iOS)
+        SidebarFooterPlacement(isAccessibilitySize: dynamicTypeSize.isAccessibilitySize)
+        #else
+        .pinned
+        #endif
+    }
+
     /// iPhone (and an iPad window as narrow as one): the list is a screen of its own.
     private var isCompact: Bool {
         #if os(iOS)
@@ -99,12 +109,14 @@ struct SidebarView: View {
                 if !isCompact { header }
             }
             .safeAreaBar(edge: .bottom, spacing: 0) {
-                if !isCompact { SidebarFooter(workspace: workspace) }
+                if !isCompact, footerPlacement == .pinned { SidebarFooter(workspace: workspace) }
             }
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             .overlay {
-                stateView
-                    .padding(.top, isSearching ? 0 : navigationHeight)
+                if isCompact || !footerPlacement.showsStatesInList {
+                    stateView
+                        .padding(.top, isSearching ? 0 : navigationHeight)
+                }
             }
             .toolbar { toolbar }
             #if os(iOS)
@@ -214,6 +226,20 @@ struct SidebarView: View {
             SearchResultsSection(workspace: workspace)
         } else {
             sessionSections
+        }
+        if !isCompact, footerPlacement.showsStatesInList {
+            // Under the rows and above the footer, so neither covers the other (`docs/inbox.md` §6).
+            stateView
+                .padding(.vertical, 24)
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+        }
+        if !isCompact, footerPlacement == .lastRow {
+            SidebarFooter(workspace: workspace)
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
         }
     }
 

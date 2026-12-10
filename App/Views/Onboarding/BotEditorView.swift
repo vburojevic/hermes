@@ -269,17 +269,21 @@ struct BotEditorView: View {
         #endif
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") {
+                Button {
                     submitTask?.cancel()
                     onDone()
+                } label: {
+                    BarItemLabel("Cancel", systemImage: "xmark")
                 }
             }
             ToolbarItem(placement: .confirmationAction) {
                 if phase == .checking {
                     Spinner()
                 } else {
-                    Button(editingBot == nil ? "Connect" : "Save", action: submit)
-                        .disabled(!canSubmit)
+                    Button(action: submit) {
+                        BarItemLabel(editingBot == nil ? "Connect" : "Save", systemImage: "checkmark")
+                    }
+                    .disabled(!canSubmit)
                 }
             }
         }

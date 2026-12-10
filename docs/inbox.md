@@ -497,7 +497,14 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
   Skills and settings glyphs grow with the text up to a cap, and the connection line wraps with
   the settings button below it. On iPhone the connection line leaves the subtitle under the large
   title, which the system cuts off, and is the list's first row instead
-  ([design-to-swiftui.md](design-to-swiftui.md) §6).
+  ([design-to-swiftui.md](design-to-swiftui.md) §6). On iPad and the iPhone Duo's unfolded
+  display the same footer stops being pinned and is the list's last row
+  (`SidebarFooterPlacement`): pinned, it and the header left the Duo's sidebar 15 of its 669
+  points and the list showed through it. The footer keeps its design, `ipadFooterStatusAx`;
+  only its place follows the iPhone's `navStatusRow` rule. The sidebar's states (can't reach, connecting, no chats, caught up) are
+  then rows too, under the navigation rows and above the footer: drawn over the list, they were
+  placed below rows of the default height and covered the taller rows and the footer. Below AX1
+  the footer stays pinned and the states stay centered over the list.
 
 ## 7. Checks
 
