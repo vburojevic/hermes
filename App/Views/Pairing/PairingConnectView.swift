@@ -419,9 +419,14 @@ struct PairingConnectView: View {
                 dismiss()
             } catch is CancellationError {
             } catch let failure as AppModel.PairingFailure {
+                // A gateway that can't be reached may be one Local Network is off for (§5).
+                let failure = failure.step == .gateway
+                    ? AppModel.PairingFailure(step: .gateway, underlying: await LocalNetworkAccess.explaining(failure.underlying, reaching: link.gateway))
+                    : failure
                 guard !Task.isCancelled else { return }
                 phase = describe(failure)
             } catch {
+                let error = await LocalNetworkAccess.explaining(error, reaching: link.gateway)
                 guard !Task.isCancelled else { return }
                 phase = .failed(Problem.of(error, in: gatewayContext).inForm(botMode: false), botModeFailed: false)
             }

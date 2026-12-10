@@ -2,6 +2,7 @@ import AVFoundation
 import HermesKit
 import LocalAuthentication
 import Observation
+import SwiftUI
 #if os(iOS)
 import Photos
 import UIKit
@@ -144,6 +145,19 @@ final class DeviceSetup {
         )
     }
 
+    /// A permission that's off, in the words Setup uses, for the alert a feature shows when it
+    /// needs it (`docs/errors.md` §12): restricted says who can allow it and offers no Open Settings.
+    static func offWords(_ pane: Pane, restricted: Bool = false) -> Problem.PermissionWords {
+        let title = switch pane {
+        case .microphone: String(localized: "Microphone")
+        case .camera: String(localized: "Camera")
+        case .photos: String(localized: "Photos")
+        case .localNetwork: String(localized: "Local Network")
+        case .app: String(localized: "Face ID")
+        }
+        return Problem.permission(title, restricted: restricted, path: settingsPath(for: pane), device: VoiceSetup.deviceKind)
+    }
+
     /// Face ID, Touch ID or the passcode: what confirms a widget's approval is you.
     var deviceOwnerStatus: SetupStatus {
         let title = biometryTitle ?? String(localized: "Passcode")
@@ -231,6 +245,29 @@ final class DeviceSetup {
         case ID.deviceOwner: { Self.openSettings(.app) }
         case ID.hiddenSuggestions: { Self.openSettings(.app) }
         default: nil
+        }
+    }
+}
+
+/// The alert a feature shows when the permission it needs is off (`docs/errors.md` §12): the
+/// common headline, the way to turn it on (or who can, when it's restricted), what still works,
+/// and Open Settings only where Settings can turn it on.
+struct PermissionOffAlert: ViewModifier {
+    let pane: DeviceSetup.Pane
+    var restricted = false
+    @Binding var isPresented: Bool
+    /// What still works meanwhile.
+    let fallback: String
+
+    func body(content: Content) -> some View {
+        let words = DeviceSetup.offWords(pane, restricted: restricted)
+        content.alert(words.headline, isPresented: $isPresented) {
+            if words.opensSettings {
+                Button("Open Settings") { DeviceSetup.openSettings(pane) }
+            }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text([words.path, fallback].compactMap(\.self).joined(separator: " "))
         }
     }
 }

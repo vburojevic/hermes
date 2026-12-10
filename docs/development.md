@@ -564,6 +564,18 @@ its JSON-RPC response), and so does any message with the word "older" in it, for
 `already_resolved`), and `POST /api/mock/new-generation` moves that prompt's turn to a new
 generation, so the app's answer is refused as stale. `POST /api/mock/refuse-answer` refuses the
 next answer with `{"reason": …}` (`invalid_params` by default) while its prompt keeps waiting.
+`--session-relay` serves the socket as Hermes Agent 1.0.0's `hermes serve` relays it to the gateway
+(it implies `--session-authority` and reports version 1.0.0). A request in a shape the relay rewrites
+(`session.activate`, a `session.create` with `idempotency_key`, `reasoning_effort`, `cols`, `fast`,
+`close_on_disconnect`, `room_plumbing` or source `desktop`, a `session.resume` with `lazy`, a
+`prompt.submit` without `submission_id`) still works, but marks the socket old, and the log says so
+once: from then on its prompts arrive as `relay-prompt-<prompt_id>` server requests and their end as
+`request.cancel`. Its answer (the JSON-RPC response, `clarify.lock`, or an `approval.respond` with
+only `request_id`) goes on without the `profile`, so a Bot's is refused and only logged, as on Hermes.
+An answer or `session.events.since` that names another profile than its session's (the gateway's
+own without one) answers 4001 `not_found`, a `session.create` takes `request_id` and refuses a
+`source` other than `cli`, `tui`, `gui`, `acp`, `tool` or `oneshot`, and a question times out after
+90 s.
 `session.steer` refuses 4010 "agent does not support steer" in a turn's first half second (its
 agent being built; 6 s when the message says "cold start", as on a loaded Mac) and answers `rejected` when idle; while Hermes compacts the chat (a "snapshot"
 message with "compact", or a Bot Chat's "slow … compact", compacts for 8 s after its first step,
@@ -1370,7 +1382,8 @@ none`) has them nowhere, and `/app-push` answers 4018 until the root has it; `pa
 (`writer`) and Scout; `old` has the previous versions everywhere (push 1.1.0, widgets 1.5.0: the
 same access), so the app updates them quietly; `widened` has widgets 1.1.0, whose pin adds a hook,
 so the update waits for the consent card; `off` has the root's hermes-app-push turned off (Turn On);
-`failing` has them nowhere and every install fails like a gateway that can't reach GitHub. Installs
+`failing` has them nowhere and every install fails like a gateway that can't reach GitHub;
+`unreadable` has them everywhere but Ada's list fails (5026), so Setup shows Partly set up. `gone` has them nowhere and every pinned install fails like a commit GitHub no longer has (5026, "could not be fetched"), so the card offers Check for Updates on a Mac. Installs
 answer with an `activation` like Hermes's (hooks and commands now, tools and the prompt section
 from the next chat). `POST /api/mock/app-plugins
 {state}` sets it again while the app runs. Installs take 0.8 s, refuse like Hermes (5026 without

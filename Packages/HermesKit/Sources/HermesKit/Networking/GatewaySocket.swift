@@ -149,7 +149,9 @@ public actor GatewaySocket {
         case notConnected
         case handshakeTimedOut
         case missingExecutionGeneration
-        case closed(String)
+        /// The socket closed, in words naming the backend's host, and why when this socket wrote
+        /// the reason itself.
+        case closed(String, kind: CloseKind? = nil)
         case timedOut(method: String)
 
         public var errorDescription: String? {
@@ -157,7 +159,7 @@ public actor GatewaySocket {
             case .notConnected: "Not connected to Bot Mode's backend."
             case .handshakeTimedOut: "Bot Mode's backend didn't answer. Check the address and that `hermes serve` is running."
             case .missingExecutionGeneration: "Hermes hasn't identified the running turn yet."
-            case .closed(let reason): reason
+            case .closed(let reason, _): reason
             case .timedOut(let method): "Hermes didn't answer \(method) in time."
             }
         }
@@ -168,23 +170,20 @@ public actor GatewaySocket {
         public enum CloseKind: Sendable, Equatable { case signInRefused, originRefused, lost }
 
         public var closeKind: CloseKind? {
-            guard case .closed(let reason) = self else { return nil }
-            if reason.hasSuffix(Self.signInRefusedTail) { return .signInRefused }
-            if reason.hasSuffix(Self.originRefusedTail) { return .originRefused }
-            if reason.hasPrefix("Lost the connection to ") || reason.hasPrefix("Disconnected from ") { return .lost }
-            return nil
+            guard case .closed(_, let kind) = self else { return nil }
+            return kind
         }
 
-        // The app reads a refused sign-in by "sign-in" in the reason (`BotRoster`), so the 4401
-        // words keep it.
-        static let signInRefusedTail = " refused Bot Mode's sign-in. Sign in again in Edit Gateway."
-        static let originRefusedTail = " didn't allow this device's connection (its host or origin)."
-
-        /// The reasons this socket closes with, each naming the backend's real host.
-        static func signInRefused(_ host: String) -> Failure { .closed(host + signInRefusedTail) }
-        static func originRefused(_ host: String) -> Failure { .closed(host + originRefusedTail) }
-        static func lost(_ host: String) -> Failure { .closed("Lost the connection to \(host).") }
-        static func disconnected(_ host: String) -> Failure { .closed("Disconnected from \(host).") }
+        /// The reasons this socket closes with, each naming the backend's real host and carrying
+        /// its kind, so nothing reads the kind back from the words.
+        static func signInRefused(_ host: String) -> Failure {
+            .closed("\(host) refused Bot Mode's sign-in. Sign in again in Edit Gateway.", kind: .signInRefused)
+        }
+        static func originRefused(_ host: String) -> Failure {
+            .closed("\(host) didn't allow this device's connection (its host or origin).", kind: .originRefused)
+        }
+        static func lost(_ host: String) -> Failure { .closed("Lost the connection to \(host).", kind: .lost) }
+        static func disconnected(_ host: String) -> Failure { .closed("Disconnected from \(host).", kind: .lost) }
     }
 
     /// The backend's host as the reasons name it.
@@ -412,7 +411,7 @@ public actor GatewaySocket {
                 pending[id] = continuation
                 task.send(.string(text)) { error in
                     guard let error else { return }
-                    Task { await self.fail(id: id, with: error) }
+                    Task { await self.failSend(id: id, with: error) }
                 }
             }
         } onCancel: {
@@ -456,6 +455,13 @@ public actor GatewaySocket {
         pending.removeValue(forKey: id)?.resume(throwing: error)
     }
 
+    /// A request the socket couldn't write: the system's socket error is read like a close, so a
+    /// call cut off mid-request names the drop or why the backend can't be reached, never an
+    /// error `Problem` has no explanation for (`docs/errors.md` §7.2).
+    private func failSend(id: String, with error: any Error) {
+        fail(id: id, with: closeReason(for: error))
+    }
+
     private func receiveLoop() async {
         while let task = self.task {
             do {
@@ -486,6 +492,8 @@ public actor GatewaySocket {
     }
 
     private func closeReason(for error: any Error) -> any Error {
+        // No task means `shutdown` already ran and gave every waiter its reason; a late caller
+        // has no one left to tell, so its error is passed on as it is.
         guard let task else { return error }
         if let refused = AccessRefusal.refused(task, error: error) { return refused }
         switch task.closeCode.rawValue {
@@ -495,13 +503,34 @@ public actor GatewaySocket {
         }
     }
 
-    /// Why the receive loop stopped when the backend didn't say: a network error keeps its own
-    /// words, and anything else (the system's socket errors, a plain close) is the socket's own
-    /// "lost the connection", so an answer or call it cut short names the drop rather than an
-    /// error `Problem` can't explain (`docs/errors.md` §7.2).
+    /// Why the receive loop stopped, or a request couldn't be written, when the backend didn't
+    /// say: a network error keeps its own words; a system socket error that says the backend
+    /// can't be reached (no route, refused, timed out) becomes that §5 reason, so its checks
+    /// (Wi-Fi, Tailscale, `hermes serve`) apply; anything else (a reset, a plain close) is the
+    /// socket's own "lost the connection", so an answer or call it cut short names the drop
+    /// rather than an error `Problem` can't explain (`docs/errors.md` §7.2).
     nonisolated static func dropped(_ error: any Error, host: String) -> any Error {
-        if error is URLError || error is Failure { return error }
+        if error is URLError || error is Failure || error is HermesError { return error }
+        let failure = error as NSError
+        if posixDomains.contains(failure.domain), let reason = unreachableReason(posix: Int32(failure.code)) {
+            return HermesError.unreachable(host: host, reason: reason)
+        }
         return Failure.lost(host)
+    }
+
+    /// Where a socket error's POSIX code arrives: Foundation's domain, or Network.framework's, which
+    /// a WebSocket task can pass up unchanged.
+    nonisolated static let posixDomains: Set<String> = [NSPOSIXErrorDomain, "kNWErrorDomainPOSIX"]
+
+    /// The §5 reason a system socket error stands for, as `HermesError.reason(of:)` reads the
+    /// same codes under a `URLError`. Nil for a link that was up and dropped.
+    nonisolated static func unreachableReason(posix code: Int32) -> HermesError.Reason? {
+        switch code {
+        case ENETDOWN, ENETUNREACH, EHOSTDOWN, EHOSTUNREACH: .noRoute
+        case ECONNREFUSED: .cannotConnect
+        case ETIMEDOUT: .timedOut
+        default: nil
+        }
     }
 
     private func handle(_ frame: GatewayFrame) {

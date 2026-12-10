@@ -15,11 +15,14 @@ Like the real gateway:
   header (the earlier restarts' lines before it), `running`, then `exit_code` 0.
 - `/app-push` (push.py) answers 4018 while the root doesn't have hermes-app-push turned on.
 
-Mock-only: `--app-plugins current|missing|partial|old|widened|off|failing` on backend.py picks the starting
+Mock-only: `--app-plugins current|missing|partial|old|widened|off|failing|unreadable|gone` on backend.py picks the starting
 state (`missing` with `--push-relay none`), and `POST /api/mock/app-plugins {state}` sets it again; its
 answer counts the restarts so far. `POST /api/mock/restart {"fails": true}` makes the next restarts
 exit 1 the way a gateway that can't take its port does. `failing` starts missing and every install fails the way a gateway
-without network does (5026, the clone error).
+without network does (5026, the clone error). `unreadable` has it everywhere, but Ada's (writer) `list`
+fails the way a plugins folder Hermes can't read does (5026, the OSError), so the check can't tell.
+`gone` starts missing and every pinned install fails the way a commit GitHub no longer has does (5026,
+`_checkout_exact_revision`'s "could not be fetched").
 """
 
 import re
@@ -62,7 +65,7 @@ RESTART_SECONDS = 5
 RESTART_LINES = [(0, "→ Draining 1 running chat (up to 600s)…"), (1.5, "  ✓ ai.hermes.gateway drained"),
                  (2, "→ Stopping ai.hermes.gateway"), (3, "→ Starting ai.hermes.gateway"),
                  (4.5, "  ✓ Listening on 127.0.0.1:8642"), (5, "✓ Gateway restarted")]
-MODES = ("current", "missing", "partial", "old", "widened", "off", "failing")
+MODES = ("current", "missing", "partial", "old", "widened", "off", "failing", "unreadable", "gone")
 
 
 # Older published versions (AppPlugin's capability lists): `old` keeps the same access, so the app
@@ -72,16 +75,17 @@ WIDENED = {"hermes-app-widgets": "1.1.0"}
 
 
 def seed(mode="current"):
-    """`current`: every profile has it, installed by hand (unpinned). `missing` and `failing`: none
+    """`current`: every profile has it, installed by hand (unpinned). `missing`, `failing` and `gone`: none
     has it. `partial`: Ada (writer) and Scout don't. `old`: every profile has the previous version,
     with the same access. `widened`: widgets is at 1.1.0 everywhere, whose pin adds a hook. `off`:
-    every profile has it, and the root has hermes-app-push turned off."""
+    every profile has it, and the root has hermes-app-push turned off. `unreadable`: as `current`, but
+    Ada's (writer) list can't be read."""
     profiles = list(B["PROFILES"])
     with LOCK:
         STATE["mode"] = mode
         STATE["installed"] = {p: {} for p in profiles}
         for profile in profiles:
-            if mode in ("missing", "failing") or (mode == "partial" and profile in ("writer", "scout")):
+            if mode in ("missing", "failing", "gone") or (mode == "partial" and profile in ("writer", "scout")):
                 continue
             for name, app in APPS.items():
                 off = mode == "off" and profile == "default" and name == "hermes-app-push"
@@ -133,6 +137,8 @@ def install(backend_globals, mode="current", gateway_module=None):
         with LOCK:
             mine = STATE["installed"][profile]
             if action == "list":
+                if STATE["mode"] == "unreadable" and profile == "writer":
+                    raise error(5026, "[Errno 13] Permission denied: 'plugins'")
                 result = dict(original(params))
                 rows = [r for r in result.get("plugins", []) if r.get("key") not in APPS]
                 rows += [row(name, entry) for name, entry in mine.items()]
@@ -168,6 +174,8 @@ def install(backend_globals, mode="current", gateway_module=None):
                               "(browse the catalog with `hermes plugins search`), check your internet connection, or, if the "
                               "repository is private, sign in first with `gh auth login` (or set GITHUB_TOKEN in your .env).\n"
                               "Details: git clone failed: Could not resolve host: github.com")
+        if STATE["mode"] == "gone" and ref is not None:
+            raise error(5026, f"Git commit '{ref}' could not be fetched:\nfatal: remote error: upload-pack: not our ref {ref}")
         with LOCK:
             enabled = params.get("enable", True) is not False
             STATE["installed"][profile][name] = {"version": APPS[name]["version"], "status": "enabled" if enabled else "not enabled",

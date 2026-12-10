@@ -288,7 +288,7 @@ final class SetupCenter {
 
     /// What's left when a plugin works for the gateway itself but not everywhere: missing or older
     /// in some Bots, turned off, or a restart to finish (`AppPluginStatus`, the plugins page's
-    /// words). Nil when it's current everywhere or Bot Mode can't tell.
+    /// words), or a check that failed. Nil when it's current everywhere or Bot Mode can't tell.
     private func pluginGap(_ plugin: AppPlugin, title: String, id: String) -> SetupStatus? {
         guard let model = workspace?.plugins else { return nil }
         let status = model.status(for: plugin)
@@ -312,7 +312,17 @@ final class SetupCenter {
                     : String(localized: "Where it's missing, Hermes sends lists and choices as text."),
                 docs: HermesDocs.page("user-guide/features/plugins")
             )
-        case .needsBotMode, .offline, .checking, .current, .failed:
+        case .failed(let line):
+            // A survey that couldn't be read, or a first check that didn't answer in 20 s, is
+            // Partly set up with its cause, never Ready (`docs/errors.md` §11 `plugin.gapFailed`).
+            return SetupStatus(
+                id: id, state: .limited, title: title, detail: line,
+                fallback: plugin == .push
+                    ? String(localized: "Where it's on, Hermes still reaches you.")
+                    : String(localized: "Where it's missing, Hermes sends lists and choices as text."),
+                docs: HermesDocs.page("user-guide/features/plugins")
+            )
+        case .needsBotMode, .offline, .checking, .current:
             return nil
         }
     }

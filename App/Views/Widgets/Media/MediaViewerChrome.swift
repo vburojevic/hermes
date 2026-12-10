@@ -284,15 +284,11 @@ private struct MediaSaveShare: View {
             }
         }
         .sensoryFeedback(.success, trigger: saved) { _, now in now }
-        // docs/setup.md §4.15: Photos turned off for Hermes says so, with the way to turn it on.
-        .alert("Photos is off for Hermes", isPresented: $photosDenied) {
-            if DeviceSetup.shared.photos == .denied {
-                Button("Open Settings") { DeviceSetup.openSettings(.photos) }
-            }
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("\(DeviceSetup.settingsPath(for: .photos)) Until then you can share the picture instead.")
-        }
+        // docs/setup.md §4.15, docs/errors.md §12 `perm.photos`: Photos turned off for Hermes says
+        // so with the way to turn it on; blocked by Screen Time or a profile says who can allow it.
+        .modifier(PermissionOffAlert(
+            pane: .photos, restricted: DeviceSetup.shared.photos == .restricted, isPresented: $photosDenied,
+            fallback: String(localized: "Until then you can share the picture instead.")))
         .modifier(SaveProblemAlert(problem: $saveProblem))
         #else
         MediaRoundButton(symbol: "arrow.down.to.line", label: label, size: size) { exporting = true }

@@ -665,7 +665,7 @@ final class BotRoster {
         if let failure = error as? BackendClient.Failure {
             return failure == .tokenNotFound || failure == .signInRequired || failure == .invalidCredentials
         }
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure { return reason.contains("sign-in") }
+        if (error as? GatewaySocket.Failure)?.closeKind == .signInRefused { return true }
         return false
     }
 
@@ -752,7 +752,7 @@ final class BotRoster {
 
     private static func isAuthFailure(_ error: any Error) -> Bool {
         if let failure = error as? BackendClient.Failure, failure == .signInRequired { return true }
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure { return reason.contains("sign-in") }
+        if (error as? GatewaySocket.Failure)?.closeKind == .signInRefused { return true }
         if let urlError = error as? URLError, urlError.code == .badServerResponse { return true } // handshake refused
         return false
     }
@@ -783,7 +783,7 @@ final class BotRoster {
                 break
             }
         }
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure, reason.contains("sign-in"), link.signIn != .automatic {
+        if (error as? GatewaySocket.Failure)?.closeKind == .signInRefused, link.signIn != .automatic {
             stopTrying(.refused)
             return
         }
@@ -818,8 +818,23 @@ final class BotRoster {
             state = .failed(Problem.of(HermesError.unreachable(host: link.url.host() ?? "", reason: blocked.reason), in: problemContext))
         } else {
             state = .failed(Problem.of(error, in: problemContext))
+            explainLocalNetwork(error)
         }
         scheduleReconnect()
+    }
+
+    /// Says Local Network is off for Hermes when that's why the backend can't be reached (§5,
+    /// `conn.localNetwork`). The check takes a moment, so it replaces the failure only while the
+    /// roster still shows it.
+    private func explainLocalNetwork(_ error: any Error) {
+        let shown = state
+        let url = link.url
+        Task { [weak self] in
+            let explained = await LocalNetworkAccess.explaining(error, reaching: url)
+            guard let self, case .unreachable(_, .localNetworkDenied)? = explained as? HermesError,
+                  self.state == shown else { return }
+            self.state = .failed(Problem.of(explained, in: self.problemContext))
+        }
     }
 
     /// The access gateway wants a sign-in: no retry until it's done, and no Bot chat says it's
@@ -887,8 +902,8 @@ final class BotRoster {
             default: return false
             }
         }
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure {
-            return reason.contains("sign-in") && link.signIn != .automatic
+        if (error as? GatewaySocket.Failure)?.closeKind == .signInRefused {
+            return link.signIn != .automatic
         }
         return false
     }
@@ -1482,8 +1497,7 @@ final class BotRoster {
         guard !isTornDown else { return }
         workspace?.checkConnectionNow()
         // A rejected sign-in needs the person, not a retry loop: stop until something changes.
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure,
-           reason.contains("sign-in"), link.signIn != .automatic {
+        if (error as? GatewaySocket.Failure)?.closeKind == .signInRefused, link.signIn != .automatic {
             stopTrying(.refused)
             return
         }
@@ -1500,6 +1514,14 @@ final class BotRoster {
     /// One JSON-RPC call on the shared socket.
     func request(_ method: String, _ params: [String: JSONValue] = [:], timeout: Duration = .seconds(60)) async throws -> JSONValue {
         try await liveSocket().request(method, params, timeout: timeout)
+    }
+
+    /// One call shaped for the socket carrying it (`SessionWire`): `build` gets whether its gateway
+    /// has the session authority, read from that socket, since a reconnect may reach another Hermes.
+    func request(timeout: Duration = .seconds(60), _ build: (_ sessionAuthority: Bool) -> SessionCall) async throws -> JSONValue {
+        let socket = try await liveSocket()
+        let call = build(await socket.sessionAuthority)
+        return try await socket.request(call.method, call.params, timeout: timeout)
     }
 
     /// One message's `prompt.submit`, with the params the socket carrying it takes

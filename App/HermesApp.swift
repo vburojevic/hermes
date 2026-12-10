@@ -98,6 +98,7 @@ struct HermesApp: App {
             }
                 .environment(model)
                 #if os(macOS)
+                .environment(updater)
                 .frame(minWidth: 480, minHeight: 520)
                 #endif
         }

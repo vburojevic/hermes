@@ -430,15 +430,16 @@ struct ProblemTests {
         #expect(rpc.detail?.method == "session.create")
     }
 
-    @Test func closeKindsAreReadFromTheCloseText() {
+    @Test func closeKindsTravelWithTheClose() {
         #expect(GatewaySocket.Failure.signInRefused("h").closeKind == .signInRefused)
         #expect(GatewaySocket.Failure.originRefused("h").closeKind == .originRefused)
         #expect(GatewaySocket.Failure.lost("h").closeKind == .lost)
         #expect(GatewaySocket.Failure.disconnected("h").closeKind == .lost)
         #expect(GatewaySocket.Failure.closed("Something else.").closeKind == nil)
         #expect(GatewaySocket.Failure.notConnected.closeKind == nil)
-        // BotRoster reads "sign-in" from the close text to stop retrying.
-        #expect(GatewaySocket.Failure.signInRefused("h").errorDescription?.contains("sign-in") == true)
+        // The kind is never read back from the words: a reason that happens to say "sign-in"
+        // isn't a refused sign-in.
+        #expect(GatewaySocket.Failure.closed("h refused Bot Mode's sign-in. Sign in again in Edit Gateway.").closeKind == nil)
     }
 
     @Test func rpcCodesMapToRows() {

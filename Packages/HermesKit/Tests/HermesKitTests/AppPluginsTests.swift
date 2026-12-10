@@ -125,6 +125,10 @@ struct AppPluginsTests {
         // A profile that couldn't be read is never Ready and never "Hermes didn't install it".
         let unread = AppPluginsSurvey(entries: [], failures: ["scout": .notConnected(gateway: "Studio", reading: true)])
         #expect(AppPluginStatus.of(push, in: unread, restartPending: false) == .failed("Couldn't check plugins in scout"))
+        // A read Hermes refused says the same, never the raw refusal.
+        let refused = AppPluginsSurvey(entries: [], failures: ["writer": .refused("[Errno 13] Permission denied: 'plugins'")])
+        #expect(AppPluginStatus.of(push, in: refused, restartPending: false, title: { _ in "Ada" })
+                == .failed("Couldn't check plugins in Ada"))
         let dropped = PluginFailure.notConnected(gateway: "Studio")
         #expect(AppPluginStatus.of(push, in: survey(["default": current]), restartPending: false,
                                    installFailures: ["ops": dropped]) == .failed("Bot Mode isn't connected to Studio."))

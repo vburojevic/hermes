@@ -266,9 +266,9 @@ struct ChatScreen: View {
             showsPermissions = false
         }
         .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
-            // A chat that can't send pictures doesn't take them (the composer's own drop says so).
-            guard conversation.supportsImages else { return false }
-            AttachmentLoader.load(providers) { conversation.attachments.append($0) }
+            // Every drop is taken, and what this chat can't send is said in the composer's
+            // "Can't Attach" alert, never refused silently (`docs/errors.md` §10.1).
+            AttachmentLoader.load(providers, into: conversation)
             return true
         }
         #if DEBUG
@@ -1004,11 +1004,15 @@ struct ConnectionBanner: View {
         if case .failed(let error) = workspace.connection, let refusal = error.accessRefusal {
             accessBanner(refusal)
         } else if case .failed(let error) = workspace.connection {
+            let problem = Problem.of(error, in: workspace.problemContext)
+            // Hermes's own words stay as it gave them; the app's own line names the gateway.
+            let headline = error.errorDescription == error.problem.message ? problem.message : error.errorDescription ?? problem.message
+            let action = problem.bannerAction
             HStack(spacing: 10) {
                 Image(systemName: "bolt.horizontal.circle")
                     .foregroundStyle(Theme.warning)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(error.errorDescription ?? "")
+                    Text(headline)
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Theme.primaryText)
                     if let suggestion = error.recoverySuggestion(in: workspace.problemContext) {
@@ -1018,27 +1022,19 @@ struct ConnectionBanner: View {
                     }
                 }
                 Spacer(minLength: 8)
-                if error == .missingAPIKey || error == .unauthorized {
-                    Button("Edit Gateway") {
-                        router?.sheet = .editGateway(workspace.bot)
-                    }
+                Button(action.title) { perform(action) }
                     .cardButton()
                     .controlSize(.small)
-                } else if Self.isDeviceSetting(error) {
-                    // A setting on this device is in the way (`docs/setup.md` §4.15).
-                    Button("Open Settings") { DeviceSetup.openSettings(.localNetwork) }
-                        .cardButton()
-                        .controlSize(.small)
-                } else {
-                    Button("Retry") {
-                        Task { await workspace.connect() }
-                    }
-                    .cardButton()
-                    .controlSize(.small)
-                }
             }
             .padding(12)
             .glassEffect(.regular, in: .rect(cornerRadius: 16))
+            // The banner has room for one button, so the error's domain and code are a long press
+            // or a right-click away (`docs/errors.md` §5).
+            .contextMenu {
+                if let detail = problem.detail {
+                    Button("Copy Details", systemImage: "doc.on.doc") { Pasteboard.copy(detail.text) }
+                }
+            }
             .padding(.horizontal, 12)
             .padding(.top, 4)
             .frame(maxWidth: Theme.readableWidth + 40)
@@ -1096,10 +1092,14 @@ struct ConnectionBanner: View {
         }
     }
 
-    /// Local Network, Wi-Fi or Mobile Data turned off for Hermes.
-    static func isDeviceSetting(_ error: HermesError) -> Bool {
-        guard case .unreachable(_, let reason) = error else { return false }
-        return reason == .localNetworkDenied || reason == .mobileDataOff || reason == .wifiOff
+    /// The banner's button (`docs/errors.md` §2): Edit Gateway for a key, the Settings pane for
+    /// the cause it shows (`docs/setup.md` §4.15), otherwise one more connect.
+    private func perform(_ action: Problem.Action) {
+        switch action {
+        case .editGateway: router?.sheet = .editGateway(workspace.bot)
+        case .openSettings(let page): DeviceSetup.openSettings(page == .localNetwork ? .localNetwork : .app)
+        default: Task { await workspace.connect() }
+        }
     }
 }
 

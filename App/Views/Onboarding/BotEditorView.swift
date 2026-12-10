@@ -627,7 +627,9 @@ struct BotEditorView: View {
         }
         // A plain-http refusal of a name that doesn't exist reads as the name, not as HTTPS.
         let error = await (error as? HermesError)?.checkingName() ?? error
-        return .failed(Problem.of(error, in: context(url)).inForm(botMode: false))
+        // A gateway at a local address that can't be reached may be one Local Network is off for (§5).
+        let explained = await LocalNetworkAccess.explaining(error, reaching: url)
+        return .failed(Problem.of(explained, in: context(url)).inForm(botMode: false))
     }
 
     private func populate() {
@@ -802,7 +804,7 @@ struct BotEditorView: View {
     /// The backend turned down the sign-in itself, rather than failing to answer.
     private static func refusesSignIn(_ error: any Error) -> Bool {
         if let failure = error as? BackendClient.Failure { return failure == .signInRequired || failure == .invalidCredentials }
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure { return reason.contains("sign-in") }
+        if (error as? GatewaySocket.Failure)?.closeKind == .signInRefused { return true }
         return false
     }
 

@@ -32,14 +32,14 @@ extension Problem {
     public static func attachNoPictures() -> Problem {
         Problem("file.noPictures", .files, "§10.1", tone: .refusal, headline: attachTitle,
                 cause: String(localized: "This chat can't send pictures."),
-                fix: [String(localized: "Turn on Bot Mode to send them.")])
+                fix: [String(localized: "Turn on Bot Mode to send them.")], actions: [.setUpBotMode])
     }
 
     /// `file.notText`: a file that isn't text, in a chat that sends text files and PDFs only.
     public static func attachNotText(name: String) -> Problem {
         Problem("file.notText", .files, "§10.1", tone: .refusal, headline: attachTitle,
                 cause: String(localized: "“\(name)” isn't text, and this chat can only send text files and PDFs."),
-                fix: [String(localized: "Turn on Bot Mode to send any file.")])
+                fix: [String(localized: "Turn on Bot Mode to send any file.")], actions: [.setUpBotMode])
     }
 
     /// `file.tooLarge`: over the app's own limit, said as `FileUpload.appLimit`.
@@ -64,22 +64,22 @@ extension Problem {
                 fix: [String(localized: "Check your connection and attach it again.")])
     }
 
-    /// `file.modelNoPictures`: the chosen model doesn't read pictures.
-    public static func modelNoPictures() -> Problem {
-        Problem("file.modelNoPictures", .files, "§10.1", tone: .warning,
-                headline: String(localized: "This model can't read pictures"),
-                fix: [String(localized: "Choose a model that can, or send the message without them.")])
-    }
-
-    /// `file.pdfAttach`: the text in a PDF couldn't be read.
+    /// `file.pdfAttach`: the pages of a PDF couldn't be read, so it went as a file instead.
     public static func attachPDFText(name: String) -> Problem {
         Problem("file.pdfAttach", .files, "§10.1", tone: .warning, headline: attachTitle,
-                cause: String(localized: "Couldn't read the text in “\(name)”."))
+                cause: String(localized: "Couldn't read the pages in “\(name)”."),
+                fix: [String(localized: "It was sent as a file instead.")])
     }
 
-    /// The "Can't Attach" alert's message for one or more refusals, one line each.
+    /// The "Can't Attach" alert's message for one or more refusals, one line each, the same
+    /// refusal once.
     public static func attachMessage(_ problems: [Problem]) -> String {
-        problems.map { [$0.cause, $0.fix.first].compactMap(\.self).joined(separator: " ") }.joined(separator: "\n")
+        var lines: [String] = []
+        for problem in problems {
+            let line = [problem.cause, problem.fix.first].compactMap(\.self).joined(separator: " ")
+            if !lines.contains(line) { lines.append(line) }
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// Why the system couldn't open a picked file, in words that carry no path: it's in iCloud

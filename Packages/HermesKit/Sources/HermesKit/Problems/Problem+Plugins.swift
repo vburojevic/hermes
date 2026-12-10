@@ -164,7 +164,7 @@ extension Problem {
             if verb == .install || verb == .update, matched.reason != .other {
                 // `plugin.hermesVersion`: the fix is a newer Hermes, which the app can start.
                 // Its own id, so a card tells this Update (Hermes) from `plugin.tooOld`'s (the plugin).
-                var actions: [Action] = [.tryAgain, .copyDetails]
+                var actions = matched.actions
                 var id = verb.id
                 if case .hermesVersion = matched.reason {
                     actions.insert(.update, at: 0)

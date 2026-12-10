@@ -79,12 +79,13 @@ extension Problem {
             "voice.failed", .voice, "§9.1", headline: String(localized: "Talk stopped"), cause: cause, actions: [.tryAgain])
     }
 
-    /// `voice.noMicrophone`: the microphone permission is off.
-    public static func talkNoMicrophone(speaker: String) -> Problem {
+    /// `voice.noMicrophone`: the microphone permission is off, with the common headline and the
+    /// way to turn it on on this device (`docs/errors.md` §12 `perm.microphone`).
+    public static func talkNoMicrophone(speaker: String, path: String? = nil) -> Problem {
         Problem(
-            "voice.noMicrophone", .voice, "§9.1", headline: String(localized: "Microphone is off"),
+            "voice.noMicrophone", .voice, "§9.1", headline: String(localized: "Microphone is off for Hermes"),
             cause: String(localized: "\(speaker) needs the microphone to hear you. Speech is turned into text on this device."),
-            actions: [.openSettings(.app)], status: String(localized: "Microphone off"))
+            fix: path.map { [$0] } ?? [], actions: [.openSettings(.app)], status: String(localized: "Microphone off"))
     }
 
     // MARK: Dictation, voice messages and transcription (§9.3)

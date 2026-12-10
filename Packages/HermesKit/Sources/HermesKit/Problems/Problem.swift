@@ -40,6 +40,8 @@ public struct Problem: Sendable, Equatable {
         case learnMore(WebPage)
         case install, turnOn
         case reload, sendAgain, stopAgain, newChatWithMessage, setUpBotMode, addKey, chooseProvider
+        /// The Mac app's own update check (Sparkle), for a fix only a newer app has.
+        case checkForUpdates
 
         public var title: String {
             switch self {
@@ -68,6 +70,7 @@ public struct Problem: Sendable, Equatable {
             case .setUpBotMode: String(localized: "Set Up Bot Mode…")
             case .addKey: String(localized: "Add Key…")
             case .chooseProvider: String(localized: "Choose a Provider…")
+            case .checkForUpdates: String(localized: "Check for Updates…")
             }
         }
     }
@@ -123,8 +126,8 @@ public struct Problem: Sendable, Equatable {
         self.family = family
         self.section = section
         self.tone = tone
-        self.headline = headline
-        self.cause = cause
+        self.headline = Self.sentenceCased(headline)
+        self.cause = cause.map(Self.sentenceCased)
         self.fix = fix
         self.actions = actions
         self.detail = detail
@@ -132,10 +135,32 @@ public struct Problem: Sendable, Equatable {
         self.status = status
     }
 
+    /// A line that opens with the stand-in for a gateway with no name ("the gateway didn't
+    /// accept the key") starts with a capital, like every other line (`docs/errors.md` §2). A
+    /// host name keeps its own case.
+    static func sentenceCased(_ line: String) -> String {
+        let standIn = String(localized: "the gateway")
+        guard line.hasPrefix(standIn), let first = line.first else { return line }
+        return first.uppercased() + line.dropFirst()
+    }
+
     /// The headline as a sentence, for places that show one line.
     public var message: String {
         guard let last = headline.last, !".?…:".contains(last) else { return headline }
         return headline + "."
+    }
+
+    /// The one button a one-line banner has room for (`ConnectionBanner`): the row's own fix
+    /// when it is Edit Gateway or Open Settings, Try Again for a request that failed, and
+    /// otherwise Check Again, since a connection that's down is a state to look at again
+    /// (`docs/setup.md` §1), never Retry.
+    public var bannerAction: Action {
+        actions.first { action in
+            switch action {
+            case .editGateway, .openSettings, .checkAgain, .tryAgain: true
+            default: false
+            }
+        } ?? .checkAgain
     }
 
     /// The cause and the fix as one paragraph, or nil when the row has neither.
@@ -971,7 +996,7 @@ extension Problem {
     /// failure is the §5 row for the gateway instead.
     public static func pluginInstall(_ failure: PluginInstallFailure, gateway: String) -> Problem {
         Problem(
-            "plugin.install", .plugins, "§11.1", headline: failure.words(gateway: gateway), actions: [.tryAgain, .copyDetails],
+            "plugin.install", .plugins, "§11.1", headline: failure.words(gateway: gateway), actions: failure.actions,
             detail: Detail(domain: "GatewayRPCError", code: 5026))
     }
 

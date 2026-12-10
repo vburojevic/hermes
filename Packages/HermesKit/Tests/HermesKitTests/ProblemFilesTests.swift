@@ -185,7 +185,7 @@ struct ProblemFilesTests {
         #expect(Problem.attachNotText(name: "app.zip").cause == "“app.zip” isn't text, and this chat can only send text files and PDFs.")
         #expect(Problem.attachTooLarge(name: "movie.mov").cause?.hasPrefix("“movie.mov” is too large to send. Files can be up to 20") == true)
         #expect(Problem.attachNotDownloaded(name: "deck.key").fix == ["Check your connection and attach it again."])
-        #expect(Problem.modelNoPictures().headline == "This model can't read pictures")
+        #expect(Problem.attachMessage([Problem.attachPDFText(name: "scan.pdf")]) == "Couldn't read the pages in “scan.pdf”. It was sent as a file instead.")
     }
 
     @Test func aFileThatCantBeReadSaysWhyWhenTheSystemKnows() {

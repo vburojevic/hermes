@@ -209,7 +209,7 @@ final class TalkSession: Identifiable, TalkDisplay {
     var problem: Problem? {
         switch phase {
         case .offline: Problem.talkOffline(cause: offlineCause, bot: workspace.bot.name)
-        case .noMicrophone: Problem.talkNoMicrophone(speaker: speakerName)
+        case .noMicrophone: Problem.talkNoMicrophone(speaker: speakerName, path: DeviceSetup.settingsPath(for: .microphone))
         case .failed(let cause): Problem.talkStopped(cause: cause)
         default: lostWords.map { Problem.transcribeLost(reason: $0) }
         }

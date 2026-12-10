@@ -1,5 +1,8 @@
 import HermesKit
 import SwiftUI
+#if os(macOS)
+import HermesMacSupport
+#endif
 
 /// The review of one of the app's own plugins (`pluginReview`, `pluginReviewPush`,
 /// `docs/plugins.md` §5): what you get, what it can do on the gateway, the promise, the source,
@@ -449,18 +452,44 @@ struct PluginProblemCard: View {
     @State private var confirmsUpdate = false
     @State private var update: GatewayJob.Ref?
     @State private var updateRefused = false
+    #if os(macOS)
+    @Environment(Updater.self) private var updater: Updater?
+    #endif
 
     private var updatesHermes: Bool { problem.id == Problem.hermesVersionID }
 
     private var shown: Problem {
-        guard updatesHermes, workspace == nil || update != nil else { return problem }
-        return problem.without(.update)
+        var shown = problem
+        if updatesHermes, workspace == nil || update != nil { shown = shown.without(.update) }
+        // Check for Updates is the Mac app's own Sparkle check; a build that doesn't update
+        // itself (and iOS, which updates through TestFlight) keeps Try Again and Copy Details.
+        if !checksForUpdates { shown = shown.without(.checkForUpdates) }
+        return shown
+    }
+
+    private var checksForUpdates: Bool {
+        #if os(macOS)
+        updater?.isAvailable == true
+        #else
+        false
+        #endif
+    }
+
+    private func perform(_ action: Problem.Action) {
+        switch action {
+        case .update where updatesHermes: confirmsUpdate = true
+        case .checkForUpdates:
+            #if os(macOS)
+            updater?.checkForUpdates()
+            #endif
+        default: onAction(action)
+        }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HeldProblemCard(problem: shown, context: Problem.Context(place: .backend, name: gateway)) { action in
-                if updatesHermes, action == .update { confirmsUpdate = true } else { onAction(action) }
+                perform(action)
             }
             if let workspace, let update, let job = workspace.setup.job(update) {
                 GatewayJobView(job: job, setup: workspace.setup, placement: .card)

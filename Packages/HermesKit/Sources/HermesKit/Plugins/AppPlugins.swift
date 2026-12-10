@@ -347,7 +347,9 @@ public enum AppPluginStatus: Sendable, Hashable {
                           title: (String) -> String = { $0 }) -> AppPluginStatus {
         if let failure = installFailures.merging(survey.failures, uniquingKeysWith: { first, _ in first })
             .sorted(by: { $0.key < $1.key }).first {
-            if failure.value.kind == .unread {
+            // A survey failure is a read, refused or not: say which profile couldn't be checked,
+            // while Hermes's own words stay with the Profiles page's check (`docs/errors.md` §11.1).
+            if failure.value.kind == .unread || installFailures[failure.key] == nil {
                 return .failed(String(localized: "Couldn't check plugins in \(title(failure.key))"))
             }
             return .failed(failure.value.line)

@@ -105,6 +105,7 @@ final class LocalGateway {
             try app.addBot(name: name, baseURL: apiURL, apiKey: key, accent: .gold, backend: backend)
         } catch {
             // The cause's own row, with its fix (`conn.welcomeAlert`).
+            let error = await LocalNetworkAccess.explaining(error, reaching: apiURL)
             problem = Problem.of(error, in: Problem.Context(apiURL, name: name, device: .mac))
         }
     }

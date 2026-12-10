@@ -548,6 +548,10 @@ class Peer:
         self.write_lock = threading.Lock()
         self.alive = True
         self.answers_requests = False
+        # --session-relay: the socket sent a request shape the relay rewrites, so its prompts go to it as
+        # server requests (`OldPromptWire.mark_old`), and which of those it was sent and hasn't answered.
+        self.relay_old = False
+        self.relay_asked = set()
         # /api/mock/freeze-sockets: the connection stays up but nothing comes back (no answers, no
         # events, no pongs), like a socket left half-open by a suspended app or a sleeping Mac.
         self.frozen = False
@@ -705,7 +709,11 @@ def emit(sid, kind, payload):
         # Like the real gateway: session events go to the transports attached to the session.
         peers = [p for p in runtime["peers"] if p in CLIENTS]
     for peer in peers:
-        peer.send({"jsonrpc": "2.0", "method": "event", "params": event})
+        frame = {"jsonrpc": "2.0", "method": "event", "params": event}
+        if peer.relay_old:
+            frame = relay_to_client(peer, frame)
+        if frame is not None:
+            peer.send(frame)
 
 
 def server_request(sid, method, params, timeout=300):
@@ -792,6 +800,8 @@ def prompt_request(sid, method, params, timeout=300):
         answer = ask_prompt(sid, "approval", prompt, timeout)
         return None if answer is None else {"choice": answer}
     answers = {}
+    if CONFIG.get("session_relay"):
+        timeout = 90  # tools/clarify_gateway.py@v1.0.0: a question waits 90 s, and says so (`timeout_s`)
     for question in params.get("questions") or []:
         multi = bool(question.get("multi_select"))
         prompt = {"kind": "clarify", "prompt_id": f"clr_{uuid.uuid4().hex[:12]}", "execution_generation": generation,
@@ -818,6 +828,7 @@ def authority_respond(params, kind):
     session_authority.py `respond` check them, in order: the exact keys, a subscriber, the turn's
     generation, the prompt id, then the prompt itself (pending_controls `respond`)."""
     field = "choice" if kind == "approval" else "answer"
+    relay_profile(params)
     params = {k: v for k, v in params.items() if k != "profile"}  # _PROFILE_IMPLICIT: our own home
     keys = {"session_id", "execution_generation", "prompt_id", field}
     stamp = time.strftime("%H:%M:%S", time.gmtime())
@@ -864,6 +875,139 @@ def authority_respond(params, kind):
 
 def method_approval_respond(params):
     return authority_respond(params, "approval")
+
+
+# --session-relay: Hermes Agent 1.0.0, where `hermes serve` relays the socket to the gateway
+# (hermes_cli/web_server_session_relay.py@v1.0.0). Its `fix_up_old_shape` rewrites four request shapes the
+# gateway refuses and then treats the whole socket as an older client (`mark_old`): from then on every
+# prompt reaches it as a `relay-prompt-<prompt_id>` server request, its `*.settled` as `request.cancel`,
+# and its response frame or `clarify.lock` goes back as the gateway's respond call, without the profile,
+# its refusal only logged (web_server_session_relay_prompts.py `OldPromptWire`). The gateway routes a call
+# by its `profile`, so a Bot's session named without one is `not_found` (session_controls.py `dispatch`).
+RELAY_PROMPT = "relay-prompt-"
+RELAY_CREATE_OLD = {"close_on_disconnect", "cols", "reasoning_effort", "fast", "room_plumbing", "idempotency_key"}
+RELAY_SOURCES = {"cli", "tui", "gui", "acp", "tool", "oneshot"}  # CanonicalCreateParams `source`
+
+
+def relay_fix_up(method, params):
+    """`fix_up_old_shape`: the params the relay sends on, or None when it leaves the frame alone."""
+    if method == "prompt.submit" and not params.get("submission_id") and not params.get("input_id"):
+        return {**params, "submission_id": f"relay-{uuid.uuid4()}"}
+    if method == "session.create" and (RELAY_CREATE_OLD & set(params) or params.get("source") == "desktop"):
+        fixed = {k: v for k, v in params.items() if k not in RELAY_CREATE_OLD}
+        if params.get("reasoning_effort") and "reasoning" not in fixed:
+            fixed["reasoning"] = params["reasoning_effort"]
+        if params.get("idempotency_key") and "request_id" not in fixed:
+            fixed["request_id"] = params["idempotency_key"]
+        if fixed.get("source") == "desktop":
+            fixed["source"] = "gui"
+        return fixed
+    if method == "session.resume" and "lazy" in params:
+        return {**{k: v for k, v in params.items() if k != "lazy"}, "omit_messages": False}
+    if method == "session.activate":
+        return dict(params)  # the relay sends it as `session.resume`; here it keeps its own handler
+    return None
+
+
+def relay_profile(params):
+    """The gateway's routing: a call names its session's profile, or it reaches the main profile's
+    authority, which doesn't have that session."""
+    if not CONFIG.get("session_relay"):
+        return
+    runtime = RUNTIME.get(params.get("session_id") or "")
+    wanted = params.get("profile") or "default"
+    if runtime is not None and (runtime.get("profile") or "default") != wanted:
+        print(f"[backend] relay: not_found (session of {runtime.get('profile') or 'default'}, "
+              f"profile {wanted})", flush=True)
+        raise RPCError(4001, "not_found", {"reason": "not_found"})
+
+
+def relay_to_client(peer, frame):
+    """`OldPromptWire.to_client` for a socket marked old: a prompt as a server request, its settling as
+    `request.cancel` (only for one this socket was asked), anything else unchanged."""
+    event = frame["params"]
+    payload = event.get("payload") or {}
+    prompt_id = payload.get("prompt_id")
+    kind = {"approval.request": "approval", "clarify.request": "clarify"}.get(event.get("type"))
+    if not prompt_id:
+        return frame
+    if kind == "approval":
+        peer.relay_asked.add(prompt_id)
+        return {"jsonrpc": "2.0", "id": RELAY_PROMPT + prompt_id, "method": "approval", "params": {
+            "session_id": event.get("session_id"), "request_id": prompt_id,
+            **{k: payload[k] for k in ("command", "description", "choices", "timeout_s", "edit") if k in payload}}}
+    if kind == "clarify":
+        peer.relay_asked.add(prompt_id)
+        return {"jsonrpc": "2.0", "id": RELAY_PROMPT + prompt_id, "method": "clarify", "params": {
+            "session_id": event.get("session_id"), "questions": [{
+                "qid": prompt_id, "question": payload.get("question", ""), "choices": payload.get("choices") or None,
+                "multi_select": bool(payload.get("multi_select"))}]}}
+    if event.get("type") in ("approval.settled", "clarify.settled"):
+        if prompt_id not in peer.relay_asked:
+            return None
+        peer.relay_asked.discard(prompt_id)
+        return {"jsonrpc": "2.0", "method": "event", "params": {
+            "type": "request.cancel", "session_id": event.get("session_id"),
+            "payload": {"id": RELAY_PROMPT + prompt_id, "method": event["type"].split(".", 1)[0], "reason": "resolved"}}}
+    return frame
+
+
+def relay_text(value):
+    """`_text`: a skip (null) is the empty answer; anything not a string goes as its JSON."""
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+def relay_answer(peer, prompt_id, value):
+    """`OldPromptWire._respond`: the gateway's respond call for a relay prompt, with no profile. False when
+    the prompt already settled or this socket answered it once; the gateway's refusal is only logged."""
+    with LOCK:
+        entry = PROMPTS.get(prompt_id)
+    if entry is None or prompt_id not in peer.relay_asked:
+        return False
+    peer.relay_asked.discard(prompt_id)
+    field = "choice" if entry["kind"] == "approval" else "answer"
+    params = {"session_id": entry["sid"], "execution_generation": entry["generation"], "prompt_id": prompt_id,
+              field: relay_text(value)}
+    CURRENT.peer = peer
+    try:
+        authority_respond(params, entry["kind"])
+    except RPCError as error:
+        print(f"[backend] relay: an older client's prompt answer was refused: {error}", flush=True)
+    return True
+
+
+def relay_from_client(peer, frame):
+    """`OldPromptWire.to_gateway` for what a client sends about a relay prompt: True when it was handled
+    here. A respond without `prompt_id` (older still) is filled in, on any socket, without its profile."""
+    rid, method = frame.get("id"), frame.get("method")
+    params = frame.get("params") if isinstance(frame.get("params"), dict) else {}
+    if method is None and isinstance(rid, str) and rid.startswith(RELAY_PROMPT):
+        prompt_id, result = rid[len(RELAY_PROMPT):], frame.get("result")
+        if "error" in frame or not isinstance(result, dict):
+            return True  # declined: the prompt stays open for other viewers, then times out
+        with LOCK:
+            entry = PROMPTS.get(prompt_id)
+        if entry is None or entry["kind"] == "approval":
+            relay_answer(peer, prompt_id, result.get("choice") or "deny")
+        else:
+            answers = result.get("answers")
+            relay_answer(peer, prompt_id, answers.get(prompt_id) if isinstance(answers, dict) else None)
+        return True
+    if method == "clarify.lock" and str(params.get("request_id") or "").startswith(RELAY_PROMPT):
+        taken = relay_answer(peer, str(params["request_id"])[len(RELAY_PROMPT):], params.get("answer"))
+        peer.send(ok(rid, {"status": "ok", "remaining": []} if taken else {"status": "expired"}))
+        return True
+    if method in ("approval.respond", "clarify.respond") and "prompt_id" not in params:
+        with LOCK:
+            entry = PROMPTS.get(str(params.get("request_id") or ""))
+        if entry is not None:
+            answer = ({"choice": params.get("choice") or "deny"} if method == "approval.respond"
+                      else {"answer": relay_text(params.get("answer"))})
+            frame["params"] = {"session_id": entry["sid"], "execution_generation": entry["generation"],
+                               "prompt_id": params["request_id"], **answer}
+    return False
 
 
 def method_clarify_respond(params):
@@ -2536,7 +2680,9 @@ def method_session_create(params):
     profile = (params.get("profile") or "default").strip() or "default"
     if profile not in PROFILES:
         raise RPCError(4064, f"unknown profile: {profile}")
-    key = params.get("idempotency_key") or None
+    if CONFIG.get("session_relay") and "source" in params and params["source"] not in RELAY_SOURCES:
+        raise RPCError(4001, "invalid_params", {"reason": "invalid_params"})  # CanonicalCreateParams
+    key = params.get("idempotency_key") or params.get("request_id") or None
     with LOCK:
         # As Hermes: a retried create under the same key (its answer lost) gets the same chat back
         # while that chat is open, for five minutes.
@@ -3029,6 +3175,7 @@ def method_session_compress(params):
 
 
 def method_events_since(params):
+    relay_profile(params)
     sid, runtime = runtime_for(params)
     if CONFIG.get("session_authority"):
         return authority_events_since(sid, runtime, params)
@@ -4037,6 +4184,15 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return
         rid, method = frame.get("id"), frame.get("method")
+        if CONFIG.get("session_relay"):
+            if relay_from_client(peer, frame):
+                return
+            fixed = relay_fix_up(method, frame.get("params") or {}) if method else None
+            if fixed is not None:
+                if not peer.relay_old:
+                    print(f"[backend] relay: old shape {method}, socket marked old", flush=True)
+                peer.relay_old = True
+                frame["params"] = fixed
         if method is None and rid is not None:
             with LOCK:
                 entry = PENDING.get(rid)
@@ -4134,6 +4290,10 @@ def main():
     parser.add_argument("--session-authority", action="store_true",
                         help="with --hermes-version 0.23.3 or newer: the socket is served by the session authority, "
                              "which takes a message only with a submission_id")
+    parser.add_argument("--session-relay", action="store_true",
+                        help="Hermes Agent 1.0.0: the socket is relayed to the gateway, which rewrites old request "
+                             "shapes, then asks that socket's prompts as relay-prompt- server requests; implies "
+                             "--session-authority and --hermes-version 1.0.0")
     parser.add_argument("--prompt-shape", choices=["auto", "events", "server-request"], default="auto",
                         help="how a turn asks for approvals and answers: events (approval.request and clarify.request, "
                              "Hermes 0.23.4's session authority), server-request (the older JSON-RPC request), or auto "
@@ -4206,11 +4366,12 @@ def main():
     parser.add_argument("--push-relay", default="simctl",
                         help="where push notices go (push.py): simctl (the simulator that registered), a relay URL, "
                              "or none (no plugin)")
-    parser.add_argument("--app-plugins", choices=["current", "missing", "partial", "old", "widened", "off", "failing"],
+    parser.add_argument("--app-plugins", choices=["current", "missing", "partial", "old", "widened", "off", "failing", "unreadable", "gone"],
                         help="the app's own plugins per profile (app_plugins.py): current (the default), missing (the "
                              "default with --push-relay none), partial (Ada and Scout lack them), old (the previous "
                              "versions, same access), widened (widgets 1.1.0: the pin adds a hook), off (push off in the "
-                             "root) or failing (missing, and installs can't reach GitHub)")
+                             "root), failing (missing, and installs can't reach GitHub), unreadable (Ada's list fails) or "
+                             "gone (missing, and the pinned commit is no longer on GitHub)")
     parser.add_argument("--plugin-catalog", choices=["feed", "none"], default="feed",
                         help="the catalog feed at /docs/api/plugin-catalog.json (plugin_hub.py): served (the default) or 404")
     parser.add_argument("--setup", metavar="STATES",
@@ -4233,6 +4394,11 @@ def main():
     CONFIG["gateway_key"] = args.gateway_key
     if args.auth_providers:
         CONFIG["auth_providers"] = [name.strip() for name in args.auth_providers.split(",") if name.strip()]
+    if args.session_relay:
+        args.session_authority = True
+        if args.hermes_version == parser.get_default("hermes_version"):
+            args.hermes_version = "1.0.0"
+        CONFIG["session_relay"] = True
     CONFIG["hermes_version"] = args.hermes_version
     if args.session_authority:
         version = [int("".join(itertools.takewhile(str.isdigit, part)) or 0)

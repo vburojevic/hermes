@@ -109,6 +109,20 @@ nonisolated enum LocalNetworkAccess {
         return denied
     }
 
+    /// A failure to reach `url`, with the cause only this device knows: a gateway at a local
+    /// address that Local Network is off for reads as `localNetworkDenied`, not as a host that
+    /// can't be reached (`docs/errors.md` §5, `conn.localNetwork`). Anything else comes back as it was.
+    static func explaining(_ error: any Error, reaching url: URL) async -> any Error {
+        let failure = (error as? URLError).map { HermesError.from(urlError: $0, host: url.host() ?? "") } ?? error as? HermesError
+        guard case .unreachable(let host, let reason)? = failure else { return error }
+        switch reason {
+        case .offline, .cannotConnect, .noRoute, .nameNotFound, .timedOut, .other:
+            return await isDenied(for: url) ? HermesError.unreachable(host: host, reason: .localNetworkDenied) : error
+        default:
+            return error
+        }
+    }
+
     nonisolated private final class Once: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<Bool, Never>?
