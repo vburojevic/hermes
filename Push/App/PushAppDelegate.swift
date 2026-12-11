@@ -13,6 +13,19 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate {
         return true
     }
 
+    /// Windows get a scene delegate of their own for the Home Screen's "Message <Bot>" quick
+    /// actions (`docs/bots-groups-skills.md` §1.1), which reach the scene, not the app.
+    func application(
+        _ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        if connectingSceneSession.role == .windowApplication {
+            configuration.delegateClass = BotQuickActionSceneDelegate.self
+        }
+        return configuration
+    }
+
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         PushCenter.shared.didRegister(deviceToken: deviceToken)
     }

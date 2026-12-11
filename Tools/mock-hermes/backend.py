@@ -90,6 +90,7 @@ def iso(timestamp):
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 PROFILES = {}      # name -> profile dict
+GONE_PROFILES = {}  # name -> profile dict, taken off the list by /api/mock/profile-gone
 # stored session id -> {profile, title, hidden, source, started_at, last_active, messages}. `last_active` is
 # Hermes' `last_activity_at`: the turn heartbeat (any API call, tool, compaction), not the newest message.
 STORED = {}
@@ -4164,6 +4165,18 @@ class Handler(BaseHTTPRequestHandler):
             done = bool(stored) and own_chat(stored, body.get("mode") or "forward", float(body.get("seconds") or 20),
                                              float(body.get("ack") or 0))
             return self.send_json(200 if done else 404, {"ok": done})
+        if url.path == "/api/mock/profile-gone":
+            # Mock-only: a Bot deleted elsewhere (`hermes profile delete` on the host) leaves
+            # `profiles.list`; `gone: false` puts it back as it was.
+            name = body.get("profile") or "researcher"
+            with LOCK:
+                if body.get("gone", True) is not False:
+                    if name in PROFILES:
+                        GONE_PROFILES[name] = PROFILES.pop(name)
+                elif name in GONE_PROFILES:
+                    PROFILES[name] = GONE_PROFILES.pop(name)
+                listed = name in PROFILES
+            return self.send_json(200, {"ok": True, "listed": listed})
         if url.path == "/api/mock/refuse-photos":
             # Mock-only: the next `count` photos are refused 4001 `invalid_params`, as Hermes refuses one too
             # large or of another type, which the app (a JPEG of at most 1600 px) never sends itself.

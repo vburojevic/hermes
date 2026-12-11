@@ -14,6 +14,10 @@ struct RootView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.appearsActive) private var appearsActive
+    #if os(iOS) && HERMES_PUSH
+    /// The quick action this window was launched or woken with.
+    @EnvironmentObject private var quickActionScene: BotQuickActionSceneDelegate
+    #endif
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #endif
@@ -236,6 +240,9 @@ struct RootView: View {
         .onOpenURL { url in
             if !openChatLink(url), !openBoardLink(url) { router.open(url) }
         }
+        #if os(iOS) && HERMES_PUSH
+        .task(id: quickActionScene.request) { await openBotShortcut(quickActionScene.request) }
+        #endif
         #if os(iOS)
         .modifier(WindowNoticeOverlay(notice: $router.windowNotice))
         #endif
@@ -367,6 +374,49 @@ struct RootView: View {
         #endif
         return true
     }
+
+    #if os(iOS) && HERMES_PUSH
+    /// "Message <Bot>" from the Home Screen (`docs/bots-groups-skills.md` §1.1): this window shows
+    /// the shortcut's gateway, then that Bot's chat with the composer focused. It waits up to 5 s
+    /// for the gateway's own Bot list, as a notification's tap does, then decides on what it
+    /// knows. A Bot or gateway that's gone opens nothing.
+    private func openBotShortcut(_ request: BotShortcutRequest?) async {
+        guard let target = request?.target else { return }
+        // A gateway another window shows, or none does, may not be connected yet: its Bot list is
+        // asked for here, so the window only moves once the Bot is known to be there.
+        app.workspaces[target.gatewayID]?.roster?.connectIfNeeded(quietly: true)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        var switched = false
+        while !Task.isCancelled {
+            let roster = app.workspaces[target.gatewayID]?.roster
+            let route = BotMessageShortcut.route(
+                target, gatewayExists: app.workspaces[target.gatewayID] != nil, windowGatewayID: gatewayID,
+                bots: roster.flatMap { $0.hasLoaded ? $0.profiles.map(\.name) : nil },
+                isLive: roster?.hasLiveList == true, gaveUpWaiting: ContinuousClock.now >= deadline)
+            switch route {
+            case .switchGateway(let id):
+                // One switch only. If the window shows another gateway again, the person moved
+                // it, so the shortcut is dropped.
+                guard !switched else {
+                    quickActionScene.request = nil
+                    return
+                }
+                switched = true
+                app.select(id, in: router.windowID)
+            case .wait:
+                break
+            case .open(let profile):
+                windowWorkspace?.messageBot(profile)
+                quickActionScene.request = nil
+                return
+            case .unavailable:
+                quickActionScene.request = nil
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+    }
+    #endif
 
     /// A new gateway that other devices can reach goes straight to its pairing code on the Mac.
     /// `hermesapp://board/<project id>?card=<id>&gateway=<id>` (Copy Link, a card's push):

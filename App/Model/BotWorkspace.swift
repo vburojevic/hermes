@@ -283,6 +283,15 @@ final class BotWorkspace: Identifiable {
         navigation.show()
     }
 
+    /// "Message <Bot>" from the Home Screen (`docs/bots-groups-skills.md` §1.1): the Bot's chat,
+    /// ready to type in.
+    func messageBot(_ profile: String) {
+        guard let roster else { return }
+        sidebarMode = .bots
+        pick(.bot(profile))
+        composerFocusRequest = roster.conversation(for: profile).id
+    }
+
     /// What the window opens on: restored from when it last closed, before the gateway answers.
     /// An iPhone that was back on the list keeps the item selected under it, unpushed.
     func openAtLaunch(_ item: SidebarItem, pushed: Bool = true) {
@@ -358,6 +367,9 @@ final class BotWorkspace: Identifiable {
     @ObservationIgnored var voiceModeRequested = false
     /// Bumped by Chat → Talk (⌥⌘V): the open chat starts or ends a call.
     var voiceToggleRequests = 0
+    /// The chat whose composer takes focus once it's on screen (a "Message <Bot>" quick action):
+    /// that chat's conversation id, cleared when it has.
+    var composerFocusRequest: UUID?
     /// This gateway's projects (Bot Mode backends only).
     private(set) var projects: ProjectsModel!
     @ObservationIgnored private var pinStore: InspectorPins?
