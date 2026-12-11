@@ -148,3 +148,150 @@ struct GroupRoomsAvailabilityTests {
         #expect(!availability.asksCapabilities)
     }
 }
+
+/// Manage Members, Discard and what an older Hermes leaves out (`docs/bots-groups-skills.md` §2).
+@Suite("Group members and stopped turns")
+struct GroupMembersTests {
+    static func bot(_ name: String, title: String) throws -> BotProfile {
+        BotProfile(json: try #require(JSONValue.parse(#"{"name":"\#(name)","display_name":"\#(title)"}"#)))
+    }
+
+    static func member(_ id: String, peer: Bool = false) -> GroupRoom.Member {
+        GroupRoom.Member(memberID: id, profile: id, handle: id, displayName: id.capitalized,
+                         target: peer ? .object(["kind": .string("peer"), "gateway_id": .string("gw-2")]) : nil)
+    }
+
+    static func bots() throws -> [BotProfile] {
+        try [bot("writer", title: "Writer"), bot("ops", title: "Ops"), bot("scout", title: "Scout"),
+             bot("research", title: "Research"), bot("design", title: "Design"), bot("qa", title: "QA"),
+             bot("sales", title: "Sales")]
+    }
+
+    static let room = GroupRoom(id: "launch-1a2b3c", name: "Launch", members: [member("writer"), member("ops")], revision: 4)
+
+    static func row(_ edit: MembersEdit, _ id: String) throws -> MembersEdit.Row {
+        try #require(edit.rows.first { $0.id == id })
+    }
+
+    @Test("Members change only where Hermes lists groups.members.update and says which Bots it can seat")
+    func membersUpdateNeedsBothFacts() throws {
+        var availability = GroupRoomsAvailability()
+        availability.capabilitiesRead(.success(try #require(JSONValue.parse(#"{"driver":true,"methods":["groups.members.update","groups.discard"]}"#))))
+        #expect(!availability.offersMembersUpdate)
+        availability.capabilitiesRead(.success(try #require(JSONValue.parse(#"{"driver":true,"methods":["groups.members.update"],"seatable_profiles":["writer"]}"#))))
+        #expect(availability.offersMembersUpdate)
+        #expect(availability.seatableProfiles == ["writer"])
+        availability.capabilitiesRead(.success(.object(["driver": .bool(true)])))
+        #expect(!availability.offersMembersUpdate)
+    }
+
+    @Test("A new edit has nothing to save; picking and clearing changes the roster Save sends")
+    func editTogglesAndSends() throws {
+        var edit = MembersEdit(room: Self.room, bots: try Self.bots(), seatable: ["writer", "ops", "scout", "research"])
+        #expect(edit.picked == ["writer", "ops"])
+        #expect(!edit.canSave(busy: false, saving: false))
+        #expect(edit.footer == "2 of 6 · A group chat needs at least 2 Bots. Pick another before you clear one.")
+        // At two, clearing does nothing.
+        edit.toggle(try Self.row(edit, "ops"))
+        #expect(edit.picked == ["writer", "ops"])
+        edit.toggle(try Self.row(edit, "scout"))
+        edit.toggle(try Self.row(edit, "ops"))
+        #expect(edit.picked == ["writer", "scout"])
+        #expect(edit.canSave(busy: false, saving: false))
+        #expect(!edit.canSave(busy: true, saving: false))
+        #expect(edit.footer == "2 of 6 · A group chat needs at least 2 Bots. Pick another before you clear one.")
+        edit.toggle(try Self.row(edit, "research"))
+        #expect(edit.footer == "3 of 6 · Added Bots read the recent history on their first turn. Removed Bots take no more turns.")
+        let params = edit.params(room: Self.room, eventID: "ev-1")
+        #expect(params["expected_revision"] == .number(4))
+        #expect(params["members"]?.arrayValue?.compactMap { $0["member_id"]?.stringValue } == ["writer", "scout", "research"])
+    }
+
+    @Test("A Bot Hermes can't seat, a seat on another computer and a seventh Bot can't be picked")
+    func rowsThatCantChange() throws {
+        let room = GroupRoom(id: "r", name: "R", members: [Self.member("writer"), Self.member("ops", peer: true)], revision: 1)
+        var edit = MembersEdit(room: room, bots: try Self.bots() + [Self.bot("legal", title: "Legal")],
+                               seatable: ["writer", "research", "design", "qa", "sales", "legal"])
+        let kept = try Self.row(edit, "ops")
+        #expect(kept.isKept)
+        #expect(!edit.canToggle(kept))
+        #expect(edit.caption(kept) == "@ops · On another computer, keeps its seat")
+        let scout = try Self.row(edit, "scout")
+        #expect(scout.isUnavailable)
+        #expect(edit.caption(scout) == "@scout · Can't join group chats yet")
+        for id in ["research", "design", "qa", "sales"] { edit.toggle(try Self.row(edit, id)) }
+        #expect(edit.count == 6)
+        #expect(edit.footer == "6 of 6 · A group chat has 2 to 6 Bots.")
+        let legal = try Self.row(edit, "legal")
+        #expect(!edit.canToggle(legal))
+        #expect(edit.caption(legal) == "@legal · Clear a Bot to add this one")
+        edit.toggle(legal)
+        #expect(!edit.isOn(legal))
+    }
+
+    @Test("A room changed meanwhile keeps the person's own picks on top of its new members")
+    func rebaseKeepsIntent() throws {
+        var edit = MembersEdit(room: Self.room, bots: try Self.bots(), seatable: ["writer", "ops", "scout", "research"])
+        edit.toggle(try Self.row(edit, "scout"))
+        edit.toggle(try Self.row(edit, "ops"))
+        let changed = GroupRoom(id: Self.room.id, name: "Launch", members: [Self.member("writer"), Self.member("ops"), Self.member("research")], revision: 5)
+        let next = edit.rebased(on: changed, bots: try Self.bots(), seatable: ["writer", "ops", "scout", "research"])
+        #expect(next.picked == ["writer", "research", "scout"])
+        #expect(next.canSave(busy: false, saving: false))
+        #expect(next.params(room: changed, eventID: "e")["expected_revision"] == .number(5))
+    }
+
+    @Test("A swap still lands when the room filled up meanwhile: the removal clears a seat first")
+    func rebaseSwapInFullRoom() throws {
+        let seatable: Set<String> = ["writer", "ops", "scout", "research", "design", "qa", "sales"]
+        let five = GroupRoom(id: "r", name: "R", members: ["writer", "ops", "scout", "research", "design"].map { Self.member($0) }, revision: 1)
+        var edit = MembersEdit(room: five, bots: try Self.bots(), seatable: seatable)
+        edit.toggle(try Self.row(edit, "design"))
+        edit.toggle(try Self.row(edit, "qa"))
+        let six = GroupRoom(id: "r", name: "R", members: ["writer", "ops", "scout", "research", "design", "sales"].map { Self.member($0) }, revision: 2)
+        let next = edit.rebased(on: six, bots: try Self.bots(), seatable: seatable)
+        #expect(next.picked == ["writer", "ops", "scout", "research", "sales", "qa"])
+    }
+
+    @Test("Only Hermes's two plain refusals are quoted; the rest are said in the app's words")
+    func membersRefusals() {
+        let authority = MembersRefusal(GatewayRPCError(code: 4129, message: "Another gateway owns this room.", data: .object(["reason": .string("authority_conflict")])))
+        #expect(authority.isHermesWords)
+        #expect(authority.message == "Another gateway owns this room.")
+        let conflict = MembersRefusal(GatewayRPCError(code: 4129, message: "room_membership_conflict", data: .object(["reason": .string("room_membership_conflict")])))
+        #expect(!conflict.isHermesWords)
+        #expect(conflict.reloadsMembers)
+        #expect(conflict.message == "Someone changed the members while you were editing. Check them and save again.")
+        let ineligible = MembersRefusal(GatewayRPCError(code: 5127, message: "A new Bot must be eligible on this gateway."))
+        #expect(ineligible.isHermesWords)
+        #expect(ineligible.rereadsSeatable)
+        let other = MembersRefusal(GatewayRPCError(code: 5127, message: "handler error: boom"))
+        #expect(!other.isHermesWords)
+        #expect(!other.message.contains("boom"))
+        #expect(other == .other)
+    }
+
+    @Test("A turn that stopped partway offers Retry and Discard; a refused Discard leaves Retry")
+    func stoppedTurnTray() throws {
+        let names = ["writer": "Ada"]
+        let retry = RoomAttempt(taskID: "t1", memberID: "writer")
+        let both = try #require(RoomTurnTray(retry: retry, discard: retry, memberName: { names[$0] }, canDiscard: true))
+        #expect(both.title == "Ada's turn stopped partway")
+        #expect(both.detail == "It may have acted already. Retry runs it again. Discard drops it.")
+        let refused = try #require(RoomTurnTray(retry: retry, discard: retry, memberName: { names[$0] }, canDiscard: false))
+        #expect(refused.discard == nil)
+        #expect(refused.detail == "It may have acted already. Retry runs it again.")
+        let unfinished = try #require(RoomTurnTray(retry: retry, discard: nil, memberName: { names[$0] }, canDiscard: true))
+        #expect(unfinished.title == "Ada's turn didn't finish")
+        #expect(unfinished.detail == nil)
+        let prepare = try #require(RoomTurnTray(retry: RoomAttempt(taskID: "prepare:r1"), discard: nil, memberName: { names[$0] }, canDiscard: true))
+        #expect(prepare.title == "A Bot's turn didn't finish.")
+        let lost = try #require(RoomTurnTray(retry: nil, discard: retry, memberName: { names[$0] }, canDiscard: true))
+        #expect(lost.title == "Ada's turn stopped partway")
+        #expect(lost.retry == nil)
+        #expect(lost.detail == "It may have acted already. Discard drops it.")
+        #expect(RoomTurnTray(retry: nil, discard: retry, memberName: { names[$0] }, canDiscard: false) == nil)
+        #expect(RoomTurnTray.confirmTitle(memberName: "Ada") == "Discard Ada's turn?")
+        #expect(RoomTurnTray.refusal(GatewayRPCError(code: 4127, message: "This gateway doesn't own the room.")) == "This gateway doesn't own the room.")
+    }
+}
