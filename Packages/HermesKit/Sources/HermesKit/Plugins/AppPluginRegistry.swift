@@ -45,7 +45,9 @@ extension AppPlugin {
         public init() {}
     }
 
-    /// Push notifications (`Tools/hermes-app-push`, `docs/notifications.md`). 1.4.10 reads a chat's
+    /// Push notifications (`Tools/hermes-app-push`, `docs/notifications.md`). 1.4.11 says whether an
+    /// approval's preview is the whole command (`command_is_exact`) and opens the app for one that
+    /// isn't, same access. 1.4.10 reads a chat's
     /// title through Hermes's storage interface on Hermes 0.23.4 and newer, whose old session store
     /// warns and has no titles, same access. 1.4.9 runs on a Windows
     /// gateway host (its lock, state file and process checks), same access. 1.4.8 counts only requests
@@ -74,7 +76,8 @@ extension AppPlugin {
                        "1.3.1": pushAccess, "1.3.2": pushAccess, "1.4.0": pushAccess, "1.4.1": pushAccess, "1.4.2": pushAccess,
                        "1.4.3": pushAccess, "1.4.4": pushAccess, "1.4.5": pushAccess, "1.4.6": pushAccess,
                        "1.4.7": pushCapabilities(since147: true), "1.4.8": pushCapabilities(since147: true),
-                       "1.4.9": pushCapabilities(since147: true), "1.4.10": pushCapabilities(since147: true)],
+                       "1.4.9": pushCapabilities(since147: true), "1.4.10": pushCapabilities(since147: true),
+                       "1.4.11": pushCapabilities(since147: true)],
         moments: [.ask, .notificationsPrime],
         words: pushWords
     )

@@ -114,6 +114,9 @@ public struct PushNotice: Codable, Sendable, Hashable, Identifiable {
 
     // Approvals
     public var command: String?
+    /// Whether `command` is the command itself: the push plugin says false when redaction, whitespace
+    /// or clipping changed it. Nil from plugins before 1.4.11, which mark a clipped command only with "…".
+    public var commandIsExact: Bool?
     public var detail: String?
     public var choices: [String]
     public var smartDenied: Bool
@@ -166,6 +169,7 @@ public struct PushNotice: Codable, Sendable, Hashable, Identifiable {
         case expiresAt = "expires_at"
         case sentAt = "sent_at"
         case command
+        case commandIsExact = "command_is_exact"
         case detail = "description"
         case choices
         case smartDenied = "smart_denied"
@@ -249,6 +253,7 @@ public struct PushNotice: Codable, Sendable, Hashable, Identifiable {
         resolved = try c.decodeIfPresent([String].self, forKey: .resolved) ?? []
         sentAt = try date(.sentAt)
         command = VisibleText.of(try c.decodeIfPresent(String.self, forKey: .command))
+        commandIsExact = try c.decodeIfPresent(Bool.self, forKey: .commandIsExact)
         detail = VisibleText.of(try c.decodeIfPresent(String.self, forKey: .detail))
         choices = try c.decodeIfPresent([String].self, forKey: .choices) ?? []
         smartDenied = try c.decodeIfPresent(Bool.self, forKey: .smartDenied) ?? false
@@ -294,6 +299,7 @@ public struct PushNotice: Codable, Sendable, Hashable, Identifiable {
         if !resolved.isEmpty { try c.encode(resolved, forKey: .resolved) }
         try c.encodeIfPresent(sentAt?.timeIntervalSince1970, forKey: .sentAt)
         try c.encodeIfPresent(command, forKey: .command)
+        try c.encodeIfPresent(commandIsExact, forKey: .commandIsExact)
         try c.encodeIfPresent(detail, forKey: .detail)
         if !choices.isEmpty { try c.encode(choices, forKey: .choices) }
         if smartDenied { try c.encode(true, forKey: .smartDenied) }

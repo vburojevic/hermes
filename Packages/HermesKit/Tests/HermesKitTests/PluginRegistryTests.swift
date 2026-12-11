@@ -99,6 +99,15 @@ struct PluginRegistryTests {
         #expect(newer == older)
     }
 
+    /// Push 1.4.11 opens the app for an approval whose preview isn't the whole command, with 1.4.10's
+    /// access, so its pin can move quietly.
+    @Test func push1411KeepsTheSameAccess() throws {
+        let push = AppPlugin.push
+        let older = try #require(push.capabilities["1.4.10"]), newer = try #require(push.capabilities["1.4.11"])
+        #expect(!newer.widens(older))
+        #expect(newer == older)
+    }
+
     /// Widgets 1.6.0 adds the `client` command, which uses the `pre_llm_call` hook 1.5.0 already has:
     /// the same access, so its pin can move quietly.
     @Test func widgets160KeepsTheSameAccess() throws {
