@@ -754,6 +754,56 @@ code with syntax colours, a language label and Copy, horizontal rules, and image
   long press opens the message menu (§4).
 - **The person's own messages** are plain text, as in Hermes Desktop (§2a). A routine's, a
   webhook's or an automation's delivery is Markdown like a reply.
+- **Resizing** a window or sliding a panel lays a finished reply out again at most ten times a
+  second, and once more, exactly, when the width holds still (§3c).
+
+## 3c. Keeping the Mac quick
+
+What a chat does so resizing the window, showing a panel, switching places and a reply writing
+stay smooth, and so memory stays bounded however many chats a session opens. None of it changes
+what a chat shows: each point says what it does instead of the work it once did on every frame.
+
+1. **A reply follows the window's edge without laying out every frame.** A finished reply's text
+   view on the Mac (`ReplyTextView`) no longer lays its text out at every width a live resize or a
+   sliding Inspector or sidebar passes through: that was a whole layout of every reply on screen
+   per frame. While the width moves it lays out at most every 0.1 s, and keeps its last lines in
+   between (`ReplyRelayout`); when the resize ends, or the width holds still for 0.1 s, it lays out
+   at the final width and takes that height, so no reply ends up clipped or with a gap below it.
+   A jump of 160 pt or more outside a live resize (a window snapped, a panel shown at once) lays
+   out at once. Selection, the right-click menu, links and Listen work on the settled text as
+   before (§3).
+2. **The chat stays built while another place is shown (Mac).** Going from a chat to Bots,
+   Tasks, Skills or another place in the sidebar and back no longer builds the chat, its
+   transcript and its replies again: the last chat shown stays under the other place, hidden,
+   for as long as it stays loaded (§3c.5). While it's hidden it steps out:
+   - its toolbar, its window title and its Inspector go, so the place shown has its own;
+   - it counts as off screen (`screenChanged(shown: false)`), so it polls as a chat in the
+     background does, and its Inspector stops reading the chat's files and processes;
+   - it takes no clicks or keys (Return on an approval card, Cmd-Return, Escape), no focus, and
+     VoiceOver doesn't reach it;
+   - a Bot's cards stop updating, and Talk or a voice request waits for the chat to be shown.
+   Coming back shows it as it was left, scrolled where it was. iPhone and iPad build the chat
+   for each visit, as before.
+3. **Sizes the layout reads only where they matter.** The window's width reaches the views as
+   32 pt steps on the Mac (the split view itself still follows every point), the chat's own width
+   as the two widths that move Bot cards into the toolbar (824 and 948 pt), the composer's as
+   48 pt steps, and the transcript's and composer bar's heights as whole points. Read point by
+   point, each one redrew the chat, its toolbar or the composer on every frame of a resize. The
+   Mac skips what only iPhone and iPad use (the cards panel under the bar and its measurements).
+   iPhone and iPad keep exact widths: the iPad's Inspector placement compares the window's width
+   with the sidebar's.
+4. **A writing reply redraws the turn, not the chat.** The words of a reply, and the thinking
+   that comes before it, go into the turn as they arrive and redraw it at most 15 times a second
+   (§3); the rows and receipts around it are worked out again only when something other than the
+   words changed (a tool, a status, an approval, the end). A status line clearing, a new thinking
+   step, a tool or the end still show at once, and the settled reply is the whole text.
+5. **A dozen opened chats stay loaded.** Each gateway keeps the twelve chats opened most recently
+   (`ConversationCacheEviction`); opening a thirteenth lets the least recently opened one go, and
+   it loads again from Hermes when it's opened. A chat never goes while it's open, shown, the last
+   one shown, or has anything under way (`ConversationModel.canEvictFromCache`): a Talk call in
+   it, a turn running or finishing, an approval or a question waiting, queued or held messages, a half-written draft
+   or attachments, a running process, or an Inspector window of its own. Bots' chats waiting for
+   their first message stay too.
 
 ## 4. Interaction
 

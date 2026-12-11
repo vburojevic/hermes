@@ -866,9 +866,11 @@ struct MainView: View {
             .mediaViewerHost()
             #if os(macOS)
             // ⌘K: the search palette over the window; a click outside closes it.
+            // Its animation stays inside the overlay: on the window, opening ⌘K animated every
+            // other change in the window that happened with it.
             .overlay(alignment: .top) {
-                if let router, router.showsSearchPalette {
-                    ZStack(alignment: .top) {
+                ZStack(alignment: .top) {
+                    if let router, router.showsSearchPalette {
                         Color.black.opacity(0.001)
                             .onTapGesture { router.showsSearchPalette = false }
                         SearchPalette(workspace: workspace, router: router)
@@ -876,8 +878,8 @@ struct MainView: View {
                             .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
                     }
                 }
+                .animation(.snappy(duration: 0.18), value: router?.showsSearchPalette)
             }
-            .animation(.snappy(duration: 0.18), value: router?.showsSearchPalette)
             #if DEBUG
             // `-HERMES_PALETTE <text>` opens ⌘K with it typed (screenshots).
             .task {
@@ -971,9 +973,15 @@ struct MainView: View {
         // kept the Mac's split view resizing it in a loop until AppKit gave up and crashed.
         .environment(\.windowWidth, windowWidth)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            windowWidth = width
             #if os(macOS)
+            // The Mac reads it only for the Inspector's 60% limit, so it moves in 32 pt steps:
+            // every point of a live resize redrew the whole split view (`docs/chat.md` §3c).
+            // iPad compares the exact width with the sidebar's cutoff, so it keeps it.
+            let shown = LayoutBucket.rounded(width, step: 32)
+            if shown != windowWidth { windowWidth = shown }
             router?.layout.resize(to: Double(width))
+            #else
+            windowWidth = width
             #endif
         }
         #if os(macOS)
@@ -1212,53 +1220,102 @@ struct DetailView: View {
         #endif
     }
 
+    #if os(macOS)
+    /// The chat the screen keeps behind Bots, Tasks, Skills and projects: the last one shown.
+    @State private var warmChat: ConversationModel?
+    #endif
+
     var body: some View {
         // Read so the screen is resolved again when the selection stays the same: the selected
         // row picked again, or what the window opened on once the gateway answers (`DetailPass`).
         let _ = workspace.detailPass
-        Group {
-            switch route {
-            case .botsHome:
-                if let roster = workspace.roster {
-                    BotsHomeView(roster: roster, workspace: workspace)
-                }
-            case .tasks:
-                TasksView(workspace: workspace)
-            case .skills:
-                SkillsView(workspace: workspace)
-            case .group(let id):
-                if let rooms = workspace.roster?.groupRooms, let chat = rooms.chat(for: id) {
-                    GroupChatScreen(chat: chat, rooms: rooms, workspace: workspace)
-                        .id(id)
-                } else {
-                    StateMessage(symbol: "person.3", title: String(localized: "Group chat not found"), message: String(localized: "It may have been deleted on the gateway."))
-                }
-            case .project(let id), .board(let id), .projectChat(let id):
-                // The Board, and on iPhone a chat opened here, push over their project, so the
-                // back button and swipe are the system's and lead to the project
-                // (`docs/projects.md` §2).
-                ProjectHomeView(workspace: workspace, projectID: id)
-                    .navigationDestination(isPresented: boardShown(id)) {
-                        BoardScreen(workspace: workspace, projectID: id)
-                    }
-                    .navigationDestination(item: chatShown(id)) { conversationID in
-                        // By the conversation it pushed with: going back selects the project
-                        // before the chat has slid away, and it keeps its transcript meanwhile.
-                        ChatScreen(conversation: workspace.loadedConversation(id: conversationID) ?? workspace.currentConversation,
-                                   workspace: workspace)
-                    }
-                    .id(id)
-            case .allProjects:
-                AllProjectsView(workspace: workspace)
-            case .chat:
-                // One screen for every chat: opening another one swaps its data and its transcript,
-                // not the toolbar, the composer and its text view (that cost a long frame per switch).
-                ChatScreen(conversation: workspace.currentConversation, workspace: workspace)
+        #if os(macOS)
+        // The chat screen stays under the other routes, still showing its last chat: going back
+        // to it was a rebuild of its transcript, composer and toolbar, much of a switch's long
+        // frame. Behind them it takes no clicks, keys or focus and counts as off screen
+        // (`docs/chat.md` §3c). Behind a route it sets no window title, so the route's shows.
+        let isChat = route == .chat
+        ZStack {
+            if !isChat {
+                routeScreen
+                    .zIndex(1)
             }
+            ChatScreen(conversation: isChat ? workspace.currentConversation : shownWarmChat,
+                       workspace: workspace, isActive: isChat)
+                .opacity(isChat ? 1 : 0)
+                .allowsHitTesting(isChat)
+                .disabled(!isChat)
+                .accessibilityHidden(!isChat)
+        }
+        .onChange(of: isChat ? ObjectIdentifier(workspace.currentConversation) : nil, initial: true) {
+            if route == .chat { warmChat = workspace.currentConversation }
         }
         .sheet(item: $workspace.openedFile) { file in
             GatewayFileSheet(file: file)
                 .environment(\.references, ReferenceContext(workspace: workspace))
+        }
+        #else
+        routeScreen
+            .sheet(item: $workspace.openedFile) { file in
+                GatewayFileSheet(file: file)
+                    .environment(\.references, ReferenceContext(workspace: workspace))
+            }
+        #endif
+    }
+
+    #if os(macOS)
+    /// The last chat shown, while this window still has it (a gateway reset forgets it).
+    private var shownWarmChat: ConversationModel {
+        if let warmChat, workspace.loadedConversation(id: warmChat.id) === warmChat { return warmChat }
+        return workspace.currentConversation
+    }
+    #endif
+
+    /// The screen for the route. The Mac shows its chat screen apart, kept warm under the others.
+    @ViewBuilder
+    private var routeScreen: some View {
+        switch route {
+        case .botsHome:
+            if let roster = workspace.roster {
+                BotsHomeView(roster: roster, workspace: workspace)
+            }
+        case .tasks:
+            TasksView(workspace: workspace)
+        case .skills:
+            SkillsView(workspace: workspace)
+        case .group(let id):
+            if let rooms = workspace.roster?.groupRooms, let chat = rooms.chat(for: id) {
+                GroupChatScreen(chat: chat, rooms: rooms, workspace: workspace)
+                    .id(id)
+            } else {
+                StateMessage(symbol: "person.3", title: String(localized: "Group chat not found"), message: String(localized: "It may have been deleted on the gateway."))
+            }
+        case .project(let id), .board(let id), .projectChat(let id):
+            // The Board, and on iPhone a chat opened here, push over their project, so the
+            // back button and swipe are the system's and lead to the project
+            // (`docs/projects.md` §2).
+            ProjectHomeView(workspace: workspace, projectID: id)
+                .navigationDestination(isPresented: boardShown(id)) {
+                    BoardScreen(workspace: workspace, projectID: id)
+                }
+                .navigationDestination(item: chatShown(id)) { conversationID in
+                    // By the conversation it pushed with: going back selects the project
+                    // before the chat has slid away, and it keeps its transcript meanwhile.
+                    ChatScreen(conversation: workspace.loadedConversation(id: conversationID) ?? workspace.currentConversation,
+                               workspace: workspace)
+                }
+                .id(id)
+        case .allProjects:
+            AllProjectsView(workspace: workspace)
+        case .chat:
+            // One screen for every chat: opening another one swaps its data and its transcript,
+            // not the toolbar, the composer and its text view (that cost a long frame per switch).
+            // The Mac's is the warm one in `body`.
+            #if os(macOS)
+            EmptyView()
+            #else
+            ChatScreen(conversation: workspace.currentConversation, workspace: workspace)
+            #endif
         }
     }
 

@@ -1209,7 +1209,7 @@ final class ConversationModel: Identifiable {
         if let pendingUser { rows.append(.user(pendingUser)) }
         rows += shownTurnReceipts
         // A live notice of finished work joins the line just before it, as the stored chat folds it.
-        rows = TranscriptBuilder.appending(redirectedParts, to: rows)
+        if !redirectedParts.isEmpty { rows = TranscriptBuilder.appending(redirectedParts, to: rows) }
         if let liveTurn { rows.append(.assistant(liveTurn)) }
         return rows
     }
@@ -1222,7 +1222,7 @@ final class ConversationModel: Identifiable {
         if let pendingUser { rows.append(.user(pendingUser)) }
         rows += shownTurnReceipts
         // A live notice of finished work joins the line just before it, as the stored chat folds it.
-        rows = TranscriptBuilder.appending(redirectedParts, to: rows)
+        if !redirectedParts.isEmpty { rows = TranscriptBuilder.appending(redirectedParts, to: rows) }
         if let liveOutline { rows.append(.assistant(liveOutline)) }
         return rows
     }
@@ -1230,7 +1230,9 @@ final class ConversationModel: Identifiable {
     /// The running turn's receipts as rows: an answered question shows in the reply instead
     /// (`liveTurn`), while there is one to show it in.
     private var shownTurnReceipts: [TranscriptItem] {
-        guard liveRow != nil else { return turnReceipts }
+        // By the outline, which is there exactly while the turn is: the list doesn't redraw for
+        // each streamed word (`liveRow` would observe every one).
+        guard liveOutline != nil else { return turnReceipts }
         return turnReceipts.filter { if case .notice(let notice) = $0 { notice.question == nil } else { true } }
     }
 
@@ -2845,6 +2847,19 @@ final class ConversationModel: Identifiable {
         processWatch?.cancel()
         processWatch = nil
         watchProcesses(lookingNow: true)
+    }
+
+    /// Nothing would be lost if the workspace let this chat go to keep its memory bounded
+    /// (`docs/chat.md` §3c): it isn't on screen, in an Inspector window or in a Talk call, no turn
+    /// runs or waits on an answer, nothing is queued or half-written, and no process of its own is
+    /// watched. It loads again from Hermes when it's opened.
+    var canEvictFromCache: Bool {
+        !isOnScreen && TalkCenter.shared.session?.conversation !== self
+            && !isWorking && !isFinishing && liveStorage == nil && pendingUser == nil
+            && pendingApproval == nil && queue.isEmpty && gatewayHeld.isEmpty && waitingOnGateway == 0
+            && !hasDraftText && attachments.isEmpty && files.isEmpty && skills.isEmpty
+            && !processTracker.processes.contains(where: \.isRunning)
+            && inspectorStore?.detachedTabs.isEmpty != false
     }
 
     private func watchProcesses(lookingNow: Bool = false) {
@@ -4627,18 +4642,21 @@ final class ConversationModel: Identifiable {
     /// tenth of the Mac's main thread while it wrote (`docs/chat.md` §3). The new words fade in
     /// along the line either way. Anything else that changes the turn redraws it at once.
     private func applyToLive(_ event: SequencedTurnEvent) {
-        guard case .textDelta = event.event, liveStorage?.turn.state == .streaming else {
+        // Streamed words and reasoning change only the turn's text: they go in at once and the
+        // chat hears of them, mirrors included, once per frame or so (`docs/chat.md` §3). Anything
+        // else goes through `live`, which redraws and brings every mirror up to date at once.
+        guard liveStorage?.redrawsLater(for: event.event) == true else {
             live?.apply(event)
             return
         }
         liveStorage?.apply(event)
         liveVersion &+= 1
-        syncDerivedState()
         guard wordsRedraw == nil else { return }
         wordsRedraw = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(66))
             guard let self, !Task.isCancelled else { return }
             wordsRedraw = nil
+            syncDerivedState()
             withMutation(keyPath: \.live) {}
         }
     }
