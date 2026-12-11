@@ -709,12 +709,10 @@ struct ChatScreen: View {
             BotCardsToolbarButton(model: botCards, groups: botCardsToolbarGroups ?? 3)
         }
         .hidden(botCardsToolbarGroups == nil)
-        if !windowIsNarrow {
-            ToolbarItem(placement: .primaryAction) {
-                routinesButton
-            }
-            .hidden(!isBotChat)
+        ToolbarItem(placement: .primaryAction) {
+            routinesButton
         }
+        .hidden(!isBotChat || windowIsNarrow)
         ToolbarItem(placement: .primaryAction) {
             newChatButton
         }
