@@ -92,17 +92,17 @@ struct PluginRegistryTests {
     /// moved to it quietly.
     @Test func push1410KeepsTheSameAccess() throws {
         let push = AppPlugin.push
-        #expect(push.version == "1.4.10" && push.minimumVersion == "1.4.10")
-        #expect(push.ref == "0eabfd75e367e5c705b7d7a79a8aa9cc9b1a344c")
         let older = try #require(push.capabilities["1.4.9"]), newer = try #require(push.capabilities["1.4.10"])
         #expect(!newer.widens(older))
         #expect(newer == older)
     }
 
     /// Push 1.4.11 opens the app for an approval whose preview isn't the whole command, with 1.4.10's
-    /// access, so its pin can move quietly.
+    /// access, so the pin moved to it quietly.
     @Test func push1411KeepsTheSameAccess() throws {
         let push = AppPlugin.push
+        #expect(push.version == "1.4.11" && push.minimumVersion == "1.4.11")
+        #expect(push.ref == "b53aacf061b8bdfbf51fc0954b0f45b324a01564")
         let older = try #require(push.capabilities["1.4.10"]), newer = try #require(push.capabilities["1.4.11"])
         #expect(!newer.widens(older))
         #expect(newer == older)
@@ -260,6 +260,13 @@ struct PluginRegistryTests {
     /// Push 1.4.9 installed: 1.4.10 has the same access, so it updates without asking.
     @Test func push1410MovesQuietlyFrom149() async {
         let survey = await survey(["default": [row("hermes-app-push", version: "1.4.9")]], plugins: [.push])
+        #expect(survey.held().isEmpty)
+        #expect(survey.plan().map(\.profile) == ["default", "ada", "ops"])
+    }
+
+    /// Push 1.4.10 installed: 1.4.11 has the same access, so it updates without asking.
+    @Test func push1411MovesQuietlyFrom1410() async {
+        let survey = await survey(["default": [row("hermes-app-push", version: "1.4.10")]], plugins: [.push])
         #expect(survey.held().isEmpty)
         #expect(survey.plan().map(\.profile) == ["default", "ada", "ops"])
     }

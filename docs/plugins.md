@@ -7,7 +7,7 @@ run inside the person's own Hermes, and are published to public repositories tha
 
 | Plugin | What it adds | Source | State |
 |---|---|---|---|
-| `hermes-app-push` | Push notifications on iPhone and iPad, answers from the Lock Screen, Live Activity updates, scheduled tasks delivered to the app | [`Tools/hermes-app-push`](../Tools/hermes-app-push/README.md), published to [vburojevic/hermes-app-push](https://github.com/vburojevic/hermes-app-push) | Shipped, 1.4.10 |
+| `hermes-app-push` | Push notifications on iPhone and iPad, answers from the Lock Screen, Live Activity updates, scheduled tasks delivered to the app | [`Tools/hermes-app-push`](../Tools/hermes-app-push/README.md), published to [vburojevic/hermes-app-push](https://github.com/vburojevic/hermes-app-push) | Shipped, 1.4.11 |
 | `hermes-app-widgets` | Widgets agents send to the app: approvals, forms, checklists, results, with plain text on every other platform | [`Tools/hermes-app-widgets`](../Tools/hermes-app-widgets/README.md), published to [vburojevic/hermes-app-widgets](https://github.com/vburojevic/hermes-app-widgets) | Shipped, 1.6.1 |
 
 Everything else the app does runs on a stock Hermes Agent: the API server for chats, and
@@ -71,11 +71,13 @@ The design is the Elyx project's `docs/plugins.md`; its frames are named below.
   reaches it) and that every pinned hook is named on the review. A version changed in `Tools/` but
   not yet published has its list ahead of the pin until it's published. A pin that adds access shows
   the consent card: push 1.4.7 added `on_session_delete` ("Knows when chats are deleted or
-  archived"). The pins are push 1.4.10 and widgets 1.6.1, which read chats through Hermes's storage
-  interface (§5.5, §6.5) with 1.4.9's and 1.6.0's access, so the app moves every profile to them
-  without the consent card. Widgets 1.6.0 added the `client` command (the model learns which app and
-  device sent each turn, §6) with 1.5.0's access, so a profile with 1.5.0 moves quietly too. A new
-  app plugin is one entry and a What's New row.
+  archived"). The pins are push 1.4.11 and widgets 1.6.1. Push 1.4.11 opens the app for an approval
+  whose preview isn't the whole command ([notifications.md](notifications.md) §3) with 1.4.10's
+  access, and widgets 1.6.1 reads chats through Hermes's storage interface (§6.5) with 1.6.0's
+  access, so the app moves every profile to them without the consent card. Push 1.4.10 read chats
+  through that interface too (§5.5), with 1.4.9's access. Widgets 1.6.0 added the `client` command
+  (the model learns which app and device sent each turn, §6) with 1.5.0's access, so a profile with
+  1.5.0 moves quietly too. A new app plugin is one entry and a What's New row.
 - **When it looks.** When Bot Mode connects (at most hourly) it reads every profile's plugins
   (`plugins.manage {action: list, profile}` for each profile in `profiles.list`, the root as
   `default`). A plugin is missing, older than the app's minimum version, turned off, or current.
@@ -163,7 +165,7 @@ The design is the Elyx project's `docs/plugins.md`; its frames are named below.
 - **Telling the states apart** (`Problem.pluginPresence`, `pluginCheck`, `pluginStep`;
   [errors.md](errors.md) §11). Each state reads as itself, on the shared problem card: not
   installed (not in the profile's plugin list) with **Install**, older than this app
-  needs ("It has v0.1.0; this app needs v1.4.10 or newer.") with **Update**, turned off with
+  needs ("It has v0.1.0; this app needs v1.4.11 or newer.") with **Update**, turned off with
   **Turn On**. A profile the app couldn't read says "Couldn't check plugins in <profile>" and why
   (offline, lost touch, Hermes's refusal) with **Check Again**; it never reads as not installed.
 - **A step that didn't go through.** `plugins.manage` answering `ok: false` is Hermes saying no:
