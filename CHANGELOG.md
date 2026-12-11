@@ -31,6 +31,14 @@ The first public beta, for iPhone, iPad and Mac.
   notifications, pairing links only Hermes opens, and content that can't approve commands or reach
   your network.
 
+### Build 2612110204 (December 11, 2026)
+
+- **Duo:** sheets open in the book's right half, the outer display's sheets use the side bar, VoiceOver reads times in full, and sidebar states and the footer stop covering rows
+- **Duo:** a Bot's chat keeps its title bar, and the Inspector opens as a column beside the chat even with the sidebar showing
+- **Setup:** Check Again tries a refused Bot Mode sign-in again
+- **Chat:** answering an approval in a chat with pictures reaches Hermes, and says so when it can't
+- **Bot Mode:** a failed reply says the provider's own words instead of "unknown"
+
 ### Build 2612101442 (December 10, 2026)
 
 - **Errors:** every failure is diagnosed step by step and explained with its real cause and fix
