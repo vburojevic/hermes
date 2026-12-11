@@ -7,7 +7,7 @@ import Testing
 /// (`gateway/config.py`), the scheduler's `cron`, the terminal's `cli` and `tui`, and the rest.
 @Suite("Session origin")
 struct SessionOriginTests {
-    @Test(arguments: [nil, "", "api_server", "desktop", "hermes_app", " API_SERVER "])
+    @Test(arguments: [nil, "", "api_server", "desktop", "hermes_app", "gui", " GUI ", " API_SERVER "])
     func thisAppsOwnChats(source: String?) {
         #expect(SessionOrigin(source: source) == .thisApp)
     }
