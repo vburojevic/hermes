@@ -452,6 +452,10 @@ right token, a passing hiccup, and `{"refuse": true}` refuses every token from t
 backend that never takes the sign-in (`false` lifts it). Once the route is used, the mock logs
 each start page read and each refused call by path, never the token, so a refusal's cost can be
 counted ([setup.md](setup.md) §4.1).
+`POST /api/mock/profile-gone {"profile": "researcher"}` on the backend mock takes a Bot off
+`profiles.list`, as `hermes profile delete` on the host would, and `"gone": false` puts it back:
+`BotQuickActionUITests` uses it for a Home Screen shortcut to a deleted Bot
+([bots-groups-skills.md](bots-groups-skills.md) §1.1).
 `POST /api/mock/fail {status, reason, message, page, slow, close, path, seconds}` on either mock makes
 it answer every request with a failure from the error catalog ([errors.md](errors.md) §17.1)
 until `seconds` pass, or until `{}` puts it back; `/api/mock/*` always answers. 401 refuses the

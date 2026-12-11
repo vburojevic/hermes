@@ -121,6 +121,9 @@ struct ChatScreen: View {
         ZStack {
             Theme.canvas.ignoresSafeArea()
             CeilingMarker(ceiling: $ceiling)
+                // Here rather than on the screen's long modifier chain, which is at the type
+                // checker's limit.
+                .modifier(ComposerFocusRequest(workspace: workspace, conversation: conversation, focused: $composerFocused))
             // The screen stays as chats change (switching is a data change, not a rebuild of
             // the toolbar and composer); the chat's own content starts fresh for each one.
             content
@@ -889,6 +892,23 @@ struct ChatScreen: View {
         .help("New Chat (⌘N)")
         #endif
         .disabled(conversation.isEmpty && conversation.sessionID == nil)
+    }
+}
+
+/// "Message <Bot>" from the Home Screen (`docs/bots-groups-skills.md` §1.1): the composer takes
+/// focus once this is the chat on screen. The task runs after the update that switched chats, so
+/// after `onChange(of: conversation.id)` has reset the focus.
+private struct ComposerFocusRequest: ViewModifier {
+    let workspace: BotWorkspace
+    let conversation: ConversationModel
+    @Binding var focused: Bool
+
+    func body(content: Content) -> some View {
+        content.task(id: workspace.composerFocusRequest == conversation.id) {
+            guard workspace.composerFocusRequest == conversation.id else { return }
+            workspace.composerFocusRequest = nil
+            focused = true
+        }
     }
 }
 

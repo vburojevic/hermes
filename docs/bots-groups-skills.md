@@ -65,6 +65,18 @@ for a chat this socket hasn't resumed) resumes the chat once ([composer.md](comp
 receipt says `queued` for every new message, an idle chat's too, so a message sent with no turn
 seen starts its own turn ([chat.md](chat.md) §4c).
 
+- **Message a Bot from the Home Screen.** On iPhone and iPad, touching and holding the app's icon
+  offers "Message <Bot>" for up to four Bots (`BotMessageShortcut`, published by
+  `BotQuickActions`): the last-used gateway's shown Bots first, in the Bots list's order, then the
+  other gateways', each naming its gateway when more than one gateway is listed. The list follows
+  each gateway's roster, the device's copy included, so it changes as Bots are added, renamed,
+  hidden or removed. Choosing one, with the app running or not, switches the window to that
+  gateway and opens the Bot's chat with the composer focused. A shortcut names the gateway and
+  the profile, never a position. The app checks the Bot before the window moves: it waits up to 5
+  seconds for the gateway's own Bot list, then goes by the device's copy, so a gateway that is out
+  of reach still opens a Bot its Bots list shows, and a Bot or gateway removed since the menu was
+  made opens nothing and leaves the window where it was, never on another Bot's chat. The Mac has
+  no Home Screen menu.
 - **@mentions.** When the person mentions other Bots, the prompt gets a note naming the profiles
   behind them (`BotMentions.prompt`), as Desktop's composer middleware does: the Bot then decides
   whether to message them with `message_agent`. The note is stripped from the message when shown.

@@ -106,6 +106,10 @@ struct HermesApp: App {
         .backgroundTask(.appRefresh(AppModel.refreshTask)) { [model] in
             await model.refreshInBackground()
         }
+        // Bots added, renamed, hidden or removed reach the app icon's menu.
+        .onChange(of: model.botMessageShortcuts, initial: true) { _, shortcuts in
+            BotQuickActions.publish(shortcuts)
+        }
         #endif
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { model.didEnterBackground() }

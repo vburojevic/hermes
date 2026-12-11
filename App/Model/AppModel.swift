@@ -83,6 +83,21 @@ final class AppModel {
         selectedBotID.flatMap { workspaces[$0] }
     }
 
+    #if os(iOS)
+    /// The Home Screen's "Message <Bot>" quick actions (`docs/bots-groups-skills.md` §1.1): the
+    /// last-used gateway's Bots first, in roster order, then the other gateways'. A gateway's
+    /// device copy counts, so the menu keeps its Bots while the gateway is offline.
+    var botMessageShortcuts: [BotMessageShortcut] {
+        let order = bots.filter { $0.id == selectedBotID } + bots.filter { $0.id != selectedBotID }
+        let sources = order.compactMap { bot -> BotMessageShortcut.Source? in
+            guard let roster = workspaces[bot.id]?.roster, roster.hasLoaded else { return nil }
+            return .init(gatewayID: bot.id, gatewayName: bot.name,
+                         bots: roster.visibleBots.map { (profile: $0.name, title: $0.title) })
+        }
+        return BotMessageShortcut.items(from: sources)
+    }
+    #endif
+
     /// An app-wide switch (a notification, a link, a new gateway): the window that was active
     /// last shows the gateway.
     func select(_ botID: UUID) {
