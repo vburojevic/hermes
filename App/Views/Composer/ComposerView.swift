@@ -531,7 +531,9 @@ struct ComposerView: View {
         .glassEffect(.regular, in: .rect(cornerRadius: sizing.cornerRadius))
         .contentShape(RoundedRectangle(cornerRadius: sizing.cornerRadius, style: .continuous))
         .onTapGesture { if !recorder.isActive { focused.wrappedValue = true } }
-        .onGeometryChange(for: CGFloat.self, of: \.size.width) { panelWidth = $0 }
+        // Only the microphone's slide-to-cancel distance reads it, so 48 pt steps do: the exact
+        // width redrew the composer on every frame of a resize (`docs/chat.md` §3c).
+        .onGeometryChange(for: CGFloat.self) { LayoutBucket.rounded($0.size.width, step: 48) } action: { panelWidth = $0 }
     }
 
     /// Short on room for the reply bar's quotes (`replyQuotesCapped`): an iPhone with the keyboard

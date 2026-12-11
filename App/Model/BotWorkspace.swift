@@ -561,6 +561,9 @@ final class BotWorkspace: Identifiable {
     private(set) var preferredEffort: ReasoningEffort?
 
     @ObservationIgnored private var conversations: [String: ConversationModel] = [:]
+    /// The chats opened through `conversation(forKey:)`, least recently used first: the ones that
+    /// go when there are too many (`docs/chat.md` §3c).
+    @ObservationIgnored private var recentChats: [String] = []
     /// Chats with the person's own turn running (`ownTurnChanged`, `ownTurnCutOff`).
     @ObservationIgnored private var ownTurns = BusySignal.OwnTurns<ConversationModel>()
     @ObservationIgnored private var titleRefreshTasks: [String: Task<Void, Never>] = [:]
@@ -644,6 +647,7 @@ final class BotWorkspace: Identifiable {
         client = (apiKey?.isEmpty ?? true) ? nil : HermesClient(baseURL: bot.baseURL, apiKey: apiKey ?? "")
         conversations.values.forEach { $0.cancelAll() }
         conversations = [:]
+        recentChats = []
         closeSelection()
         draft = ConversationModel(workspace: self)
         hasFetchedSessions = false
@@ -723,13 +727,41 @@ final class BotWorkspace: Identifiable {
     }
 
     func conversation(forKey key: String) -> ConversationModel {
-        if let existing = conversations[key] { return existing }
+        if let existing = conversations[key] {
+            if recentChats.last != key { recentChats = ConversationCacheEviction.touching(key, in: recentChats) }
+            return existing
+        }
         // A waiting chat that's gone (sent, or deleted) has no chat to load under its key.
         if WaitingChat.isKey(key) { return draft }
         let session = allSessions.first { $0.stableID == key } ?? HermesSession(id: key)
         let conversation = ConversationModel(workspace: self, session: session)
         conversations[key] = conversation
+        keepRecent(key)
         return conversation
+    }
+
+    /// Opening a chat lets the least recently used ones go past a dozen, so memory stays bounded
+    /// however many chats a session opens (`docs/chat.md` §3c). The chat being opened, the one
+    /// shown and the last one shown stay, and so does any chat with something under way
+    /// (`ConversationModel.canEvictFromCache`); one that goes loads again from Hermes when it's
+    /// opened.
+    private func keepRecent(_ key: String) {
+        recentChats = ConversationCacheEviction.touching(key, in: recentChats.filter { conversations[$0] != nil })
+        var pinned: Set<String> = [key]
+        if case .session(let shown)? = selection { pinned.insert(shown) }
+        if let lastChatKey { pinned.insert(lastChatKey) }
+        let victims = ConversationCacheEviction.victims(
+            order: recentChats, capacity: ConversationCacheEviction.defaultCapacity, pinned: pinned
+        ) { key in
+            !WaitingChat.isKey(key) && conversations[key]?.canEvictFromCache == true
+        }
+        guard !victims.isEmpty else { return }
+        for victim in victims {
+            conversations[victim]?.cancelAll()
+            conversations[victim] = nil
+        }
+        let gone = Set(victims)
+        recentChats.removeAll { gone.contains($0) }
     }
 
     /// The chats to keep current while the app is away: the one on screen, the Bots' own chats and
