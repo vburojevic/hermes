@@ -587,6 +587,23 @@ Rules:
   Tailscale and so on). If it isn't, the failure notification gives that cause; the app shows its
   offline banner when opened.
 
+### 3.1 What the Watch sees
+
+Hermes has no Apple Watch app. A paired Watch shows the iPhone's notifications as watchOS mirrors
+them, and an action tapped there runs on the iPhone, which answers in the background as above.
+
+- An approval raised while the iPhone is locked reaches the Watch with Allow Once and Deny, and
+  either one answers it from the wrist. A notice that opens the chat instead (a flagged command, a
+  card fill, a command that's cut or not shown whole) has no Allow Once there either: it's answered
+  on the chat's card in the app.
+- While the iPhone is awake and in use, watchOS doesn't mirror notifications to the Watch at all.
+  That is watchOS's own rule, not the app's: to answer from the wrist, lock the iPhone first.
+- When a banner doesn't show the actions under it, expanding the notification, or long-pressing it
+  in Notification Center, shows them.
+- iMessage through BlueBubbles is no way around this. The gateway can only send as the owner's own
+  Apple ID, so an answer typed on the Watch arrives as `isFromMe`, and Hermes's BlueBubbles adapter
+  drops it by design.
+
 ## 4. Live Activity and Dynamic Island
 
 - ActivityKit starts activities only for an app in front, so the app starts one

@@ -397,7 +397,25 @@ class AudioRoutes(unittest.TestCase):
     def test_files_stream_refuses_relative_paths_and_non_media(self):
         status, body = self.call("GET", "/api/files/stream?path=notes/a.m4a")
         self.assertEqual((status, body["detail"]), (400, "Path must be absolute"))
+        # Hermes reads the file before its suffix (`_managed_readable_file`, then the media check in
+        # `_managed_file_response`), so only a file that exists is refused as not media.
         status, body = self.call("GET", "/api/files/stream?path=/home/me/notes.txt")
+        self.assertEqual((status, body["detail"]), (404, "File not found"))
+        ws = self.socket("/api/ws")
+        ws.sock.settimeout(10)
+        ws.send({"jsonrpc": "2.0", "id": 1, "method": "session.create", "params": {}})
+        session = None
+        while session is None and (message := ws.recv()) is not None:
+            if isinstance(message, dict) and message.get("id") == 1:
+                session = message["result"]["session_id"]
+        text = base64.b64encode(b"Shopping: milk, eggs.").decode()
+        ws.send({"jsonrpc": "2.0", "id": 2, "method": "file.attach",
+                 "params": {"session_id": session, "name": "notes.txt", "data_url": f"data:text/plain;base64,{text}"}})
+        attached = None
+        while attached is None and (message := ws.recv()) is not None:
+            if isinstance(message, dict) and message.get("id") == 2:
+                attached = message["result"]["path"]
+        status, body = self.call("GET", f"/api/files/stream?path={attached}")
         self.assertEqual((status, body["detail"]), (415, "Unsupported media type"))
         status, body = self.call("GET", "/api/files/stream?path=/home/me/missing.m4a")
         self.assertEqual((status, body["detail"]), (404, "File not found"))

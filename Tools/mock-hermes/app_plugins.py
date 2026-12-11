@@ -32,7 +32,7 @@ import time
 B = None  # backend.py globals
 LOCK = threading.RLock()
 SHA = re.compile(r"^[0-9a-fA-F]{40}$")
-PUBLISHED = "0eabfd75e367e5c705b7d7a79a8aa9cc9b1a344c"
+PUBLISHED = "b53aacf061b8bdfbf51fc0954b0f45b324a01564"
 
 # The pinned push plugin's hooks (AppPlugin.push), the same since 1.4.7.
 PUSH_HOOKS = ["pre_llm_call", "post_llm_call", "on_session_end", "pre_tool_call", "pre_approval_request",
@@ -40,7 +40,7 @@ PUSH_HOOKS = ["pre_llm_call", "post_llm_call", "on_session_end", "pre_tool_call"
               "kanban_task_completed", "kanban_task_blocked", "on_session_delete"]
 APPS = {
     "hermes-app-push": {
-        "repo": "vburojevic/hermes-app-push", "version": "1.4.10", "published": PUBLISHED,
+        "repo": "vburojevic/hermes-app-push", "version": "1.4.11", "published": PUBLISHED,
         # What Hermes says it switched on (hermes_cli/plugins_activation.py): hooks and the command at once.
         "activation": {"activated_now": {"hooks": PUSH_HOOKS, "gateway_commands": ["app-push"]}, "deferred": {}, "live_now": {}},
         "description": "Push notifications for the Hermes iPhone, iPad and Mac app: approvals, questions, password "
