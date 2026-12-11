@@ -361,6 +361,8 @@ final class ConversationModel: Identifiable {
     /// Hermes asked before switching to an expensive model (`confirm_required`): the chat keeps its
     /// model until the person confirms.
     var modelConfirmation: ModelConfirmation?
+    /// /restart waiting on its warning while replies run on the gateway (`alertRestartRunning`).
+    var pendingRestart: PendingRestart?
 
     struct ModelConfirmation: Identifiable, Equatable {
         let selection: ModelSelection
@@ -2516,6 +2518,17 @@ final class ConversationModel: Identifiable {
         catalog.load(roster: roster, profile: gatewayProfile)
     }
 
+    /// /update's or /restart's card: the job on the dashboard, or why it couldn't start.
+    private func startGatewayJob(_ name: String) {
+        let setup = workspace?.setup
+        let ref = name == "update" ? setup?.updateHermes() : setup?.restartGateway()
+        let entry = CommandEntry(name: name, argument: nil, outcome: ref == nil
+            ? .failed(.noBotModeCommand(name: name, headline: name == "update" ? SetupCenter.needsBotModeToUpdate : SetupCenter.needsBotModeToRestart))
+            : .running(nil))
+        if let ref { commandJobs[entry.id] = ref }
+        appendLocal(.command(entry))
+    }
+
     /// Runs a slash command. The app handles its own (new chat, rename, model, reasoning, retry,
     /// stop, steer, queue…); the rest run on the gateway (`slash.exec`, then
     /// `command.dispatch`), and the chat shows a command card with what came of it.
@@ -2608,12 +2621,16 @@ final class ConversationModel: Identifiable {
             // on its desktop surface, so the app starts them on the dashboard, as Settings →
             // Setup does, and the card streams their lines (`docs/setup.md` §4.2a).
             let setup = workspace?.setup
-            let ref = name == "update" ? setup?.updateHermes() : setup?.restartGateway()
-            let entry = CommandEntry(name: name, argument: nil, outcome: ref == nil
-                ? .failed(.noBotModeCommand(name: name, headline: name == "update" ? SetupCenter.needsBotModeToUpdate : SetupCenter.needsBotModeToRestart))
-                : .running(nil))
-            if let ref { commandJobs[entry.id] = ref }
-            appendLocal(.command(entry))
+            if name == "restart", let setup {
+                // Replies running on the gateway get only its drain time: ask first while any
+                // run (`alertRestartRunning`).
+                Task { [weak self] in
+                    let pending = await setup.confirmingRestart { [weak self] in self?.startGatewayJob(name) }
+                    self?.pendingRestart = pending
+                }
+                return
+            }
+            startGatewayJob(name)
             return
         case "goal":
             if hasArgument, !["clear", "stop", "off", "done"].contains(argument!.lowercased()) {

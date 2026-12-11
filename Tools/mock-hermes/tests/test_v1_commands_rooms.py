@@ -7,6 +7,9 @@ steer and redirect (gateway/session_busy_controls.py@v1.0.0 `correct`).
     python3 -I -m unittest discover -s Tools/mock-hermes/tests -p test_v1_commands_rooms.py
 """
 
+import os
+import subprocess
+import sys
 import time
 import unittest
 
@@ -140,3 +143,90 @@ class Older(RoomCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RelayStates(MockCase):
+    """The relayed gateway's states (web_server_session_relay.py@v1.0.0): `unavailable` and a
+    `gateway_starting:` reason refuse a new socket with 4513 and `gateway_unavailable: <reason>`,
+    `local` runs it in the backend, and `/api/status` carries `active_agents` for the restart warning."""
+    flags = ("--session-relay", "--relay-state", "unavailable", "--active-agents", "2")
+
+    def tearDown(self):
+        self.call("POST", "/api/mock/relay", {"state": "unavailable"})
+        self.call("POST", "/api/mock/active-agents", {"count": 2})
+
+    def socket(self):
+        ws = Socket(self.port, f"/api/ws?token={TOKEN}")
+        self.addCleanup(ws.close)
+        ws.sock.settimeout(10)
+        return ws
+
+    def relay_status(self):
+        status, body = self.call("GET", "/api/status")
+        self.assertEqual(status, 200)
+        return body["session_relay"]
+
+    def assertRefused(self, reason):
+        ws = self.socket()
+        self.assertIsNone(ws.recv())
+        self.assertEqual((ws.close_code, ws.close_reason), (4513, f"gateway_unavailable: {reason}"))
+
+    def test_a_stopped_gateway_refuses_sockets(self):
+        relay = self.relay_status()
+        self.assertEqual((relay["mode"], relay["state"], relay["reason"]),
+                         ("gateway", "unavailable", "gateway_inaccessible:runtime_exited"))
+        self.assertRefused("gateway_inaccessible:runtime_exited")
+
+    def test_starting_is_unavailable_with_a_starting_reason(self):
+        self.assertEqual(self.call("POST", "/api/mock/relay", {"state": "starting"})[0], 200)
+        relay = self.relay_status()
+        self.assertEqual((relay["state"], relay["reason"]), ("unavailable", "gateway_starting:not_ready"))
+        self.assertRefused("gateway_starting:not_ready")
+
+    def test_a_reason_of_its_own(self):
+        self.call("POST", "/api/mock/relay", {"state": "unavailable", "reason": "gateway_absent:stopped"})
+        self.assertEqual(self.relay_status()["reason"], "gateway_absent:stopped")
+        self.assertRefused("gateway_absent:stopped")
+
+    def test_local_runs_sockets_in_the_backend(self):
+        self.call("POST", "/api/mock/relay", {"state": "local"})
+        relay = self.relay_status()
+        self.assertEqual((relay["mode"], relay["state"]), ("local", "ready"))
+        self.assertEqual(self.socket().recv()["params"]["type"], "gateway.ready")
+
+    def test_ready_again_takes_sockets(self):
+        self.call("POST", "/api/mock/relay", {})
+        relay = self.relay_status()
+        self.assertEqual((relay["mode"], relay["state"], relay["reason"]), ("gateway", "ready", None))
+        self.assertEqual(self.socket().recv()["params"]["type"], "gateway.ready")
+
+    def test_close_ends_open_sockets_with_4513(self):
+        self.call("POST", "/api/mock/relay", {})
+        ws = self.socket()
+        self.assertEqual(ws.recv()["params"]["type"], "gateway.ready")
+        status, body = self.call("POST", "/api/mock/relay", {"state": "unavailable", "close": True})
+        self.assertEqual((status, body["session_relay"]["state"]), (200, "unavailable"))
+        while ws.recv() is not None:
+            pass
+        self.assertEqual(ws.close_code, 4513)
+        self.assertEqual(ws.close_reason, "gateway_unavailable: gateway_inaccessible:runtime_exited")
+
+    def test_a_state_it_does_not_know_is_refused(self):
+        status, body = self.call("POST", "/api/mock/relay", {"state": "sleeping"})
+        self.assertEqual(status, 400)
+        self.assertIn("unavailable", body["detail"])
+
+    def test_status_counts_running_replies(self):
+        self.assertEqual(self.call("GET", "/api/status")[1]["active_agents"], 2)
+        answer = self.call("POST", "/api/mock/active-agents", {"count": None})[1]
+        self.assertEqual(answer["active_agents"], 0)
+        self.assertEqual(self.call("GET", "/api/status")[1]["active_agents"], 0)
+
+
+class RelayFlagsNeedTheRelay(unittest.TestCase):
+    def test_relay_state_without_session_relay_is_an_error(self):
+        backend = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend.py")
+        done = subprocess.run([sys.executable, "-I", backend, "--relay-state", "unavailable"],
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("need --session-relay", done.stderr)

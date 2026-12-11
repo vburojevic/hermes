@@ -165,9 +165,23 @@ public actor GatewaySocket {
         }
 
         /// Why a socket closed, for `Problem` (`docs/errors.md` §7.2): the backend refused the
-        /// sign-in (4401) or this device's host or origin (4403), or the link dropped. Nil for a
-        /// reason this socket didn't write.
-        public enum CloseKind: Sendable, Equatable { case signInRefused, originRefused, lost }
+        /// sign-in (4401) or this device's host or origin (4403), its gateway isn't running
+        /// (4513, with Hermes's reason), or the link dropped. Nil for a reason this socket didn't
+        /// write.
+        public enum CloseKind: Sendable, Equatable {
+            case signInRefused, originRefused, lost
+            case gatewayUnavailable(reason: String?)
+
+            /// 4513 while the gateway is still on its way up: Bot Mode tries again by itself.
+            public var gatewayStarting: Bool {
+                if case .gatewayUnavailable(let reason) = self { SessionRelay.isStarting(reason) } else { false }
+            }
+
+            /// 4513 for a gateway only the person can start: Bot Mode stops retrying.
+            public var gatewayDown: Bool {
+                if case .gatewayUnavailable = self { !gatewayStarting } else { false }
+            }
+        }
 
         public var closeKind: CloseKind? {
             guard case .closed(_, let kind) = self else { return nil }
@@ -183,6 +197,9 @@ public actor GatewaySocket {
             .closed("\(host) didn't allow this device's connection (its host or origin).", kind: .originRefused)
         }
         static func lost(_ host: String) -> Failure { .closed("Lost the connection to \(host).", kind: .lost) }
+        static func gatewayUnavailable(_ host: String, reason: String?) -> Failure {
+            .closed("\(host)'s gateway isn't running.", kind: .gatewayUnavailable(reason: reason))
+        }
         static func disconnected(_ host: String) -> Failure { .closed("Disconnected from \(host).", kind: .lost) }
     }
 
@@ -501,6 +518,11 @@ public actor GatewaySocket {
         // Hermes Agent 1.0's relay also closes with 4403 when a socket's ticket names another Bot's
         // profile than the one it asks for (`web_server_session_relay.py` `TicketProfileMismatch`).
         case 4403: return Failure.originRefused(hostWord)
+        // Hermes answered, but the gateway its chats run on didn't: the reason says why
+        // (`gateway_unavailable: gateway_absent:runtime_exited`, `docs/errors.md` §7.5).
+        case 4513:
+            let reason = task.closeReason.flatMap { String(data: $0, encoding: .utf8) }
+            return Failure.gatewayUnavailable(hostWord, reason: reason.flatMap(GatewayUnavailable.reason(fromClose:)))
         // The relay's gateway socket ended without a close: nothing is wrong with this device, so
         // the roster reconnects as for any other drop.
         case 4514: return Failure.lost(hostWord)

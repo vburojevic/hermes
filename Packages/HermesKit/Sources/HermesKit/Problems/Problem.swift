@@ -82,19 +82,24 @@ public struct Problem: Sendable, Equatable {
         public let code: Int
         public var status: Int?
         public var method: String?
+        /// The reason a socket close carried (`gateway_unavailable: <reason>`), on its own line.
+        public var closeReason: String?
 
-        public init(domain: String, code: Int, status: Int? = nil, method: String? = nil) {
+        public init(domain: String, code: Int, status: Int? = nil, method: String? = nil, closeReason: String? = nil) {
             self.domain = domain
             self.code = code
             self.status = status
             self.method = method
+            self.closeReason = closeReason
         }
 
         public var text: String {
             var parts = ["\(domain) \(code)"]
             if let status { parts.append("HTTP \(status)") }
             if let method { parts.append(method) }
-            return parts.joined(separator: " · ")
+            let line = parts.joined(separator: " · ")
+            guard let closeReason else { return line }
+            return line + "\ngateway_unavailable: \(closeReason)"
         }
     }
 
@@ -116,6 +121,9 @@ public struct Problem: Sendable, Equatable {
     public let status: String?
     /// The catalog section the row comes from, as code cites it ("§5.2").
     public let section: String
+
+    /// The reason a 4513 close carried, which picks the Gateway check's words.
+    public var closeReason: String? { detail?.closeReason }
 
     init(
         _ id: String, _ family: Family, _ section: String, tone: Tone = .error, headline: String,
@@ -902,16 +910,48 @@ extension Problem {
                 return Problem(
                     "bot.close4403", .botMode, "§7.2",
                     headline: String(localized: "\(host) didn't allow this \(context.deviceWord)'s connection"),
-                    cause: String(localized: "Hermes's backend accepts connections only from its own host or allowed origins."),
-                    fix: [String(localized: "On \(host), run `hermes serve --host 0.0.0.0`, or add this \(context.deviceWord)'s address to the backend's allowed origins. Bot Mode stops retrying until you Check Again.")],
+                    cause: String(localized: "Hermes's backend accepts connections only from its own host or allowed origins, and only for the Bot this device signed in to. Check Again signs in for the Bot you picked."),
+                    fix: [
+                        String(localized: "On \(host), let other devices connect: `hermes serve --host 0.0.0.0`"),
+                        String(localized: "Or add this \(context.deviceWord)'s address to the backend's allowed origins. Bot Mode stops retrying until you Check Again."),
+                    ],
                     actions: [.checkAgain, .copyDetails], detail: Detail(domain: "GatewaySocket.close", code: 4403),
-                    fallback: chatsStillWork)
+                    fallback: chatsStillWork, status: String(localized: "connection not allowed"))
+            case .gatewayUnavailable(let reason)?:
+                return gatewayUnavailable(reason: reason, in: context)
             case .lost?, nil:
                 return Problem(
                     "bot.closed", .botMode, "§7.2", tone: .warning, headline: String(localized: "Reconnecting…"),
                     detail: Detail(domain: "GatewaySocket", code: 4), fallback: chatsStillWork)
             }
         }
+    }
+
+    /// `bot.close4513`: Hermes answered, but its gateway isn't running (`docs/errors.md` §7.5).
+    /// A gateway on its way up is `bot.gatewayStarting`, which retries by itself; a stopped one
+    /// waits for Check Again.
+    public static func gatewayUnavailable(reason: String?, in context: Context) -> Problem {
+        var context = context
+        context.place = .backend
+        let host = context.hostWord
+        let detail = Detail(domain: "GatewaySocket.close", code: 4513, closeReason: reason)
+        if let reason, SessionRelay.isStarting(reason) {
+            return Problem(
+                "bot.gatewayStarting", .botMode, "§7.5", tone: .warning,
+                headline: String(localized: "\(host)'s gateway is starting"),
+                cause: String(localized: "Hermes answered, and its gateway is on its way up. Bot Mode connects as soon as it's running."),
+                actions: [.checkAgain], detail: detail,
+                fallback: String(localized: "Chats you already have stay on this \(context.deviceWord)."))
+        }
+        return Problem(
+            "bot.close4513", .botMode, "§7.5",
+            headline: String(localized: "\(host)'s gateway isn't running"),
+            cause: String(localized: "Bot Mode reached Hermes on \(host), but its gateway isn't running, so Bots can't answer. Nothing was sent."),
+            fix: [
+                String(localized: "On \(host), start the gateway: `hermes gateway start`"),
+                String(localized: "Bot Mode connects again once it's running. Check Again to try now."),
+            ],
+            actions: [.checkAgain, .copySteps, .copyDetails], detail: detail)
     }
 
     /// `chat.rpcFallback` for a socket refusal the app has no row for; a missing method is a

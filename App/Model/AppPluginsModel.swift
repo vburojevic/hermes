@@ -336,7 +336,8 @@ final class AppPluginsModel {
         #endif
     }
 
-    /// `hermes gateway restart`, through the backend. Running replies finish first.
+    /// `hermes gateway restart`, through the backend. Running replies get a short time to finish,
+    /// then stop; the views ask first while any run (`SetupCenter.confirmingRestart`).
     func restartGateway() async {
         guard let roster, !isBusy else { return }
         phase = .restarting

@@ -105,13 +105,20 @@ The design is the Elyx project's `docs/plugins.md`; its frames are named below.
   with `enable: false`, so it stays off. Hooks and the `/app-push` command work at once; the app
   checks push again straight after.
 - **The restart.** When push went into the root, the sheet offers **Restart Gateway**
-  (`POST /api/gateway/restart`, the backend's `hermes gateway restart`; running replies finish
-  first), because the scheduled-task delivery and the Board and tidy watcher start with the
-  gateway. **Later** leaves "Restart the gateway to finish" in Settings. The app remembers that per
-  gateway with the gateway's process id at the time (`GET /health/detailed` → `pid`) and drops it
-  when a later check sees a new process, however the gateway restarted. On a Mac the restart writes
-  the gateway's plist without full priority, so the app reads it again afterwards and puts it back
-  as Settings → Setup's restart does ([setup.md](setup.md) §4.17).
+  (`POST /api/gateway/restart`, the backend's `hermes gateway restart`), because the
+  scheduled-task delivery and the Board and tidy watcher start with the gateway. Running replies
+  get the gateway's drain time (`restart_drain_timeout`) to finish, then stop, so while any run
+  (`/api/status` `active_agents`) the app asks first (`alertRestartRunning`): "Restart the
+  gateway?", "2 replies are running on <gateway>. They get a short time to finish, then stop. Your
+  chats stay.", Cancel or Restart. Every Restart Gateway asks the same (the sheet, Settings →
+  Setup, a plugin's page and profiles, `/restart` in a chat); it reads the count fresh, waiting at
+  most 3 s before it goes by the last read, and restarts straight away when nothing runs. The
+  sheet says "Scheduled tasks and Board cards notify once it restarts. Running replies get a short
+  time to finish, then stop." **Later** leaves "Restart the gateway to finish" in Settings. The
+  app remembers that per gateway with the gateway's process id at the time (`GET /health/detailed`
+  → `pid`) and drops it when a later check sees a new process, however the gateway restarted. On a
+  Mac the restart writes the gateway's plist without full priority, so the app reads it again
+  afterwards and puts it back as Settings → Setup's restart does ([setup.md](setup.md) §4.17).
 - **Keeping current** (`AppPluginsSurvey.plan`). The app remembers, per gateway on this device, the
   version of each plugin the person said yes to (the ask, a review's Install, the consent card).
   Each time it looks, and right after it makes a Bot (`createBot`: a Bot made from scratch has none

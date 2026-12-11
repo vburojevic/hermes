@@ -19,7 +19,7 @@ struct ProblemChecklistTests {
         let http = try #require(URL(string: "http://studio-mac:8642"))
         let https = try #require(URL(string: "https://studio-mac.example.ts.net"))
         #expect(ProblemChecklist.steps(for: http, signsIn: false) == [.network, .nameLookup, .connect, .answer])
-        #expect(ProblemChecklist.steps(for: https, signsIn: true) == ConnectionCheck.Step.allCases)
+        #expect(ProblemChecklist.steps(for: https, signsIn: true) == [.network, .nameLookup, .connect, .tls, .answer, .signIn])
     }
 
     // MARK: Rows

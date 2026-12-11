@@ -11,6 +11,11 @@ import Network
 public actor ConnectionCheck {
     public enum Step: String, Sendable, CaseIterable {
         case network, nameLookup, connect, tls, answer, signIn
+        /// Bot Mode's gateway (4513): no check walks it; only the close that found it shows it.
+        case gateway
+
+        /// The steps a check walks, in order.
+        public static let walked: [Step] = [.network, .nameLookup, .connect, .tls, .answer, .signIn]
     }
 
     public enum Outcome: Sendable, Equatable {
@@ -144,7 +149,7 @@ public actor ConnectionCheck {
             .failed(Problem.of(HermesError.unreachable(host: host, reason: reason), in: context))
         }
         func report() -> Report {
-            for step in Step.allCases where !results.contains(where: { $0.step == step }) {
+            for step in Step.walked where !results.contains(where: { $0.step == step }) {
                 record(step, .skipped)
             }
             return Report(steps: results, tailnet: context.isTailnet)

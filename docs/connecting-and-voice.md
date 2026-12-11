@@ -58,7 +58,11 @@ second.
    again, or the person checks again; until then the app sends the backend nothing. A socket
    closed with 4401 means the sign-in was refused; 4403 means the host or origin isn't allowed, or
    (Hermes Agent 1.0) the socket's ticket is for another Bot's profile. 4514 means the backend
-   lost its own link to the gateway, and the app reconnects as for any other drop.
+   lost its own link to the gateway, and the app reconnects as for any other drop. 4513 (Hermes
+   Agent 1.0) means the backend has no gateway to run chats on: stopped, or still starting. Bot
+   Mode shows the not running or starting card (`docs/errors.md` §7.5) and Setup's Chats on the
+   gateway row (`docs/setup.md` §4.25); while it's stopped the app doesn't reconnect, and reads
+   `/api/status` every 15 s until the gateway is back.
    Connecting never waits for `/api/status`: on a busy Mac it's the dashboard's slowest call (it
    asks the gateway, every profile, memory and disk), and a proxy in front of it answers 502
    after its own timeout. The roster reads it once the socket is open, for the version, and again

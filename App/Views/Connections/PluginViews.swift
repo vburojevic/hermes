@@ -466,6 +466,14 @@ struct PluginNotesSheet: View {
     let notes: AppsAndToolsModel.PluginNotes
     @Environment(\.dismiss) private var dismiss
     @State private var restarted = false
+    @State private var pendingRestart: PendingRestart?
+
+    /// Restarts, asking first while replies run on the gateway (`alertRestartRunning`).
+    private func restart() async {
+        let perform: @MainActor () async -> Void = { restarted = await model.restartGateway() }
+        guard let setup = model.workspace?.setup else { return await perform() }
+        pendingRestart = await setup.confirmingRestart(perform)
+    }
 
     var body: some View {
         let result = notes.result
@@ -508,7 +516,7 @@ struct PluginNotesSheet: View {
                     Section {
                         if model.canRestartGateway {
                             Button {
-                                Task { restarted = await model.restartGateway() }
+                                Task { await restart() }
                             } label: {
                                 HStack {
                                     Text("Restart Gateway")
@@ -517,6 +525,7 @@ struct PluginNotesSheet: View {
                                 }
                             }
                             .disabled(model.isBusy("restart"))
+                            .restartWarning($pendingRestart)
                         }
                         Text("hermes gateway restart")
                             .font(.body.monospaced())
@@ -525,7 +534,7 @@ struct PluginNotesSheet: View {
                         SectionHeading(title: String(localized: "Restart the gateway to finish"))
                     } footer: {
                         Text(model.canRestartGateway
-                             ? String(localized: "Running replies finish first. Or run it on \(model.gatewayName).")
+                             ? String(localized: "Running replies get a short time to finish, then stop. Or run it on \(model.gatewayName).")
                              : String(localized: "Run it on \(model.gatewayName)."))
                     }
                 } else if restarted {

@@ -3,9 +3,10 @@ import Foundation
 /// The status words for a gateway or Bot Mode that isn't working, said the same everywhere they
 /// show: the sidebar's line, the navigation subtitle and Settings' rows (`docs/errors.md` §5.3).
 public struct StatusWords: Equatable, Sendable {
-    /// Which dot: grey offline, amber while the app retries, orange when only the person can fix it.
+    /// Which dot: grey offline, amber while the app retries, orange when only the person can fix
+    /// it, red when Hermes answers but its gateway is down (`docs/errors.md` §7.5).
     public enum Tone: Sendable, Equatable {
-        case offline, retrying, needsYou
+        case offline, retrying, needsYou, down
     }
 
     public let tone: Tone
@@ -37,6 +38,15 @@ public struct StatusWords: Equatable, Sendable {
     /// Bot Mode that stopped or can't connect, while chats still work over the gateway.
     public static func botMode(_ problem: Problem) -> StatusWords {
         if let words = needsYou(problem) { return words }
+        // The headline names the host: "Studio Mac's gateway isn't running".
+        switch problem.id {
+        case "bot.close4513":
+            return StatusWords(tone: .down, line: problem.headline, title: String(localized: "Not running"), detail: nil)
+        case "bot.gatewayStarting":
+            return StatusWords(tone: .retrying, line: problem.headline + "…", title: String(localized: "Starting…"), detail: nil)
+        default:
+            break
+        }
         return StatusWords(tone: .retrying, line: String(localized: "Bots offline · chats still work"),
                            title: String(localized: "Bots offline"), detail: String(localized: "chats still work"))
     }

@@ -189,7 +189,7 @@ extension AppPlugin {
                   body: String(localized: "Hermes App Push is installed on \(gateway) but turned off, so this \(deviceName) gets no notifications."))
         }
         words.missingEffect = String(localized: "Their chats, routines and Bot Chats can’t send notifications until it’s there.")
-        words.restartReason = String(localized: "Scheduled tasks and Board cards notify once it restarts. Running replies finish first.")
+        words.restartReason = String(localized: "Scheduled tasks and Board cards notify once it restarts. Running replies get a short time to finish, then stop.")
         return words
     }
 
