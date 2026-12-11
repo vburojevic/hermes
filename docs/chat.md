@@ -995,12 +995,12 @@ what a chat shows: each point says what it does instead of the work it once did 
   a chat opens don't redraw every reply.
 - **Switching chats keeps the toolbar.** A chat and a Bot's chat share one set of toolbar items
   (the title or model picker, the Inspector, Routines, then ··· or New Chat), and only what's in
-  them changes; on the Mac, Routines is hidden outside a Bot's chat rather than left out. With a
-  set for each, a switch between the two rebuilt the window's whole toolbar and laid it out
-  again, much of the switch's time on the Mac. The Mac also replaces an item whose views change
-  kind, so there each item keeps one: the title switches between the model picker and the Bot's
-  title inside one stack, and Routines, ··· and New Chat are always in the toolbar, each hidden
-  where it doesn't belong.
+  them changes; on the Mac, Routines is hidden outside a Bot's chat and in a narrow window rather
+  than left out. With a set for each, a switch between the two rebuilt the window's whole toolbar
+  and laid it out again, much of the switch's time on the Mac. The Mac also replaces an item whose
+  views change kind, so there each item keeps one: the title switches between the model picker
+  and the Bot's title inside one stack, and Routines, ··· and New Chat are always in the toolbar,
+  each hidden where it doesn't belong.
 - **Haptics** (Settings → Haptics): a light tap when a message is sent, a success tap when a reply
   finishes, and a warning tap when an approval arrives; none per token.
 - **Sizes.** The transcript is at most 760 pt wide (`Theme.readableWidth`), centred on iPad and
@@ -1043,8 +1043,8 @@ what a chat shows: each point says what it does instead of the work it once did 
     and the chat's centred title steps aside so no toolbar draws over its glass. Growing the window
     past 700 pt brings the sidebar back beside the chat, unless the person hid it there.
   - Under 840 pt the Inspector opens over the chat, under the toolbar (`docs/inspector.md` §1).
-  - The toolbar keeps what fits (`macNarrowToolbar`): a Bot Chat drops Routines, which stays in
-    its ··· menu.
+  - The toolbar keeps what fits (`macNarrowToolbar`): a Bot Chat hides Routines, which stays in
+    its ··· menu. The item stays in the toolbar, so crossing 700 pt doesn't rebuild it.
   - The transcript keeps its 20 pt margins; code blocks and tables scroll sideways inside
     themselves. Question picks are full-width rows whose words wrap, and an approval's command
     wraps inside its box, so Allow stays on offer with its answers two by two.
