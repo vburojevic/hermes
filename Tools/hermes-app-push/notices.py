@@ -255,7 +255,14 @@ def short_hash(value: str) -> str:
 def approval(*, request_id: str, session_id: str, chat: str, gateway_name: str, command: str,
              description: str, choices: list[str], expires_at: float | None, smart_denied: bool = False,
              surface: str = "", bot: str = "") -> Notice:
-    command = clip(redact(command), MAX_COMMAND)
+    preview = clip(redact(command), MAX_COMMAND)
+    # Allow from a notification approves the command the person read there, so only a preview that is
+    # the command itself, unchanged by redaction, whitespace or clipping, may offer it.
+    command_is_exact = bool(preview) and preview == command
+    if not command_is_exact and preview and not preview.endswith(ELLIPSIS):
+        # App builds from before `command_is_exact` know an incomplete command only by its "…".
+        preview = cut(preview + ELLIPSIS, MAX_COMMAND)
+    command = preview
     description = clip(redact(description), 200)
     # A card fill also goes out flagged: app builds from before card fills knew only `smart_denied`,
     # and refuse Allow from a banner and the Lock Screen for it.
@@ -267,15 +274,16 @@ def approval(*, request_id: str, session_id: str, chat: str, gateway_name: str, 
             summary=chat, title=f"{bot} wants to remember something" if bot else "Hermes wants to remember something",
             subtitle=chat, body=clip(command, 240), hidden=f"Wants to remember something on {gateway_name}",
             expires_at=expires_at,
-            extra={"command": command, "description": description, "choices": [c for c in choices if c != "always"],
-                   "memory": True, "surface": surface, **({"bot": bot} if bot else {})})
+            extra={"command": command, "command_is_exact": command_is_exact, "description": description,
+                   "choices": [c for c in choices if c != "always"], "memory": True, "surface": surface,
+                   **({"bot": bot} if bot else {})})
     shown = clip(command, 80) or "a command"
     return Notice(
         kind="approval", id=request_id, request_id=request_id, session_id=session_id, thread=session_id,
         summary=chat, title=f"{bot} needs your OK" if bot else "Hermes needs your OK", subtitle=chat,
         body=f"Run {shown} on {gateway_name}?", hidden=f"Needs your OK on {gateway_name}", expires_at=expires_at,
-        extra={"command": command, "description": description, "choices": choices, "smart_denied": smart_denied,
-               "surface": surface, **({"bot": bot} if bot else {})})
+        extra={"command": command, "command_is_exact": command_is_exact, "description": description,
+               "choices": choices, "smart_denied": smart_denied, "surface": surface, **({"bot": bot} if bot else {})})
 
 
 def question(*, request_id: str, session_id: str, chat: str, gateway_name: str, questions: list[dict],
@@ -399,9 +407,10 @@ def message(*, room_id: str, room: str, member_id: str, bot: str, gateway_name: 
 
 def opens_only(notice: Notice) -> bool:
     """An approval answered only on its card in the app, never from a notification or the Lock Screen:
-    a command Hermes's safety check flagged, or a card fill."""
-    return notice.kind == "approval" and bool(notice.extra.get("smart_denied")
-                                              or notice.extra.get("surface") == PAYMENT_SURFACE)
+    a command the notice can't carry exactly, a command Hermes's safety check flagged, or a card fill."""
+    return notice.kind == "approval" and (notice.extra.get("command_is_exact") is not True
+                                          or bool(notice.extra.get("smart_denied"))
+                                          or notice.extra.get("surface") == PAYMENT_SURFACE)
 
 
 def apns_request(device: dict, notice: Notice, gateway: dict, open_count: int, resolved: list[str],
@@ -463,6 +472,10 @@ def _fit(aps: dict, content: dict) -> None:
         if size <= MIN_TEXT:
             break
         holder[key] = cut(holder[key], max(MIN_TEXT, size // 2))
+        if holder is content and key == "command" and content.get("kind") == "approval":
+            # The command no longer arrives whole: the notification opens its card instead of answering.
+            content["command_is_exact"] = False
+            aps["category"] = OPEN
     if payload_size(aps, content) > MAX_PAYLOAD:
         # Only the ids are left to give: the requests answered lately, then the extra questions.
         content.pop("resolved", None)

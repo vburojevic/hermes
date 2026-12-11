@@ -22,7 +22,7 @@ from .relay import DEAD_TOKEN_REASONS, Delivery, Relay
 from .store import WAITING_KINDS, Store, recent_reads
 
 logger = logging.getLogger("hermes_app_push")
-VERSION = "1.4.10"
+VERSION = "1.4.11"
 
 DEFAULT_PREFERENCES = {
     "approvals": True,          # approvals and questions
@@ -684,8 +684,8 @@ class Push:
         self.store.open_request(request_id, {"kind": "approval", "session": chat_session, "key": session_key,
                                              "expires_at": expires_at})
         self.deliver(notice)
-        # A flagged command's or a card fill's Live Activity carries no request id, so it shows no Allow on
-        # the Lock Screen.
+        # An incomplete command's, a flagged command's or a card fill's Live Activity carries no request id,
+        # so it shows no Allow on the Lock Screen.
         open_only = notices.opens_only(notice)
         self._activity(chat_session, {**(self._activity_state.get(chat_session) or {}), "phase": "needsYou",
                                       "command": notice.extra["command"], "request_id": None if open_only else request_id,

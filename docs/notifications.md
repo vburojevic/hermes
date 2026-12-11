@@ -518,6 +518,14 @@ Rules:
   command; the plugin sends both as `OPEN` even in the fallback notification, with no request id in
   the Live Activity (`notices.opens_only`; a card fill since plugin 1.4.3). From 1.4.4 a card fill
   is sealed as `smart_denied` too, so app builds from before card fills refuse its Allow as well.
+- From plugin 1.4.11 an approval also seals `command_is_exact`, true only when the preview is the
+  command itself. Redaction, whitespace folded onto one line (a tab, a newline, a double space, a
+  leading or trailing space), the 600-character clip and a cut to fit the 4096-byte payload each
+  make it false, and a non-empty incomplete preview always ends in "…" so older app builds refuse
+  it too. Such a notice goes as `OPEN`, a memory save included; its Live Activity carries no
+  request id when the preview itself is incomplete. The app refuses Allow and Save for
+  `command_is_exact: false` (`PushNotice.carriesWholeCommand`); a notice from an older plugin has
+  no flag and is judged by its length and "…" as before.
 - Approval text is decoded through `VisibleText`, so invisible and reordering characters show as
   their codes (`⟨U+202E⟩`) on the notification, the expanded view and the Live Activity.
 - **More Options…** opens the chat with the approval card docked, showing every answer it allows

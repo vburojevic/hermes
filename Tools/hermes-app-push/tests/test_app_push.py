@@ -215,7 +215,7 @@ def test_register_status_and_bad_input(hermes):
     status = json.loads(handler('status {"device_id": "dev-status"}'))
     assert status["registered"] and status["relay_registered"] and status["gateway"]["name"] == "Test Mac"
     manifest = re.search(r"^version: (\S+)$", (PLUGIN_DIR / "plugin.yaml").read_text(), re.M).group(1)
-    assert status["version"] == manifest == "1.4.10"  # VERSION in core.py and plugin.yaml move together
+    assert status["version"] == manifest == "1.4.11"  # VERSION in core.py and plugin.yaml move together
     assert status["preferences"]["tasks"] == "all" and status["preferences"]["bots"] == "mentions"
     bad = json.loads(handler('register {"device_id": "x", "token": "zz"}'))
     assert bad["ok"] is False and "malformed" in bad["error"]
@@ -243,7 +243,9 @@ def test_approval_notifies_with_request_id_and_withdraws_when_answered(hermes):
     content = opened(key, push)
     assert content["kind"] == "approval" and content["request_id"] == pending[0]["request_id"]
     assert push["collapse_id"] == content["request_id"]
-    assert push["payload"]["aps"]["category"] == "APPROVAL"
+    # The credential is redacted, so the notice can't carry the command exactly: it only opens the card.
+    assert push["payload"]["aps"]["category"] == "OPEN"
+    assert content["command_is_exact"] is False and content["command"].endswith("…")
     assert push["payload"]["aps"]["interruption-level"] == "time-sensitive"
     assert push["expiration"] >= time.time()
     assert content["choices"][0] == "once" and "deny" in content["choices"]
@@ -276,7 +278,7 @@ def test_a_memory_save_request_has_its_own_category(hermes):
     worker.start()
     push = wait_for(lambda: next(iter(pushes_for(token, "alert")), None))
     content = opened(key, push)
-    assert push["payload"]["aps"]["category"] == "MEMORY"
+    assert push["payload"]["aps"]["category"] == "MEMORY" and content["command_is_exact"] is True
     assert push["payload"]["aps"]["interruption-level"] == "active"
     assert content["title"] == "Hermes wants to remember something"
     assert content["body"] == "Vegetarian; avoids flights after 21:00."
@@ -285,6 +287,72 @@ def test_a_memory_save_request_has_its_own_category(hermes):
     approval.resolve_gateway_approval(session, "deny", request_id=content["request_id"])
     worker.join(5)
     assert result.get("choice") == "deny"
+
+
+@pytest.mark.parametrize(("command", "exact"), [("git status", True), ("git  status", False),
+                                               ("git status\n", False)])
+def test_only_an_exact_approval_preview_keeps_its_actions(hermes, command, exact):
+    """A command the notice carries exactly offers Allow (APPROVAL, and a Live Activity with its request
+    id). One whose whitespace the preview changed only opens the card, and ends in "…" for app builds
+    from before ``command_is_exact``."""
+    _, handler = hermes
+    device = "exact-" + command.encode().hex()
+    key, token = make_device(handler, device)
+    from tools import approval
+    _await_gateway_decision = gateway_wait()
+    session = "20261211_exact_" + command.encode().hex()
+    activity_token = os.urandom(40).hex()
+    handler("activity " + json.dumps({"device_id": f"dev-{device}", "token": activity_token, "session_id": session,
+                                      "activity_id": f"act-{device}"}))
+    worker = threading.Thread(target=lambda: _await_gateway_decision(
+        session, lambda data: None, {"command": command, "description": "Repository status",
+                                     "pattern_key": "git_status", "pattern_keys": ["git_status"]}))
+    worker.start()
+    push = wait_for(lambda: next(iter(pushes_for(token, "alert")), None))
+    content = opened(key, push)
+    activity = wait_for(lambda: next((p for p in pushes_for(activity_token, "liveactivity")
+                                      if p["payload"]["aps"]["content-state"]["phase"] == "needsYou"), None))
+    approval.resolve_gateway_approval(session, "deny", request_id=content["request_id"])
+    worker.join(5)
+    assert content["command_is_exact"] is exact
+    assert content["command"] == ("git status" if exact else "git status…")
+    assert push["payload"]["aps"]["category"] == ("APPROVAL" if exact else "OPEN")
+    assert opened(key, activity).get("request_id") == (content["request_id"] if exact else None)
+
+
+def test_an_approval_preview_says_whether_it_is_the_command(hermes):
+    """``command_is_exact`` is true only for a preview that is the command itself. Anything redaction,
+    whitespace or clipping changed, or an empty command, is open-only, and a non-empty preview ends in
+    "…" within the 600-byte limit."""
+    notices = sys.modules[_core_module().__name__.rsplit(".", 1)[0] + ".notices"]
+
+    def preview(command, description="d", **kwargs):
+        notice = notices.approval(request_id="r", session_id="s", chat="Chat", gateway_name="Test Mac",
+                                  command=command, description=description, choices=["once", "deny"],
+                                  expires_at=None, **kwargs)
+        return notice.extra["command"], notice.extra["command_is_exact"], notices.opens_only(notice)
+
+    assert preview("ls -la ./build") == ("ls -la ./build", True, False)
+    assert preview("echo wait…") == ("echo wait…", True, False)  # its own "…": the app still refuses Allow
+    assert preview(" ls") == ("ls…", False, True)
+    assert preview("ls\t-la") == ("ls -la…", False, True)
+    assert preview("cd /tmp\nrm -rf build") == ("cd /tmp rm -rf build…", False, True)
+    assert preview("") == ("", False, True)
+    redacted, exact, only = preview(f"curl -H 'Authorization: Bearer {SECRET}' https://example.com")
+    assert SECRET not in redacted and redacted.endswith("…") and (exact, only) == (False, True)
+    for command in ("x" * 601, "x" * 599 + " ", "é" * 300 + "\n", "é" * 700, "a" * 598 + "  b"):
+        shown, exact, only = preview(command)
+        assert len(shown.encode()) <= 600 and shown.endswith("…") and (exact, only) == (False, True), command
+    assert preview("x" * 600) == ("x" * 600, True, False)  # exactly at the limit: shown whole
+    assert preview("x" * 601)[0] == "x" * 597 + "…"
+    shown, exact, only = preview("Vegetarian;\n avoids flights.", description="Save to memory: add to user profile")
+    assert (shown, exact, only) == ("Vegetarian; avoids flights.…", False, True)
+    # A flagged command or a card fill stays open-only even when exact.
+    assert preview("ls", smart_denied=True)[1:] == (True, True)
+    assert preview("ls", surface="vault-payment")[1:] == (True, True)
+    # A notice built without the flag (as before it existed) is open-only too.
+    bare = notices.Notice(kind="approval", id="r", title="t", body="b", extra={"command": "ls"})
+    assert notices.opens_only(bare)
 
 
 def test_a_flagged_command_is_never_offered_allow_outside_the_app(hermes):
@@ -2050,6 +2118,48 @@ def test_the_longest_approval_and_a_full_read_list_fit_the_relay(hermes):
     assert size(request) <= 4096 and len(opened(key, request)["command"].encode()) == 600
 
 
+def test_payload_fitting_makes_an_exact_approval_open_only_when_it_cuts_the_command(hermes, monkeypatch):
+    """A command the notice carried exactly, cut to fit the relay's limit, no longer arrives whole: the
+    sealed notice says so and the push goes out as OPEN, with no Allow even before the extension runs."""
+    notices = sys.modules[_core_module().__name__.rsplit(".", 1)[0] + ".notices"]
+    key = _device_key()
+    device = {"token": "ab" * 32, "topic": "co.caffeinatedcode.hermes", "public_key": _public_key(key)}
+    gateway = {"id": "inst_test", "name": "Test Mac"}
+    approval = notices.approval(request_id="request", session_id="chat", chat="Chat", gateway_name=gateway["name"],
+                                command="echo " + "x" * 595, description="A preview", choices=["once", "deny"],
+                                expires_at=1800000300)
+    memory = notices.approval(request_id="memory", session_id="chat", chat="Chat", gateway_name=gateway["name"],
+                              command="Prefers " + "x" * 592, description="Save to memory: add to user profile",
+                              choices=["once", "deny"], expires_at=1800000300)
+
+    def size(request):
+        return len(json.dumps(request["payload"], ensure_ascii=False, separators=(",", ":")).encode())
+
+    whole = {notice.id: notices.apns_request(device, notice, gateway, 1, []) for notice in (approval, memory)}
+    assert opened(key, whole["request"])["command_is_exact"] is True
+    assert whole["request"]["payload"]["aps"]["category"] == "APPROVAL"
+    assert whole["memory"]["payload"]["aps"]["category"] == "MEMORY"
+    # A limit a few bytes under the whole push: its `sent_at` drops trailing zeros, so one call can be a
+    # byte or two shorter than the last and would fit a limit only one byte under it. A cut saves hundreds.
+    for notice in (approval, memory):
+        monkeypatch.setattr(notices, "MAX_PAYLOAD", size(whole[notice.id]) - 16)
+        request = notices.apns_request(device, notice, gateway, 1, [])
+        content = opened(key, request)
+        assert size(request) <= notices.MAX_PAYLOAD
+        assert content["command"].endswith("…") and content["command_is_exact"] is False
+        assert request["payload"]["aps"]["category"] == "OPEN"
+        assert notice.extra["command_is_exact"] is True  # fitting cuts this device's copy, not the notice
+    # A cut that leaves the command whole (the description goes first) keeps Allow.
+    approval.extra["description"] = "d" * 700
+    monkeypatch.setattr(notices, "MAX_PAYLOAD", 4096)
+    long = notices.apns_request(device, approval, gateway, 1, [])
+    monkeypatch.setattr(notices, "MAX_PAYLOAD", size(long) - 16)
+    request = notices.apns_request(device, approval, gateway, 1, [])
+    content = opened(key, request)
+    assert content["description"].endswith("…") and content["command_is_exact"] is True
+    assert request["payload"]["aps"]["category"] == "APPROVAL"
+
+
 def test_text_is_clipped_by_bytes_between_characters(hermes):
     """The relay counts UTF-8 bytes: a character outside ASCII takes two to four, so text is clipped by
     bytes, never through a character, and marked "…" (security scan F7: a clipped command offers no Allow)."""
@@ -2090,6 +2200,7 @@ def test_a_long_non_ascii_approval_or_question_fits_the_relay(hermes):
     content = opened(key, request)
     assert size(request) <= 4096, size(request)
     assert content["command"].endswith("…") and len(content["command"].encode()) <= 600
+    assert content["command_is_exact"] is False and request["payload"]["aps"]["category"] == "OPEN"
     assert content["description"] and content["body"].startswith("Run ")
 
     questions = [{"question": "どのバックアップを残しますか? " * 30, "choices": ["最新のスナップショット " * 6] * 8,
