@@ -27,14 +27,15 @@ struct SetupStateLabel: View {
         .font(.caption)
         .lineLimit(1)
         .fixedSize()
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(state.spokenWord)
     }
 
     private var color: Color {
         switch state {
         case .ready: Theme.success
-        case .limited: Theme.warning
-        case .notSetUp: Theme.secondaryText
+        case .limited, .notRunning: Theme.warning
+        case .notSetUp, .starting: Theme.secondaryText
         case .unknown, .checking: Theme.tertiaryText
         }
     }
@@ -179,6 +180,27 @@ struct SetupDocsLink: View {
             Link(destination: url) {
                 Label("Learn More", systemImage: "book")
             }
+        }
+    }
+}
+
+// MARK: - Restart warning
+
+extension View {
+    /// Asks before a restart stops running replies (`alertRestartRunning`,
+    /// `macAlertRestartRunning`): Cancel, and Restart as the destructive choice, which Return
+    /// picks on the Mac. VoiceOver reads the title, then the message.
+    func restartWarning(_ pending: Binding<PendingRestart?>) -> some View {
+        alert(
+            pending.wrappedValue?.warning.title ?? "",
+            isPresented: Binding(get: { pending.wrappedValue != nil }, set: { if !$0 { pending.wrappedValue = nil } }),
+            presenting: pending.wrappedValue
+        ) { restart in
+            Button("Cancel", role: .cancel) {}
+            Button("Restart", role: .destructive) { Task { await restart.perform() } }
+                .keyboardShortcut(.defaultAction)
+        } message: { restart in
+            Text(restart.warning.message)
         }
     }
 }

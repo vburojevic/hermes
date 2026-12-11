@@ -315,6 +315,7 @@ private struct PluginsAskDone: View {
     let run: AppPluginsModel.Run
     let retry: () -> Void
     let close: () -> Void
+    @State private var pendingRestart: PendingRestart?
 
     private var model: AppPluginsModel { workspace.plugins }
     private var gateway: String { workspace.bot.name }
@@ -440,10 +441,13 @@ private struct PluginsAskDone: View {
                        caption: String(localized: "Later leaves “Restart the gateway to finish” in Settings."),
                        isEnabled: !model.isBusy, link: String(localized: "Later"), onLink: close) {
                 Task {
-                    await model.restartGateway()
-                    if model.restartError == nil { close() }
+                    pendingRestart = await workspace.setup.confirmingRestart {
+                        await model.restartGateway()
+                        if model.restartError == nil { close() }
+                    }
                 }
             }
+            .restartWarning($pendingRestart)
         } else {
             InstallBar(title: String(localized: "Done"), caption: "", action: close)
         }

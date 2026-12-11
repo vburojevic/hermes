@@ -419,7 +419,8 @@ final class AppsAndToolsModel {
     }
 
     /// `hermes gateway restart` through Bot Mode, for a plugin that needs one to finish
-    /// (`docs/errors.md` §11.3 `plugin.notes`). Running replies finish first. True when it restarted.
+    /// (`docs/errors.md` §11.3 `plugin.notes`). Running replies get a short time to finish, then
+    /// stop. True when it restarted.
     func restartGateway() async -> Bool {
         guard let roster else {
             say(.appsNotConnected(gateway: gatewayName))

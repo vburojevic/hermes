@@ -40,6 +40,7 @@
 		1D29FFEFED30AD19557D7263 /* RequestCardUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15FE26933154EBF12B5A749D /* RequestCardUITests.swift */; };
 		1E46D1B7FD920F998788F4B1 /* RemoteImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23AD683C8EEECDC0558E71CB /* RemoteImage.swift */; };
 		1E75843BD92DF5E116D855C9 /* GatewayJobView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1478CE26C0C38DDA9CABDC /* GatewayJobView.swift */; };
+		1F1FE21CAB9D5EF143DCE0BF /* GatewayRelayUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22C977A1CC27CA2644B252C /* GatewayRelayUITests.swift */; };
 		201AF65BA7D28F4AD433BF12 /* SidebarChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7AB786670227F23BE604A7E7 /* SidebarChrome.swift */; };
 		20623955B4DCDBFFB4F07A3D /* BoardModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BF0637C55B964A45E3D01AA /* BoardModel.swift */; };
 		20A2038E7DD4EA336624CFF1 /* SetupOverviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 838A0DCB68F713AD1796A723 /* SetupOverviewView.swift */; };
@@ -734,6 +735,7 @@
 		DE747DB99EB241BB0E0625DC /* SlashCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlashCatalog.swift; sourceTree = "<group>"; };
 		DFD0B0B2832EFE9469121EE5 /* WindowMiniaturize.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowMiniaturize.swift; sourceTree = "<group>"; };
 		DFF762D074CAEA5B49F439C4 /* PairingCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingCode.swift; sourceTree = "<group>"; };
+		E22C977A1CC27CA2644B252C /* GatewayRelayUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GatewayRelayUITests.swift; sourceTree = "<group>"; };
 		E3D0CA7A8235C4B72F2D1585 /* ReplyTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplyTextView.swift; sourceTree = "<group>"; };
 		E410606B63F05F4A327E8382 /* PluginsAskView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginsAskView.swift; sourceTree = "<group>"; };
 		E47BA9AF3C026D6EEF719EF1 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
@@ -1172,6 +1174,7 @@
 				3106A62B20A73D8CB09C9245 /* ChatRestProblemsUITests.swift */,
 				8DFC0967C082B579A639FC13 /* DuoLayoutUITests.swift */,
 				DE62B7B21B4E0878DEC59D0C /* FileProblemsUITests.swift */,
+				E22C977A1CC27CA2644B252C /* GatewayRelayUITests.swift */,
 				7E0BDA8AE672244126A2D971 /* GatewaySwitcherUITests.swift */,
 				AB3193E2885FA09B362EE20E /* GroupChatUITests.swift */,
 				046D1E4B59DB7D9451678644 /* InboxUITests.swift */,
@@ -1853,6 +1856,7 @@
 				26839D9E2C63F8EB051BEC06 /* ChatRestProblemsUITests.swift in Sources */,
 				D63946B866751BE8D2C8F09C /* DuoLayoutUITests.swift in Sources */,
 				0650A6E2A97E398D11E6C32D /* FileProblemsUITests.swift in Sources */,
+				1F1FE21CAB9D5EF143DCE0BF /* GatewayRelayUITests.swift in Sources */,
 				D456CC48B7297D0F3E7E80ED /* GatewaySwitcherUITests.swift in Sources */,
 				9A2F067D09B16596D72E8EB0 /* GroupChatUITests.swift in Sources */,
 				3A9D9F4FA92FD79AE0BA3FAD /* IPhoneDuoUITests.swift in Sources */,

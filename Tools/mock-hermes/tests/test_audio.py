@@ -50,6 +50,7 @@ class Socket:
         expected = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
         assert self.status != 101 or expected in head, "wrong Sec-WebSocket-Accept"
         self.close_code = None
+        self.close_reason = None
 
     def _frame(self, opcode, payload):
         mask = os.urandom(4)
@@ -94,6 +95,7 @@ class Socket:
         payload = self._exact(length)
         if opcode == 0x8:
             self.close_code = struct.unpack(">H", payload[:2])[0] if len(payload) >= 2 else None
+            self.close_reason = payload[2:].decode(errors="replace")
             return None
         if opcode == 0x2:
             return payload

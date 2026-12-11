@@ -10,6 +10,7 @@ struct PluginProfilesView: View {
     let plugin: AppPlugin
     @State private var confirmingOff = false
     @State private var confirmingRemove = false
+    @State private var pendingRestart: PendingRestart?
 
     private var model: AppPluginsModel { workspace.plugins }
     private var gateway: String { workspace.bot.name }
@@ -83,8 +84,11 @@ struct PluginProfilesView: View {
                         RestartNote(reason: reason, error: model.restartError, gateway: gateway)
                             .listRowBackground(Color.clear)
                             .listRowInsets(EdgeInsets())
-                        Button(String(localized: "Restart Gateway")) { Task { await model.restartGateway() } }
-                            .disabled(model.isBusy || !model.isOnline)
+                        Button(String(localized: "Restart Gateway")) {
+                            Task { pendingRestart = await workspace.setup.confirmingRestart { await model.restartGateway() } }
+                        }
+                        .disabled(model.isBusy || !model.isOnline)
+                        .restartWarning($pendingRestart)
                     }
                 }
                 if entries.contains(where: { $0.state != .missing }) {

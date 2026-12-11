@@ -206,6 +206,7 @@ struct SetupOverviewView: View {
         switch id {
         case GatewaySetup.ID.access: "lock.shield"
         case GatewaySetup.ID.botMode: "person.2"
+        case GatewaySetup.ID.relay: "bubble.left.and.bubble.right"
         case GatewaySetup.ID.hermes: "server.rack"
         case GatewaySetup.ID.priority: "gauge.with.dots.needle.67percent"
         case GatewaySetup.ID.models: "cpu"
@@ -247,7 +248,14 @@ private struct SetupFeaturePage: View {
     @State private var choosingProvider = false
 
     private var setup: SetupCenter { workspace.setup }
-    private var status: SetupStatus? { setup.allStatuses.first { $0.id == id } }
+    private var status: SetupStatus? {
+        guard var status = setup.allStatuses.first(where: { $0.id == id }) else { return nil }
+        // Chats on the gateway's page says the reason as a sentence (`docs/setup.md` §4.25).
+        if id == GatewaySetup.ID.relay, status.state != .checking, let detail = GatewaySetup.relayPageDetail(setup.facts) {
+            status.detail = detail
+        }
+        return status
+    }
 
     private var fixes: SetupFixes {
         SetupFixes(workspace: workspace, editGateway: { editing = workspace.bot }, chooseProvider: { choosingProvider = true })

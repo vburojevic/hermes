@@ -22,6 +22,11 @@ public struct BackendStatus: Sendable, Equatable {
     /// Hermes Agent 1.0's backend is still starting the gateway its chats run on
     /// (`session_relay.state` is `starting`; older backends don't send it).
     public var gatewayStarting = false
+    /// Where Hermes Agent 1.0's backend runs chats (`session_relay`); nil on older backends.
+    public var sessionRelay: SessionRelay?
+    /// Replies running on the gateway now (`active_agents`); a restart stops them after its
+    /// drain time (`docs/plugins.md` §3).
+    public var activeAgents = 0
 
     public var supportsPassword: Bool { authProviders.contains("basic") }
 
@@ -37,6 +42,8 @@ public struct BackendStatus: Sendable, Equatable {
         gatewayRunning = json["gateway_running"]?.boolValue
         if case .object? = json["fts_rebuild"] { searchIndexRebuilding = true }
         gatewayStarting = json["session_relay"]?["state"]?.stringValue == "starting"
+        sessionRelay = SessionRelay(json: json["session_relay"])
+        activeAgents = max(0, json["active_agents"]?.intValue ?? 0)
     }
 }
 
@@ -457,8 +464,8 @@ public actor BackendClient {
     // MARK: - Gateway
 
     /// Restarts the gateway (`POST /api/gateway/restart`: `hermes gateway restart` in the
-    /// background; requests within 10 s join the one already running). Running replies finish
-    /// first. REST only; the gateway protocol has no call for it.
+    /// background; requests within 10 s join the one already running). Running replies get
+    /// the gateway's drain time to finish, then stop. REST only; the gateway protocol has no call for it.
     public func restartGateway() async throws {
         _ = try await send(path: "api/gateway/restart", method: "POST", body: .object([:]))
     }

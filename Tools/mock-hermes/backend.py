@@ -167,14 +167,64 @@ TICKETS = {}       # ws ticket -> expiry
 SESSIONS_AUTH = {} # access cookie -> username
 STATUS_EXTRA = {}  # fields setup.py adds to /api/status (gateway_running, fts_rebuild)
 COLD_START = {"until": 0.0}  # --cold-start: when the relayed gateway is up
+# `POST /api/mock/relay {state, reason, close}` (`--relay-state`): the relayed gateway as Hermes Agent 1.0
+# reports it, over --cold-start. `unavailable` and `starting` refuse new sockets with 4513 and the
+# reason (web_server_session_relay.py@v1.0.0 `_serve_relay`); `local` runs them here; `{}` is ready.
+RELAY = {"state": None, "reason": None, "since": 0.0}
+RELAY_REASONS = {"unavailable": "gateway_inaccessible:runtime_exited", "starting": "gateway_starting:not_ready",
+                 "local": "gateway_absent:attach_only_disabled"}
+# `/api/status.active_agents`: the turns running here, or `POST /api/mock/active-agents {count}`'s.
+ACTIVE = {"agents": None}
+STATUS_READS = {"count": 0}  # each read is logged with its number, so Check Again and re-reads can be counted
 
 
 def relay_snapshot():
     """`/api/status.session_relay` (web_server_session_relay.py@v1.0.0 `SessionRelay.snapshot`): `starting`
-    until the keeper reaches the gateway, then `ready`. Bounded codes only, never the detail."""
+    until the keeper reaches the gateway, then `ready`, unless `/api/mock/relay` says otherwise. Bounded
+    codes only, never the detail."""
+    if RELAY["state"]:
+        local = RELAY["state"] == "local"
+        return {"mode": "local" if local else "gateway", "state": "ready" if local else RELAY["state"],
+                "reason": RELAY["reason"], "since": RELAY["since"], "local_sockets": 0}
     starting = time.time() < COLD_START["until"]
     return {"mode": "gateway", "state": "starting" if starting else "ready", "reason": None,
             "since": NOW if starting else COLD_START["until"] or NOW, "local_sockets": 0}
+
+
+def relay_refusal():
+    """The 4513 close a new socket gets while the relayed gateway can't take it, or None."""
+    if RELAY["state"] in ("unavailable", "starting"):
+        return f"gateway_unavailable: {RELAY['reason'] or RELAY_REASONS[RELAY['state']]}"
+    return None
+
+
+def set_relay(body):
+    """`POST /api/mock/relay`: `{state: unavailable|starting|local|ready, reason, close}`; `{}` is ready.
+    The state shows as Hermes 1.0 sends it: `starting` is `unavailable` with a `gateway_starting:` reason,
+    the way a socket finds it. `close: true` also closes every open socket with 4513 now."""
+    state = body.get("state") or None
+    if state == "ready":
+        state = None
+    if state not in (None, "unavailable", "starting", "local"):
+        return 400, {"detail": "state is one of unavailable, starting, local, ready"}
+    reason = body.get("reason") or (RELAY_REASONS[state] if state else None)
+    with LOCK:
+        RELAY.update(state="unavailable" if state == "starting" else state, reason=reason, since=time.time())
+        refusal = relay_refusal()
+        peers = list(CLIENTS) if refusal and body.get("close") else []
+    for peer in peers:
+        peer.close(4513, refusal)
+    print(f"[backend] relay {state or 'ready'}" + (f" ({reason})" if reason else "")
+          + (f", {len(peers)} sockets closed 4513" if peers else ""), flush=True)
+    return 200, {"ok": True, "session_relay": relay_snapshot()}
+
+
+def active_agents():
+    """Turns running on this backend, or the count `/api/mock/active-agents` set."""
+    if ACTIVE["agents"] is not None:
+        return ACTIVE["agents"]
+    with LOCK:
+        return sum(1 for runtime in RUNTIME.values() if runtime.get("running") and not runtime.get("dead"))
 HTTP_ROUTES = {}   # (method, path) -> fn(query, body) -> (status, json): REST added by modules (projects.py)
 PUBLIC_ROUTES = {}  # path -> fn(query) -> (status, content_type, bytes): pages a browser opens without the token
 PATTERN_ROUTES = []  # (method, compiled regex, fn(match, query, body) -> (status, json)): REST with ids in the path (kanban.py)
@@ -3652,6 +3702,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.wfile.write(data)
             providers = CONFIG.get("auth_providers") or (["basic"] if CONFIG["password"] else [])
             extra = {"session_relay": relay_snapshot()} if CONFIG.get("session_relay") else {}
+            if CONFIG.get("session_relay"):
+                extra["active_agents"] = active_agents()
+                with LOCK:
+                    STATUS_READS["count"] += 1
+                    count = STATUS_READS["count"]
+                print(f"[backend] status read {count}: session_relay {extra['session_relay']['state']}"
+                      f"{' (' + extra['session_relay']['reason'] + ')' if extra['session_relay']['reason'] else ''}"
+                      f", active_agents {extra['active_agents']}", flush=True)
             return self.send_json(200, {"version": CONFIG["hermes_version"], "auth_required": bool(providers),
                                         "auth_providers": providers,
                                         "install_id": "mock-install-0001", "gateway_running": True,
@@ -3862,6 +3920,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, rotate_token(body))
         if url.path == "/api/mock/fail":
             return self.send_json(200, configure_failure(body))
+        if url.path == "/api/mock/relay":
+            return self.send_json(*set_relay(body))
+        if url.path == "/api/mock/active-agents":
+            count = body.get("count")
+            ACTIVE["agents"] = None if count is None else max(0, int(count))
+            print(f"[backend] active_agents {ACTIVE['agents'] if count is not None else 'from running turns'}", flush=True)
+            return self.send_json(200, {"ok": True, "active_agents": active_agents()})
         wait_out_stall()
         if self.failure_answer(url.path):
             return
@@ -4241,6 +4306,9 @@ class Handler(BaseHTTPRequestHandler):
         fail = current_failure()
         if fail and fail["close"]:
             return peer.close(fail["close"], str(fail["reason"] or CLOSE_REASONS.get(fail["close"], "")))
+        if refusal := relay_refusal():
+            print(f"[backend] socket refused 4513 ({refusal})", flush=True)
+            return peer.close(4513, refusal)
         # Hermes Agent 1.0 holds a new socket until the gateway it relays to is up
         # (web_server_session_relay.py `_resolve_gateway`, up to `_SETTLE_S`).
         if (cold := COLD_START["until"] - time.time()) > 0:
@@ -4389,6 +4457,15 @@ def main():
     parser.add_argument("--cold-start", type=float, default=0, metavar="SECONDS",
                         help="with --session-relay: the gateway takes this long to come up after the backend starts; "
                              "/api/status says session_relay starting and new sockets wait for it")
+    parser.add_argument("--relay-state", choices=["ready", "unavailable", "starting", "local"], default="ready",
+                        help="with --session-relay: the relayed gateway's state at start, as POST /api/mock/relay "
+                             "sets it later (unavailable and starting refuse sockets with 4513)")
+    parser.add_argument("--relay-reason", default=None, metavar="REASON",
+                        help="with --relay-state: Hermes's reason code (gateway_inaccessible:runtime_exited, "
+                             "gateway_starting:deadline, gateway_draining:update_paused…)")
+    parser.add_argument("--active-agents", type=int, default=None, metavar="COUNT",
+                        help="with --session-relay: what /api/status says for active_agents, instead of the turns "
+                             "running here (the restart warning's count)")
     parser.add_argument("--prompt-shape", choices=["auto", "events", "server-request"], default="auto",
                         help="how a turn asks for approvals and answers: events (approval.request and clarify.request, "
                              "Hermes 0.23.4's session authority), server-request (the older JSON-RPC request), or auto "
@@ -4495,8 +4572,12 @@ def main():
             args.hermes_version = "1.0.0"
         CONFIG["session_relay"] = True
         COLD_START["until"] = NOW + args.cold_start if args.cold_start > 0 else 0.0
-    elif args.cold_start:
-        parser.error("--cold-start needs --session-relay")
+        status, answer = set_relay({"state": args.relay_state, "reason": args.relay_reason})
+        if status != 200:
+            parser.error(answer["detail"])
+        ACTIVE["agents"] = args.active_agents
+    elif args.cold_start or args.relay_state != "ready" or args.relay_reason or args.active_agents is not None:
+        parser.error("--cold-start, --relay-state, --relay-reason and --active-agents need --session-relay")
     CONFIG["hermes_version"] = args.hermes_version
     if args.session_authority:
         version = [int("".join(itertools.takewhile(str.isdigit, part)) or 0)

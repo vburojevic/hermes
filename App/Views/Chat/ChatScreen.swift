@@ -237,6 +237,8 @@ struct ChatScreen: View {
         } message: { confirmation in
             Text(confirmation.message.isEmpty ? String(localized: "Hermes asks before switching to this model.") : confirmation.message)
         }
+        // /restart while replies run on the gateway asks first (`alertRestartRunning`).
+        .restartWarning($conversation.pendingRestart)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { screenSize = $0 }
         // Steer from the inspector: the chat's composer takes the note.
         .onChange(of: conversation.helperSteerTarget) { _, target in

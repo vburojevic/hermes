@@ -1142,6 +1142,7 @@ struct ConnectionStatus {
         case .offline: Theme.placeholderText
         case .retrying: Theme.caution
         case .needsYou: Theme.warning
+        case .down: Theme.danger
         }
         self.init(color: color, line: words.line, title: words.title, detail: words.detail)
     }

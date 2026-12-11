@@ -80,6 +80,10 @@ public struct GatewaySetupFacts: Sendable, Equatable {
     public var gatewayRunning: Bool?
     /// `/api/status.fts_rebuild`: Hermes is rebuilding its search index.
     public var searchIndexRebuilding = false
+    /// `/api/status.session_relay`: where Hermes Agent 1.0's backend runs chats.
+    public var sessionRelay: SessionRelay?
+    /// The device the app runs on, for "this iPhone"; an iPad passes `.ipad` itself.
+    public var device: ClientApp.Device = Problem.Context.thisDevice
     /// `setup.status.provider_configured`.
     public var providerConfigured: Bool?
     /// The default model's name, when there is one.
@@ -140,6 +144,7 @@ public enum GatewaySetup {
         public static let botReplies = "botReplies"
         public static let botScreen = "botScreen"
         public static let access = "access"
+        public static let relay = "relay"
     }
 
     public enum Docs {
@@ -258,6 +263,73 @@ public enum GatewaySetup {
                 id: ID.botMode, state: .ready, title: title,
                 detail: facts.botCount == 1 ? String(localized: "Linked · 1 Bot") : String(localized: "Linked · \(facts.botCount) Bots")
             )
+        }
+    }
+
+    // MARK: Chats on the gateway
+
+    /// The one step that starts a stopped gateway: the 4513 card's and the row page's.
+    public static func startGatewayStep(_ host: String) -> SetupStep {
+        SetupStep(String(localized: "On \(host), start the gateway:"), command: "hermes gateway start")
+    }
+
+    /// Where Hermes Agent 1.0's backend runs chats (`docs/setup.md` §4.25): nil, so the row
+    /// hides, for a backend that doesn't say (older Hermes, or Bot Mode not linked yet).
+    public static func relay(_ facts: GatewaySetupFacts) -> SetupStatus? {
+        let title = String(localized: "Chats on the gateway")
+        let host = facts.gatewayName
+        guard facts.botMode != .notLinked else { return nil }
+        if facts.botMode == .connecting, facts.sessionRelay == nil {
+            return .checking(id: ID.relay, title: title)
+        }
+        switch facts.sessionRelay {
+        case nil:
+            return nil
+        case .ready?:
+            return SetupStatus(
+                id: ID.relay, state: .ready, title: title,
+                detail: String(localized: "Chats run on \(host)'s gateway")
+            )
+        case .starting?:
+            return SetupStatus(
+                id: ID.relay, state: .starting, title: title,
+                detail: String(localized: "Starting Hermes"),
+                fallback: String(localized: "Chats open as soon as it's running.")
+            )
+        case .down(let reason)?:
+            return SetupStatus(
+                id: ID.relay, state: .notRunning, title: title,
+                detail: GatewayUnavailable.rowLine(reason),
+                fallback: String(localized: "Chats you already have stay on this \(Problem.Context(device: facts.device).deviceWord)."),
+                steps: [startGatewayStep(host)], docs: Docs.remoteBackend
+            )
+        case .local?:
+            return SetupStatus(
+                id: ID.relay, state: .limited, title: title,
+                detail: String(localized: "Running in Hermes's backend for now"),
+                fallback: String(localized: "Chats still work, without what only the gateway gives them."),
+                steps: [startGatewayStep(host)], docs: Docs.remoteBackend
+            )
+        }
+    }
+
+    /// The row's page says more than its line (`docs/setup.md` §4.25): the reason as a sentence.
+    public static func relayPageDetail(_ facts: GatewaySetupFacts) -> String? {
+        let host = facts.gatewayName
+        switch facts.sessionRelay {
+        case .starting?:
+            return String(localized: "Hermes is starting its gateway on \(host).")
+        case .down(let reason)?:
+            switch GatewayUnavailable.kind(reason) {
+            case .stopped: return String(localized: "\(host)'s gateway stopped and couldn't restart, so Bots can't answer.")
+            default: return String(localized: "\(host)'s gateway isn't running, so Bots can't answer.")
+            }
+        case .ready?:
+            return String(localized: "Chats run on \(host)'s gateway.")
+        case .local?:
+            return String(localized: "\(host)'s gateway isn't running, so chats run in Hermes's backend for now.")
+        case nil:
+            return nil
         }
     }
 

@@ -47,7 +47,7 @@ struct ConnectionCheckTests {
             "https://mac-studio.example.com:8642",
             Self.environment(calls: calls, signIn: { _ in nil }))
         #expect(report.problem == nil)
-        #expect(report.steps.map(\.step) == ConnectionCheck.Step.allCases)
+        #expect(report.steps.map(\.step) == ConnectionCheck.Step.walked)
         #expect(report.steps.allSatisfy { $0.outcome == .ok })
         #expect(await calls.names == ["path", "resolve", "connect", "tls", "answer", "signIn"])
     }
@@ -199,14 +199,14 @@ struct ConnectionCheckTests {
         let report = try #require(await check.run { result in
             Task { await seen.add(result.step.rawValue) }
         })
-        #expect(report.steps.count == ConnectionCheck.Step.allCases.count)
+        #expect(report.steps.count == ConnectionCheck.Step.walked.count)
         // The callbacks hop to the actor in their own tasks; give them a moment to land.
         var tries = 0
         while await seen.names.count < report.steps.count, tries < 100 {
             tries += 1
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(await Set(seen.names) == Set(ConnectionCheck.Step.allCases.map(\.rawValue)))
+        #expect(await Set(seen.names) == Set(ConnectionCheck.Step.walked.map(\.rawValue)))
     }
 
     /// A probe that waits until the test lets it go, or its task is cancelled.

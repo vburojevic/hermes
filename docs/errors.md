@@ -573,7 +573,8 @@ work." follows every Bot Mode headline, because the gateway can be fine while Bo
 | `bot.rpcTimeout` | "Hermes didn't answer in time" | The feature by name ("listing your Bots"), never the method; the method goes in details | "Try again. If it keeps happening, check that `hermes serve` is running on \(host)." | Try Again, Copy Details | `chk.socket` |
 | `bot.closed` | "Reconnecting…" during the grace, then the ladder's row | | | | `chk.socket` |
 | `bot.close4401` | As `bot.refused`; "Sign in again in Edit Gateway" | | | Edit Sign-In… | `chk.botSignIn` |
-| `bot.close4403` | "\(host) didn't allow this \(device)'s connection" | "Hermes's backend accepts connections only from its own host or allowed origins." | "On \(host), run `hermes serve --host 0.0.0.0`, or add this \(device)'s address to the backend's allowed origins (exact setting from the Hermes source). Bot Mode stops retrying until you Check Again." | Check Again, Copy Details | `chk.http`, `chk.identity` |
+| `bot.close4403` | "\(host) didn't allow this \(device)'s connection" (`lock.shield.fill`; status "connection not allowed") | "Hermes's backend accepts connections only from its own host or allowed origins, and only for the Bot this device signed in to. Check Again signs in for the Bot you picked." | Two steps: "On \(host), let other devices connect: `hermes serve --host 0.0.0.0`" and "Or add this \(device)'s address to the backend's allowed origins. Bot Mode stops retrying until you Check Again." The roster stops its reconnect loop | Check Again, Copy Details | `chk.http`, `chk.identity` |
+| `bot.close4513`, `bot.gatewayStarting` | §7.5 | | | | |
 | `bot.routeBlocked` | The §5 rows `conn.localNetwork`, `conn.mobileData`, `conn.wifi` | | | Open Settings | `chk.path`, `chk.localNetwork` |
 | `bot.access` | The §6 access rows; the grid offers Sign In… or Access too | | | Sign In…, Access… | `chk.access` |
 | `bot.refreshSilent` | After the roster loaded: a quiet line in the Bots list ("Couldn't refresh your Bots · \(short cause)") with Retry; the roster stays | | | Retry | The ladder |
@@ -631,6 +632,35 @@ work." follows every Bot Mode headline, because the gateway can be fine while Bo
 | `screen.observe` | `display.observe` (`:154-178`) | The stream doesn't open | Phase `.closed` | "The gateway didn't open the screen." or raw text | None | Raw text | "The screen didn't open" + cause, Try Again |
 | `screen.close` | Stream close codes (`:229-251`) | The WebSocket closes | Phase `.closed` | 4000 "Someone else took control of the screen." / 4001 "Hermes's screen stopped." / 4403 "The gateway doesn't allow viewing its screen from here." / other "The screen disconnected." | 4001: Start Screen | A second 4401 reads as "disconnected" | Unchanged; a second 4401 reads as `bot.refused` |
 | `screen.statusSilent` | `display.status` `try?` (`:75`) | The status read fails | Nothing | (none) | None | **Yes** | The Screen tab shows "Couldn't check the screen · \(short cause)" with Check Again |
+
+### 7.5 The gateway behind the backend (4513)
+
+Hermes Agent 1.0's backend relays Bot Mode's chats to the gateway, and closes a socket with
+4513 (`CLOSE_GATEWAY_UNAVAILABLE`, `hermes_cli/web_server_session_relay.py`) when the gateway
+can't take it, with the reason `gateway_unavailable: <reason>`. The reason is
+`gateway_<state>:<code>` (`gateway_inaccessible:runtime_exited`, `gateway_starting:not_ready`) or
+a bare code (`ticket_unavailable`, `dial_failed`). `GatewaySocket` reads the close as
+`.gatewayUnavailable(reason:)`, distinct from 4403 (origin, §7.2) and 4514 (lost), and
+`GatewayUnavailable` (HermesKit, `Setup/SessionRelay.swift`) puts the reason in the app's words.
+Setup's Chats on the gateway row says the same from `/api/status` ([setup.md](setup.md) §4.25).
+
+| ID | When | Headline | Cause | Fix | Actions | Roster |
+|---|---|---|---|---|---|---|
+| `bot.close4513` | Any reason but a starting one (`power`) | "\(host)'s gateway isn't running" | "Bot Mode reached Hermes on \(host), but its gateway isn't running, so Bots can't answer. Nothing was sent." | "On \(host), start the gateway: `hermes gateway start`", then "Bot Mode connects again once it's running. Check Again to try now." | Check Again, Copy Steps, Copy Details | No reconnect loop: `/api/status` every 15 s, and a connect once `session_relay` isn't down; Check Again tries at once |
+| `bot.gatewayStarting` | `gateway_starting:` with any code but `deadline` (`clock`) | "\(host)'s gateway is starting" | "Hermes answered, and its gateway is on its way up. Bot Mode connects as soon as it's running." Fallback "Chats you already have stay on this \(device)." | None: it retries by itself | Check Again | Reconnects as usual |
+
+Status words (`StatusWords.botMode`): `bot.close4513` is "Not running" (tone `.down`) with the
+headline as its line; `bot.gatewayStarting` is "Starting…" with the headline and an ellipsis.
+The 4513 card's checks (`ProblemChecklist`) pass every step of the ladder, sign-in reads "Yes",
+and a last row, Gateway, fails with the reason's words: "Stopped, couldn't restart"
+(`runtime_exited`, `runtime_start_failed`), "Updating" (`update_paused`, `gateway_draining`),
+"Too slow to start" (`gateway_starting:deadline`), "Different version" (`protocol_mismatch`),
+"This Bot's profile is missing" (`profile_unknown`), "Refused Hermes" (`ticket_unavailable`,
+`dial_refused`), otherwise "Not running". The starting card has no checks. Details read
+`GatewaySocket.close 4513` with `gateway_unavailable: <reason>` on its own line.
+
+The relay mock serves both: `--session-relay --relay-state unavailable|starting`, or `POST
+/api/mock/relay` ([setup.md](setup.md) §5).
 
 ## 8. Chat and runs
 

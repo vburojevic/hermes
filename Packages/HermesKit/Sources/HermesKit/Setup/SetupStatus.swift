@@ -17,9 +17,14 @@ public struct SetupStatus: Identifiable, Hashable, Sendable {
         case notSetUp
         /// The app can't tell: the gateway can't be reached, or the check needs Bot Mode.
         case unknown
+        /// Hermes is bringing it up by itself; the app reads it again until it's ready. Never a
+        /// spinner: it isn't the app's own waiting (`docs/setup.md` §2).
+        case starting
+        /// Set up, but stopped, and only the person can start it again.
+        case notRunning
 
         /// The feature needs the person: something to set up, or a fallback they may not want.
-        public var needsAttention: Bool { self == .notSetUp || self == .limited }
+        public var needsAttention: Bool { self == .notSetUp || self == .limited || self == .notRunning }
 
         /// The word every view shows for the state, beside `symbol` (`docs/setup.md` §2).
         public var word: String {
@@ -29,7 +34,14 @@ public struct SetupStatus: Identifiable, Hashable, Sendable {
             case .limited: String(localized: "Partly set up")
             case .notSetUp: String(localized: "Not set up")
             case .unknown: String(localized: "Can't check")
+            case .starting: String(localized: "Starting…")
+            case .notRunning: String(localized: "Not running")
             }
+        }
+
+        /// What VoiceOver reads for the word: "Starting", without the ellipsis.
+        public var spokenWord: String {
+            self == .starting ? String(localized: "Starting") : word
         }
 
         /// The SF Symbol beside the word. None while checking: a spinner stands in for it, so
@@ -41,16 +53,18 @@ public struct SetupStatus: Identifiable, Hashable, Sendable {
             case .limited: "exclamationmark.circle.fill"
             case .notSetUp: "circle.dashed"
             case .unknown: "questionmark.circle"
+            case .starting: "clock"
+            case .notRunning: "exclamationmark.circle.fill"
             }
         }
 
         /// Lists show what needs setting up first and what's ready last.
         public var order: Int {
             switch self {
-            case .notSetUp: 0
+            case .notSetUp, .notRunning: 0
             case .limited: 1
             case .unknown: 2
-            case .checking: 3
+            case .checking, .starting: 3
             case .ready: 4
             }
         }
@@ -123,7 +137,7 @@ public struct SetupStatus: Identifiable, Hashable, Sendable {
     /// What VoiceOver reads for a row: the name, the state's word, then the line. The symbol is
     /// never read; the word says the same.
     public var spokenLabel: String {
-        [title, state.word, line].compactMap { $0 }.joined(separator: ", ")
+        [title, state.spokenWord, line].compactMap { $0 }.joined(separator: ", ")
     }
 }
 

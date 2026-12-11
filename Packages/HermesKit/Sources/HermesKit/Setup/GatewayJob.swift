@@ -106,7 +106,7 @@ public struct GatewayJob: Sendable, Equatable {
             return job(.running, String(localized: "Restarting the gateway…"), nil)
         case .running:
             return job(.running, log.currentStep ?? String(localized: "Restarting the gateway…"),
-                       String(localized: "Running chats and tasks finish first."))
+                       String(localized: "Running chats and tasks get a short time to finish, then stop."))
         case .succeeded:
             return job(.done, String(localized: "Restarted"), nil)
         case .failed(let code):

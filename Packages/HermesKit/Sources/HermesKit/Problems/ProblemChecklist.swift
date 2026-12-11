@@ -35,7 +35,7 @@ public enum ProblemChecklist {
     /// The steps that apply to an address: TLS only for https, the sign-in only when there's a key
     /// or a sign-in to check, as `ConnectionCheck` runs them.
     public static func steps(for url: URL, signsIn: Bool) -> [ConnectionCheck.Step] {
-        ConnectionCheck.Step.allCases.filter { step in
+        ConnectionCheck.Step.walked.filter { step in
             switch step {
             case .tls: ConnectionCheck.isSecure(url)
             case .signIn: signsIn
@@ -75,10 +75,13 @@ public enum ProblemChecklist {
 
     /// The rows a problem implies before any check has run: the steps before the one its id
     /// names passed, that one failed, the rest weren't reached. Nil when the problem isn't one
-    /// a step of the ladder finds.
+    /// a step of the ladder finds. A 4513 close passed every step and failed the gateway after
+    /// them, so its rows end with Gateway and its sign-in reads "Yes".
     public static func rows(
         implying problem: Problem, steps: [ConnectionCheck.Step], context: Problem.Context
     ) -> [ProblemCheckRow]? {
+        let gatewayDown = step(for: problem) == .gateway
+        let steps = gatewayDown && !steps.isEmpty ? steps + [.gateway] : steps
         guard let failed = step(for: problem), steps.contains(failed) else { return nil }
         var results: [ConnectionCheck.StepResult] = []
         for step in steps {
@@ -88,7 +91,13 @@ public enum ProblemChecklist {
             }
             results.append(.init(step: step, outcome: .ok))
         }
-        return rows(steps: steps, results: results, running: false, context: context, tailnet: context.isTailnet)
+        let rows = rows(steps: steps, results: results, running: false, context: context, tailnet: context.isTailnet)
+        guard gatewayDown else { return rows }
+        return rows.map { row in
+            row.step == .signIn
+                ? ProblemCheckRow(step: row.step, state: row.state, label: row.label, value: String(localized: "Yes"))
+                : row
+        }
     }
 
     /// The ladder step a problem's id belongs to, or nil for one no step finds.
@@ -100,6 +109,7 @@ public enum ProblemChecklist {
         case "conn.tls", "conn.insecure": .tls
         case "conn.badResponse", "conn.notHermes", "conn.proxyError", "conn.tooOld", "conn.versionGap", "bot.notHermes": .answer
         case "key.rejected", "key.missing", "bot.refused", "bot.close4401", "bot.tokenWithheld": .signIn
+        case "bot.close4513": .gateway
         default: nil
         }
     }
@@ -113,6 +123,7 @@ public enum ProblemChecklist {
         case .answer: String(localized: "Hermes answered")
         // A refused key names the key; otherwise the step reads as the sign-in it is.
         case .signIn: problem?.family == .key && place == .gateway ? String(localized: "Key") : String(localized: "Signed in")
+        case .gateway: String(localized: "Gateway")
         }
     }
 
@@ -147,6 +158,7 @@ public enum ProblemChecklist {
         case "conn.tooOld", "conn.versionGap": String(localized: "Too old")
         case "key.missing": String(localized: "No key")
         case "key.rejected", "bot.refused", "bot.close4401", "bot.tokenWithheld": String(localized: "Not accepted")
+        case "bot.close4513": GatewayUnavailable.checkValue(problem.closeReason)
         default: String(localized: "Failed")
         }
     }
@@ -176,6 +188,13 @@ extension Problem {
 
     /// The SF Symbol for the problem's tile or glyph.
     public var symbol: String {
+        // The gateway and origin cards have their own glyphs (`docs/errors.md` §7.5).
+        switch id {
+        case "bot.close4513": return "power"
+        case "bot.gatewayStarting": return "clock"
+        case "bot.close4403": return "lock.shield.fill"
+        default: break
+        }
         switch emphasis {
         case .refusal: return "hand.raised"
         case .caution: return "exclamationmark.triangle.fill"

@@ -588,7 +588,14 @@ next answer with `{"reason": …}` (`invalid_params` by default) while its promp
 (it implies `--session-authority` and reports version 1.0.0). `--cold-start SECONDS` (with
 `--session-relay`) plays a backend whose gateway is still starting: for that long `/api/status`
 says `session_relay.state` `starting` and a new socket waits before `gateway.ready`, as Hermes 1.0
-waits up to 60 s for its gateway. A request in a shape the relay
+waits up to 60 s for its gateway. `--relay-state unavailable|starting|local` (with
+`--relay-reason <code>`) starts it with its gateway stopped, starting or replaced by the backend
+itself, and `POST /api/mock/relay {"state", "reason", "close"}` changes that while it runs (`{}` is
+ready; `close: true` also closes open sockets): while unavailable or starting, a new socket is
+closed with 4513 and `gateway_unavailable: <reason>`, as Hermes 1.0 does (setup.md §4.25,
+errors.md §7.5). `--active-agents COUNT` or `POST /api/mock/active-agents {"count"}` sets
+`/api/status.active_agents` (`null` counts the turns running), which the restart warning reads.
+The log numbers each `/api/status` read and says each 4513 refusal. A request in a shape the relay
 rewrites (`session.activate`, a `session.create` with `idempotency_key`, `reasoning_effort`, `cols`,
 `fast`, `close_on_disconnect`, `room_plumbing` or source `desktop`, a `session.resume` with `lazy`,
 a `prompt.submit` without `submission_id`) still works, but marks the socket old, and the log says

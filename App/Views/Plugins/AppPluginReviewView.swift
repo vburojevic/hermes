@@ -181,6 +181,7 @@ struct AppPluginInstalledPage: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.pluginReviewExit) private var exit
+    @State private var pendingRestart: PendingRestart?
     private var model: AppPluginsModel { workspace.plugins }
     private var gateway: String { workspace.bot.name }
 
@@ -259,10 +260,13 @@ struct AppPluginInstalledPage: View {
                        caption: String(localized: "Later leaves “Restart the gateway to finish” in Settings."),
                        isEnabled: !model.isBusy, link: String(localized: "Later"), onLink: { leave() }) {
                 Task {
-                    await model.restartGateway()
-                    if model.restartError == nil { leave() }
+                    pendingRestart = await workspace.setup.confirmingRestart {
+                        await model.restartGateway()
+                        if model.restartError == nil { leave() }
+                    }
                 }
             }
+            .restartWarning($pendingRestart)
         } else if let prompt = plugin.words.tryPrompt {
             InstallBar(title: String(localized: "Try It in a New Chat"),
                        caption: String(localized: "Starts a chat that asks: “\(prompt)”")) {
