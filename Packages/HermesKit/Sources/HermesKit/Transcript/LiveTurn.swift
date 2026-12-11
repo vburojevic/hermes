@@ -204,6 +204,9 @@ public struct LiveTurn: Sendable, Equatable {
         case .providerProblem(let problem):
             turn.providerProblem = problem
 
+        case .providerFailure(let failure):
+            turn.providerFailure = failure
+
         case .failed(let message):
             if turn.providerProblem == nil { turn.providerProblem = ProviderProblem.from(message: message) }
             let fallback = pendingText.isEmpty

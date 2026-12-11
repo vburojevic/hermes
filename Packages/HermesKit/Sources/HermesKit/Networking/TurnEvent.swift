@@ -48,6 +48,9 @@ public enum TurnEvent: Sendable, Equatable {
     /// The turn failed on the model provider's credentials, or with no provider set up
     /// (`docs/setup.md` §4.3); comes just before its `failed`.
     case providerProblem(ProviderProblem)
+    /// What Hermes said about a failure at the model provider (`error_surface`, `docs/errors.md`
+    /// §8.2), whether sending again can help included; comes just before its `failed`.
+    case providerFailure(ProviderFailure)
     case cancelled
     case interrupted(String?)
     /// The server dropped events we missed while disconnected; reload the transcript.

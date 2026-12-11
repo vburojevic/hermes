@@ -680,7 +680,7 @@ fixing them once fixes most rows below:
 
 | ID | Source | When | Surfaces | Current copy | Fix shown | Cause lost | Target |
 |---|---|---|---|---|---|---|---|
-| `run.failed` | `LiveTurn.swift:201-214` | `run.failed` with no message | Failed footer (`AssistantTurnView.swift:362-370`) and `TurnErrorRow`, the same words twice | "Hermes couldn't finish this reply." | Try Again | **Yes**; unlocalized | **Done.** Localized; shown once, in the failure row under the turn (`ProblemRow`; the footer gives way to it), with Hermes's error as the reason, or "Hermes didn't say why" |
+| `run.failed` | `LiveTurn.swift:201-214` | `run.failed` with no message | Failed footer (`AssistantTurnView.swift:362-370`) and `TurnErrorRow`, the same words twice | "Hermes couldn't finish this reply." | Try Again | **Yes**; unlocalized | **Done.** Localized; shown once, in the failure row under the turn (`ProblemRow`; the footer gives way to it), with Hermes's error as the reason, or "Hermes didn't say why". The reason is never a bare code ("unknown"): see the rule under this table |
 | `run.truncated` | Same | The reply hit the length limit | Same | "The reply was cut short." | Try Again | Unlocalized | "The reply hit the model's length limit" + Continue (sends "continue") and Try Again |
 | `run.restarted` | Same | The gateway restarted mid-reply | Same | "The gateway restarted before the reply finished." | Try Again | Unlocalized | "\(gateway) restarted before the reply finished" + Try Again |
 | `run.streamClosed` | `streamChat` (CM 4197) | The stream dropped and the run isn't finished | Same | "The connection closed before Hermes finished." | Try Again | **Yes**: the transport error | Re-attach first (`last_seq`); only when that fails, the §5 row's short cause + Reload |
@@ -701,6 +701,19 @@ fixing them once fixes most rows below:
 | `run.stopFailed` | CM 7006, 7012 | Stop is refused or can't reach the gateway | Receipt / banner | "\(gatewayName) didn't stop this. It's still running." / "Couldn't reach \(gatewayName) to stop this. It may still be running." | None | No | **Done.** Same + Stop Again |
 | `run.apiStopSilent` | `stopRun` polling (CM 4905-4939) | Status polled 12 times with `try?`, gives up after 15 s | Nothing | (none) | None | **Yes** | After 15 s, "\(gateway) hasn't confirmed the stop" + Stop Again |
 | `run.failedNote` | `Transcript.swift:1235` | A stored chat has a `failed_turn` note from Hermes | Notice row in the chat | Hermes's text, or "This turn failed" when it has none (unlocalized) | None | **Yes** when Hermes gave no text | Localized, "This turn failed on \(gateway)" + Try Again when it is the last turn |
+
+**A failed turn's reason** (`message.complete` with `status: error`, `GatewayTurnDecoder.failureReason`):
+Hermes's words first, in this order: its `error`; else the text it put in the reply's place, unless
+`partial` says that text is the answer so far; else what its `error_surface` says (its own `message`,
+or Hermes's title for its `code`, else for its `layer`, with the provider's `provider_label` in
+brackets: "The model provider refused this request (content policy) (Anthropic)"); else a
+`failure_reason` Hermes has words for. "unknown", from any of them, is never shown: with nothing else
+the row says "Hermes didn't say why". The titles are Hermes's own (`tui_gateway/user_messages.py`
+`_TURN_ERROR_CODE_COPY`, `_TURN_ERROR_LAYER_COPY`), so the app and Hermes Desktop say the same thing.
+A surface with `retryable: false` (a safety or policy refusal, a refused key, no credit left) means
+the same message fails the same way again: the row offers no Try Again, and nothing sends it again by
+itself. An `auth` surface still shows the provider's fix instead (`ProviderProblem`, `run.providerKey`
+and `run.providerSignIn` above, [setup.md](setup.md) §4.3). The mock's "safety" message shows it (#250).
 
 ### 8.3 Refusals and Up Next
 

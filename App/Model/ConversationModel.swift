@@ -4652,9 +4652,10 @@ final class ConversationModel: Identifiable {
             sessionID = newID
         }
         if case .failed(let message) = finished.turn.state {
+            let retryHelps = finished.turn.providerFailure?.retryHelps ?? true
             turnError = TurnFailure(
                 message: message, canRetry: failureIsRetryable,
-                problem: failureProblem ?? .runFailed(message, canRetry: failureIsRetryable),
+                problem: failureProblem ?? .runFailed(message, canRetry: failureIsRetryable, retryHelps: retryHelps),
                 turnID: finished.turn.id, provider: finished.turn.providerProblem)
         }
         failureProblem = nil

@@ -301,6 +301,86 @@ struct GatewayTurnDecoderTests {
         #expect(decode("message.complete", #"{"text":"","status":"error","error":"quota"}"#) == [.finalText(""), .failed("quota")])
     }
 
+    // MARK: Failure reasons (docs/errors.md §8.2)
+
+    /// The reason a failed `message.complete` ends with.
+    private func reason(_ payload: String) -> String?? {
+        guard case .failed(let message)? = decode("message.complete", payload).last else { return .none }
+        return .some(message)
+    }
+
+    /// A provider's safety block, as #250 saw it: the words in the reply's place, `failure_reason`
+    /// "unknown", and a surface that says another try fails the same way.
+    private let safetyBlock = #"""
+    {"status": "error", "failure_reason": "unknown",
+     "text": "Your request was blocked by the provider's safety system.",
+     "error_surface": {"layer": "provider", "code": "unknown", "retryable": false, "provider": "anthropic", "provider_label": "Anthropic"}}
+    """#
+
+    @Test func aSafetyBlockSaysTheProvidersWordsNeverUnknown() {
+        let events = decode("message.complete", safetyBlock)
+        #expect(events == [
+            .finalText("Your request was blocked by the provider's safety system."),
+            .providerFailure(ProviderFailure(layer: "provider", code: nil, retryable: false, provider: "anthropic", providerLabel: "Anthropic")),
+            .failed("Your request was blocked by the provider's safety system."),
+        ])
+        var live = LiveTurn(id: "t", sessionID: "s")
+        for event in events { live.apply(SequencedTurnEvent(seq: nil, event: event)) }
+        #expect(live.turn.providerFailure?.retryHelps == false)
+        #expect(live.turn.providerProblem == nil)
+    }
+
+    @Test func hermesErrorStillComesFirst() {
+        let payload = #"{"status": "error", "error": "Error code: 400 - prompt blocked", "failure_reason": "unknown", "text": "The model provider returned an error. Your message was not answered."}"#
+        #expect(reason(payload) == "Error code: 400 - prompt blocked")
+        // An `error` that is itself the placeholder falls through to the text.
+        #expect(reason(#"{"status": "error", "error": "unknown", "text": "Blocked."}"#) == "Blocked.")
+    }
+
+    @Test func aSurfaceWithoutTextSaysItsTitleAndProvider() {
+        #expect(reason(#"{"status": "error", "text": "", "failure_reason": "unknown", "error_surface": {"layer": "provider", "code": "content_policy_blocked", "retryable": false, "provider": "anthropic", "provider_label": "Anthropic"}}"#)
+            == "The model provider refused this request (content policy) (Anthropic)")
+        // An unclassified code says its layer; no label says the slug.
+        #expect(reason(#"{"status": "error", "error_surface": {"layer": "streaming", "code": "unknown", "provider": "openrouter"}}"#)
+            == "The connection to the model provider dropped mid-reply (openrouter)")
+        // Neither code nor layer known: Hermes's default, never "unknown".
+        #expect(reason(#"{"status": "error", "error_surface": {"layer": "unknown", "code": "unknown"}}"#) == "The request failed")
+        // The surface's own words beat the title.
+        #expect(reason(#"{"status": "error", "error_surface": {"layer": "billing", "code": "billing", "message": "Usage limit reached until 14:00."}}"#)
+            == "Usage limit reached until 14:00.")
+    }
+
+    @Test func retainedAnswerTextIsNeverTheReason() {
+        // `partial`: the text is what the reply had got to, not error copy.
+        let payload = #"{"status": "error", "partial": true, "text": "Here are the first three steps", "error_surface": {"layer": "streaming", "code": "timeout"}}"#
+        #expect(reason(payload) == "The model provider did not answer in time")
+        #expect(decode("message.complete", payload).first == .finalText("Here are the first three steps"))
+    }
+
+    @Test func aBareFailureReasonIsSaidInWordsOrNotAtAll() {
+        #expect(reason(#"{"status": "error", "text": "", "failure_reason": "unknown"}"#) == .some(nil))
+        #expect(reason(#"{"status": "error", "text": "", "failure_reason": "billing"}"#) == "The model provider reports no credit left")
+        #expect(reason(#"{"status": "error", "text": "", "failure_reason": "something_new"}"#) == .some(nil))
+    }
+
+    @Test func authFailuresKeepTheirProblem() {
+        let oauth = decode("message.complete", #"{"status": "error", "text": "", "failure_reason": "unknown", "error_surface": {"layer": "auth", "code": "auth", "retryable": false, "provider": "openai-codex", "provider_label": "OpenAI Codex", "auth_kind": "oauth"}}"#)
+        #expect(oauth == [
+            .finalText(""),
+            .providerFailure(ProviderFailure(layer: "auth", code: "auth", retryable: false, provider: "openai-codex", providerLabel: "OpenAI Codex")),
+            .providerProblem(ProviderProblem(kind: .signIn, provider: "openai-codex", providerLabel: "OpenAI Codex")),
+            .failed("The model provider rejected the API key (OpenAI Codex)"),
+        ])
+    }
+
+    @Test func aFailureThatWontChangeOffersNoTryAgain() {
+        #expect(Problem.runFailed("Blocked.", canRetry: true, retryHelps: false).actions.isEmpty)
+        #expect(Problem.runFailed("Blocked.", canRetry: true).actions == [.tryAgain])
+        // A run that may still be going offers Reload either way.
+        #expect(Problem.runFailed("Blocked.", canRetry: false, retryHelps: false).actions == [.reload])
+        #expect(ProviderFailure(retryable: nil).retryHelps)
+    }
+
     @Test func sessionSignals() {
         #expect(decode("session.info", #"{"running":false}"#) == [.settled])
         #expect(decode("session.info", #"{"running":true}"#).isEmpty)

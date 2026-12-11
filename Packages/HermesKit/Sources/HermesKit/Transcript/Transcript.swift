@@ -156,6 +156,9 @@ public struct AssistantTurn: Identifiable, Hashable, Sendable {
     public var audio: [AgentAudio] = []
     /// Why a failed turn failed, when it was the model provider's credentials (`docs/setup.md` §4.3).
     public var providerProblem: ProviderProblem?
+    /// What Hermes said about a failure at the model provider (`docs/errors.md` §8.2): whether
+    /// sending the message again can help.
+    public var providerFailure: ProviderFailure?
     /// What Hermes's background self-review of this reply did (`ReviewNote`), a quiet note after it.
     public var review: String?
     /// The Bot ended the turn with a silence marker (`[SILENT]`, Bot Chats): it chose not to reply.
