@@ -1045,7 +1045,10 @@ drops every registration.
 A message with "key expired" fails its turn on Anthropic's key (Add Key… in the chat; the mock's
 `model.save_key` takes it), "signed out" on OpenAI Codex's sign-in. In a Bot chat "agent key
 expired" fails before the turn starts, as Hermes 1.0's agent does when it can't be built: a
-session `error` with the provider's `error_surface` and no turn end.
+session `error` with the provider's `error_surface` and no turn end. "safety" fails it the way a
+provider's safety block reached the app in #250: the provider's words in the reply's place, no
+`error`, `failure_reason` "unknown" and a surface with `retryable: false`. The failure row says the
+provider's words and offers no Try Again ([errors.md](errors.md) §8.2).
 
 A gateway behind an access gateway (`Tools/mock-hermes/access_gateway.py`,
 [connecting-and-voice.md](connecting-and-voice.md) §11): a stdlib reverse proxy, one port per mock

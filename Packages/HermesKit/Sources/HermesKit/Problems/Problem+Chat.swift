@@ -116,15 +116,17 @@ extension Problem {
 
     /// `run.failed`: the row's own title says Hermes couldn't finish the reply, so the headline is
     /// the reason, said once: Hermes's error, when it sent one, or that it didn't say why. A run
-    /// that may still be going (`canRetry` false) offers Reload, never a second copy.
-    public static func runFailed(_ message: String?, canRetry: Bool = true) -> Problem {
+    /// that may still be going (`canRetry` false) offers Reload, never a second copy. One Hermes
+    /// says fails the same way again (`retryHelps` false: a policy refusal, a refused key, no
+    /// credit) offers no Try Again.
+    public static func runFailed(_ message: String?, canRetry: Bool = true, retryHelps: Bool = true) -> Problem {
         let reason = message.map(firstLine).flatMap { line -> String? in line.isEmpty ? nil : VisibleText.of(line) as String }
         let repeatsTitle = reason.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ".")) }
             == runFailedTitle
         return Problem(
             "run.failed", .chat, "§8.2",
             headline: reason.flatMap { repeatsTitle ? nil : $0 } ?? String(localized: "Hermes didn't say why"),
-            actions: canRetry ? [.tryAgain] : [.reload])
+            actions: !canRetry ? [.reload] : retryHelps ? [.tryAgain] : [])
     }
 
     /// The failure row's own title (`ProblemRow`), which no row under it repeats.

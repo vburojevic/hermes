@@ -13,6 +13,8 @@ Scripted chat behaviour by message content (gateway-protocol events):
   contains "fail"     -> the turn fails (recoverable)
   contains "key expired" / "signed out" -> the provider refused its key / sign-in (error_surface)
   contains "agent key expired" -> the agent couldn't start for its key: a session error with error_surface
+  contains "safety"   -> the provider's safety system blocked it: no `error`, failure_reason "unknown",
+                         a not-retryable error_surface
   contains "slow"     -> a long multi-tool turn (stop, reconnect)
   contains "short"    -> a two-sentence answer after a pause, no tools
   anything else       -> a plan, a web search, a command and a file edit, then the answer
@@ -1104,8 +1106,8 @@ USAGE = {"model": "anthropic/claude-sonnet-4.6", "input": 18310, "output": 912, 
 
 
 def finish(sid, stored, text, *, status="complete", error=None, recoverable=None, warning=None, usage_override=None,
-           error_surface=None):
-    if text:
+           error_surface=None, failure_reason=None, store=True):
+    if text and store:
         late = B["CONFIG"].get("late_store") or 0
         if late:
             # Hermes queues transcript writes while its database is busy: the reply lands after the turn ends.
@@ -1123,6 +1125,8 @@ def finish(sid, stored, text, *, status="complete", error=None, recoverable=None
         payload["warning"] = warning
     if error_surface:
         payload["error_surface"] = error_surface
+    if failure_reason:
+        payload["failure_reason"] = failure_reason
     emit(sid, "message.complete", payload)
     with B["LOCK"]:
         B["RUNTIME"][sid]["running"] = False
@@ -1230,6 +1234,16 @@ def run_chat_turn(sid, text):
                       error="Provider authentication failed: the OpenAI Codex sign-in was revoked (refresh token expired)",
                       error_surface={"layer": "auth", "code": "auth_permanent", "retryable": False, "provider": "openai-codex",
                                      "provider_label": "OpenAI Codex", "auth_kind": "oauth"})
+
+    # A provider's safety block as a Hermes without `error` sends it (#250): the words in the reply's
+    # place, `failure_reason` "unknown" and a surface that says another try fails the same way. The
+    # refused turn isn't stored (prompt_turn.py `retain_refused_turn_for_display`).
+    if "safety" in lower:
+        time.sleep(0.4)
+        return finish(sid, stored, "Your request was blocked by Anthropic's safety system. Rephrase it and send it again.",
+                      status="error", recoverable=True, failure_reason="unknown", store=False,
+                      error_surface={"layer": "provider", "code": "unknown", "retryable": False, "provider": "anthropic",
+                                     "model": "claude-sonnet-4.6", "provider_label": "Anthropic"})
 
     if "fail" in lower:
         stream(sid, "Let me try that")

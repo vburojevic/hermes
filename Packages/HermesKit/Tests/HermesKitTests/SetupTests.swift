@@ -365,6 +365,7 @@ struct ProviderProblemTests {
         let events = decode("message.complete", #"{"status": "error", "text": "", "error": "Provider authentication failed: 401", "error_surface": {"layer": "auth", "code": "auth", "provider": "anthropic", "provider_label": "Anthropic", "auth_kind": "api_key", "api_key_env": "ANTHROPIC_API_KEY"}}"#)
         #expect(events == [
             .finalText(""),
+            .providerFailure(ProviderFailure(layer: "auth", code: "auth", provider: "anthropic", providerLabel: "Anthropic")),
             .providerProblem(ProviderProblem(kind: .key(envVar: "ANTHROPIC_API_KEY"), provider: "anthropic", providerLabel: "Anthropic")),
             .failed("Provider authentication failed: 401"),
         ])
@@ -372,7 +373,7 @@ struct ProviderProblemTests {
 
     @Test func otherFailuresCarryNoProblem() {
         let events = decode("message.complete", #"{"status": "error", "text": "", "error": "529 overloaded", "error_surface": {"layer": "provider", "code": "overloaded"}}"#)
-        #expect(events == [.finalText(""), .failed("529 overloaded")])
+        #expect(events == [.finalText(""), .providerFailure(ProviderFailure(layer: "provider", code: "overloaded")), .failed("529 overloaded")])
     }
 
     @Test func noProviderIsSaidByItsCode() {

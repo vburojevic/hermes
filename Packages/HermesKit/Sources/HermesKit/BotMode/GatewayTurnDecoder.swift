@@ -106,9 +106,11 @@ public enum GatewayTurnDecoder {
             case "interrupted":
                 events = before + [.finalText(text), .cancelled]
             case "error":
-                let message = nonEmpty(payload["error"]?.stringValue) ?? nonEmpty(payload["failure_reason"]?.stringValue)
+                let failure = ProviderFailure.from(surface: payload["error_surface"])
+                let message = Self.failureReason(payload, text: text, failure: failure)
+                let why: [TurnEvent] = failure.map { [.providerFailure($0)] } ?? []
                 let problem: [TurnEvent] = ProviderProblem.from(surface: payload["error_surface"]).map { [.providerProblem($0)] } ?? []
-                events = before + [.finalText(text)] + problem + [.failed(message)]
+                events = before + [.finalText(text)] + why + problem + [.failed(message)]
             default:
                 events = before + [.finalText(text), .completed(output: text, usage: usage, runtime: nil)]
             }
@@ -139,6 +141,17 @@ public enum GatewayTurnDecoder {
             events = []
         }
         return events.map { SequencedTurnEvent(seq: event.seq, event: $0) }
+    }
+
+    /// Why a failed turn failed (`docs/errors.md` §8.2), in Hermes's words first: its `error`, else
+    /// the text it put in the reply's place (never retained answer text, `partial`), else what its
+    /// `error_surface` says. `failure_reason` is a code, said only in words Hermes has for it, and
+    /// "unknown" from anywhere is never the reason. Nil when nothing says why.
+    static func failureReason(_ payload: JSONValue, text: String, failure: ProviderFailure?) -> String? {
+        if let error = payload["error"]?.stringValue.flatMap(ProviderFailure.meaningful) { return error }
+        if payload["partial"]?.boolValue != true, let text = ProviderFailure.meaningful(text) { return text }
+        if let failure { return failure.sentence }
+        return ProviderFailure.sentence(reason: payload["failure_reason"]?.stringValue)
     }
 
     /// The call's arguments (`args`), kept on the live step as its stored row has them. Never for
