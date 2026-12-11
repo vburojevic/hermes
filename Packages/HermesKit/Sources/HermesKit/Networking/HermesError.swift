@@ -4,8 +4,10 @@ import Security
 /// Everything that can go wrong talking to a gateway, phrased for people.
 public enum HermesError: Error, Sendable, Equatable, LocalizedError {
     case missingAPIKey
-    /// The Keychain can't confirm yet where the key may go (`BotStore.isVerified`), so it isn't read.
-    case keychainUnavailable
+    /// The Keychain can't confirm yet where the key may go (`BotStore.isVerified`), so it isn't read,
+    /// or it refused the key's own read. `status` is the `OSStatus` it refused with, when one was
+    /// recorded, so a locked device can say so (`docs/errors.md` §6.2 `key.keychainRead`).
+    case keychainUnavailable(status: OSStatus? = nil)
     case unauthorized
     case notFound(message: String?)
     case rateLimited
@@ -124,12 +126,18 @@ public enum HermesError: Error, Sendable, Equatable, LocalizedError {
     static let photoLimitCode = "photo_limit"
 
     /// The API server's refusals that come with only their reason (hermes-agent
-    /// `gateway/platforms/api_server_authority_runs.py`), in words.
+    /// `gateway/platforms/api_server_authority_runs.py`), in words. Hermes answers the last three
+    /// with a 503 and `Retry-After: 1`: its storage was busy, its runtime is retiring (a
+    /// restart, or a profile it parked), or the chat changed between looking it up and taking
+    /// the message. Sending again helps with each.
     static let storeRefusals: [String: String] = [
         "permission_denied": "This chat belongs to the gateway's own chats, so it can't take a message over the API server. Send it again when the connection to the gateway is back.",
         "queue_full": "Hermes already has as many messages waiting in this chat as it takes. Send it again when some have run.",
         "admission_conflict": "Hermes is settling another message in this chat. Send it again in a moment.",
         "not_found": "Hermes doesn't have this chat any more.",
+        "storage_unavailable": "Hermes couldn't save this chat just now. Send it again in a moment.",
+        "runtime_draining": "Hermes isn't taking new messages right now, usually because it's restarting. Send it again in a moment.",
+        "chain_moved": "This chat changed while Hermes was taking your message. Send it again.",
     ]
 
     /// An address on a local network (private IPv4 ranges, link-local, `.local` names), which

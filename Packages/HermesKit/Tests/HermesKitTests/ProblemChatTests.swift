@@ -183,6 +183,30 @@ struct ProblemChatTests {
         #expect(store("queue_full").tone == .refusal)
     }
 
+    /// The 503s Hermes asks to be sent again read in words, never as their code, as a refusal with
+    /// Try Again, in the chat and wherever else the error shows.
+    @Test(arguments: [
+        ("storage_unavailable", "refuse.storageBusy", "Hermes couldn't save this chat just now"),
+        ("runtime_draining", "refuse.draining", "Hermes isn't taking new messages right now"),
+        ("chain_moved", "refuse.chatMoved", "This chat changed while Hermes was taking your message"),
+    ])
+    func retryableStoreRefusalsOfferTryAgain(code: String, id: String, headline: String) {
+        let error = HermesError.server(status: 503, code: code, message: code)
+        let problem = Problem.chat(error, in: Self.gateway)
+        #expect(problem.id == id)
+        #expect(problem.tone == .refusal)
+        #expect(problem.headline == headline)
+        #expect(!problem.message.contains(code))
+        #expect(problem.actions == [.tryAgain])
+        let elsewhere = Problem.of(error, in: Self.gateway)
+        #expect(elsewhere.id == "chat.refused")
+        #expect(elsewhere.tone == .refusal)
+        #expect(!elsewhere.headline.contains(code))
+        #expect(elsewhere.actions == [.tryAgain])
+        // A refusal sending again can't help keeps no Try Again there.
+        #expect(Problem.of(HermesError.server(status: 409, code: "not_found", message: "not_found"), in: Self.gateway).actions.isEmpty)
+    }
+
     @Test func aRefusalWithHermesOwnWordsKeepsThemVisible() {
         let problem = Problem.chat(HermesError.refused("Not now \u{200B}please"), in: Self.gateway)
         #expect(problem.id == "chat.refused")

@@ -433,7 +433,7 @@ public struct BotStore: Sendable {
 
         public var errorDescription: String? {
             switch self {
-            case .unverified: HermesError.keychainUnavailable.errorDescription
+            case .unverified: HermesError.keychainUnavailable().errorDescription
             case .putBack: nil // the app goes on with the saved addresses
             }
         }
@@ -460,9 +460,19 @@ public struct BotStore: Sendable {
     }
 
     /// Why a read gave no key for `bot`: none is saved, or the Keychain couldn't be read (its
-    /// addresses can't be checked yet, or the key's own read was refused).
+    /// addresses can't be checked yet, or the key's own read was refused), with the status it
+    /// refused with.
     public func missingKey(for bot: BotConfiguration) -> HermesError {
-        foundNone(.apiKey, for: bot) ? .missingAPIKey : .keychainUnavailable
+        foundNone(.apiKey, for: bot) ? .missingAPIKey : .keychainUnavailable(status: refusedStatus(.apiKey, for: bot))
+    }
+
+    /// The `OSStatus` the Keychain last refused `secret`'s read with, or its pin's while the pin is
+    /// what couldn't be read: on a locked device that refusal comes first, and the secret itself
+    /// isn't read. Nil when nothing was refused.
+    public func refusedStatus(_ secret: Secret, for bot: BotConfiguration) -> OSStatus? {
+        isVerified(bot)
+            ? refused.status(for: secret.account(for: bot.id))
+            : refused.status(for: Self.pinAccount(for: bot.id))
     }
 
     /// The secrets the app tells apart "none saved" from "couldn't be read" for.
@@ -509,9 +519,11 @@ public struct BotStore: Sendable {
             }
         } catch {
             verified.set(nil, for: bot.id)
+            refused.set(Self.status(of: error), for: Self.pinAccount(for: bot.id))
             return .unverified
         }
         verified.set(pinned, for: bot.id)
+        refused.set(nil, for: Self.pinAccount(for: bot.id))
         guard pinned != Destinations(bot) else { return .verified }
         var restored = bot
         restored.baseURL = pinned.gateway
@@ -530,13 +542,24 @@ public struct BotStore: Sendable {
 
     /// Nil when none were pinned; throws when the Keychain can't be read.
     func destinations(for bot: BotConfiguration.ID) throws -> Destinations? {
-        guard let text = try keychain.string(for: "\(bot.uuidString).destinations") else { return nil }
+        guard let text = try keychain.string(for: Self.pinAccount(for: bot)) else { return nil }
         return try? JSONDecoder().decode(Destinations.self, from: Data(text.utf8))
     }
 
     private func pin(_ bot: BotConfiguration) throws {
         let data = try JSONEncoder().encode(Destinations(bot))
-        try keychain.setString(String(decoding: data, as: UTF8.self), for: "\(bot.id.uuidString).destinations")
+        try keychain.setString(String(decoding: data, as: UTF8.self), for: Self.pinAccount(for: bot.id))
+    }
+
+    /// Where a Bot's pinned addresses are kept.
+    private static func pinAccount(for bot: BotConfiguration.ID) -> String {
+        "\(bot.uuidString).destinations"
+    }
+
+    /// A failed Keychain call's status; anything else counts as the Keychain's own failure.
+    private static func status(of error: any Error) -> OSStatus {
+        if case KeychainStore.Failure.unexpectedStatus(let code) = error { return code }
+        return errSecInternalError
     }
 
     /// The key, read only for the addresses it was saved for (`check`).
@@ -552,9 +575,7 @@ public struct BotStore: Sendable {
             refused.set(nil, for: account)
             return value
         } catch {
-            var status = errSecInternalError
-            if case KeychainStore.Failure.unexpectedStatus(let code) = error { status = code }
-            refused.set(status, for: account)
+            refused.set(Self.status(of: error), for: account)
             throw error
         }
     }
@@ -570,7 +591,7 @@ public struct BotStore: Sendable {
         try keychain.removeValue(for: bot.uuidString)
         try? keychain.removeValue(for: "\(bot.uuidString).access")
         try? keychain.removeValue(for: "\(bot.uuidString).access-session")
-        try? keychain.removeValue(for: "\(bot.uuidString).destinations")
+        try? keychain.removeValue(for: Self.pinAccount(for: bot))
     }
 
     /// The service token's secret for the access gateway in front of `bot`, read only for the

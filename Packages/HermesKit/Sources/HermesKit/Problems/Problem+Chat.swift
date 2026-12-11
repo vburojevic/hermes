@@ -246,8 +246,9 @@ extension Problem {
         }
     }
 
-    /// Hermes refusing a message over the API server (a 409 or 429 with its reason), or the app's
-    /// own photo limit. Try Again only where sending it again can help.
+    /// Hermes refusing a message over the API server (a 409 or 429 with its reason, or a 503 store
+    /// refusal it asks to be sent again), or the app's own photo limit. Try Again only where
+    /// sending it again can help.
     public static func refusal(_ error: HermesError, in context: Context) -> Problem {
         guard case .server(let status, let code, let message) = error else { return of(error, in: context) }
         let detail = http(status)
@@ -273,6 +274,22 @@ extension Problem {
                 "refuse.chatGone", .chat, "§8.3", tone: .refusal,
                 headline: String(localized: "Hermes doesn't have this chat any more"),
                 actions: [.newChatWithMessage], detail: detail)
+        case "storage_unavailable":
+            return Problem(
+                "refuse.storageBusy", .chat, "§8.3", tone: .refusal,
+                headline: String(localized: "Hermes couldn't save this chat just now"),
+                fix: [String(localized: "Send it again in a moment.")], actions: [.tryAgain], detail: detail)
+        case "runtime_draining":
+            return Problem(
+                "refuse.draining", .chat, "§8.3", tone: .refusal,
+                headline: String(localized: "Hermes isn't taking new messages right now"),
+                cause: String(localized: "It's usually restarting."),
+                fix: [String(localized: "Send it again in a moment.")], actions: [.tryAgain], detail: detail)
+        case "chain_moved":
+            return Problem(
+                "refuse.chatMoved", .chat, "§8.3", tone: .refusal,
+                headline: String(localized: "This chat changed while Hermes was taking your message"),
+                fix: [String(localized: "Send it again.")], actions: [.tryAgain], detail: detail)
         case HermesError.photoLimitCode:
             return Problem(
                 "chat.photoLimit", .chat, "§8.1", tone: .refusal,
