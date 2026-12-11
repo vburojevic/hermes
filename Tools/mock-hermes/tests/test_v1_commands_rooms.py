@@ -35,6 +35,26 @@ class RoomCase(MockCase):
             time.sleep(0.1)
         self.fail("no Retry was offered")
 
+    def room(self, ws, room_id, profiles=("writer", "ops")):
+        names = {"default": "Hermes", "researcher": "Research Buddy", "writer": "Ada", "ops": "Ops", "scout": "Scout"}
+        members = [self.member(p, names[p]) for p in profiles]
+        return self.rpc(ws, "groups.create", {"room_id": room_id, "name": "Release", "members": members})["result"]["room"]
+
+    @staticmethod
+    def member(profile, name):
+        return {"member_id": profile, "profile": profile, "handle": profile, "display_name": name,
+                "target": {"kind": "local", "profile": profile}}
+
+    def pending(self, ws, room_id, kinds):
+        for _ in range(50):
+            pending = self.rpc(ws, "groups.state", {"room_id": room_id})["result"]["driver_status"]["pending_actions"]
+            if pending:
+                self.assertEqual([a["kind"] for a in pending], kinds)
+                return pending
+            time.sleep(0.1)
+        self.fail("nothing was offered")
+
+
 
 class V1(RoomCase):
     flags = ("--session-relay",)
@@ -67,6 +87,127 @@ class V1(RoomCase):
         result = self.rpc(ws, "groups.retry", exact)["result"]
         self.assertTrue(result["retried"])
         self.assertEqual(result["task"]["execution_generation"], action["execution_generation"] + 1)
+
+    def test_capabilities_list_members_and_discard_and_who_can_join(self):
+        ws = self.socket()
+        capabilities = self.rpc(ws, "groups.capabilities", {})["result"]
+        self.assertIn("groups.members.update", capabilities["methods"])
+        self.assertIn("groups.discard", capabilities["methods"])
+        self.assertIn("writer", capabilities["seatable_profiles"])
+        self.assertNotIn("scout", capabilities["seatable_profiles"])
+
+    def test_members_update_replaces_the_roster_at_its_revision(self):
+        ws = self.socket()
+        room = self.room(ws, "room-members")
+        members = room["members"] + [self.member("researcher", "Research Buddy")]
+        edit = {"room_id": "room-members", "event_id": "edit-1", "expected_revision": room["revision"], "members": members}
+        changed = self.rpc(ws, "groups.members.update", edit)["result"]["room"]
+        self.assertEqual((changed["revision"], len(changed["members"])), (room["revision"] + 1, 3))
+        again = self.rpc(ws, "groups.members.update", edit)["result"]["room"]
+        self.assertTrue(again["idempotent"])
+        other = self.rpc(ws, "groups.members.update", {**edit, "members": room["members"]})["error"]
+        self.assertEqual((other["code"], other["message"]),
+                         (5127, "event_id already exists with different immutable content"))
+        log = self.rpc(ws, "groups.log", {"room_id": "room-members", "since_seq": 0})["result"]["events"]
+        event = next(e for e in log if e["kind"] == "room.members_changed")
+        self.assertEqual([m["profile"] for m in event["payload"]["previous_members"]], ["writer", "ops"])
+        self.assertEqual([m["profile"] for m in event["payload"]["members"]], ["writer", "ops", "researcher"])
+        self.assertEqual(event["payload"]["expected_revision"], room["revision"])
+
+    def test_members_update_refusals(self):
+        ws = self.socket()
+        room = self.room(ws, "room-refused")
+        edit = {"room_id": "room-refused", "event_id": "edit-2", "expected_revision": room["revision"]}
+        stale = self.rpc(ws, "groups.members.update", {**edit, "expected_revision": 9, "members": room["members"]})["error"]
+        self.assertEqual((stale["code"], stale["data"]["reason"]), (4129, "room_membership_conflict"))
+        self.assertEqual(stale["message"], "This Group Chat changed. Reopen Manage members and try again.")
+        alone = self.rpc(ws, "groups.members.update", {**edit, "members": room["members"][:1]})["error"]
+        self.assertEqual((alone["code"], alone["message"]), (5127, "members must contain between 2 and 6 entries"))
+        scout = self.rpc(ws, "groups.members.update", {**edit, "members": room["members"] + [self.member("scout", "Scout")]})
+        self.assertEqual((scout["error"]["code"], scout["error"]["message"]), (5127, "A new Bot must be eligible on this gateway."))
+        self.stuck_room(ws, "room-busy")
+        busy_room = self.rpc(ws, "groups.state", {"room_id": "room-busy"})["result"]["room"]
+        busy = self.rpc(ws, "groups.members.update", {"room_id": "room-busy", "event_id": "edit-3",
+                                                      "expected_revision": busy_room["revision"],
+                                                      "members": busy_room["members"] + [self.member("writer", "Ada")]})["error"]
+        self.assertEqual((busy["code"], busy["data"]["reason"]), (4129, "room_membership_busy"))
+        self.rpc(ws, "groups.stop", {"room_id": "room-busy"})
+
+    def test_discard_fences_on_the_exact_attempt(self):
+        ws = self.socket()
+        self.room(ws, "room-lost")
+        self.rpc(ws, "groups.send", {"room_id": "room-lost", "event_id": "e-lost", "payload": {"text": "lost again"}})
+        action = self.pending(ws, "room-lost", ["discard"])[0]
+        task = {"room_id": "room-lost", "task_id": action["task_id"]}
+        self.assertEqual(self.rpc(ws, "groups.discard", task)["error"]["message"], "invalid_params")
+        stale = self.rpc(ws, "groups.discard", {**task, "member_id": action["member_id"], "execution_generation": 1})["error"]
+        self.assertEqual((stale["code"], stale["message"]), (5125, "stale_generation"))
+        exact = {**task, "member_id": action["member_id"], "execution_generation": action["execution_generation"]}
+        result = self.rpc(ws, "groups.discard", exact)["result"]
+        self.assertEqual((result["discarded"], result["task"]["status"]), (True, "discarded"))
+        self.assertEqual(self.rpc(ws, "groups.discard", exact)["error"]["message"], "stale_generation")
+        self.rpc(ws, "groups.stop", {"room_id": "room-lost"})
+
+    def test_a_turn_on_another_gateway_offers_retry_and_discard(self):
+        ws = self.socket()
+        self.room(ws, "room-elsewhere")
+        self.rpc(ws, "groups.send", {"room_id": "room-elsewhere", "event_id": "e-else", "payload": {"text": "elsewhere"}})
+        retry, discard = self.pending(ws, "room-elsewhere", ["retry", "discard"])
+        self.assertEqual(retry["task_id"], discard["task_id"])
+        self.rpc(ws, "groups.stop", {"room_id": "room-elsewhere"})
+
+    def test_discard_of_a_room_this_gateway_doesnt_own_is_refused(self):
+        ws = self.socket()
+        self.room(ws, "room-theirs")
+        self.rpc(ws, "groups.send", {"room_id": "room-theirs", "event_id": "e-theirs", "payload": {"text": "not ours"}})
+        action = self.pending(ws, "room-theirs", ["retry", "discard"])[1]
+        refused = self.rpc(ws, "groups.discard", {"room_id": "room-theirs", "task_id": action["task_id"],
+                                                  "member_id": action["member_id"],
+                                                  "execution_generation": action["execution_generation"]})["error"]
+        self.assertEqual((refused["code"], refused["message"]),
+                         (4127, "Only the Hermes gateway that owns this Group Chat can discard its work."))
+        # Retrying settles the attempt, so its Discard goes with it.
+        self.rpc(ws, "groups.retry", {"room_id": "room-theirs", "task_id": action["task_id"],
+                                      "member_id": action["member_id"],
+                                      "execution_generation": action["execution_generation"]})
+        pending = self.rpc(ws, "groups.state", {"room_id": "room-theirs"})["result"]["driver_status"]["pending_actions"]
+        self.assertFalse([a for a in pending if a["task_id"] == action["task_id"]])
+        self.rpc(ws, "groups.stop", {"room_id": "room-theirs"})
+
+    def test_bot_delivery_list_shows_who_a_bot_is_waiting_on(self):
+        ws = self.socket()
+        self.room(ws, "room-team", ("writer", "ops", "researcher"))
+        self.assertEqual(self.rpc(ws, "bot_delivery.list", {"profile": "writer"})["result"],
+                         {"sender": "writer", "deliveries": []})
+        self.rpc(ws, "groups.send", {"room_id": "room-team", "event_id": "e-team", "payload": {"text": "ask your teammates"}})
+        for _ in range(50):
+            deliveries = self.rpc(ws, "bot_delivery.list", {"profile": "writer"})["result"]["deliveries"]
+            if deliveries:
+                break
+            time.sleep(0.1)
+        self.assertEqual([(d["target"], d["state"]) for d in deliveries], [("ops", "working"), ("researcher", "queued")])
+        unknown = self.rpc(ws, "bot_delivery.list", {"profile": "nobody"})["error"]
+        self.assertEqual((unknown["code"], unknown["message"], unknown["data"]["reason"]),
+                         (4092, "no profile 'nobody' on this gateway", "unknown_profile"))
+        self.rpc(ws, "groups.stop", {"room_id": "room-team"})
+
+    def test_a_reply_lists_the_tools_it_used(self):
+        ws = self.socket()
+        self.room(ws, "room-tools")
+        self.rpc(ws, "groups.send", {"room_id": "room-tools", "event_id": "e-tools", "payload": {"text": "which tools"}})
+        for _ in range(150):
+            log = self.rpc(ws, "groups.log", {"room_id": "room-tools", "since_seq": 0})["result"]["events"]
+            record = next((e for e in log if e["kind"] == "turn.tools"), None)
+            if record:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("no turn.tools")
+        reply = next(e for e in log if e["event_id"] == record["payload"]["message_event_id"])
+        self.assertEqual(reply["payload"]["round_index"], 1)
+        self.assertEqual(record["payload"]["member_id"], "writer")
+        self.assertEqual([t["status"] for t in record["payload"]["tools"]], ["ok", "ok", "error"])
+        self.assertEqual(record["payload"]["omitted"], 4)
 
 
 class ColdStart(MockCase):
@@ -139,6 +280,16 @@ class Older(RoomCase):
         action = self.stuck_room(ws, "room-old")
         result = self.rpc(ws, "groups.retry", {"room_id": "room-old", "task_id": action["task_id"]})["result"]
         self.assertTrue(result["retried"])
+
+    def test_hermes_1_methods_are_unknown(self):
+        ws = self.socket()
+        for method in ("groups.members.update", "groups.discard", "bot_delivery.list"):
+            error = self.rpc(ws, method, {"room_id": "room-old"})["error"]
+            self.assertEqual((error["code"], error["message"]), (-32601, f"unknown method: {method}"))
+        capabilities = self.rpc(ws, "groups.capabilities", {})["result"]
+        self.assertNotIn("groups.members.update", capabilities["methods"])
+        self.assertNotIn("groups.discard", capabilities["methods"])
+        self.assertNotIn("seatable_profiles", capabilities)
 
 
 if __name__ == "__main__":

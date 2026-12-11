@@ -868,6 +868,25 @@ as on Hermes 1.0: it needs the card's `member_id` and `execution_generation`, re
 task with the next generation. Without it, the mock plays 0.23.4 and needs only `task_id`
 ([bots-groups-skills.md](bots-groups-skills.md) §2).
 
+Hermes 1.0's group chat methods (`groups.members.update`, `groups.discard`, `bot_delivery.list`)
+answer only with `--session-relay`; without it they're -32601 "unknown method" and
+`groups.capabilities` lists none of them, like an older Hermes. With it, in a group chat:
+
+- "lost" leaves the first member's turn with an unknown outcome and offers Discard alone;
+  "elsewhere" offers Retry and Discard; "not ours" offers both and refuses Discard with 4127, so
+  the tray falls back to Retry. Each waits until the attempt is answered, or Stop.
+- "teammates" has Ada ask Ops and Research Buddy for 25 s before she replies (one working, one
+  queued); "handoffs" leaves her three for 40 s: one waiting on the person, one failed with a
+  reason and one that may have acted. Stop ends either.
+- Every second-round reply records the tools it used (`turn.tools`); "tools" adds 4 it left out.
+- Manage Members seats every Bot but the hidden Scout, which reads unavailable. `POST
+  /api/mock/room-members {"room": "launch-crew", "add": ["scout"], "remove": ["ops"]}` (with
+  `X-Hermes-Session-Token`, printed at start or fixed with `--token`) changes a
+  room's members as another device would: the room shows the divider, and a Save the app started
+  before it is refused with `room_membership_conflict`.
+- `-HERMES_GROUP_SHEET activity|settings|members` (with `-HERMES_OPEN group:<id>`) opens the
+  room's Activity, Group Settings, or Manage Members over Group Settings, once per launch.
+
 Bot Mode's numbers ([inbox.md](inbox.md) §5, [bots-groups-skills.md](bots-groups-skills.md) §2):
 `backend.py --group-counts` adds two group chats to Launch crew. Ada and Ops are in all three.
 "Design review" has four members: Ada, Ops, Scout (hidden in the mock's roster) and Intern, a

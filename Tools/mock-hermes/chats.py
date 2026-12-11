@@ -49,6 +49,7 @@ def install(backend_globals, gateway_module):
         return 200, {"ok": True, "room": room["room_id"]}
 
     B["HTTP_ROUTES"][("POST", "/api/mock/room-say")] = say_in_room
+    B["HTTP_ROUTES"][("POST", "/api/mock/room-members")] = change_members
     B["CHAT_TURN_ELSEWHERE"] = turn_elsewhere
     original = {name: methods[name] for name in ("session.create", "session.resume", "prompt.submit")}
 
@@ -849,6 +850,27 @@ def run_discussion(room, text, wait=True, approve=False, client_id=None, reply=N
         room["pending"] = [{"kind": "retry", "task_id": "task-stuck", "member_id": order[0], "execution_generation": 2}]
         while room["pending"] and not room["stop"]:
             time.sleep(0.3)
+    words = text.lower()
+    if wait and ("lost" in words or "not ours" in words or "elsewhere" in words) and order:
+        # Mock-only: Hermes can't tell whether the first member's turn ran (`pending_actions`
+        # `_attempt_actions`). "lost": a turn on this gateway, Discard alone; "elsewhere": a Bot on
+        # another gateway whose turn waits, Retry and Discard; "not ours": Retry and Discard, which
+        # Hermes then refuses (4127). It waits until one of them names that attempt, or Stop.
+        attempt = {"task_id": "task-lost", "member_id": order[0], "execution_generation": 3}
+        room["pending"] = [{"kind": "discard", **attempt, "not_ours": "not ours" in words}]
+        if "elsewhere" in words or "not ours" in words:
+            room["pending"].insert(0, {"kind": "retry", **attempt})
+        while room["pending"] and not room["stop"]:
+            time.sleep(0.3)
+    # A discarded turn doesn't run again; the others still take theirs.
+    discarded = room.pop("discarded", None)
+    if wait and ("teammates" in words or "handoffs" in words) and "writer" in order:
+        fields = {"discussion_event_id": "d1", "member_id": "writer", "member_index": order.index("writer"),
+                  "round_index": 0, "task_id": "task1", "thread_id": "main", "turn_id": "turn1"}
+        run_teammates(room, fields, words)
+        room_event(room, "room.activity", {"kind": "gateway", "id": "mock"}, {"status": "settled", "reason_code": "silent_round", "thread_id": "main", "discussion_event_id": "d1"})
+        room["working"] = False
+        return
     if wait and "together" in text.lower():
         # Mock-only: "together" has Research Buddy, Ada and Ops think at once (three `turn.started`
         # before any words, for 15 s), for the app's thinking lines: two named, then "+1 more".
@@ -872,7 +894,7 @@ def run_discussion(room, text, wait=True, approve=False, client_id=None, reply=N
         return
     for round_index, speakers in enumerate([order, ["writer"]]):
         for profile in speakers:
-            if profile not in order or room["stop"]:
+            if profile not in order or room["stop"] or (round_index == 0 and profile == discarded):
                 continue
             turn += 1
             fields = {"discussion_event_id": "d1", "member_id": profile, "member_index": order.index(profile),
@@ -891,6 +913,12 @@ def run_discussion(room, text, wait=True, approve=False, client_id=None, reply=N
             line = MEMBER_LINES.get(profile) if round_index == 0 else reply or "Release notes are in: typed throws, Bot Chat routine cards and faster reconnects. Want the post in the same voice?"
             if line:
                 message = room_event(room, "message.member", {"kind": "member", "id": profile, "profile": profile}, {**fields, "text": line})
+                if round_index == 1 and B["CONFIG"].get("session_relay"):
+                    # Hermes 1.0 records what the reply used (`hosted_room_discussion._tools_record`), names
+                    # only; "tools" has more than it lists.
+                    omitted = {"omitted": 4} if "tools" in words else {}
+                    room_event(room, "turn.tools", {"kind": "gateway", "id": "mock"},
+                               {"member_id": profile, "message_event_id": message["event_id"], "tools": TOOL_CALLS, **omitted})
                 room_event(room, "turn.settled", {"kind": "gateway", "id": "mock"}, {**fields, "message_event_id": message["event_id"], "passed": False, "seen_through_seq": message["seq"]})
             else:
                 room_event(room, "turn.settled", {"kind": "gateway", "id": "mock"}, {**fields, "message_event_id": None, "passed": True, "seen_through_seq": 0})
@@ -899,8 +927,15 @@ def run_discussion(room, text, wait=True, approve=False, client_id=None, reply=N
 
 
 def groups_capabilities(params):
-    return {"protocol_version": 2, "driver": True, "persistent_process": True, "authority_gateway_id": "mock",
-            "room_link": {"enabled": False}, "features": [], "methods": list(GROUP_METHODS), "max_log_limit": 500}
+    """Hermes 1.0's gateway (`session_group_controls.capabilities`) lists Manage Members and Discard and
+    the Bots it can seat; an older Hermes lists neither, and says nothing of seating."""
+    answer = {"protocol_version": 2, "driver": True, "persistent_process": True, "authority_gateway_id": "mock",
+              "room_link": {"enabled": False}, "features": [], "max_log_limit": 500,
+              "methods": [m for m in GROUP_METHODS if m.startswith("groups.") and m not in V1_METHODS]}
+    if B["CONFIG"].get("session_relay"):
+        answer["methods"] += ["groups.members.update", "groups.discard"]
+        answer["seatable_profiles"] = seatable_profiles()
+    return answer
 
 
 def groups_list(params):
@@ -1009,17 +1044,170 @@ def groups_retry(params):
             raise B["RPCError"](5118, "stale_generation")
     elif pending is None:
         raise B["RPCError"](5118, "no retryable room task matches task_id")
-    room["pending"] = [a for a in room["pending"] if a is not pending]
+    # Retrying settles the attempt: its Discard goes with it.
+    room["pending"] = [a for a in room["pending"] if a.get("task_id") != task_id]
     return {"retried": True, "task": {"room_id": room["room_id"], "task_id": task_id, "thread_id": "main", "turn_id": task_id,
                                       "status": "queued", "execution_generation": pending["execution_generation"] + 1,
                                       "cancel_generation": 0}}
+
+
+
+# ── Hermes 1.0: Manage Members, Discard and teammates (docs/bots-groups-skills.md §2) ──
+
+DELIVERIES = {}  # sender profile -> its open teammate deliveries (`bot_delivery.list`)
+TOOL_CALLS = [{"name": "web_search", "status": "ok", "duration_s": 1.2}, {"name": "read_file", "status": "ok", "duration_s": 0.1},
+              {"name": "terminal", "status": "error", "duration_s": 2.3}]
+
+
+def hermes_v1(method):
+    """The 1.0 methods (`--session-relay`). An older Hermes has none of them: -32601, as its dispatcher
+    answers (`tui_gateway/rpc_dispatch.py`)."""
+    if not B["CONFIG"].get("session_relay"):
+        raise B["RPCError"](-32601, f"unknown method: {method}")
+
+
+def seatable_profiles():
+    """The Bots this gateway can seat (`session_hosted_members.member_roster`): every profile but the
+    hidden Scout, so Manage Members shows a Bot that can't join group chats yet."""
+    return sorted(name for name, p in B["PROFILES"].items() if not (p.get("ui_meta", {}).get("hermes-bots") or {}).get("hidden"))
+
+
+def members_changed(room, members, expected_revision, actor, event_id=None):
+    previous = room["members"]
+    room["members"] = members
+    room["revision"] += 1
+    event = room_event(room, "room.members_changed", actor,
+                       {"previous_members": previous, "members": members, "expected_revision": expected_revision})
+    if event_id:
+        room.setdefault("member_edits", {})[event_id] = (members, expected_revision)
+    return event
+
+
+def groups_members_update(params):
+    """`groups.members.update` (Hermes 1.0, `hosted_room_service.replace_members` and the store's
+    `replace_members`): the whole roster at the revision the app read. A stale revision or a working room
+    is 4129 with its reason; a new Bot the gateway can't seat and a roster outside 2–6 are 5127."""
+    hermes_v1("groups.members.update")
+    room = group_room(params)
+    event_id, revision, members = params.get("event_id"), params.get("expected_revision"), params.get("members")
+    if not isinstance(event_id, str) or not event_id or type(revision) is not int or not isinstance(members, list):
+        raise B["RPCError"](5127, "invalid_params")
+    if not 2 <= len(members) <= 6:
+        raise B["RPCError"](5127, "members must contain between 2 and 6 entries")
+    edit = room.get("member_edits", {}).get(event_id)
+    if edit is not None:
+        if edit != (members, revision):
+            raise B["RPCError"](5127, "event_id already exists with different immutable content")
+        return {"room": {**room_row(room), "idempotent": True}}
+    if revision != room["revision"]:
+        raise B["RPCError"](4129, "This Group Chat changed. Reopen Manage members and try again.",
+                            {"reason": "room_membership_conflict"})
+    if members == room["members"]:
+        return {"room": room_row(room)}
+    if room["working"] or room["pending"]:
+        raise B["RPCError"](4129, "Finish the current Group Chat work before editing members.",
+                            {"reason": "room_membership_busy"})
+    seated = {m.get("member_id") for m in room["members"]}
+    added = [m for m in members if m.get("member_id") not in seated]
+    if any((m.get("target") or {}).get("kind") != "local" or m.get("profile") not in seatable_profiles() for m in added):
+        raise B["RPCError"](5127, "A new Bot must be eligible on this gateway.")
+    members_changed(room, members, revision, {"kind": "user", "id": "desktop"}, event_id)
+    return {"room": room_row(room)}
+
+
+def groups_discard(params):
+    """`groups.discard` on the gateway that owns the room (`session_group_controls.attempt_control`):
+    fenced on the exact attempt like Retry, refusals 5125 with the bare reason. A room this backend
+    doesn't own answers 4127 (`tui_gateway/methods_groups.py`)."""
+    hermes_v1("groups.discard")
+    room = group_room(params)
+    task_id, member, generation = params.get("task_id"), params.get("member_id"), params.get("execution_generation")
+    if (type(generation) is not int or generation < 1 or not isinstance(member, str) or not member
+            or not isinstance(task_id, str) or not task_id):
+        raise B["RPCError"](5125, "invalid_params")
+    pending = next((a for a in room["pending"] if a.get("kind") == "discard" and a.get("task_id") == task_id), None)
+    if pending is None or pending["member_id"] != member or pending["execution_generation"] != generation:
+        raise B["RPCError"](5125, "stale_generation")
+    if pending.get("not_ours"):
+        raise B["RPCError"](4127, "Only the Hermes gateway that owns this Group Chat can discard its work.")
+    room["pending"] = [a for a in room["pending"] if a.get("task_id") != task_id]
+    room["discarded"] = member
+    return {"discarded": True, "task": {"room_id": room["room_id"], "task_id": task_id, "thread_id": "main", "turn_id": task_id,
+                                        "status": "discarded", "execution_generation": generation, "cancel_generation": 0}}
+
+
+def bot_delivery_list(params):
+    """`bot_delivery.list` (Hermes 1.0, `tui_gateway/methods_bot_relay.py`): the messages a Bot sent its
+    teammates that haven't settled. An unknown profile is 4092 with `unknown_profile`."""
+    hermes_v1("bot_delivery.list")
+    profile = params.get("profile") or "default"
+    if profile not in B["PROFILES"]:
+        raise B["RPCError"](4092, f"no profile '{profile}' on this gateway", {"reason": "unknown_profile"})
+    return {"sender": profile, "deliveries": list(DELIVERIES.get(profile) or [])}
+
+
+def delivery(target, handle, state, preview, since, **extra):
+    return {"delivery_id": f"dlv-{uuid.uuid4().hex[:8]}", "target": target, "target_handle": handle, "state": state,
+            "since": since, "preview": preview, **extra}
+
+
+def run_teammates(room, fields, words):
+    """Mock-only: "teammates" has Ada ask Ops and Research Buddy before she answers, for 25 s; "handoffs"
+    leaves her three that ended badly or wait on the person, for 40 s. Stop ends either."""
+    now = time.time()
+    if "handoffs" in words:
+        DELIVERIES["writer"] = [
+            delivery("default", "hermes", "waiting_on_you", "Can you approve the backup before the deploy?", now - 60,
+                     waiting_on="approval"),
+            delivery("researcher", "researcher", "failed", "Find the three biggest changes since 1.2.", now - 240,
+                     error="Research Buddy's gateway is offline."),
+            delivery("ops", "ops", "failed", "Tag the release once the notes are in.", now - 420, reason="unknown_outcome"),
+        ]
+        seconds = 40
+    else:
+        DELIVERIES["writer"] = [
+            delivery("ops", "ops", "working", "Which builds went to staging this week?", now - 120),
+            delivery("researcher", "researcher", "queued", "Find the three biggest changes since 1.2.", now - 30),
+        ]
+        seconds = 25
+    room_event(room, "turn.started", {"kind": "gateway", "id": "mock"}, fields)
+    end = time.time() + seconds
+    while time.time() < end and not room["stop"]:
+        time.sleep(0.3)
+    DELIVERIES.pop("writer", None)
+    if not room["stop"]:
+        message = room_event(room, "message.member", {"kind": "member", "id": "writer", "profile": "writer"},
+                             {**fields, "text": MEMBER_LINES["writer"]})
+        room_event(room, "turn.settled", {"kind": "gateway", "id": "mock"},
+                   {**fields, "message_event_id": message["event_id"], "passed": False, "seen_through_seq": message["seq"]})
+
+
+def change_members(query, body):
+    """Mock-only: someone changes a room's members elsewhere, as Hermes Desktop would (`{"room", "add",
+    "remove"}`, profiles), so the app shows the change and a Save it started meanwhile is refused."""
+    room = ROOMS.get(body.get("room") or "") or next(iter(ROOMS.values()), None)
+    if room is None:
+        return 404, {"detail": "No room"}
+    names = {"default": ("hermes", "Hermes"), "researcher": ("researcher", "Research Buddy"), "writer": ("writer", "Ada"),
+             "ops": ("ops", "Ops"), "scout": ("scout", "Scout")}
+    remove = set(body.get("remove") or [])
+    members = [m for m in room["members"] if m["profile"] not in remove]
+    seated = {m["profile"] for m in members}
+    for profile in body.get("add") or []:
+        if profile not in seated and profile in names:
+            members.append(room_member(profile, *names[profile]))
+    members_changed(room, members, room["revision"], {"kind": "user", "id": "desktop"})
+    return 200, {"ok": True, "room": room["room_id"], "revision": room["revision"]}
 
 
 GROUP_METHODS = {
     "groups.capabilities": groups_capabilities, "groups.list": groups_list, "groups.create": groups_create,
     "groups.state": groups_state, "groups.send": groups_send, "groups.log": groups_log, "groups.rename": groups_rename,
     "groups.disband": groups_disband, "groups.stop": groups_stop, "groups.approve": groups_approve, "groups.retry": groups_retry,
+    "groups.members.update": groups_members_update, "groups.discard": groups_discard, "bot_delivery.list": bot_delivery_list,
 }
+#: What Hermes 1.0 added; an older Hermes lists none of them in `groups.capabilities`.
+V1_METHODS = ("groups.members.update", "groups.discard", "bot_delivery.list")
 
 
 def take_steers(sid):
