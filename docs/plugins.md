@@ -113,7 +113,7 @@ The design is the Elyx project's `docs/plugins.md`; its frames are named below.
   (`/api/status` `active_agents`) the app asks first (`alertRestartRunning`): "Restart the
   gateway?", "2 replies are running on <gateway>. They get a short time to finish, then stop. Your
   chats stay.", Cancel or Restart. Every Restart Gateway asks the same (the sheet, Settings →
-  Setup, a plugin's page and profiles, `/restart` in a chat); it reads the count fresh, waiting at
+  Setup, a plugin's page and profiles, Try Again after a restart failed, `/restart` in a chat); it reads the count fresh, waiting at
   most 3 s before it goes by the last read, and restarts straight away when nothing runs. The
   sheet says "Scheduled tasks and Board cards notify once it restarts. Running replies get a short
   time to finish, then stop." **Later** leaves "Restart the gateway to finish" in Settings. The

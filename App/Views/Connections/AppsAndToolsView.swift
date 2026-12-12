@@ -346,6 +346,8 @@ struct AppsAndToolsAlerts: ViewModifier {
             } message: { note in
                 Text([note.problem.explanation, note.problem.fallback].compactMap { $0 }.joined(separator: "\n\n"))
             }
+            // Try Again on a restart that failed asks first while replies run.
+            .restartWarning($model.pendingRestart)
             .sheet(isPresented: $settingUpBotMode) {
                 if let bot = model.workspace?.bot {
                     NavigationStack {

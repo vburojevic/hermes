@@ -346,8 +346,8 @@ extension Problem {
                 headline: String(localized: "No key for \(context.nameWord) on this \(context.deviceWord)"),
                 fix: [String(localized: "Paste the gateway's API_SERVER_KEY in Edit Gateway, or scan its pairing code.")],
                 actions: [.editGateway, .scanCode], status: String(localized: "No key"))
-        case .keychainUnavailable:
-            return keychainRead(nil, in: context)
+        case .keychainUnavailable(let status):
+            return keychainRead(status.map { .unexpectedStatus($0) }, in: context)
         case .unauthorized:
             return keyRejected(in: context)
         case .notFound(let message):
@@ -370,7 +370,10 @@ extension Problem {
                 fix: [String(localized: "Try fewer or smaller images.")], detail: http(413))
         case .server(let status, let code, let message):
             if let code, message == code, let words = HermesError.storeRefusals[code] {
-                return Problem("chat.refused", .chat, "§8.3", tone: .refusal, headline: words, detail: http(status))
+                // The 503s (busy storage, a retiring runtime, a chat that moved) go through when sent again.
+                return Problem(
+                    "chat.refused", .chat, "§8.3", tone: .refusal, headline: words,
+                    actions: error.isTransient ? [.tryAgain] : [], detail: http(status))
             }
             if error.isRefusal, let message {
                 return Problem("chat.refused", .chat, "§8.3", tone: .refusal, headline: message, detail: http(status))

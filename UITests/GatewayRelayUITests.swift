@@ -18,6 +18,7 @@ final class GatewayRelayUITests: XCTestCase {
         // The next test finds the relay ready and nothing running.
         _ = try? await mock.post("api/mock/relay", [:])
         _ = try? await mock.post("api/mock/active-agents", ["count": 0])
+        _ = try? await mock.post("api/mock/fail", [:])
         await MainActor.run { XCUIDevice.shared.orientation = .portrait }
     }
 
@@ -78,6 +79,61 @@ final class GatewayRelayUITests: XCTestCase {
         XCTAssertTrue(element(in: alert, contains: "2 replies are running").exists, "the warning doesn't count the replies")
         alert.buttons["Cancel"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 5), "Cancel didn't close the warning")
+    }
+
+    /// Try Again on a plugin's restart that failed asks again while replies run (`docs/plugins.md`),
+    /// like the first Restart Gateway did. A Git link ending in `-needs-restart` installs a plugin
+    /// whose notes ask for a restart; a fresh name each run, since the mock refuses a second install.
+    @MainActor
+    func testTryAgainOnAFailedRestartWarnsAgain() async throws {
+        // Each step needs the one before it, so a miss ends the test there rather than waiting out
+        // the timeouts after it.
+        _ = try await mock.post("api/mock/active-agents", ["count": 2])
+        let app = launch("-HERMES_PLUGINS_ASKED", "YES", "-HERMES_OPEN", "settings", "-HERMES_APPS_TOOLS", "plugins")
+
+        // The link sits below the plugins list, which builds its rows only as they scroll in, so
+        // the list is swiped until the link is on screen. Off screen its activation point is
+        // invalid and isHittable fails the test rather than answering, so this compares frames.
+        let list = app.collectionViews.containing(NSPredicate(format: "label BEGINSWITH 'Installed'")).firstMatch
+        guard list.waitForExistence(timeout: 30) else { return XCTFail("the plugins page has no installed list") }
+        let installFromGit = app.buttons["Install from a Git Link…"].firstMatch
+        let window = app.windows.firstMatch
+        var swipes = 0
+        while !(installFromGit.exists && window.frame.insetBy(dx: 0, dy: 60).contains(installFromGit.frame)), swipes < 10 {
+            list.swipeUp(velocity: .slow)
+            swipes += 1
+        }
+        guard installFromGit.exists else { return XCTFail("the plugins page has no Install from a Git Link") }
+        installFromGit.tap()
+        // In a Form the field reads as its prompt, not its "Git link" label.
+        let link = app.textFields.matching(NSPredicate(format: "placeholderValue BEGINSWITH 'https://'")).firstMatch
+        guard link.waitForExistence(timeout: 10) else { return XCTFail("Install from Git didn't open") }
+        link.tap()
+        link.typeText("https://github.com/example/try-again-\(UUID().uuidString.prefix(8).lowercased())-needs-restart")
+        app.navigationBars["Install from Git"].buttons["Install"].tap()
+
+        let restartGateway = app.buttons["Restart Gateway"].firstMatch
+        guard restartGateway.waitForExistence(timeout: 30) else { return XCTFail("the plugin's notes don't offer Restart Gateway") }
+        _ = try await mock.post("api/mock/fail", ["status": 500, "path": "/api/gateway/restart"])
+        restartGateway.tap()
+
+        let warning = app.alerts["Restart the gateway?"]
+        guard warning.waitForExistence(timeout: 15) else { return XCTFail("no restart warning before the first restart") }
+        attach("try-again-1-warning")
+        warning.buttons["Restart"].tap()
+
+        let tryAgain = app.alerts.buttons["Try Again"].firstMatch
+        guard tryAgain.waitForExistence(timeout: 15) else { return XCTFail("the failed restart doesn't offer Try Again") }
+        try await Task.sleep(for: .seconds(1))
+        attach("try-again-2-failed")
+        tryAgain.tap()
+
+        guard warning.waitForExistence(timeout: 15) else { return XCTFail("Try Again restarted without the warning") }
+        try await Task.sleep(for: .seconds(1))
+        attach("try-again-3-warning")
+        XCTAssertTrue(element(in: warning, contains: "2 replies are running").exists, "the warning doesn't count the replies")
+        warning.buttons["Cancel"].tap()
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 5), "Cancel didn't close the warning")
     }
 
     @MainActor

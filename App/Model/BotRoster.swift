@@ -568,8 +568,11 @@ final class BotRoster {
                 // Addresses the Keychain can't confirm yet, or a sign-in it refused to read: Bot
                 // Mode waits for them, rather than signing in wherever bots.json points or asking
                 // for a sign-in that is saved. The gateway's retries try again.
-                guard let bot = workspace?.bot, store.foundNone(.backendCredential, for: bot) else {
-                    state = .failed(Problem.of(HermesError.keychainUnavailable, in: problemContext))
+                // The refused status goes with it, so a locked device says so (`bot.keychain`).
+                let bot = workspace?.bot
+                guard let bot, store.foundNone(.backendCredential, for: bot) else {
+                    let status = bot.flatMap { store.refusedStatus(.backendCredential, for: $0) }
+                    state = .failed(Problem.of(HermesError.keychainUnavailable(status: status), in: problemContext))
                     return
                 }
                 guard link.signIn == .automatic else {

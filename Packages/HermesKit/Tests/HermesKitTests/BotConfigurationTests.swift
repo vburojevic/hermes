@@ -180,10 +180,10 @@ struct BotConfigurationTests {
 
         fixture.fail { _, _ in errSecInteractionNotAllowed }
         #expect(throws: BotStore.Refusal.unverified) { try store.apiKey(for: bot) }
-        #expect(store.missingKey(for: bot) == .keychainUnavailable)
-        #expect(HermesError.keychainUnavailable.isTransient)
+        #expect(store.missingKey(for: bot) == .keychainUnavailable(status: errSecInteractionNotAllowed))
+        #expect(HermesError.keychainUnavailable().isTransient)
         #expect(!HermesError.missingAPIKey.isTransient)
-        #expect(BotStore.Refusal.unverified.errorDescription == HermesError.keychainUnavailable.errorDescription)
+        #expect(BotStore.Refusal.unverified.errorDescription == HermesError.keychainUnavailable().errorDescription)
     }
 
     /// The addresses check out but the key's own read is refused (an item that needs the device
@@ -206,7 +206,7 @@ struct BotConfigurationTests {
         fixture.fail { account, writing in writing || account.hasSuffix(".destinations") ? nil : status }
         #expect(throws: KeychainStore.Failure.unexpectedStatus(status)) { try store.apiKey(for: bot) }
         #expect(store.isVerified(bot))
-        #expect(store.missingKey(for: bot) == .keychainUnavailable)
+        #expect(store.missingKey(for: bot) == .keychainUnavailable(status: status))
         #expect(store.missingKey(for: bot).keepsChecking)
         #expect(throws: KeychainStore.Failure.unexpectedStatus(status)) { try store.backendCredential(for: bot) }
         #expect(!store.foundNone(.backendCredential, for: bot))
@@ -218,6 +218,52 @@ struct BotConfigurationTests {
         #expect(try store.backendCredential(for: bot) == .sessionToken("session-token"))
         #expect(store.needsAnotherRead(bot)) // until the access secret is read again too
         #expect(try store.accessSecret(for: bot) == "access-secret")
+        #expect(!store.needsAnotherRead(bot))
+    }
+
+    /// A locked device refuses the pin's read before the key is read: the status it refused with
+    /// still reaches the row, so the banner says to unlock, and any other status keeps the
+    /// Keychain's own words. Bot Mode's sign-in carries its refusal the same way.
+    @Test(arguments: [(errSecInteractionNotAllowed, "Unlock this iPhone to connect"), (OSStatus(-34018), "Hermes couldn't read Home's key")])
+    func anUnreadableKeyCarriesTheStatusTheKeychainGave(status: OSStatus, headline: String) throws {
+        let fixture = KeychainFixture(inMemory: true)
+        let bot = BotConfiguration(
+            name: "Home", baseURL: URL(string: "http://mac-mini.local:8642")!, accent: "gold",
+            backend: BackendLink(url: URL(string: "http://mac-mini.local:9119")!, signIn: .token)
+        )
+        defer { fixture.tearDown([bot]) }
+        let store = fixture.store
+        try store.save([bot], edited: bot)
+        try store.setAPIKey("gateway-key", for: bot.id)
+        try store.setBackendCredential(.sessionToken("session-token"), for: bot.id)
+        let context = Problem.Context(name: "Home", device: .iphone)
+
+        // The pin's read is refused first, so the key is never read.
+        fixture.fail { _, writing in writing ? nil : status }
+        #expect(throws: BotStore.Refusal.unverified) { try store.apiKey(for: bot) }
+        #expect(store.missingKey(for: bot) == .keychainUnavailable(status: status))
+        #expect(Problem.of(store.missingKey(for: bot), in: context).headline == headline)
+        #expect(store.refusedStatus(.backendCredential, for: bot) == status)
+
+        // The pin reads, the secrets don't.
+        fixture.fail { account, writing in writing || account.hasSuffix(".destinations") ? nil : status }
+        #expect(throws: KeychainStore.Failure.unexpectedStatus(status)) { try store.apiKey(for: bot) }
+        #expect(store.missingKey(for: bot) == .keychainUnavailable(status: status))
+        #expect(Problem.of(store.missingKey(for: bot), in: context).headline == headline)
+        #expect(throws: KeychainStore.Failure.unexpectedStatus(status)) { try store.backendCredential(for: bot) }
+        #expect(store.refusedStatus(.backendCredential, for: bot) == status)
+        let signIn = Problem.of(
+            HermesError.keychainUnavailable(status: store.refusedStatus(.backendCredential, for: bot)),
+            in: Problem.Context(place: .backend, device: .iphone))
+        #expect(signIn.id == "bot.keychain")
+        #expect((signIn.fix == ["Hermes connects when you unlock."]) == (status == errSecInteractionNotAllowed))
+
+        // Unlocked: nothing refused is left, and the key reads.
+        fixture.fail(nil)
+        #expect(try store.apiKey(for: bot) == "gateway-key")
+        #expect(try store.backendCredential(for: bot) == .sessionToken("session-token"))
+        #expect(store.refusedStatus(.apiKey, for: bot) == nil)
+        #expect(store.refusedStatus(.backendCredential, for: bot) == nil)
         #expect(!store.needsAnotherRead(bot))
     }
 
@@ -240,7 +286,7 @@ struct BotConfigurationTests {
 
         fixture.fail { account, writing in writing || account.hasSuffix(".destinations") ? nil : errSecInteractionNotAllowed }
         #expect(throws: KeychainStore.Failure.unexpectedStatus(errSecInteractionNotAllowed)) { try store.apiKey(for: bot) }
-        #expect(store.missingKey(for: bot) == .keychainUnavailable)
+        #expect(store.missingKey(for: bot) == .keychainUnavailable(status: errSecInteractionNotAllowed))
 
         fixture.fail(nil)
         #expect(try store.apiKey(for: bot) == nil)

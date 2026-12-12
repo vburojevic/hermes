@@ -290,6 +290,43 @@ struct ProblemTests {
         #expect(write.headline == "Hermes couldn't save the key on this iPhone")
     }
 
+    /// The status a refused read recorded rides on `keychainUnavailable`, so the banner and the
+    /// sidebar say "Unlock" for a locked device, not only the Keychain's own failure.
+    @Test func anUnreadableKeySaysUnlockOnlyWhenTheDeviceIsLocked() {
+        let locked = Self.gatewayProblem(HermesError.keychainUnavailable(status: errSecInteractionNotAllowed))
+        #expect(locked.id == "key.keychainRead")
+        #expect(locked.tone == .warning)
+        #expect(locked.headline == "Unlock this iPhone to connect")
+        #expect(locked.fix == ["Hermes connects when you unlock."])
+        #expect(locked.detail == Problem.Detail(domain: NSOSStatusErrorDomain, code: -25308))
+        let onMac = Problem.of(HermesError.keychainUnavailable(status: -25308), in: Problem.Context(name: "Studio", device: .mac))
+        #expect(onMac.headline == "Unlock this Mac to connect")
+
+        for status in [OSStatus(-34018), nil] {
+            let other = Self.gatewayProblem(HermesError.keychainUnavailable(status: status))
+            #expect(other.id == "key.keychainRead")
+            #expect(other.headline == "Hermes couldn't read Studio's key")
+            #expect(other.actions.contains(.tryAgain))
+            #expect(other.detail == status.map { Problem.Detail(domain: NSOSStatusErrorDomain, code: Int($0)) })
+        }
+        #expect(HermesError.keychainUnavailable().isTransient)
+        #expect(HermesError.keychainUnavailable(status: -25308).isTransient)
+    }
+
+    /// Bot Mode's sign-in, refused by a locked device, waits for the unlock (`bot.keychain`).
+    @Test func botModesUnreadableSignInWaitsForTheUnlock() {
+        let locked = Self.backendProblem(HermesError.keychainUnavailable(status: errSecInteractionNotAllowed))
+        #expect(locked.id == "bot.keychain")
+        #expect(locked.headline == "Hermes couldn't read Bot Mode's sign-in")
+        #expect(locked.fix == ["Hermes connects when you unlock."])
+        #expect(locked.detail == Problem.Detail(domain: NSOSStatusErrorDomain, code: -25308))
+
+        let other = Self.backendProblem(HermesError.keychainUnavailable(status: -34018))
+        #expect(other.id == "bot.keychain")
+        #expect(other.fix != ["Hermes connects when you unlock."])
+        #expect(other.detail == Problem.Detail(domain: NSOSStatusErrorDomain, code: -34018))
+    }
+
     @Test func accessRefusalsNameTheAccessGateway() {
         func problem(_ refusal: AccessRefusal) -> Problem {
             Self.gatewayProblem(HermesError.accessRefused(host: "access.example.com", refusal))
