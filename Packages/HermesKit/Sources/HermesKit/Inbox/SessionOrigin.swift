@@ -13,7 +13,9 @@ public enum SessionOrigin: Sendable, Equatable {
     /// `discord`…), an editor (`acp`), the Board's workers (`kanban`) and the rest.
     case otherPlatform
 
-    private static let thisAppSources: Set<String> = ["", "api_server", "desktop", "hermes_app"]
+    /// `gui` is the source this app's own `session.create` names (`SessionWire.chatSource`), so a
+    /// chat opened here has to land under This App — otherwise it hides behind Other Platforms.
+    private static let thisAppSources: Set<String> = ["", "api_server", "desktop", "hermes_app", "gui"]
 
     public init(source: String?) {
         let source = source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
