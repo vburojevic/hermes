@@ -2543,8 +2543,8 @@ final class ConversationModel: Identifiable {
         switch name {
         case "new":
             if isBotChat {
-                // Bot Chats don't reset: they compact.
-                start(text: "/compact", images: [], files: [])
+                // Bot Chats don't reset: they compact, and the note says why (`compactBotChat`).
+                start(text: "/new", images: [], files: [])
             } else {
                 workspace?.startNewChat(title: hasArgument ? argument : nil)
             }
@@ -6091,26 +6091,35 @@ extension ConversationModel {
         return result["ref_text"]?.stringValue ?? "@file:\(result["path"]?.stringValue ?? file.name)"
     }
 
-    /// Bot Chats never reset: `/new` compacts the conversation instead, like Desktop.
+    /// Bot Chats never reset: `/new` compacts the conversation instead, like Desktop. A gateway
+    /// with the session authority (Hermes 1.0) compacts only through `session.mutate` and answers
+    /// the old `session.compress` -32601; an older one keeps that call
+    /// (`docs/sessions-and-models.md` §3).
     private func compactBotChat(runtime: String, wasReset: Bool) async throws {
         guard let roster else { return }
         pendingUser = nil
         apply(.status(String(localized: "Compacting context…")))
         let result: JSONValue
         do {
-            result = try await roster.request("session.compress", ["session_id": .string(runtime)], timeout: .seconds(300))
-        } catch let refused as GatewayRPCError {
+            if let mutation = try await roster.sessionMutation(profile: gatewayProfile, timeout: .seconds(300)) {
+                result = try await mutation.apply(sessionID: runtime, operation: "compress", payload: [:])
+            } else {
+                result = try await roster.request("session.compress", ["session_id": .string(runtime)], timeout: .seconds(300))
+            }
+        } catch where error is GatewayRPCError || error is SessionMutation.Refusal {
             // docs/errors.md §8.6 list.compact: Hermes answered and didn't compact. A socket that
             // dropped goes back to the send, which waits for it.
             live = nil
-            showBanner(.compactFailed(cause: problem(refused, .backend))) { [weak self] in
+            showBanner(.compactFailed(cause: branchBanner(error))) { [weak self] in
                 self?.start(text: "/compact", images: [], files: [])
             }
             return
         }
-        let headline = result["summary"]?["headline"]?.stringValue ?? String(localized: "Compacted the conversation.")
+        let compaction = SessionMutation.Compaction(result: result)
+        let headline = compaction.text ?? String(localized: "Compacted the conversation.")
         live = nil
-        if let botName, let stored = sessionID, let transcript = try? await roster.transcript(storedSessionID: stored, profile: botName) {
+        // A compaction that removed nothing leaves the stored rows as they were.
+        if compaction.changed, let botName, let stored = sessionID, let transcript = try? await roster.transcript(storedSessionID: stored, profile: botName) {
             apply(transcript)
         }
         let note = wasReset

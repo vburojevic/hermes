@@ -125,6 +125,7 @@
 		51029ED14B31AD7FFAEA5EBF /* EmptyChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A20A7F4B520874AB71118EA /* EmptyChatView.swift */; };
 		51A0744D99B49828701E836D /* ProblemGallery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22ADADB54FA08D742E2BC64A /* ProblemGallery.swift */; };
 		52761847D58B78CF4E565112 /* TalkIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9EE4E9AF91FF1C64243F017 /* TalkIntents.swift */; };
+		52BB3C2B972A23D760381B73 /* BotChatCompactUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2036E2C147323858B49B8C04 /* BotChatCompactUITests.swift */; };
 		555EC05A571604E6CED3A1F0 /* TasksModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94DBB56C2C71245B82CDFDD2 /* TasksModel.swift */; };
 		5743F33541DD4554CD41C53F /* InboxList.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7DEA8D56275CE408F7C096A /* InboxList.swift */; };
 		57AD06960E3A3FB728D7C8C2 /* SpeechVocabulary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20C4910F53091194A5E77053 /* SpeechVocabulary.swift */; };
@@ -468,6 +469,7 @@
 		1F1848A93EBD13325AEB3483 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
 		1F96872BC70B063149D21947 /* AppPluginsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPluginsModel.swift; sourceTree = "<group>"; };
 		202B1FF9B6247201C0904CDF /* IndicatorsGallery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IndicatorsGallery.swift; sourceTree = "<group>"; };
+		2036E2C147323858B49B8C04 /* BotChatCompactUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotChatCompactUITests.swift; sourceTree = "<group>"; };
 		203DAC47C6E03EE23A70BB37 /* DesignGallery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignGallery.swift; sourceTree = "<group>"; };
 		20AB680A8363EE4EE31C4558 /* MediaZoomAndPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaZoomAndPlayer.swift; sourceTree = "<group>"; };
 		20C4910F53091194A5E77053 /* SpeechVocabulary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechVocabulary.swift; sourceTree = "<group>"; };
@@ -1172,6 +1174,7 @@
 			isa = PBXGroup;
 			children = (
 				DD11B6D39817C99BA5CAD643 /* AreaProblemsUITests.swift */,
+				2036E2C147323858B49B8C04 /* BotChatCompactUITests.swift */,
 				A64C636C0AAB37C0C4C3FE18 /* BotQuickActionUITests.swift */,
 				066A81AEB88C0C088F494CF1 /* ChatProblemsUITests.swift */,
 				3106A62B20A73D8CB09C9245 /* ChatRestProblemsUITests.swift */,
@@ -1854,6 +1857,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				505489629C1A4657A24EDC61 /* AreaProblemsUITests.swift in Sources */,
+				52BB3C2B972A23D760381B73 /* BotChatCompactUITests.swift in Sources */,
 				9CC0EF038D5004FB202CFA03 /* BotQuickActionUITests.swift in Sources */,
 				D4FA4308AAB24D936237CDCF /* ChatProblemsUITests.swift in Sources */,
 				26839D9E2C63F8EB051BEC06 /* ChatRestProblemsUITests.swift in Sources */,

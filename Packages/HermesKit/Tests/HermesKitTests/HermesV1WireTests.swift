@@ -3,8 +3,8 @@ import Testing
 @testable import HermesKit
 
 /// The calls Hermes Agent 1.0's session authority changed shape for, and what the app makes of
-/// its answers: `session.mutate` (branch, rewind, move), steer and redirect, a joined turn's clock,
-/// a group chat's Retry, a workspace move's result and Think's levels.
+/// its answers: `session.mutate` (branch, rewind, move, compact), steer and redirect, a joined
+/// turn's clock, a group chat's Retry, a workspace move's result and Think's levels.
 struct HermesV1WireTests {
     private actor Calls {
         var sent: [(String, [String: JSONValue])] = []
@@ -98,6 +98,88 @@ struct HermesV1WireTests {
         #expect(Set(detach.keys) == ["session_id", "subscription_id"])
         #expect(SessionMutation.Fences(snapshot: snapshot(revision: 2, generation: 5), sessionID: "x")
                 == SessionMutation.Fences(sessionID: "s1", revision: 2, generation: 5, subscriptionID: "sub1"))
+    }
+
+    // MARK: Compact
+
+    @Test("Compacting is one fenced session.mutate with an empty payload, retried once after a lost race")
+    func compactParams() async throws {
+        let calls = Calls()
+        let mutation = SessionMutation(profile: "ops") { method, params in
+            await calls.add(method, params)
+            guard method == "session.mutate" else { return snapshot(revision: 6, generation: 3) }
+            if await calls.mutates.count == 1 {
+                throw GatewayRPCError(code: 4001, message: "stale_generation", data: .object([
+                    "reason": .string("stale_generation"), "revision": .number(7), "execution_generation": .number(4)]))
+            }
+            return try #require(JSONValue.parse("""
+                {"session_id": "s1", "revision": 8, "execution_generation": 5, "operation": "compress",
+                 "target_session_id": "s1", "previous_target_session_id": "s1", "message_count": 4,
+                 "summary": {"noop": false, "aborted": false, "headline": "Compressed: 12 → 4 messages",
+                             "token_line": "Approx request size: ~18,240 → ~4,410 tokens", "note": null}}
+                """))
+        }
+        let result = try await mutation.apply(sessionID: "s1", operation: "compress", payload: [:], requestID: "c1")
+        let sent = await calls.mutates
+        #expect(sent.count == 2)
+        #expect(sent.allSatisfy { $0["operation"]?.stringValue == "compress" && $0["payload"] == .object([:]) })
+        #expect(sent.allSatisfy { $0["profile"]?.stringValue == "ops" && $0["request_id"]?.stringValue == "c1" })
+        #expect(sent[0]["expected_generation"]?.truncatedIntValue == 3)
+        #expect(sent[1]["expected_revision"]?.truncatedIntValue == 7)
+        #expect(sent[1]["expected_generation"]?.truncatedIntValue == 4)
+        #expect(SessionMutation.Compaction(result: result)
+                == SessionMutation.Compaction(result: .object(["summary": .object([
+                    "headline": .string("Compressed: 12 → 4 messages")])])))
+        #expect(SessionMutation.Compaction(result: result).text == "Compressed: 12 → 4 messages")
+        #expect(SessionMutation.Compaction(result: result).changed)
+    }
+
+    @Test("What a compaction came to: Hermes's headline and note, and whether anything was removed")
+    func compaction() throws {
+        func compaction(_ text: String) throws -> SessionMutation.Compaction {
+            SessionMutation.Compaction(result: try #require(JSONValue.parse(text)))
+        }
+        let noop = try compaction("""
+            {"session_id": "s1", "operation": "compress", "status": "noop",
+             "summary": {"noop": true, "headline": "No changes from compression: 3 messages", "note": null}}
+            """)
+        #expect(noop.text == "No changes from compression: 3 messages")
+        #expect(!noop.changed)
+        let aborted = try compaction("""
+            {"status": "noop", "summary": {"noop": false, "aborted": true,
+             "headline": "Compression aborted: 9 messages preserved",
+             "note": "Summary generation failed; no messages were removed."}}
+            """)
+        #expect(aborted.text == "Compression aborted: 9 messages preserved Summary generation failed; no messages were removed.")
+        #expect(!aborted.changed)
+        // The older session.compress answers its own shape, with the same summary.
+        let legacy = try compaction("""
+            {"status": "compressed", "removed": 8, "summary": {"noop": false, "aborted": false,
+             "headline": "Compressed: 12 → 4 messages", "note": "  "}}
+            """)
+        #expect(legacy.text == "Compressed: 12 → 4 messages")
+        #expect(legacy.changed)
+        let bare = try compaction(#"{"ok": true}"#)
+        #expect(bare.text == nil)
+        #expect(bare.changed)
+    }
+
+    @Test("Compaction's refusals read as words, a busy chat in compacting's own")
+    func compactRefusals() {
+        func words(_ reason: String) -> String? {
+            let error = GatewayRPCError(code: 4001, message: reason, data: .object(["reason": .string(reason)]))
+            return (SessionMutation.refusal(error, operation: "compress") as? LocalizedError)?.errorDescription
+        }
+        #expect(words("session_busy") == "Hermes is still writing a reply in this chat. Compact it when the reply is done.")
+        #expect(words("revision_conflict") == "This chat changed on another device. Try again.")
+        #expect(words("compression_checkpoint_required")
+                == "Hermes's compression settings need a checkpoint first, so this chat wasn't compacted.")
+        #expect(words("runtime_coordination_required")
+                == "Hermes can't compact this chat from the app while its model runs this way.")
+        #expect(words("unsupported_compress_options") == "unsupported_compress_options")
+        // The retired one-call method is no refusal: it stays the gateway's -32601.
+        let retired = GatewayRPCError(code: -32601, message: "unknown method: session.compress")
+        #expect(SessionMutation.refusal(retired, operation: "compress") as? GatewayRPCError == retired)
     }
 
     // MARK: Steer and redirect
