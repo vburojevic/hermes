@@ -85,8 +85,43 @@ truth; rotate a value in both:
 | `HERMES_SPARKLE_ED_PRIVATE_KEY` | Sparkle's EdDSA key | `/hermes/ci` `SPARKLE_ED_PRIVATE_KEY` |
 | `HERMES_GITHUB_TOKEN` | releases on both repositories, the tag and the CHANGELOG push (not read by a dry run) | `/hermes/ci` |
 
-The run's artifacts are its logs, the validation and notarization answers, the appcast, the notes
-and the DMG; never the work folder, the export options or the archives. The archives build in
+#### Setting up the `release` environment
+
+A maintainer with admin rights on the repository does this once, and again for each rotation:
+
+1. **Settings → Environments → New environment**, named `release` (the workflow's
+   `environment: release`).
+2. **Required reviewers:** add the maintainers, so every run waits for one of them to approve it
+   before any secret is read. Tick **Prevent self-review** when there is more than one maintainer.
+3. **Deployment branches and tags:** leave it open if dry runs of other branches should keep
+   working, or choose **Selected branches** with `main` only, which also limits dry runs to `main`.
+   A release builds only `main` either way.
+4. **Environment secrets:** the nine in the table above. Set them with `gh`, which reads each value
+   from a hidden prompt or from standard input, so no value lands in the shell's history or argv:
+
+   ```sh
+   repo=vburojevic/hermes
+   for name in ASC_KEY_ID ASC_ISSUER_ID APPLE_DISTRIBUTION_CERT_PASSWORD \
+     DEVELOPER_ID_APPLICATION_CERT_PASSWORD HERMES_GITHUB_TOKEN; do
+     gh secret set "$name" --env release --repo "$repo"    # paste the value at the prompt
+   done
+   base64 -i <the .p8 key> | gh secret set ASC_PRIVATE_KEY_B64 --env release --repo "$repo"
+   base64 -i <the Apple Distribution .p12> \
+     | gh secret set APPLE_DISTRIBUTION_CERT_BASE64 --env release --repo "$repo"
+   base64 -i <the Developer ID Application .p12> \
+     | gh secret set DEVELOPER_ID_APPLICATION_CERT_BASE64 --env release --repo "$repo"
+   gh secret set HERMES_SPARKLE_ED_PRIVATE_KEY --env release --repo "$repo"
+   gh secret list --env release --repo "$repo"    # names and dates only, never values
+   ```
+
+   Take each value from the source the table names. Delete any decoded key or `.p12` copy you made
+   once it's set, and run a dry run to check the new values.
+
+The run uploads one artifact, `hermes-release-<build number>`, kept for 30 days, even when the run
+fails: the step logs (`*.log`), App Store Connect's validation answer (`validate-iOS.json`), the
+notarization answers (`notary-*.json`), `appcast.xml`, What to Test (`whats-new.txt`), the release
+notes (`release-notes.md`), the public beta's answer (`public-testflight.json`) and the DMG
+(`Hermes-*.dmg`). Never the work folder, the export options or the archives. The archives build in
 `build/DerivedData-release`, so the Sparkle tools are the ones this release resolved.
 
 The secrets block of `Scripts/release.sh` (between `# >>> secrets` and `# <<< secrets`) can be

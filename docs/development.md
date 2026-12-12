@@ -183,7 +183,7 @@ with the `-HERMES_BOOTSTRAP_*` flags and its own `CFFIXED_USER_HOME`. Two second
 both are empty, the turn still runs, and the mock prints the question behind a block quote of "Blog
 published". `-HERMES_FOLLOWUP_MODE background` does the same for Run in Background.
 
-## Checks
+## Checks (continuous integration)
 
 Every pull request to `main` and every commit on `main` runs the CI workflow
 (`.github/workflows/ci.yml`) on GitHub's own runners. The repository is public, so they cost
@@ -206,15 +206,93 @@ runs them all.
 Each macOS job's log starts with the Xcode and Swift versions and the free disk space. Swift
 packages and the plugin environment are cached between runs.
 
+A pull request from a fork runs the same jobs the same way: the workflows use `pull_request`,
+never `pull_request_target`, so they hold no secrets and can only read. You don't need a Mac to get
+the Swift tests and both Apple builds checked; open the pull request and CI runs them.
+
 The PR Check workflow (`.github/workflows/pr-check.yml`) runs the **PR Screenshots** check on every
 pull request: when it changes UI files (`App/Views`, `App/Design`, `Push` or an asset catalog), its
 description needs before and after screenshots or recordings (at least two, dragged in so GitHub
-hosts them) or a ticked **Non-visual change** box. It also refuses a description with a home folder
-path in it or the template's hints left in its summary. `.github/scripts/check-pr-screenshots.py`
-does the checking, and its message says what to add.
+hosts them) or a ticked `Non-visual change (no UI or layout changes)` box. It also refuses a
+description with a home folder path in it, or with the template's hints left in its Summary or
+Screenshots section. `.github/scripts/check-pr-screenshots.py` does the checking, and its message
+says what to add. The template is `.github/PULL_REQUEST_TEMPLATE.md`.
 
 Before you open a pull request, run the commands under [Build](#build) and [Test](#test) yourself:
 CI checks the same things, but a run takes a while.
+
+## Before and after screenshots
+
+A pull request that changes what the app looks like shows it twice: **Before** built from `main`,
+**After** from the branch. Take both against the mocks with the same launch flags, so the only
+difference is the change.
+
+1. Start the mock gateway and backend ([Run without a real gateway](#run-without-a-real-gateway)):
+
+   ```sh
+   python3 -I Tools/mock-hermes/backend.py --port 19119 --gateway-port 18642
+   ```
+
+2. Build Before in a second worktree with its own derived data, detached at the `main` your pull
+   request merges into (`upstream/main` in a fork), and After from your branch as usual
+   ([Build](#build)). Detached, because Git won't check out a branch that another worktree has:
+
+   ```sh
+   git fetch origin
+   git worktree add --detach ../hermes-before origin/main
+   cd ../hermes-before && xcodegen generate
+   xcodebuild -project Hermes.xcodeproj -scheme Hermes -configuration Debug \
+     -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData -jobs 5 build
+   cd -
+   ```
+
+   Build `platform=macOS` into `build/DerivedData-mac` the same way for the Mac. Remove the worktree
+   with `git worktree remove ../hermes-before` when you're done.
+
+3. **iPhone and iPad.** Boot one simulator of each, note its UDID (`xcrun simctl list devices`),
+   and give its status bar fixed values so the two sides match:
+
+   ```sh
+   udid=<simulator UDID>
+   xcrun simctl status_bar "$udid" override --time 9:41 --batteryState charged --batteryLevel 100
+   xcrun simctl ui "$udid" appearance light        # or dark
+   xcrun simctl install "$udid" build/DerivedData/Build/Products/Debug-iphonesimulator/Hermes.app
+   xcrun simctl launch --terminate-running-process "$udid" co.caffeinatedcode.hermes.dev \
+     -HERMES_BOOTSTRAP_URL http://127.0.0.1:18642 -HERMES_BOOTSTRAP_KEY dev-key-0123456789abcdef \
+     -HERMES_BOOTSTRAP_BACKEND http://127.0.0.1:19119 -HERMES_OPEN bots
+   xcrun simctl io "$udid" screenshot after-iphone-light.png
+   ```
+
+   Install Before's app, launch it with the same flags and take `before-iphone-light.png`. Repeat
+   in dark, and on iPad in portrait and landscape (⌘← and ⌘→ in Simulator turn it).
+   `xcrun simctl io "$udid" recordVideo after.mov` records motion until Ctrl-C. `simctl` takes
+   `booted` instead of a UDID when only one simulator runs.
+
+4. **Mac.** Run Hermes Dev with its own `CFFIXED_USER_HOME`, so it keeps its data and settings in
+   that folder and the Hermes Dev you use on this Mac is left as it was. `-HERMES_MAC_DRIVE "look
+   dark"` (or `light`) picks the appearance for that run without changing the setting, `frame
+   <width> <height>` gives the window the same size on both sides, and `-HERMES_QUIT_AFTER` ends it:
+
+   ```sh
+   home="$(mktemp -d)"
+   app=build/DerivedData-mac/Build/Products/Debug/Hermes.app/Contents/MacOS/Hermes
+   CFFIXED_USER_HOME="$home" "$app" \
+     -HERMES_BOOTSTRAP_URL http://127.0.0.1:18642 -HERMES_BOOTSTRAP_KEY dev-key-0123456789abcdef \
+     -HERMES_BOOTSTRAP_BACKEND http://127.0.0.1:19119 -HERMES_OPEN bots \
+     -HERMES_MAC_DRIVE "look dark; frame 1200 760" -HERMES_QUIT_AFTER 60
+   ```
+
+   Capture the window with ⇧⌘4, then Space and a click on it (hold Option to leave out the
+   shadow), or `screencapture -x -o -l <window id>`. Run Before's app from `../hermes-before` the
+   same way, with a folder of its own.
+
+5. Look at each pair before you post it: same screen, same data, same size, nothing private. Drag
+   the images into the pull request's table so GitHub hosts them, and a recording onto its own line
+   under the table. Never commit them, and never paste a local path.
+
+`-HERMES_OPEN` and the other flags in this document open any screen in any state, and words in a
+message drive the mock's scenarios ([Run without a real gateway](#run-without-a-real-gateway)).
+Shut the simulators down and stop the mocks when you're done.
 
 ## Run without a real gateway
 
