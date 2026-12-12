@@ -26,16 +26,31 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: sidestore-source
+      - name: Smoke-test offline Chinese translation
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d)"
+          cp translate_notes.py "$scratch/"
+          cd "$scratch"
+          python3 - <<'PY'
+          from translate_notes import translate_or_cached
+          result = translate_or_cached('test', '## Fixes\n- Fix duplicate messages after reconnecting. Preserve `request_id`.')
+          assert '修复' in result and '`request_id`' in result
+          print(result)
+          PY
       - name: Verify public release and update the feed
         env:
           GH_TOKEN: ${{ github.token }}
+          HERMESNEXT_TRANSLATE: '1'
         run: python3 sync_source.py
       - name: Publish only changed feed metadata
         run: |
           set -euo pipefail
-          if git diff --quiet -- source.json; then exit 0; fi
+          git add -- source.json
+          if [ -f release-notes-auto-cache.json ]; then git add -- release-notes-auto-cache.json; fi
+          if git diff --cached --quiet; then exit 0; fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -- source.json
           git commit -m 'Refresh HermesNext SideStore feed'
           git push origin HEAD:refs/heads/sidestore-source
