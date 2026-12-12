@@ -368,6 +368,15 @@ once, both prompts in the run's `pending_controls` (the approval first), each an
 `request_id`, and the reply goes on once both are answered. While the approval is on show, the
 composer's words send next ("Sends next · the approval comes first", `docs/quick-actions.md` §7).
 
+Skills (`Tools/mock-hermes/skills.py`, `docs/bots-groups-skills.md` §3): the backend serves
+`GET /api/skills` (every skill, blogwatcher and excalidraw seeded off, each profile on its own) and
+`PUT /api/skills/toggle`; the gateway's `/v1/skills` lists the default profile's skills that are
+on. `--skills-500` (backend.py with `--gateway-port`, or server.py) makes `/v1/skills` answer 500,
+as a Hermes older than 0.23.6 can; without Bot Mode that's the Link Bot Mode notice, with it the
+list still loads. `POST /api/mock/skills/toggle-fails {"on": true}` makes each toggle answer 500,
+so a switch goes back and shows its banner. `POST /api/mock/skills/reset` puts the seeded skills
+back and lets toggles save again.
+
 Onboarding (`Tools/mock-hermes/onboarding.py`): `setup.status`, `model.options`,
 `model.save_key` and `free_tier.provision`. `--no-model` starts the backend with no model
 provider, so setup asks for one. `POST /api/mock/onboarding {provider_configured, jobs:

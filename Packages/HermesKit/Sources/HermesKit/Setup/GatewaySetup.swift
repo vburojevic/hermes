@@ -138,6 +138,7 @@ public enum GatewaySetup {
         public static let board = "board"
         public static let projects = "projects"
         public static let learned = "learned"
+        public static let skills = "skills"
         public static let tasks = "tasks"
         public static let groupChats = "groupChats"
         public static let priority = "priority"
@@ -553,6 +554,25 @@ public enum GatewaySetup {
             )
         }
         return SetupStatus(id: ID.projects, state: .ready, title: title, detail: String(localized: "Chats can belong to a project, in lanes by branch."))
+    }
+
+    /// Turning skills on and off (`docs/setup.md`, `docs/bots-groups-skills.md` §3): the switches
+    /// save over Bot Mode, so without it the list shows only the skills that are on.
+    public static func skills(_ facts: GatewaySetupFacts) -> SetupStatus {
+        let title = String(localized: "Skills")
+        switch facts.botMode {
+        case .online:
+            return SetupStatus(id: ID.skills, state: .ready, title: title, detail: String(localized: "Lists every skill and turns them on or off."))
+        case .connecting:
+            return .checking(id: ID.skills, title: title)
+        default:
+            return SetupStatus(
+                id: ID.skills, state: .limited, title: title,
+                detail: String(localized: "Link Bot Mode to see skills that are off and turn skills on or off."),
+                fallback: String(localized: "Skills lists the skills that are on."),
+                fix: botModeFix(facts), steps: facts.botMode == .notLinked ? botModeSteps(facts) : [], docs: Docs.botMode
+            )
+        }
     }
 
     public static func learned(_ facts: GatewaySetupFacts) -> SetupStatus {

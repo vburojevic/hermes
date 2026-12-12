@@ -4477,6 +4477,9 @@ def main():
                         help="also serve the API-server mock (server.py) on this port, sharing its sessions with "
                              "the socket, like the real gateway and backend share one database (chats.py)")
     parser.add_argument("--gateway-key", default="dev-key-0123456789abcdef")
+    parser.add_argument("--skills-500", action="store_true",
+                        help="with --gateway-port: the gateway's GET /v1/skills fails with 500, as some Hermes "
+                             "before 0.23.6 does; /api/skills here still lists them (skills.py)")
     parser.add_argument("--bandwidth", type=int, default=0, metavar="KBPS",
                         help="answer HTTP like a phone over the network at this many kbit/s (0: localhost speed)")
     parser.add_argument("--long-chat", action="store_true", help="seed 'Homelab rebuild', a chat as big as a long real one, and the chats "
@@ -4718,6 +4721,14 @@ def main():
     _processes = _util.module_from_spec(_spec)
     _spec.loader.exec_module(_processes)
     _processes.install(globals(), gateway if args.gateway_port else None, chats if args.gateway_port else None)
+    # Skills on the backend (docs/bots-groups-skills.md §3): /api/skills and the on/off switch, and the
+    # gateway's /v1/skills from the same list.
+    _spec = _util.spec_from_file_location("mock_skills", _pathlib.Path(__file__).resolve().parent / "skills.py")
+    _skills = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(_skills)
+    _skills.install(globals(), gateway if args.gateway_port else None)
+    if args.skills_500 and args.gateway_port:
+        gateway.SKILLS_FAIL["on"] = True
     # Passwords (docs/web.md §3): the vault.* methods on the socket.
     _spec = _util.spec_from_file_location("mock_vault", _pathlib.Path(__file__).resolve().parent / "vault.py")
     _vault = _util.module_from_spec(_spec)

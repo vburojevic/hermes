@@ -241,17 +241,33 @@ public enum ReasoningEffort: String, CaseIterable, Codable, Sendable, Identifiab
 
 // MARK: - Discovery
 
+/// A skill as the gateway's `/v1/skills` or Bot Mode's `/api/skills` lists it
+/// (`docs/bots-groups-skills.md` §3). Only Bot Mode's list carries skills that are off, so
+/// `enabled`, `locked` and `provenance` are nil on the gateway's.
 public struct Skill: Decodable, Sendable, Hashable, Identifiable {
     public var name: String
     public var description: String?
     public var category: String?
+    /// Off skills stay installed but aren't offered to new chats. Nil (the gateway's list) is on.
+    public var enabled: Bool?
+    /// Locked against the agent's own edits (`hermes curator lock`).
+    public var locked: Bool?
+    /// Where the skill came from: `bundled`, `hub`, `external` or `agent`.
+    public var provenance: String?
 
     public var id: String { name }
+    public var isEnabled: Bool { enabled ?? true }
 
-    public init(name: String, description: String? = nil, category: String? = nil) {
+    public init(
+        name: String, description: String? = nil, category: String? = nil,
+        enabled: Bool? = nil, locked: Bool? = nil, provenance: String? = nil
+    ) {
         self.name = name
         self.description = description
         self.category = category
+        self.enabled = enabled
+        self.locked = locked
+        self.provenance = provenance
     }
 }
 

@@ -479,6 +479,22 @@ Bot Mode, and `projects.*`; -32601 means an older Hermes (`hermes update`). All 
 project's home show Bot Mode's setup without it and the update step on an older Hermes
 ([projects.md](projects.md) §7). Docs: `user-guide/desktop`.
 
+### 4.9a Skills
+
+Skills lists the skills that are on without Bot Mode (`GET /v1/skills`). Bot Mode adds the skills
+that are off and a switch on each (`GET /api/skills`, `PUT /api/skills/toggle`,
+[bots-groups-skills.md](bots-groups-skills.md) §3). `GatewaySetup.skills`, listed under Features.
+
+| State | Told by | The app shows |
+|---|---|---|
+| Ready | Bot Mode online | "Lists every skill and turns them on or off." |
+| Checking | Bot Mode connecting | Checking… |
+| Partly set up | Bot Mode not linked or stopped | "Link Bot Mode to see skills that are off and turn skills on or off.", fallback "Skills lists the skills that are on.", Bot Mode's fix (Link Bot Mode… or its own), its steps when not linked |
+
+Skills itself shows the same row (iPhone) or card (iPad, Mac) below Tools and Apps while Bot Mode
+isn't linked. A Hermes older than 0.23.6 can't list skills without Bot Mode (`skill.listOld`):
+Link Bot Mode… or update Hermes. Docs: `user-guide/desktop`.
+
 ### 4.10 Learning and tidying
 
 `GET /api/curator` → `enabled`, `paused`. Turned off in config: Partly set up, Hermes still learns
