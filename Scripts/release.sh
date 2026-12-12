@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Hermes release, run by the studio's Buildkite pipeline hermes-release on the mini's self-hosted
-# macos queue (.buildkite/release.yml), or on the trusted studio Mac (Caffeinated Code, team 29ZNGBT83H):
+# Hermes release, run by the Release workflow on a GitHub-hosted Mac (.github/workflows/release.yml,
+# the `release` environment), or on the trusted studio Mac (Caffeinated Code, team 29ZNGBT83H):
 #   • iOS / iPadOS → App Store Connect "Hermes Agent App" (6822000332) → internal TestFlight
 #     (the "Internal Testers" group has automatic access to every build).
 #   • macOS → Developer ID signed, notarized and stapled DMG + Sparkle appcast, published as a
@@ -13,8 +13,8 @@
 # G2 identities are read from Infisical prod /shared/apple/signing-caf73-20261005-e4rd77v8r4 into a
 # temporary keychain that is deleted on exit; no certificates are minted. Upload and notarization
 # use the studio ASC key 8BNZ87QD3D. Sparkle's EdDSA key is Infisical prod /hermes/ci.
-# In a Buildkite job (BUILDKITE=true) the same secrets come from the cluster's mirrors instead,
-# read one at a time with `buildkite-agent secret get` and given to the redactor before anything
+# In GitHub Actions (GITHUB_ACTIONS=true) the same secrets come from the `release` environment
+# instead, one owner-only file each in HERMES_CI_SECRETS_DIR, masked in the log before anything
 # prints (see "Secrets" below and docs/releasing.md); without it the Mac's Infisical login is used.
 # Release builds are the real "Hermes" (co.caffeinatedcode.hermes) with no demo code; the demo
 # lives only in Debug ("Hermes Dev", co.caffeinatedcode.hermes.dev).
@@ -77,42 +77,68 @@ AUTH=(-authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" 
 mkdir -p "$OUT"
 log() { printf '\n--- %s\n' "$*"; }
 
-# --- Secrets: the Mac's Infisical login, or the Buildkite job's cluster secrets ----------------------
+# --- Secrets: the Mac's Infisical login, or the GitHub Actions job's secret files -------------------
 # >>> secrets (sourced on its own by the static checks in docs/releasing.md)
 # Values never reach argv, the environment of a build tool, or a log: each is read into a pipe or
-# an owner-only file, and in Buildkite given to the redactor before anything else runs.
-if [ "${BUILDKITE:-}" = true ]; then
-  command -v buildkite-agent >/dev/null || { echo "BUILDKITE is set but buildkite-agent isn't on PATH"; exit 1; }
+# an owner-only file. In GitHub Actions (.github/workflows/release.yml) each comes from its own
+# owner-only file in HERMES_CI_SECRETS_DIR, which an earlier step wrote from the `release`
+# environment's secrets, and each line of it, or of anything decoded from it, is masked in the log
+# before anything else runs.
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  [ -n "${HERMES_CI_SECRETS_DIR:-}" ] && [ -d "$HERMES_CI_SECRETS_DIR" ] && [ ! -L "$HERMES_CI_SECRETS_DIR" ] \
+    || { echo "GITHUB_ACTIONS is set but HERMES_CI_SECRETS_DIR isn't a folder of secret files"; exit 1; }
+  [ "$(stat -f %Lp "$HERMES_CI_SECRETS_DIR")" = 700 ] || { echo "HERMES_CI_SECRETS_DIR must be owner-only (0700)"; exit 1; }
   CI_RELEASE=1
 else
   CI_RELEASE=0
 fi
-cluster_secrets() { # <KEY[=CLUSTER_NAME]>… → one JSON object of KEY: value
+mask_lines() { # stdin: each non-blank line masked in the GitHub Actions log (nothing printed anywhere else)
+  [ "${GITHUB_ACTIONS:-}" = true ] || { cat >/dev/null; return 0; }
+  # The runner reads workflow commands from stderr too, so stdout stays free for the JSON pipes.
   python3 -I -c '
-import json, subprocess, sys
+import sys
+for line in sys.stdin.read().splitlines():
+    if line.strip():
+        sys.stderr.write("::add-mask::" + line.strip() + "\n")
+'
+}
+ci_secrets() { # <KEY[=FILE_NAME]>… → one JSON object of KEY: value, each read from HERMES_CI_SECRETS_DIR
+  python3 -I -c '
+import json, os, stat, sys
+folder = os.environ["HERMES_CI_SECRETS_DIR"]
+mask = os.environ.get("GITHUB_ACTIONS") == "true"
 values = {}
 for spec in sys.argv[1:]:
     key, _, name = spec.partition("=")
     name = name or key
-    got = subprocess.run(["buildkite-agent", "secret", "get", name], capture_output=True, text=True)
-    value = got.stdout.rstrip("\n") if got.returncode == 0 else ""
-    if not value.strip():
-        sys.exit("cluster secret " + name + " is empty or this pipeline may not read it")
-    if subprocess.run(["buildkite-agent", "redactor", "add"], input=value, text=True, capture_output=True).returncode != 0:
-        sys.exit("could not give " + name + " to the redactor")
+    path = os.path.join(folder, name)
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        sys.exit("secret " + name + " is missing; add it to the release environment")
+    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+        sys.exit("secret file " + name + " must be a plain owner-only file")
+    with open(path, encoding="utf-8") as handle:
+        value = handle.read().strip()
+    if not value:
+        sys.exit("secret " + name + " is empty; add it to the release environment")
+    if mask:
+        for line in value.splitlines():
+            if line.strip():
+                sys.stderr.write("::add-mask::" + line.strip() + "\n")
     values[key] = value
 json.dump(values, sys.stdout)
 ' "$@"
 }
-secrets_json() { # <Infisical folder> <KEY[=CLUSTER_NAME]>… → the secrets as JSON (Infisical's export, or a KEY: value object)
+secrets_json() { # <Infisical folder> <KEY[=FILE_NAME]>… → the secrets as JSON (Infisical's export, or a KEY: value object)
   local folder="$1"; shift
   if [ "$CI_RELEASE" = 1 ]; then
-    cluster_secrets "$@"
+    ci_secrets "$@"
   else
     infisical export --projectId "$INFISICAL_PROJECT" --env prod --path "$folder" --format json 2>/dev/null
   fi
 }
-secret_file() { # <Infisical folder> <KEY[=CLUSTER_NAME]> <file>: one secret, trimmed, into an owner-only file
+secret_file() { # <Infisical folder> <KEY[=FILE_NAME]> <file>: one secret, trimmed, into an owner-only file
   secrets_json "$1" "$2" | KEY="${2%%=*}" OUT_FILE="$3" python3 -I -c '
 import json, os, sys
 data = json.load(sys.stdin)
@@ -126,25 +152,31 @@ os.write(fd, value.encode())
 os.close(fd)
 '
 }
-ci_asc_key() { # <work dir>: the cluster's ASC key as AuthKey_<id>.p8 there, once it is known to be this script's key
+ci_asc_key() { # <work dir>: the job's ASC key as AuthKey_<id>.p8 there, once it is known to be this script's key
   secret_file - ASC_KEY_ID "$1/asc-key-id"
   secret_file - ASC_ISSUER_ID "$1/asc-issuer-id"
   [ "$(cat "$1/asc-key-id")" = "$ASC_KEY_ID" ] && [ "$(cat "$1/asc-issuer-id")" = "$ASC_ISSUER_ID" ] \
-    || { echo "the cluster's ASC_KEY_ID or ASC_ISSUER_ID isn't the studio key this script signs with"; exit 1; }
+    || { echo "the release environment's ASC_KEY_ID or ASC_ISSUER_ID isn't the studio key this script signs with"; exit 1; }
   rm -f "$1/asc-key-id" "$1/asc-issuer-id"
   secret_file - ASC_PRIVATE_KEY_B64 "$1/asc-key.b64"
   ASC_KEY_PATH="$1/AuthKey_${ASC_KEY_ID}.p8"
   (umask 077 && base64 -d < "$1/asc-key.b64" > "$ASC_KEY_PATH") || { echo "ASC_PRIVATE_KEY_B64 isn't base64"; exit 1; }
   rm -P -f "$1/asc-key.b64"
   grep -q -- '-----BEGIN PRIVATE KEY-----' "$ASC_KEY_PATH" || { echo "ASC_PRIVATE_KEY_B64 doesn't decode to a private key"; exit 1; }
-  buildkite-agent redactor add "$ASC_KEY_PATH"
+  # The decoded key is new text the runner hasn't seen; mask its lines too.
+  mask_lines < "$ASC_KEY_PATH"
 }
-github() { # <command…>: gh or git, with the job's GitHub token in that command's environment alone (Buildkite)
+ci_shred_secrets() { # the secret files the job wrote, once nothing needs them (GitHub Actions)
+  [ "$CI_RELEASE" = 1 ] || return 0
+  find "$HERMES_CI_SECRETS_DIR" -type f -exec rm -P -f {} + 2>/dev/null || true
+  rm -rf "$HERMES_CI_SECRETS_DIR"
+}
+github() { # <command…>: gh or git, with the job's GitHub token in that command's environment alone (GitHub Actions)
   if [ "$CI_RELEASE" = 1 ]; then GH_TOKEN="$(cat "$GITHUB_TOKEN_FILE")" "$@"; else "$@"; fi
 }
 # <<< secrets
 
-log "Hermes $VERSION ($BUILD_NUMBER)$([ $DRY_RUN = 1 ] && echo ' — dry run')$([ "$CI_RELEASE" = 1 ] && echo " — Buildkite job ${BUILDKITE_JOB_ID:-}")"
+log "Hermes $VERSION ($BUILD_NUMBER)$([ $DRY_RUN = 1 ] && echo ' — dry run')$([ "$CI_RELEASE" = 1 ] && echo " — GitHub Actions run ${GITHUB_RUN_ID:-}")"
 if [ "$CI_RELEASE" = 0 ]; then
   [ -r "$ASC_KEY_PATH" ] || { echo "missing ASC key $ASC_KEY_PATH"; exit 1; }
 fi
@@ -158,9 +190,9 @@ fi
 # Archives build in a DerivedData of their own, so the Sparkle sign_update below is the one this
 # release resolved, never another app's on a shared Mac.
 RELEASE_DERIVED_DATA="$PWD/build/DerivedData-release"
-# In Buildkite, anything shaped like a credential stays out of what xcodebuild prints: Xcode turns
-# the environment into build settings, and its logs are kept as artifacts, which the redactor never
-# sees. The job's own token is one; an agent hook could add more. Names only, never values.
+# In GitHub Actions, anything shaped like a credential stays out of what xcodebuild prints: Xcode
+# turns the environment into build settings, and its logs are kept as artifacts, which the log's
+# masking never sees. The runner's own tokens are some; an action could add more. Names only.
 XCB=(xcodebuild)
 if [ "$CI_RELEASE" = 1 ]; then
   XCB=(env)
@@ -177,9 +209,9 @@ command -v xcodegen >/dev/null && xcodegen generate --quiet
 # --- Signing keychain (escrowed identities, temporary) ---------------------------------------
 WORK="$(umask 077; mktemp -d -t hermes-release)"
 KEYCHAIN="$WORK/signing.keychain-db"
-# In Buildkite the keychain is the job's own, under a name the next job finds and deletes if this one
-# was killed outright (.buildkite/steps/release.sh), alone in the search list and the default.
-[ "$CI_RELEASE" = 1 ] && KEYCHAIN="$HOME/Library/Keychains/hermes-release-${BUILDKITE_JOB_ID:-$$}.keychain-db"
+# In GitHub Actions the keychain is the run's own, alone in the search list and the default. The
+# runner is a fresh Mac each run, so a killed run leaves nothing behind for the next.
+[ "$CI_RELEASE" = 1 ] && KEYCHAIN="$HOME/Library/Keychains/hermes-release-${GITHUB_RUN_ID:-$$}.keychain-db"
 ORIGINAL_KEYCHAINS=()
 while IFS= read -r line; do ORIGINAL_KEYCHAINS+=("$(echo "$line" | tr -d '" ')"); done < <(security list-keychains -d user)
 ORIGINAL_DEFAULT="$(security default-keychain -d user 2>/dev/null | tr -d '" ' || true)"
@@ -209,6 +241,7 @@ cleanup() {
   fi
   find "$WORK" -type f -exec rm -P -f {} + 2>/dev/null || true
   rm -rf "$WORK"
+  ci_shred_secrets
 }
 trap cleanup EXIT
 # A killed release (an ended session, Ctrl-C) must still delete the signing keychain: bash skips
@@ -217,10 +250,10 @@ trap 'exit 130' INT HUP
 trap 'exit 143' TERM
 
 if [ "$CI_RELEASE" = 1 ]; then
-  log "secrets (Buildkite cluster)"
+  log "secrets (GitHub Actions release environment)"
   ci_asc_key "$WORK"
   AUTH=(-authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
-  # No asc profile or keychain on the agent: the key comes from this job alone.
+  # No asc profile or keychain on the runner: the key comes from this job alone.
   ASC=(env -u ASC_PROFILE ASC_CONFIG_PATH="$WORK/asc-config.json" ASC_KEY_ID="$ASC_KEY_ID" ASC_ISSUER_ID="$ASC_ISSUER_ID" ASC_PRIVATE_KEY_PATH="$ASC_KEY_PATH" asc)
   if [ $DRY_RUN = 0 ]; then
     GITHUB_TOKEN_FILE="$WORK/github-token"
@@ -239,7 +272,7 @@ KEYCHAIN_SETTINGS="-lut 7200 "
 [ "$CI_RELEASE" = 1 ] && KEYCHAIN_SETTINGS=""
 secrets_json "$ESCROW" APPLE_DISTRIBUTION_CERT_BASE64 APPLE_DISTRIBUTION_CERT_PASSWORD \
     DEVELOPER_ID_APPLICATION_CERT_BASE64 DEVELOPER_ID_APPLICATION_CERT_PASSWORD \
-  | WORK="$WORK" KEYCHAIN="$KEYCHAIN" KEYCHAIN_SETTINGS="$KEYCHAIN_SETTINGS" REDACT="$CI_RELEASE" python3 -c '
+  | WORK="$WORK" KEYCHAIN="$KEYCHAIN" KEYCHAIN_SETTINGS="$KEYCHAIN_SETTINGS" MASK="$CI_RELEASE" python3 -c '
 import base64, json, os, secrets, subprocess, sys
 data = json.load(sys.stdin)
 rows = data if isinstance(data, list) else data.get("secrets", data)
@@ -252,10 +285,11 @@ OPENSSL = next((path for path in ("/opt/homebrew/opt/openssl@3/bin/openssl", "/o
 if not OPENSSL:
     sys.exit("OpenSSL 3 not found (brew install openssl@3)")
 def one_time_password():
-    # Made here and never printed; in Buildkite still given to the redactor, in case a tool echoes it.
+    # Made here and never printed; in GitHub Actions still masked in the log, in case a tool echoes it.
     password = secrets.token_hex(24)
-    if os.environ.get("REDACT") == "1":
-        subprocess.run(["buildkite-agent", "redactor", "add"], input=password, text=True, capture_output=True, check=True)
+    if os.environ.get("MASK") == "1":
+        sys.stderr.write("::add-mask::" + password + "\n")
+        sys.stderr.flush()
     return password
 def write_private(path, payload):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -305,7 +339,7 @@ for cert in ("AppleWWDRCAG3.cer", "DeveloperIDG2CA.cer"):
 security(f"set-key-partition-list -S apple-tool:,apple:,codesign: -s -k {quoted(password)} {quoted(keychain)}")
 '
 if [ "$CI_RELEASE" = 1 ]; then
-  # Alone in the search list: a shared agent's other keychains make codesign fail (errSecInternalComponent).
+  # Alone in the search list: other keychains in it can make codesign fail (errSecInternalComponent).
   security list-keychains -d user -s "$KEYCHAIN"
   security default-keychain -d user -s "$KEYCHAIN"
 else
@@ -631,9 +665,9 @@ if [ $DRY_RUN = 0 ]; then
       echo "source: CHANGELOG.md already has build $BUILD_NUMBER"
     else
       GIT_ID=(-c "user.name=$GIT_NAME" -c "user.email=$GIT_EMAIL")   # the repository's commit identity
-      # In Buildkite the push signs in through gh with the job's token, never a token in a URL, and
-      # goes over https whatever URL the pipeline cloned from: credential helpers serve https alone,
-      # so an SSH origin would use the agent's own key instead.
+      # In GitHub Actions the push signs in through gh with the release token, never a token in a URL
+      # (the checkout keeps no credentials of its own), and goes over https to the source repository
+      # by name: credential helpers serve https alone.
       PUSH_AUTH=() PUSH_REMOTE=origin
       if [ "$CI_RELEASE" = 1 ]; then
         PUSH_AUTH=(-c credential.helper= -c 'credential.helper=!gh auth git-credential')
