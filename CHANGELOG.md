@@ -31,6 +31,17 @@ The first public beta, for iPhone, iPad and Mac.
   notifications, pairing links only Hermes opens, and content that can't approve commands or reach
   your network.
 
+### Build 2612120704 (December 12, 2026)
+
+- **Push:** open incomplete approval previews in the app
+- **Bots:** message a Bot from the Home Screen's quick actions
+- **Setup:** show gateway relay status and warn before restarting active chats
+- **Mac:** smoother panel transitions, lower streaming CPU, and bounded chat memory
+- **Mac:** keep the Routines toolbar button stable when resizing a narrow window
+- **Chat:** explain gateway storage, draining, and thread-move refusals in plain words
+- **Group chats:** edit members mid-chat, view reply tools, track teammates, and discard stopped turns
+- **Chats:** add subtle row separators and a running indicator rail
+
 ### Build 2612110204 (December 11, 2026)
 
 - **Duo:** sheets open in the book's right half, the outer display's sheets use the side bar, VoiceOver reads times in full, and sidebar states and the footer stop covering rows
