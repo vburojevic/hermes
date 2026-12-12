@@ -166,6 +166,10 @@ final class AppsAndToolsModel {
     private(set) var busy: Set<String> = []
     var consent: UpdateConsent?
     var pluginNotes: PluginNotes?
+    /// A restart from Try Again waiting on the running-replies warning (`alertRestartRunning`).
+    var pendingRestart: PendingRestart?
+    /// Try Again on a failed restart is reading whether replies run (up to 3 s).
+    @ObservationIgnored private var isConfirmingRestart = false
 
     init(workspace: BotWorkspace) {
         self.workspace = workspace
@@ -282,11 +286,12 @@ final class AppsAndToolsModel {
             await withTaskGroup(of: (String, Result<ConnectorToolList, any Error>).self) { group in
                 for row in rows where row.connected {
                     group.addTask {
-                        do {
-                            return (row.connector, .success(try await client.tools(of: row.connector)))
-                        } catch {
-                            return (row.connector, .failure(error))
-                        }
+                        // Built first and returned once: at -O, Swift 6.4 drops the key from a tuple
+                        // returned both in a `do` that awaits and in its `catch` (swiftlang/swift#92698),
+                        // and the loop below then read a string nobody wrote, which crashed Skills.
+                        let list: Result<ConnectorToolList, any Error>
+                        do { list = .success(try await client.tools(of: row.connector)) } catch { list = .failure(error) }
+                        return (row.connector, list)
                     }
                 }
                 for await (slug, list) in group {
@@ -434,9 +439,23 @@ final class AppsAndToolsModel {
             workspace?.setup.followRestart()
             return true
         } catch {
-            say(.pluginRestart(error, gateway: gatewayName)) { _ = await self.restartGateway() }
+            say(.pluginRestart(error, gateway: gatewayName)) { await self.restartAgain() }
             return false
         }
+    }
+
+    /// Try Again on a restart that failed asks first while replies run, like every other
+    /// Restart Gateway (`SetupCenter.confirmingRestart`). A second tap while the running replies
+    /// are read, or while the warning is up, starts nothing more.
+    private func restartAgain() async {
+        guard !isConfirmingRestart, pendingRestart == nil else { return }
+        guard let setup = workspace?.setup else {
+            _ = await restartGateway()
+            return
+        }
+        isConfirmingRestart = true
+        defer { isConfirmingRestart = false }
+        pendingRestart = await setup.confirmingRestart { _ = await self.restartGateway() }
     }
 
     /// Which toolsets still need a key. A failed read says so, rather than showing that none
