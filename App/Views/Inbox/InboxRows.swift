@@ -29,7 +29,7 @@ struct ChatInboxRow: View {
             title: session.displayTitle,
             date: date,
             strong: strong,
-            live: line?.isLive == true && line?.needsYou == false,
+            live: InboxRowChrome.showsRail(for: line),
             muted: muted,
             pinned: session.pinned,
             badge: badge,
@@ -202,6 +202,7 @@ struct InboxRowLayout<Line: View>: View {
     /// Semibold: unread, running, or a Bot's name.
     let strong: Bool
     var emphasizeTime: Bool?
+    /// Hermes is working on it: the still rail in the leading padding (`chatRowLive`).
     let live: Bool
     var routine = false
     let muted: Bool
@@ -218,16 +219,12 @@ struct InboxRowLayout<Line: View>: View {
             if dynamicTypeSize.isAccessibilitySize {
                 // At the accessibility sizes the time and marks beside the title left it a word
                 // or two, so they get the line under it (`docs/inbox.md` §6).
-                HStack(spacing: 6) {
-                    liveDot
-                    titleText
-                }
+                titleText
                 if hasMeta {
                     HStack(spacing: 6) { meta }
                 }
             } else {
                 HStack(spacing: 6) {
-                    liveDot
                     titleText
                     meta
                 }
@@ -239,16 +236,17 @@ struct InboxRowLayout<Line: View>: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: strong)
-        .animation(.easeOut(duration: 0.2), value: live)
         .frame(minHeight: InboxMetrics.rowHeight - 18)
-    }
-
-    @ViewBuilder
-    private var liveDot: some View {
-        if live {
-            LiveDot()
-                .transition(.scale.combined(with: .opacity))
+        .overlay(alignment: .leading) {
+            // In the row's leading padding, outside the text, so nothing in the row moves for it.
+            if live {
+                LiveRail()
+                    .padding(.vertical, InboxMetrics.railTrim)
+                    .offset(x: InboxMetrics.railInset - SidebarMetrics.rowPadding)
+                    .transition(.opacity)
+            }
         }
+        .animation(.easeOut(duration: 0.2), value: live)
     }
 
     private var titleText: some View {
