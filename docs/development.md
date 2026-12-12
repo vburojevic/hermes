@@ -57,10 +57,10 @@ folder, so a queued item it hasn't opened since stays in the shared folders too.
 
 ### Releases
 
-Official releases are signed and shipped by the studio's Buildkite pipeline `hermes-release`, on its
-own Mac mini's agent (`.buildkite/release.yml`, which runs `Scripts/release.sh`), with a trusted
-MacBook as the fallback while that pipeline is new. Both need the studio's keys, so neither runs
-anywhere else; [releasing.md](releasing.md) says how, a dry run first. Forks release with their own
+Official releases are signed and shipped by the Release workflow (`.github/workflows/release.yml`,
+which runs `Scripts/release.sh` on a GitHub-hosted Mac), started by hand, with a trusted MacBook as
+the fallback. Both need the studio's keys, which only the workflow's `release` environment and that
+MacBook have; [releasing.md](releasing.md) says how, a dry run first. Forks release with their own
 team and their own tools.
 
 ## Test
@@ -183,27 +183,38 @@ with the `-HERMES_BOOTSTRAP_*` flags and its own `CFFIXED_USER_HOME`. Two second
 both are empty, the turn still runs, and the mock prints the question behind a block quote of "Blog
 published". `-HERMES_FOLLOWUP_MODE background` does the same for Run in Background.
 
-## Checks on main
+## Checks
 
-Every commit to `main` runs the checks in the studio's Buildkite pipeline `hermes-checks`, on its
-own Mac mini's agent (the self-hosted `macos` queue, never a Buildkite-hosted Mac):
-`.buildkite/checks.yml` runs `.buildkite/steps/checks.sh`, which runs
+Every pull request to `main` and every commit on `main` runs the CI workflow
+(`.github/workflows/ci.yml`) on GitHub's own runners. The repository is public, so they cost
+nothing, and nothing that runs there holds a secret: the builds sign ad hoc and the workflow can
+only read the repository. A pull request runs only the jobs its files touch; a commit on `main`
+runs them all.
 
-- `xcodegen generate`, then `swift test` in Packages/HermesKit;
-- the relay's tests (`npm ci && npm test` in Relay);
-- the iPhone (`generic/platform=iOS Simulator`) and Mac Debug builds, which fail on any warning in
-  our own files (`Scripts/check-build-warnings.sh <log>` checks a build's log the same way).
+- **Relay**: `npm ci`, `npm run typecheck` and `npm test` in Relay.
+- **Mock tests**: `python3 -I -m unittest discover -s Tools/mock-hermes/tests`.
+- **Plugin tests**: the two plugins' tests against a Hermes Agent checkout pinned in the workflow
+  (`HERMES_AGENT_REF`), in its own `uv` environment, with a throwaway `HOME` and `HERMES_HOME`.
+- **Swift tests**: `swift test` in Packages/HermesKit, on a macOS runner with Xcode 27.2 selected.
+- **iPhone and Mac builds**: `xcodegen generate`, then the Debug build for
+  `generic/platform=iOS Simulator` and for `platform=macOS`, which fail on any warning in our own
+  files (`Scripts/check-build-warnings.sh <log>` checks a build's log the same way). A failed
+  build's log is kept as the run's artifact.
+- **CI** sums them up, and it's the one check a pull request must pass: it fails when any job
+  failed or was cancelled, and passes when the rest passed or had nothing to check.
 
-The builds sign ad hoc, with no signing identity, and the pipeline has no secrets. The agent
-builds with the mini's selected Xcode (it follows `xcode-select`), and the job's log starts with
-its version. The job runs in the mini's desktop session, where the Keychain tests reach the login
-keychain, and never during a release, which swaps that keychain out while it signs.
+Each macOS job's log starts with the Xcode and Swift versions and the free disk space. Swift
+packages and the plugin environment are cached between runs.
 
-Pull requests, forks, tags and other branches are never built, on purpose. The repository is
-public and the mini holds the studio's signing keys, so code that hasn't been merged doesn't run
-there. The pipeline's settings build `main` only, and the step and the script each refuse anything
-else as well. Before you open a pull request, run the commands under [Build](#build) and
-[Test](#test) yourself.
+The PR Check workflow (`.github/workflows/pr-check.yml`) runs the **PR Screenshots** check on every
+pull request: when it changes UI files (`App/Views`, `App/Design`, `Push` or an asset catalog), its
+description needs before and after screenshots or recordings (at least two, dragged in so GitHub
+hosts them) or a ticked **Non-visual change** box. It also refuses a description with a home folder
+path in it or the template's hints left in its summary. `.github/scripts/check-pr-screenshots.py`
+does the checking, and its message says what to add.
+
+Before you open a pull request, run the commands under [Build](#build) and [Test](#test) yourself:
+CI checks the same things, but a run takes a while.
 
 ## Run without a real gateway
 

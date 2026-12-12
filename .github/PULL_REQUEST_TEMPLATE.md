@@ -4,7 +4,10 @@
 
 ## Screenshots
 
-<!-- Before and after, for anything visible. iPhone, iPad and Mac where they differ. -->
+<!-- Before and after, for anything visible. iPhone, iPad and Mac where they differ. Drag them in
+here so GitHub hosts them. If you changed UI files but nothing visible, tick the box below. -->
+
+- [ ] Non-visual change
 
 ## Checked
 
