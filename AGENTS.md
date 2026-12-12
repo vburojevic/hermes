@@ -23,8 +23,8 @@ without a real Hermes or a paid model.
 | `Tools/hermes-app-push/` | The Hermes Agent plugin that sends notices to the relay. Published to `vburojevic/hermes-app-push` with `Scripts/publish-push-plugin.sh`. |
 | `Tools/hermes-app-widgets/` | The Hermes Agent plugin for widgets agents send to the app: the `widget` tool, its checks and store, and plain text on other platforms. Published to `vburojevic/hermes-app-widgets` with `Scripts/publish-widgets-plugin.sh`. |
 | `Tools/IconGen/` | Renders the app icons from the same path the UI draws. |
-| `Scripts/release.sh` | The maintainers' release (TestFlight, including the public beta, + notarized Mac DMG). Needs the studio's signing escrow; never run it unless asked. |
-| `.buildkite/` | Where releases run: the `hermes-release` pipeline on the studio Mac mini's self-hosted `macos` queue (never a Buildkite-hosted Mac), started by hand, a dry run first. Its job runs `Scripts/release.sh`, which reads its secrets from the cluster there (docs/releasing.md). |
+| `Scripts/release.sh` | The maintainers' release (TestFlight, including the public beta, + notarized Mac DMG), run by the Release workflow. Needs the studio's signing escrow; never run it unless asked. |
+| `.github/` | GitHub Actions: `ci.yml` (relay, mock and plugin tests, `swift test`, the iPhone and Mac builds, summed up as the required `CI` check) and `pr-check.yml` (PR Screenshots) on every pull request and on `main`; `release.yml`, the Release workflow, started by hand, a dry run first, which runs `Scripts/release.sh` with the secrets of the `release` environment (docs/releasing.md). |
 
 ## Build and test
 

@@ -47,7 +47,10 @@ for help. When an idea is accepted it becomes an issue, and the
    - the iPhone and Mac builds succeed with no new warnings;
    - you've seen it work against the mocks on iPhone, iPad and Mac, in light and dark.
 6. Open a pull request saying what changed for the person using the app, with before and after
-   screenshots for anything visible.
+   screenshots for anything visible. Drag them into the description so GitHub hosts them. If you
+   changed UI files but nothing visible, tick **Non-visual change** instead.
+7. Wait for the checks. **CI** runs the tests and both builds, and **PR Screenshots** checks the
+   description; each says what to fix when it fails ([docs/development.md](docs/development.md#checks)).
 
 ## Style
 
