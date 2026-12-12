@@ -5,7 +5,7 @@ import Foundation
 /// one pick away in the filter's Show section.
 public enum SessionOrigin: Sendable, Equatable {
     /// Started here, in Hermes Desktop or by another API client: no source, `api_server`,
-    /// `desktop` or `hermes_app`.
+    /// `desktop`, `hermes_app` or `gui`.
     case thisApp
     /// A scheduled task's run: `cron`, the source Hermes's scheduler gives every run.
     case scheduled
@@ -13,7 +13,9 @@ public enum SessionOrigin: Sendable, Equatable {
     /// `discord`…), an editor (`acp`), the Board's workers (`kanban`) and the rest.
     case otherPlatform
 
-    private static let thisAppSources: Set<String> = ["", "api_server", "desktop", "hermes_app"]
+    /// `gui` is the source this app's own chats carry on Hermes Agent 1.0 (`SessionWire.chatSource`),
+    /// so a chat opened here stays in the default list instead of hiding under Other Platforms.
+    private static let thisAppSources: Set<String> = ["", "api_server", "desktop", "hermes_app", "gui"]
 
     public init(source: String?) {
         let source = source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
