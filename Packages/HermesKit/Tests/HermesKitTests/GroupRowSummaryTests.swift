@@ -169,3 +169,99 @@ struct GroupRowSummaryTests {
         #expect(RoomRowLine.newer(nil, listed) == listed)
     }
 }
+
+/// What a group chat's transcript adds in Hermes 1.0: members changed mid-chat, each reply's tools
+/// and the messages a member waits on (`docs/bots-groups-skills.md` §2).
+@Suite("Group transcript extras")
+struct GroupTranscriptExtrasTests {
+    static func json(_ text: String) throws -> JSONValue { try #require(JSONValue.parse(text)) }
+
+    static func event(_ seq: Int, _ kind: String, _ payload: JSONValue, member: String? = nil, eventID: String? = nil) -> RoomEvent {
+        RoomEvent(seq: seq, kind: kind, actorKind: member == nil ? "gateway" : "member", actorID: member,
+                  payload: payload, createdAt: Date(timeIntervalSince1970: 1_800_000_000 + Double(seq)), eventID: eventID)
+    }
+
+    @Test("A members change names who joined and who left, by the names the event gave")
+    func membersChanged() throws {
+        let payload = try Self.json("""
+        {"previous_members":[{"member_id":"writer","handle":"writer"},{"member_id":"ops","handle":"ops","display_name":"Ops"}],
+         "members":[{"member_id":"writer","handle":"writer"},{"member_id":"scout","handle":"scout","display_name":"Scout"}]}
+        """)
+        let items = RoomTranscript.build([Self.event(1, "room.members_changed", payload)])
+        guard case .membersChanged(_, let joined, let left)? = items.first else {
+            Issue.record("no divider: \(items)")
+            return
+        }
+        #expect(joined == ["Scout"])
+        #expect(left == ["Ops"])
+        #expect(RoomTranscript.membersChangedText(joined: joined, left: left) == "Scout joined · Ops left")
+        #expect(RoomTranscript.membersChangedText(joined: ["Scout", "Ops"], left: []) == "Scout and Ops joined")
+        // A change that moved no one (a reorder) draws nothing.
+        let same = try Self.json(#"{"previous_members":[{"member_id":"writer"}],"members":[{"member_id":"writer"}]}"#)
+        #expect(RoomTranscript.build([Self.event(2, "room.members_changed", same)]).isEmpty)
+    }
+
+    @Test("A Bot that left keeps the name its last member change gave it")
+    func formerMembers() throws {
+        let first = try Self.json("""
+        {"previous_members":[{"member_id":"ops","handle":"ops","display_name":"Ops (old)"}],
+         "members":[{"member_id":"ops","handle":"ops","display_name":"Ops"}]}
+        """)
+        let second = try Self.json("""
+        {"previous_members":[{"member_id":"ops","handle":"ops","display_name":"Ops"}],
+         "members":[{"member_id":"scout","handle":"scout","display_name":"Scout"}]}
+        """)
+        let former = RoomTranscript.formerMembers([
+            Self.event(5, "room.members_changed", second), Self.event(1, "room.members_changed", first),
+        ])
+        #expect(former["ops"]?.name == "Ops")
+        #expect(former["scout"]?.name == "Scout")
+        #expect(RoomTranscript.formerMembers([]).isEmpty)
+    }
+
+    @Test("Tools land on the reply Hermes names, or else on that member's latest reply")
+    func toolsByReply() throws {
+        let reply = Self.event(3, "message.member", .object(["member_id": .string("writer"), "text": .string("Done")]), member: "writer", eventID: "ev-9")
+        let named = Self.event(4, "turn.tools", try Self.json("""
+        {"member_id":"writer","message_event_id":"ev-9","tools":[{"name":"web_search","status":"ok","duration_s":1.5},{"name":"terminal","status":"error"}],"omitted":4}
+        """), member: "writer")
+        let early = Self.event(2, "turn.tools", try Self.json(#"{"member_id":"ops","tools":[{"name":"read_file"}]}"#), member: "ops")
+        let tools = RoomTranscript.tools([named, reply, early])
+        let record = try #require(tools["e3"])
+        #expect(record.count == 2)
+        #expect(record.failures == 1)
+        #expect(record.summary == "Used 2 tools · 1 failed")
+        #expect(record.spokenSummary(name: "Ada") == "Ada used 2 tools, 1 failed")
+        #expect(record.omittedText == "4 more not listed")
+        #expect(record.spokenOmitted == "4 more tools not listed")
+        // Ops had no reply before its record, so it shows nowhere.
+        #expect(tools.count == 1)
+        #expect(RoomTools.parse(try Self.json(#"{"tools":[],"omitted":3}"#)) == nil)
+    }
+
+    @Test("Deliveries read their state, and the waiting line names each teammate once")
+    func deliveries() throws {
+        let list = BotDelivery.list(try Self.json("""
+        {"deliveries":[
+          {"delivery_id":"d1","target":"ops","target_handle":"ops","state":"working","since":1800000000,"preview":"Check\\nthe backups"},
+          {"delivery_id":"d2","target":"research","state":"waiting_on_you","preview":"Approve"},
+          {"delivery_id":"d3","target":"ops","state":"queued","preview":"Again"},
+          {"delivery_id":"d4","target":"qa","state":"failed","reason":"unknown_outcome","preview":"Test"},
+          {"delivery_id":"d5","target":"qa","state":"teleported","preview":"?"}
+        ]}
+        """))
+        #expect(list.map(\.id) == ["d1", "d2", "d3", "d4"])
+        #expect(list.map(\.look) == [.working, .needsYou, .queued, .mayHaveActed])
+        #expect(list[0].preview == "Check the backups")
+        #expect(list[0].status(now: Date(timeIntervalSince1970: 1_800_000_065)).hasPrefix("Working · "))
+        #expect(list[3].note(targetName: "QA") == "QA may have acted on it. Hermes won't send it again.")
+        #expect(!list[3].isOpen)
+        let names = ["ops": "Ops", "research": "Research Buddy"]
+        let line = BotDelivery.waitingLine(name: "Ada", on: list) { names[$0.target] ?? $0.targetHandle }
+        #expect(line == "Ada is waiting on Ops and Research Buddy")
+        #expect(BotDelivery.waitingLine(name: "Ada", on: [list[3]]) { $0.target } == nil)
+        #expect(BotDelivery.askedText(1) == "Asked 1 teammate")
+        #expect(BotDelivery.askedText(2) == "Asked 2 teammates")
+        #expect(BotDelivery.waitingTag(2) == "Waiting on 2")
+    }
+}
