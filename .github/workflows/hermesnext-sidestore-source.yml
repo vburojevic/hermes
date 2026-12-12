@@ -1,0 +1,41 @@
+name: HermesNext SideStore Source
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/hermesnext-sidestore-source.yml']
+  release:
+    types: [published]
+  workflow_run:
+    workflows: ['HermesNext iOS']
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: hermesnext-sidestore-source
+  cancel-in-progress: false
+jobs:
+  update:
+    if: github.repository == 'Whale7-git/HermesNext' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') && (github.event_name != 'release' || !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: sidestore-source
+      - name: Verify public release and update the feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 sync_source.py
+      - name: Publish only changed feed metadata
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- source.json; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- source.json
+          git commit -m 'Refresh HermesNext SideStore feed'
+          git push origin HEAD:refs/heads/sidestore-source
