@@ -294,6 +294,19 @@ A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (t
   input level.
 - **Sounds** (`HermesVoiceEngine.cue`): a soft rise on start and after a phone call, a tick when
   a turn is sent, a fall on end. Off with Sounds and haptics off.
+- **The working sound** (`WorkingCue` in HermesKit decides, `TalkWorkingSound` plays): while
+  Hermes works on a turn (Working, §4.3), with either engine (not Realtime on the Mac, below),
+  a soft low pulse every 2.8 s once
+  it has worked for 2 s, so a quick answer stays silent and a long one doesn't sound like a
+  dropped call. A new tool step gives a lighter tick instead, never within 0.8 s of the last
+  sound. It stops at once, and its wait starts again, when the Bot speaks, the person speaks or
+  the call is muted, and ends with the turn, the call or the setting (Working sound, and Sounds
+  and haptics). It is made in code, about 5% of full volume, and plays on its own player in the
+  call's engine, so the echo canceller hears it; `TalkEars` skips the microphone's frames while
+  it sounds and for 0.15 s after, as it does a muted microphone, so it never makes a turn, a
+  barge-in or a stop. On the Mac, Realtime runs on WebRTC's own audio (§4.1), whose echo
+  canceller never hears the call's engine, so GPT-Live would take the pulse for the person:
+  there the call stays quiet while Hermes works, and the footer says so.
 - From the end of speech to the first audio, and from the call starting to Listening, are logged
   (category `talk`) and shown with `-HERMES_TALK_LATENCY YES`. The call takes the microphone while
   it asks whether Realtime runs, and doesn't wait for the voice's warm-up lease.
@@ -447,6 +460,34 @@ Settings → Voice & Audio → Hey Hermes (off by default) starts a call by voic
   else has the microphone the line reads "Paused while <who> uses the microphone"
   (`docs/errors.md` §9.4).
 
+### 4.7 Ending a call by voice
+
+Settings → Voice & Audio → End call by voice (on by default): saying "hang up" or a closing
+ends the call (`EndCallIntent`, in HermesKit).
+
+- **What ends it:** "hang up", "end call", "end the call", "hang up the call" and the like, or a
+  farewell ("goodbye", "bye for now", "see you later, bye", "good night"), with any of "okay",
+  "alright", "so", "thanks" or the Bot's name around them. "That's all" or "we're done" alone
+  could answer a question, so they end the call only with thanks or "for now" ("that's all,
+  thanks", "that's all for now", "we're done, thanks").
+- **What never ends it:** a question ("how do I end a call?"), a negation ("don't hang up yet"),
+  talk about hanging up ("can you explain how hang up works", "before we hang up, check …"),
+  or a farewell inside a longer request: every word of the turn has to belong to a closing, and
+  a closing is at most 10 words. Thanks alone, "okay" and the stop words never end a call.
+- **Heard when:** only on the person's settled turns (`EndCallTracker`, in HermesKit, with
+  tests). With Hermes Voice, never on words heard while the Bot speaks (its echo could say
+  goodbye). With Realtime, on the person's turn once GPT-Live starts answering it, or on its
+  delegation; never on words that start after GPT-Live has spoken for 2.5 s (a barge-in or its
+  echo; a turn's transcript often arrives just after GPT-Live starts answering it).
+- **Then:** the words aren't sent to Hermes. The call says "Ending the call" and waits 0.6 s
+  (1.2 s with Realtime, and up to 2.5 s more while GPT-Live says goodbye), then ends as the End
+  button does, with the end tone.
+- **Called off:** with Realtime, the rest of the turn's transcript is judged with the start,
+  so "Thanks, bye. Actually, check my calendar first" carries on. A turn or a GPT-Live request
+  that arrives while the call waits calls the ending off and goes ahead, unless it is a goodbye
+  too. The notice goes, and the call carries on as before.
+- English only, like the stop words. With the setting off, a closing is an ordinary turn.
+
 ## 5. Dictation
 
 The composer's (`docs/composer.md` §3): on the device (`DictationTranscriber`, punctuation and
@@ -464,8 +505,9 @@ from Settings with a back button. What the gateway has comes first (§6.1): Talk
 messages, Transcribe on the gateway (only while it's chosen) and Hey Hermes, each a status word
 with its symbol and a detail line, and a row that isn't Ready carries its fix, its steps, Check
 Again and Learn More. The design draws them as one Setup section; the app keeps one section per
-feature, each headed with its name. Then the settings. Talk voice, Hey Hermes, Transcription and Sounds and
-haptics have a footer that says what the choice does; Voice Messages and Listen have none.
+feature, each headed with its name. Then the settings. Talk voice, During a call, Hey Hermes,
+Transcription and Sounds and haptics have a footer that says what the choice does; Voice
+Messages and Listen have none.
 Pickers are menus.
 
 | Section | Row | Stored | Values |
@@ -473,6 +515,8 @@ Pickers are menus.
 | Talk voice | Talk engine | device | Realtime / Hermes Voice (the choice is kept when Realtime is missing; the footer says Hermes Voice answers instead) |
 | Talk voice | Hermes’s voice | gateway profile | the Bot voice picker for the gateway's own profile |
 | Talk voice | Answer after a pause of | device | Short / Normal / Long |
+| During a call | Working sound | device | on (`talk.workingSound`; off with Sounds and haptics, §4.2) |
+| During a call | End call by voice | device | on (`talk.endByVoice`, §4.7) |
 | Hey Hermes | Hey Hermes | device | Mac; iPhone and iPad while charging with Hermes open (§4.6) |
 | Voice Messages | Voice replies | device | When I Speak / Always / Never |
 | Voice Messages | Raise to Listen | device | on (iPhone) |
@@ -670,6 +714,11 @@ one-time `?ticket=`; a Bot is `?profile=`.
 - Noise never stops the Bot, and the person can: the Talk noise bench (below) has no false stops,
   and the Bot dips within about 150 ms of the person starting.
 - "Stop" alone interrupts the Bot: it dips as the word starts and stops when the word is heard.
+  It never ends the call.
+- While Hermes works for more than 2 s, a quiet pulse plays; it stops the moment anyone speaks,
+  and it never makes a turn or stops the Bot. Off with Working sound or Sounds and haptics off.
+- "Bye for now" or "hang up" ends the call without sending the words; "don't hang up yet" and
+  "how do I end a call?" don't. Off with End call by voice off.
 - The time from the end of speech to the first audio is in the log and the debug overlay: under
   1.2 s with Realtime and 2 s with Hermes Voice on a good connection.
 - A clarify question can be answered by voice; a secret is never spoken.
