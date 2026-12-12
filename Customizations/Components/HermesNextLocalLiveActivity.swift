@@ -58,11 +58,15 @@ final class HermesNextLocalLiveActivitySettings {
     private static let doneDismissKey = "hermesnext.liveActivityDoneDismissSeconds"
     private static let localNotifyKey = "hermesnext.localCompletionNotificationEnabled"
 
+    var needsBackgroundKeepAlive: Bool {
+        isEnabled || localCompletionNotificationEnabled
+    }
+
     var isEnabled: Bool {
         didSet {
             UserDefaults.standard.set(isEnabled, forKey: Self.enabledKey)
             #if os(iOS)
-            if !isEnabled {
+            if !needsBackgroundKeepAlive {
                 HermesNextLocationKeepAlive.shared.endKeepAlive()
             }
             #endif
@@ -103,10 +107,9 @@ final class HermesNextLocalLiveActivitySettings {
             UserDefaults.standard.set(localCompletionNotificationEnabled, forKey: Self.localNotifyKey)
             #if os(iOS)
             if localCompletionNotificationEnabled {
-                Task {
-                    _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
-                    HermesNextLocationKeepAlive.shared.refreshPermissions()
-                }
+                HermesNextLocationKeepAlive.shared.requestNotificationPermission()
+            } else if !needsBackgroundKeepAlive {
+                HermesNextLocationKeepAlive.shared.endKeepAlive()
             }
             #endif
         }
@@ -329,6 +332,13 @@ final class HermesNextLocationKeepAlive {
 
     private static let requestedAlwaysUpgradeKey = "hermesnext.requestedAlwaysUpgrade"
 
+    func requestNotificationPermission() {
+        Task { @MainActor [weak self] in
+            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            self?.refreshPermissions()
+        }
+    }
+
     func requestPermission() {
         switch authorizationStatus {
         case .notDetermined:
@@ -352,7 +362,7 @@ final class HermesNextLocationKeepAlive {
 
     func beginKeepAlive() {
         let settings = HermesNextLocalLiveActivitySettings.shared
-        guard settings.isEnabled, settings.locationKeepAliveEnabled else { return }
+        guard settings.needsBackgroundKeepAlive, settings.locationKeepAliveEnabled else { return }
         let status = manager.authorizationStatus
         authorizationStatus = status
         guard status == .authorizedAlways || status == .authorizedWhenInUse else { return }

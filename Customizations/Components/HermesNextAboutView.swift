@@ -115,7 +115,9 @@ struct HermesNextCustomizationsView: View {
                                 .foregroundStyle(Theme.primaryText)
                             Text(localLiveActivity.isEnabled
                                 ? String(localized: "On · Keep-alive limit \(localLiveActivity.keepAliveDuration.label)")
-                                : String(localized: "Off · Native Live Activity without APNs"))
+                                : (localLiveActivity.localCompletionNotificationEnabled
+                                    ? String(localized: "Alerts only · Keep-alive limit \(localLiveActivity.keepAliveDuration.label)")
+                                    : String(localized: "Off · Native Live Activity without APNs")))
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                         }
@@ -250,6 +252,16 @@ struct HermesNextLocalLiveActivityView: View {
                             Text(option.label).tag(option)
                         }
                     }
+                }
+                Toggle(isOn: $settings.localCompletionNotificationEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Background Local Notifications")
+                        Text("Notify on background completion, approvals, and questions; off by default to avoid duplicating Bark")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                }
+                if settings.needsBackgroundKeepAlive {
                     Toggle(isOn: $settings.locationKeepAliveEnabled) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("On-Demand Coarse Location Keep-Alive")
@@ -263,14 +275,6 @@ struct HermesNextLocalLiveActivityView: View {
                             ForEach(HermesNextKeepAliveDuration.allCases) { option in
                                 Text(option.label).tag(option)
                             }
-                        }
-                    }
-                    Toggle(isOn: $settings.localCompletionNotificationEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Background Local Notifications")
-                            Text("Notify on background completion, approvals, and questions; off by default to avoid duplicating Bark")
-                                .font(.caption)
-                                .foregroundStyle(Theme.secondaryText)
                         }
                     }
                 }
@@ -302,6 +306,11 @@ struct HermesNextLocalLiveActivityView: View {
                     Text(keepAlive.authorizationLabel)
                         .font(.caption)
                         .foregroundStyle(keepAlive.authorizationStatus == .denied ? Theme.warning : Theme.secondaryText)
+                }
+                if keepAlive.notificationAuthorizationStatus == .notDetermined {
+                    Button("Request Notification Permission") {
+                        keepAlive.requestNotificationPermission()
+                    }
                 }
                 if keepAlive.authorizationStatus == .notDetermined || keepAlive.authorizationStatus == .authorizedWhenInUse {
                     Button(keepAlive.authorizationStatus == .notDetermined

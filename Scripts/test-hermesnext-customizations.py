@@ -305,5 +305,34 @@ class CustomizationsTests(unittest.TestCase):
             self.assertEqual(modules["HermesKit"]["matched_in_main_catalog"], 1)
             self.assertEqual(modules["HermesKit"]["missing_in_main_catalog_count"], 1)
 
+    def test_customizations_readme_stays_in_sync_with_release_and_manifest(self):
+        repo_root = pathlib.Path(__file__).resolve().parents[1]
+        release = json.loads((repo_root / "Scripts/hermesnext-release.json").read_text())
+        readme = (repo_root / "Customizations/README.md").read_text()
+        self.assertIn(f"`{release['version']} (Build {release['build']})`", readme)
+        self.assertIn(f"vburojevic/hermes@{release['upstream_sha']}", readme)
+
+        apply_src = (repo_root / "Scripts/apply-hermesnext-customizations.py").read_text()
+        manifest_start = apply_src.index("    specs = [", apply_src.index("def write_build_manifest"))
+        manifest_body = apply_src[manifest_start:apply_src.index("    rows = []", manifest_start)]
+        import re
+        patch_ids = re.findall(r'\("([a-z0-9_]+)",\s*"', manifest_body)
+        self.assertGreaterEqual(len(patch_ids), 23)
+        for pid in patch_ids:
+            self.assertIn(f"| `{pid}` |", readme, f"Missing patch id {pid} in Customizations/README.md")
+
+    def test_local_alerts_decoupled_and_needs_you_preseeded(self):
+        repo_root = pathlib.Path(__file__).resolve().parents[1]
+        apply_src = (repo_root / "Scripts/apply-hermesnext-customizations.py").read_text()
+        lla_src = (repo_root / "Customizations/Components/HermesNextLocalLiveActivity.swift").read_text()
+        about_src = (repo_root / "Customizations/Components/HermesNextAboutView.swift").read_text()
+        self.assertIn("usesLocalBackgroundAlerts", apply_src)
+        self.assertIn("usesLocalKeepAlive", apply_src)
+        self.assertIn("initiallyPending", apply_src)
+        self.assertIn("localSyncTasks.removeValue(forKey: activityID)", apply_src)
+        self.assertIn("needsBackgroundKeepAlive", lla_src)
+        self.assertIn("func requestNotificationPermission()", lla_src)
+        self.assertIn('Button("Request Notification Permission")', about_src)
+
 if __name__ == "__main__":
     unittest.main()

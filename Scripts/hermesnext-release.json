@@ -1,6 +1,6 @@
 {
-  "version": "1.0.32",
-  "build": 32,
+  "version": "1.0.33",
+  "build": 33,
   "upstream_sha": "3f04695",
-  "notes": "Fix local Live Activity requestsResolved token mismatch, prune stale running turns before location keep-alive, switch Board Copy Link to hermesnext://, show notification permission status with unified background alert copy, monitor background needsYou alerts across all active turns, and include all 5 stability overlays in HermesNextBuildManifest (23/23)."
+  "notes": "Pre-seed background needsYou monitor to avoid duplicate alerts for foreground-seen prompts, decouple Background Local Notifications and on-demand keep-alive from the Local Live Activity toggle, clean up localSyncTasks on natural exit, add a Request Notification Permission button, and enforce Customizations/README.md sync in unit tests."
 }
