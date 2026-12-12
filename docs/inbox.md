@@ -124,7 +124,7 @@ Two lines: 62 pt on iPhone and iPad, 46 pt on the Mac with 13 pt type (`InboxMet
 | Unread | Title semibold, time primary | Last message, brighter | Ink count |
 | Marked unread | Semibold | Last message | Ink dot |
 | Muted | Title, slashed bell, time | Last message | Grey count |
-| Live | Still ink dot, semibold title | The activity line, shimmering | – |
+| Live | Semibold title, still ink rail at the leading edge | The activity line, shimmering | – |
 | Needs you | Semibold | Orange hand + what it needs | Orange hand badge |
 | Draft | Title | **Draft:** then the draft (a chat or Bot Chat opened this launch, `RowDraft`) | – |
 | Failed | Title | Red triangle + "Stopped: …" until opened | – |
@@ -160,6 +160,21 @@ Two lines: 62 pt on iPhone and iPad, 46 pt on the Mac with 13 pt type (`InboxMet
   (`ActivityLine.faceMood`, `docs/bot-faces.md` §5.9). Group rows (`GroupInboxRow`) stack the
   members' faces with whoever is working in front.
 - Line 2 is one line, cut at the tail.
+- **Hairlines** (`chatRow.rule`): a chat row ends in a 0.5 pt hairline in the separator colour
+  (darker with Increase Contrast), inset to the text on both sides: 12 pt in from the row's edge,
+  8 pt on the Mac, matching its 8 pt row padding (the design pads 10). None under the selected
+  row, none under the row above it (the wash parts them already) and none under the list's last
+  row (`InboxRowChrome.showsSeparator`). On iPhone the list shows no selection, so only the last row
+  goes without. Each row reads the selection itself and learns only the key of the row below it,
+  so picking a chat still redraws rows, not the sidebar. Bot and group rows draw none.
+- **The rail** (`chatRowLive`): a chat Hermes is working on (its activity line shimmers:
+  starting, thinking, writing, a tool, helpers, a routine) has a still 3 pt ink rail in its
+  leading padding, 4 pt in from the row's edge (2 pt on the Mac), as tall as the two lines, so it
+  clears the text and nothing in the row moves for it (`InboxRowChrome.showsRail`). It isn't on a
+  row that waits for you (orange), one sending to the gateway, or one that stopped. It never
+  moves: the shimmer is the row's one moving thing, and with Reduce Motion the line stands still
+  in grey and the rail stays (`chatRowLiveStill`). Hover and selection wash the row behind it and
+  never move it; the title, time and marks keep their places on a selected running row.
 - Only the open chat's row hides what's new (`BadgeScope.rowBadge`): it's read as it's shown. A
   chat backed out of on iPhone (or an iPad window as narrow) stays selected under the list but
   isn't open, so its row shows its count, its @ and its draft, a Bot's and a group chat's too.
@@ -211,7 +226,7 @@ search).
 | Element | Motion |
 |---|---|
 | Count appears / changes | Scale 0.6 → 1 (spring 0.3 / 0.7), digits roll (`.numericText`) |
-| Live dot | Still: an ink dot in a soft halo |
+| Live rail | Still: fades in and out (0.2 s) as a turn starts and ends, never moves |
 | Activity shimmer | A soft `thinking-shimmer` band, the words' full ink, crosses them at a steady pace every 1.6 s, then rests ([chat.md](chat.md) §4a) |
 | Activity text | Cross-fades when the chat does something else (thinking, a step, writing); a reply's newest words, at most 4 updates a second, switch in place. Cross-faded, a streaming chat's row was always mid-fade, and on the Mac that fade is drawn on the CPU: about a third of the app's main-thread time while an essay streamed (`ActivityLine.fadeKey`) |
 | Rows | Spring to the top (0.4 / 0.85) |
@@ -554,6 +569,11 @@ Against the mock (`Tools/mock-hermes/backend.py --gateway-port 18642`, `inbox.py
   and the window's key view loop. The hidden list isn't in the window's accessibility tree, and Tab
   never reaches it.
 - Reduce Motion: no shimmer or slide. Light, dark and Increase Contrast match the renders.
+- Hairlines and the rail ("slow" or `--inbox-demo`'s writing chat): hairlines between rows,
+  none under the last row; on iPad and the Mac none under the selected row or the row above it.
+  The running row has the still rail clear of its text; selected on the Mac, its time stays
+  beside the title. With Reduce Motion the rail stays and the line goes still. Check at the
+  largest text sizes (AX5 on iPhone, the largest on the Mac) and in a narrow Mac window.
 - Fast flicks up and down that start on a reply's text, a message, a row or a row with its
   actions open all scroll the chat and the list; a swipe left on a reply still replies, and one
   right from the edge goes back to the list on iPhone. The message keeps under the finger from
@@ -571,9 +591,11 @@ Against the mock (`Tools/mock-hermes/backend.py --gateway-port 18642`, `inbox.py
   two quotes, in portrait and landscape (`SelectedWordsUITests` runs these steps). A long press on
   a code block, a table or the margin, and on a streaming reply or your own message, opens the
   message menu; a link opens with no preview.
-- Unit tests: `InboxTests` (counting, read marks null / 0 / time, mute expiry, the line with partial
-  reads, pill priority, the messages below the pill, activity, quotes, row times and their order,
-  compaction summaries, Bot faces, group mentions, last lines and the `LastLineBook`),
+- Unit tests: `InboxRowChromeTests` (where hairlines go around the selection and the last row,
+  which lines get the rail), `InboxTests` (counting, read marks null / 0 / time, mute expiry, the
+  line with partial reads, pill priority, the messages below the pill, activity, quotes, row times
+  and their order, compaction summaries, Bot faces, group mentions, last lines and the
+  `LastLineBook`),
   `SidebarCountsTests` (a group chat's count read page by page, the segments' rows),
   `GroupRowSummaryTests` (a group chat's newest message and its time, opened or not),
   `SidewaysSwipeTests` (which drags a row's swipe takes, and `RowSwipe`'s geometry),

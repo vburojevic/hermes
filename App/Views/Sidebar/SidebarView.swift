@@ -371,8 +371,10 @@ struct SidebarView: View {
     private var sessionSections: some View {
         let shown = workspace.inboxSessions
         let listed = ChatListSnapshot.listed(shown, firstFrame: isFirstFrame)
-        ForEach(listed, id: \.stableID) { session in
-            sessionRow(session)
+        // Each row learns the key of the row under it, so it can drop its hairline above the
+        // selection while the selection is still read only by the rows (`docs/inbox.md` §2).
+        ForEach(InboxRowChrome.rowsBelow(listed) { $0.stableID }, id: \.row.stableID) { pair in
+            sessionRow(pair.row, below: pair.below)
         }
         // Nothing goes below a list cut for the first frame: it is whole a moment later.
         let isWhole = listed.count == shown.count
@@ -401,19 +403,19 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func sessionRow(_ session: HermesSession) -> some View {
+    private func sessionRow(_ session: HermesSession, below: String?) -> some View {
         if workspace.waitingChat(forKey: session.stableID) != nil {
-            waitingRow(session)
+            waitingRow(session, below: below)
         } else {
-            listedRow(session)
+            listedRow(session, below: below)
         }
     }
 
     /// A new chat whose first message waits for the gateway (`docs/chat.md` §4): nothing to mark,
     /// pin or archive on Hermes yet, so Delete is all it offers.
     @ViewBuilder
-    private func waitingRow(_ session: HermesSession) -> some View {
-        SessionRow(session: session, workspace: workspace)
+    private func waitingRow(_ session: HermesSession, below: String?) -> some View {
+        SessionRow(session: session, below: below, workspace: workspace)
             .contextMenu {
                 Button("Delete…", systemImage: "trash", role: .destructive) { deleting = session }
             }
@@ -427,11 +429,11 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func listedRow(_ session: HermesSession) -> some View {
+    private func listedRow(_ session: HermesSession, below: String?) -> some View {
         let key = session.stableID
         let isUnread = workspace.unread.badge(for: key).isUnread || workspace.unread.readMark(for: key) == .markedUnread
         let muted = workspace.unread.isMuted(key)
-        SessionRow(session: session, workspace: workspace)
+        SessionRow(session: session, below: below, workspace: workspace)
             .contextMenu { contextMenu(for: session) }
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 Button(isUnread ? "Read" : "Unread", systemImage: isUnread ? "envelope.open" : "envelope.badge") { toggleRead(key, isUnread: isUnread) }
@@ -666,15 +668,28 @@ struct SidebarView: View {
 /// rows, not the whole sidebar.
 private struct SessionRow: View {
     let session: HermesSession
+    /// The key of the chat under this one; nil for the last row.
+    let below: String?
     let workspace: BotWorkspace
+
+    @Environment(\.sidebarShowsSelection) private var showsSelection
 
     var body: some View {
         let item = SidebarItem.session(session.stableID)
         let isSelected = workspace.selection == item
+        let separates = InboxRowChrome.showsSeparator(
+            isLit: isSelected && showsSelection,
+            rowBelowIsLit: showsSelection && below.map { workspace.selection == .session($0) } == true,
+            isLast: below == nil
+        )
         SidebarRow(isSelected: isSelected, height: InboxMetrics.rowHeight) {
             workspace.pick(item)
         } label: {
             ChatInboxRow(session: session, workspace: workspace)
+        }
+        // On the row's content, which the list insets to the text on both sides (`chatRow.rule`).
+        .overlay(alignment: .bottom) {
+            if separates { RowSeparator() }
         }
         #if DEBUG
         .onAppear { LaunchTrace.mark("first chat row on screen (\(workspace.sessions.count) chats)", id: "first chat row") }
