@@ -881,14 +881,33 @@ def apply_bot_reconnect_refresh(root):
     return True
 
 def apply_url_scheme(root):
-    """Append hermesnext:// URL scheme alongside upstream hermesapp:// for exclusive deep-link routing."""
+    """Append hermesnext:// URL scheme alongside upstream hermesapp:// for exclusive deep-link routing (including Board Copy Link)."""
     plist_path = root / "App/Resources/Info.plist"
-    if not plist_path.is_file():
-        warning("url scheme: Info.plist missing; keeping upstream")
+    pairing_path = root / "Packages/HermesKit/Sources/HermesKit/Storage/PairingLink.swift"
+    board_path = root / "App/Model/BoardModel.swift"
+    if not plist_path.is_file() or not pairing_path.is_file() or not board_path.is_file():
+        warning("url scheme: source missing; keeping upstream")
         return False
     expected = '    public static let acceptedSchemes: Set<String> = [scheme, "hermesapp-dev"]'
     replacement = '    public static let acceptedSchemes: Set<String> = [scheme, "hermesapp-dev", "hermesnext"]'
-    if not patch(root, "Packages/HermesKit/Sources/HermesKit/Storage/PairingLink.swift", expected, replacement, "url scheme"):
+    board_expected = (
+        "        #if DEBUG\n"
+        '        components.scheme = "hermesapp-dev"\n'
+        "        #else\n"
+        '        components.scheme = "hermesapp"\n'
+        "        #endif"
+    )
+    board_replacement = (
+        "        #if DEBUG\n"
+        '        components.scheme = "hermesapp-dev"\n'
+        "        #else\n"
+        '        components.scheme = "hermesnext"\n'
+        "        #endif"
+    )
+    p_text = pairing_path.read_text()
+    b_text = board_path.read_text()
+    if p_text.count(expected) != 1 or b_text.count(board_expected) != 1:
+        warning("url scheme: anchor changed; keeping upstream")
         return False
     with plist_path.open("rb") as f:
         plist = plistlib.load(f)
@@ -896,6 +915,8 @@ def apply_url_scheme(root):
     if not isinstance(url_types, list) or not url_types or not isinstance(url_types[0].get("CFBundleURLSchemes"), list):
         warning("url scheme: CFBundleURLTypes layout changed; keeping upstream Info.plist")
         return False
+    pairing_path.write_text(p_text.replace(expected, replacement, 1))
+    board_path.write_text(b_text.replace(board_expected, board_replacement, 1))
     schemes = url_types[0]["CFBundleURLSchemes"]
     if "hermesnext" not in schemes:
         schemes.append("hermesnext")
@@ -925,6 +946,7 @@ def apply_local_live_activity(root):
             "    private var isBackground = false",
             "    private var pendingStart: Task<Void, Never>?\n"
             "    private var localSyncTasks: [String: Task<Void, Never>] = [:]\n"
+            "    private var localNeedsYouTask: Task<Void, Never>?\n"
             "    private var isBackground = false",
         ),
         (
@@ -953,8 +975,9 @@ def apply_local_live_activity(root):
             "    }",
             "    func turnFinished(in conversation: ConversationModel, ok: Bool, result: String?) {\n"
             "        guard let finished = running.removeValue(forKey: ObjectIdentifier(conversation)) else { return }\n"
-            "        if running.isEmpty {\n"
+            "        if !pruneAndCheckActiveTurns() {\n"
             "            HermesNextLocationKeepAlive.shared.endKeepAlive()\n"
+            "            stopLocalNeedsYouMonitor()\n"
             "        }\n"
             "        guard let session = conversation.sessionID else { return }\n"
             "        let localMode = usesLocalFallback\n"
@@ -976,6 +999,39 @@ def apply_local_live_activity(root):
             "    }",
         ),
         (
+            "    /// An approval on the activity was answered: back to working until the gateway says more.\n"
+            "    func requestsResolved(_ ids: [String]) {\n"
+            "        for activity in Activity<TurnActivityAttributes>.activities {\n"
+            "            let state = activity.content.state.state(keys: center.shared.keys(for: activity.attributes.gatewayID), token: center.shared.activityToken(creating: false))\n"
+            "            guard state.phase == .needsYou, let request = state.requestID, ids.contains(request) else { continue }\n"
+            "            var next = state\n"
+            "            next.phase = .working\n"
+            "            next.command = nil\n"
+            "            next.question = nil\n"
+            "            next.requestID = nil\n"
+            '            next.step = String(localized: "Continuing")\n'
+            "            let id = activity.id\n"
+            "            Task { await Self.update(id, to: next) }\n"
+            "        }\n"
+            "    }",
+            "    /// An approval on the activity was answered: back to working until the gateway says more.\n"
+            "    func requestsResolved(_ ids: [String]) {\n"
+            "        let localMode = usesLocalFallback\n"
+            "        for activity in Activity<TurnActivityAttributes>.activities {\n"
+            "            let state = activity.content.state.state(keys: center.shared.keys(for: activity.attributes.gatewayID), token: center.shared.activityToken(creating: false))\n"
+            "            guard state.phase == .needsYou, let request = state.requestID, ids.contains(request) else { continue }\n"
+            "            var next = state\n"
+            "            next.phase = .working\n"
+            "            next.command = nil\n"
+            "            next.question = nil\n"
+            "            next.requestID = nil\n"
+            '            next.step = String(localized: "Continuing")\n'
+            "            let id = activity.id\n"
+            "            Task { await Self.update(id, to: next, localMode: localMode) }\n"
+            "        }\n"
+            "    }",
+        ),
+        (
             "    /// Leaving: still in front for a moment, the last chance to start an activity.\n"
             "    func appWillResignActive() {\n"
             "        if enabled { _ = startDue() }\n"
@@ -992,7 +1048,7 @@ def apply_local_live_activity(root):
             "    /// Leaving: still in front for a moment, the last chance to start an activity.\n"
             "    func appWillResignActive() {\n"
             "        if enabled { _ = startDue(immediateOnLeave: true) }\n"
-            "        if usesLocalFallback, !running.isEmpty {\n"
+            "        if usesLocalFallback, pruneAndCheckActiveTurns() {\n"
             "            HermesNextLocationKeepAlive.shared.beginKeepAlive()\n"
             "        }\n"
             "    }\n\n"
@@ -1000,13 +1056,15 @@ def apply_local_live_activity(root):
             "        isBackground = true\n"
             "        pendingStart?.cancel()\n"
             "        pendingStart = nil\n"
-            "        if usesLocalFallback, !running.isEmpty {\n"
+            "        if usesLocalFallback, pruneAndCheckActiveTurns() {\n"
             "            HermesNextLocationKeepAlive.shared.beginKeepAlive()\n"
+            "            startLocalNeedsYouMonitor()\n"
             "        }\n"
             "    }\n\n"
             "    func appDidBecomeActive() {\n"
             "        isBackground = false\n"
             "        HermesNextLocationKeepAlive.shared.endKeepAlive()\n"
+            "        stopLocalNeedsYouMonitor()\n"
             "        scheduleStart()\n"
             "    }",
         ),
@@ -1072,16 +1130,7 @@ def apply_local_live_activity(root):
             "                total: live.turn.plan.count\n"
             "            )\n"
             "        }\n"
-            "        let question: String? = conversation.requests.first.map { request in\n"
-            "            switch request.kind {\n"
-            "            case .clarify(let questions):\n"
-            "                return questions.first?.question ?? ConversationModel.title(of: request)\n"
-            "            case .choose(let choice):\n"
-            "                return choice.question\n"
-            "            case .secret, .sudo, .vaultUnlock, .vaultSaveLogin, .vaultCode, .connection:\n"
-            "                return ConversationModel.title(of: request)\n"
-            "            }\n"
-            "        }\n"
+            "        let question = Self.pendingQuestion(in: conversation)\n"
             "        let command = conversation.pendingApproval?.command\n"
             "        let requestID = conversation.pendingApproval.flatMap { $0.smartDenied || $0.isPaymentFill ? nil : $0.requestID }\n"
             "        let needsYou = (conversation.pendingApproval != nil || question != nil) && stepOverride == nil\n"
@@ -1098,12 +1147,66 @@ def apply_local_live_activity(root):
             "            gateway: gatewaySubtitle\n"
             "        )\n"
             "    }\n\n"
+            "    private func pruneAndCheckActiveTurns() -> Bool {\n"
+            "        running = running.filter { $0.value.conversation?.isWorking == true }\n"
+            "        return !running.isEmpty\n"
+            "    }\n\n"
+            "    private static func pendingQuestion(in conversation: ConversationModel) -> String? {\n"
+            "        conversation.requests.first.map { request in\n"
+            "            switch request.kind {\n"
+            "            case .clarify(let questions):\n"
+            "                return questions.first?.question ?? ConversationModel.title(of: request)\n"
+            "            case .choose(let choice):\n"
+            "                return choice.question\n"
+            "            case .secret, .sudo, .vaultUnlock, .vaultSaveLogin, .vaultCode, .connection:\n"
+            "                return ConversationModel.title(of: request)\n"
+            "            }\n"
+            "        }\n"
+            "    }\n\n"
+            "    private func startLocalNeedsYouMonitor() {\n"
+            "        guard usesLocalFallback, HermesNextLocalLiveActivitySettings.shared.localCompletionNotificationEnabled else { return }\n"
+            "        localNeedsYouTask?.cancel()\n"
+            "        localNeedsYouTask = Task { [weak self] in\n"
+            "            var notified = Set<ObjectIdentifier>()\n"
+            "            while let self, !Task.isCancelled, self.isBackground {\n"
+            "                try? await Task.sleep(for: .seconds(2))\n"
+            "                guard !Task.isCancelled, self.isBackground else { break }\n"
+            "                var activeIDs = Set<ObjectIdentifier>()\n"
+            "                for (key, turn) in self.running {\n"
+            "                    guard let conversation = turn.conversation, conversation.isWorking else { continue }\n"
+            "                    activeIDs.insert(key)\n"
+            "                    let question = Self.pendingQuestion(in: conversation)\n"
+            "                    let command = conversation.pendingApproval?.command\n"
+            "                    let isNeedsYou = (conversation.pendingApproval != nil || question != nil)\n"
+            "                    if isNeedsYou {\n"
+            "                        if !notified.contains(key), let session = conversation.sessionID,\n"
+            "                           let ws = self.center.model?.workspaces[turn.gatewayID] {\n"
+            "                            notified.insert(key)\n"
+            "                            let chatTitle = self.center.chatTitle(of: conversation, in: ws)\n"
+            "                            HermesNextLocalNotification.postNeedsYou(title: chatTitle, body: command ?? question, isApproval: command != nil, sessionID: session, gatewayID: turn.gatewayID, gatewayName: ws.bot.name)\n"
+            "                        }\n"
+            "                    } else {\n"
+            "                        notified.remove(key)\n"
+            "                    }\n"
+            "                }\n"
+            "                notified.formIntersection(activeIDs)\n"
+            "                if activeIDs.isEmpty {\n"
+            "                    HermesNextLocationKeepAlive.shared.endKeepAlive()\n"
+            "                    break\n"
+            "                }\n"
+            "            }\n"
+            "            self?.localNeedsYouTask = nil\n"
+            "        }\n"
+            "    }\n\n"
+            "    private func stopLocalNeedsYouMonitor() {\n"
+            "        localNeedsYouTask?.cancel()\n"
+            "        localNeedsYouTask = nil\n"
+            "    }\n\n"
             "    private func observeLocalUpdates(of activity: Activity<TurnActivityAttributes>, conversation: ConversationModel, workspace: BotWorkspace, gatewayID: UUID, startedAt: Date, title: String) {\n"
             "        let activityID = activity.id\n"
             "        localSyncTasks[activityID]?.cancel()\n"
             "        localSyncTasks[activityID] = Task { [weak self, weak conversation, weak workspace] in\n"
             "            var lastState: TurnActivityState?\n"
-            "            var lastNeedsYou = false\n"
             "            var offlineSince: Date?\n"
             "            while let self, !Task.isCancelled {\n"
             "                try? await Task.sleep(for: .seconds(2))\n"
@@ -1127,12 +1230,6 @@ def apply_local_live_activity(root):
             "                    }\n"
             "                }\n"
             "                let next = self.buildLocalState(for: conversation, workspace: workspace, gatewayID: gatewayID, startedAt: startedAt, title: title, stepOverride: stepOverride)\n"
-            "                let isNeedsYou = next.phase == .needsYou\n"
-            "                if isNeedsYou && !lastNeedsYou && self.isBackground, let session = conversation.sessionID {\n"
-            "                    let isApproval = next.command != nil\n"
-            "                    HermesNextLocalNotification.postNeedsYou(title: title, body: next.command ?? next.question, isApproval: isApproval, sessionID: session, gatewayID: gatewayID, gatewayName: workspace.bot.name)\n"
-            "                }\n"
-            "                lastNeedsYou = isNeedsYou\n"
             "                guard next != lastState else { continue }\n"
             "                lastState = next\n"
             "                await Self.update(activityID, to: next, localMode: true)\n"
@@ -1314,11 +1411,21 @@ def write_build_manifest(root, result):
         ("gateway_order", "Gateway Drag-and-Drop Reorder", "SettingsView · SidebarView", _status_bool(result.get("gateway_order"))),
         ("usage_millions", "Million-Scale Token M Format", "App/Views/Chat/TurnExtras.swift", _status_bool(result.get("usage_millions"))),
         ("bot_reconnect_refresh", "Bot Re-Login & Credentials Manager", "AppModel · BotRoster · BotEditorView", _status_bool(result.get("bot_reconnect_refresh"))),
-        ("url_scheme", "Dedicated hermesnext:// Scheme", "Info.plist · PairingLink.swift", _status_bool(result.get("url_scheme"))),
-        ("local_live_activity", "Local Live Activity & Location Keep-Alive", "TurnActivityController · HermesWidgets · TurnActivity", _status_bool(result.get("local_live_activity"))),
+        ("url_scheme", "Dedicated hermesnext:// Scheme", "Info.plist · PairingLink · BoardModel", _status_bool(result.get("url_scheme"))),
+        ("local_live_activity", "Local Live Activity & Location Keep-Alive", "TurnActivityController · HermesWidgets · PushCenter", _status_bool(result.get("local_live_activity"))),
         ("tool_descriptor_localization", "Tool Step Title Localization", "HermesKit/Transcript/ToolDescriptor.swift", _status_bool(result.get("tool_descriptor_localization"))),
         ("about_customizations", "About Customizations Center & Bark Helper", "App/Views/Settings/SettingsView.swift", _status_bool(result.get("about_customizations"))),
     ]
+
+    stability_report = root / ".hermesnext-stability-report.json"
+    stability = json.loads(stability_report.read_text()) if stability_report.is_file() else {}
+    specs.extend([
+        ("helper_team_dedup", "Helper Team Deduplication", "ConversationModel · SessionState", bool(stability.get("helper_team_dedup"))),
+        ("resting_and_local_items_fix", "Resting & Local Items Stability Fix", "ConversationModel · TurnExtras", bool(stability.get("resting_and_local_items_fix"))),
+        ("inspector_team_tab_fix", "Inspector Team Tab Resilience", "InspectorView · TeamViews", bool(stability.get("inspector_team_tab_fix"))),
+        ("helper_team_completeness_fix", "Helper Team Completeness Fix", "ConversationModel · BotWorkspace", bool(stability.get("helper_team_completeness_fix"))),
+        ("model_settings_fix", "Model Settings & Effort Persistence Fix", "ConversationModel · ComposerViews", bool(stability.get("model_settings_fix"))),
+    ])
 
     rows = []
     for item_id, title, target, applied in specs:

@@ -157,6 +157,15 @@ struct HermesNextCustomizationsView: View {
                     detail: String(localized: "Compact step counter, progress bar, prompts, local completion alerts & keep-alive"),
                     applied: HermesNextBuildManifest.isApplied("local_live_activity")
                 )
+                builtInRow(
+                    title: String(localized: "Stability & Model Settings Fixes"),
+                    detail: String(localized: "Helper team dedup & resilience, resting state, and model effort persistence"),
+                    applied: HermesNextBuildManifest.isApplied("helper_team_dedup")
+                        && HermesNextBuildManifest.isApplied("resting_and_local_items_fix")
+                        && HermesNextBuildManifest.isApplied("inspector_team_tab_fix")
+                        && HermesNextBuildManifest.isApplied("helper_team_completeness_fix")
+                        && HermesNextBuildManifest.isApplied("model_settings_fix")
+                )
                 NavigationLink {
                     HermesNextPatchReportView()
                 } label: {
@@ -258,8 +267,8 @@ struct HermesNextLocalLiveActivityView: View {
                     }
                     Toggle(isOn: $settings.localCompletionNotificationEnabled) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Local Notification on Background Finish")
-                            Text("Off by default to avoid duplicating Bark; useful on LAN or Tailscale without internet push")
+                            Text("Background Local Notifications")
+                            Text("Notify on background completion, approvals, and questions; off by default to avoid duplicating Bark")
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondaryText)
                         }
@@ -281,11 +290,18 @@ struct HermesNextLocalLiveActivityView: View {
                     )
                 }
                 HStack {
+                    Text("Notification Permission")
+                    Spacer()
+                    Text(keepAlive.notificationAuthorizationLabel)
+                        .font(.caption)
+                        .foregroundStyle(keepAlive.notificationAuthorizationStatus == .denied ? Theme.warning : Theme.secondaryText)
+                }
+                HStack {
                     Text("Location Permission")
                     Spacer()
                     Text(keepAlive.authorizationLabel)
                         .font(.caption)
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(keepAlive.authorizationStatus == .denied ? Theme.warning : Theme.secondaryText)
                 }
                 if keepAlive.authorizationStatus == .notDetermined || keepAlive.authorizationStatus == .authorizedWhenInUse {
                     Button(keepAlive.authorizationStatus == .notDetermined

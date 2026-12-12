@@ -135,6 +135,7 @@ class CustomizationsTests(unittest.TestCase):
             for rel in (
                 "App/Resources/Info.plist",
                 "Packages/HermesKit/Sources/HermesKit/Storage/PairingLink.swift",
+                "App/Model/BoardModel.swift",
             ):
                 dst = root / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
@@ -142,7 +143,9 @@ class CustomizationsTests(unittest.TestCase):
 
             self.assertTrue(overlay.apply_url_scheme(root))
             pairing = (root / "Packages/HermesKit/Sources/HermesKit/Storage/PairingLink.swift").read_text()
+            board = (root / "App/Model/BoardModel.swift").read_text()
             self.assertIn('"hermesnext"', pairing)
+            self.assertIn('components.scheme = "hermesnext"', board)
             with (root / "App/Resources/Info.plist").open("rb") as f:
                 plist = plistlib.load(f)
             schemes = plist["CFBundleURLTypes"][0]["CFBundleURLSchemes"]
@@ -191,6 +194,9 @@ class CustomizationsTests(unittest.TestCase):
             push_center = (root / "Push/App/PushCenter.swift").read_text()
             self.assertIn("notice.gateway.flatMap({ UUID(uuidString: $0.id) })", push_center)
             self.assertIn("HermesNextLocalNotification.postNeedsYou", controller)
+            self.assertIn("Task { await Self.update(id, to: next, localMode: localMode) }", controller)
+            self.assertIn("pruneAndCheckActiveTurns()", controller)
+            self.assertIn("startLocalNeedsYouMonitor()", controller)
 
     def test_about_customizations_overlay_and_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -209,6 +215,13 @@ class CustomizationsTests(unittest.TestCase):
             self.assertIn("HermesNextAboutEntryRow()", settings)
             self.assertTrue((root / "App/HermesNext/HermesNextAboutView.swift").is_file())
 
+            (root / ".hermesnext-stability-report.json").write_text(json.dumps({
+                "helper_team_dedup": True,
+                "resting_and_local_items_fix": True,
+                "inspector_team_tab_fix": True,
+                "helper_team_completeness_fix": True,
+                "model_settings_fix": True,
+            }))
             manifest_rel = overlay.write_build_manifest(root, {"catalog": "App/Resources/Localizable.xcstrings", "widgets_catalog": "Push/Widgets/Localizable.xcstrings", "url_scheme": True, "local_live_activity": True, "about_customizations": True})
             manifest_text = (root / manifest_rel).read_text()
             self.assertIn("enum HermesNextBuildManifest", manifest_text)
@@ -216,6 +229,8 @@ class CustomizationsTests(unittest.TestCase):
             self.assertIn('id: "url_scheme"', manifest_text)
             self.assertIn('id: "local_live_activity"', manifest_text)
             self.assertIn('id: "about_customizations"', manifest_text)
+            self.assertIn('id: "model_settings_fix", title: "Model Settings & Effort Persistence Fix", target: "ConversationModel · ComposerViews", applied: true', manifest_text)
+            self.assertIn('id: "helper_team_dedup"', manifest_text)
             self.assertIn("applied: true", manifest_text)
 
     def test_upstream_catalog_precedence_and_missing_translations(self):

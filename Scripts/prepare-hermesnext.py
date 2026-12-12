@@ -53,6 +53,6 @@ stability_apply = root / "Scripts/apply-hermesnext-stability-overlays.py"
 if stability_test.is_file():
     subprocess.run([sys.executable, str(stability_test)], check=True)
 if stability_apply.is_file():
-    subprocess.run([sys.executable, str(stability_apply)], check=True)
+    subprocess.run([sys.executable, str(stability_apply), "--report", str(root / ".hermesnext-stability-report.json")], check=True)
 
 print("HermesNext build", build, "prepared; upstream source remains unchanged in Git.")

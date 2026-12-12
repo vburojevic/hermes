@@ -105,6 +105,7 @@ final class HermesNextLocalLiveActivitySettings {
             if localCompletionNotificationEnabled {
                 Task {
                     _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+                    HermesNextLocationKeepAlive.shared.refreshPermissions()
                 }
             }
             #endif
@@ -251,6 +252,7 @@ final class HermesNextLocationKeepAlive {
 
     private(set) var authorizationStatus: CLAuthorizationStatus
     private(set) var areActivitiesEnabled: Bool
+    private(set) var notificationAuthorizationStatus: UNAuthorizationStatus = .notDetermined
     private(set) var isKeepingAlive = false
 
     private init() {
@@ -281,11 +283,31 @@ final class HermesNextLocationKeepAlive {
                 HermesNextLocationKeepAlive.shared.refreshPermissions()
             }
         }
+        refreshPermissions()
     }
 
     func refreshPermissions() {
         authorizationStatus = manager.authorizationStatus
         areActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
+        Task { @MainActor [weak self] in
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            self?.notificationAuthorizationStatus = settings.authorizationStatus
+        }
+    }
+
+    var notificationAuthorizationLabel: String {
+        switch notificationAuthorizationStatus {
+        case .authorized, .ephemeral:
+            return String(localized: "Allowed")
+        case .provisional:
+            return String(localized: "Provisional")
+        case .denied:
+            return String(localized: "Denied (enable in iOS Settings)")
+        case .notDetermined:
+            return String(localized: "Not Determined")
+        @unknown default:
+            return String(localized: "Unknown")
+        }
     }
 
     var authorizationLabel: String {

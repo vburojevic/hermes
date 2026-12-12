@@ -1,6 +1,6 @@
 {
-  "version": "1.0.31",
-  "build": 31,
+  "version": "1.0.32",
+  "build": 32,
   "upstream_sha": "3f04695",
-  "notes": "Local notification deep-link routing (jumps to exact gateway & chat), background approval/question local alerts, bilingual Info.plist location permission descriptions, CoreLocation Always-upgrade Settings fallback, unified String(localized:) in TeamViews, and model_settings_fix unit tests."
+  "notes": "Fix local Live Activity requestsResolved token mismatch, prune stale running turns before location keep-alive, switch Board Copy Link to hermesnext://, show notification permission status with unified background alert copy, monitor background needsYou alerts across all active turns, and include all 5 stability overlays in HermesNextBuildManifest (23/23)."
 }
