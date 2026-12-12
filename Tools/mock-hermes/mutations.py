@@ -3,7 +3,8 @@
 
 Installed with `--session-authority` (Hermes 0.23.4's authority) and `--session-relay` (Hermes 1.0.0, where
 every chat runs on it). There the old one-call methods are gone
-(`session.branch`, `session.undo`, `session.close`, `session.workspace.move` answer -32601), and a change
+(`session.branch`, `session.undo`, `session.close`, `session.workspace.move`,
+`session.compress` answer -32601), and a change
 to a stored chat is one `session.mutate` that names its operation and carries the chat's fences
 (gateway/session_controls.py@v1.0.0:1007-1028, gateway/session_mutations.py:150-160):
 
@@ -31,7 +32,7 @@ B = G = C = P = None
 FIELDS = {"session_id", "request_id", "expected_revision", "operation", "payload"}
 # Operations that change how the next turn runs, so they must name the generation they saw.
 POLICY = {"model", "reasoning", "workspace", "editor_mcp", "edit_policy"}
-RETIRED = ("session.branch", "session.undo", "session.close", "session.workspace.move")
+RETIRED = ("session.branch", "session.undo", "session.close", "session.workspace.move", "session.compress")
 STATE = {"revision": {}, "results": {}, "conflicts": 0, "subscriptions": {}, "log": []}
 
 
@@ -95,7 +96,7 @@ def session_mutate(params):
                                                           "request_id")})
     if set(params) - {"profile", "expected_generation"} != FIELDS or not isinstance(params.get("payload"), dict):
         raise refuse("invalid_params")
-    if params["operation"] in POLICY and params.get("expected_generation") is None:
+    if params["operation"] in POLICY | {"compress"} and params.get("expected_generation") is None:
         raise refuse("invalid_params")
     sid, runtime, stored = resolve(params.get("session_id") or "")
     key = (stored, params["request_id"])
@@ -122,6 +123,12 @@ def session_mutate(params):
             runtime["generation"] = generation + 1
     elif operation == "workspace":
         result = workspace(stored, payload, generation)
+    elif operation == "compress" and set(payload) <= {"focus"}:
+        answer = B["method_session_compress"]({"session_id": sid})
+        runtime["generation"] = generation + 1
+        result = {"session_id": stored, "operation": "compress", "revision": revision + 1,
+                  "target_session_id": stored, "execution_generation": generation + 1,
+                  "message_count": answer["after_messages"], "summary": answer["summary"]}
     else:
         raise refuse("invalid_params", field="operation")
     STATE["revision"][stored] = revision + 1

@@ -50,6 +50,7 @@ public struct SessionMutation: Sendable {
                 switch operation {
                 case "workspace": "Hermes is still writing a reply in this chat. Move it when the reply is done."
                 case "rewind": "Hermes is still writing a reply in this chat. Try again when it's done."
+                case "compress": "Hermes is still writing a reply in this chat. Compact it when the reply is done."
                 default: "Hermes is still writing a reply in this chat. Branch it when the reply is done."
                 }
             case "revision_conflict", "stale_generation": "This chat changed on another device. Try again."

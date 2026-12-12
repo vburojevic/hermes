@@ -6098,12 +6098,19 @@ extension ConversationModel {
         apply(.status(String(localized: "Compacting context…")))
         let result: JSONValue
         do {
-            result = try await roster.request("session.compress", ["session_id": .string(runtime)], timeout: .seconds(300))
-        } catch let refused as GatewayRPCError {
+            if let mutation = try await roster.sessionMutation(profile: gatewayProfile, timeout: .seconds(300)) {
+                result = try await mutation.apply(sessionID: runtime, operation: "compress", payload: [:])
+            } else {
+                result = try await roster.request("session.compress", ["session_id": .string(runtime)], timeout: .seconds(300))
+            }
+        } catch where error is GatewayRPCError || error is SessionMutation.Refusal {
             // docs/errors.md §8.6 list.compact: Hermes answered and didn't compact. A socket that
             // dropped goes back to the send, which waits for it.
             live = nil
-            showBanner(.compactFailed(cause: problem(refused, .backend))) { [weak self] in
+            let cause = (error as? SessionMutation.Refusal).map {
+                problem(HermesError.invalidResponse($0.localizedDescription), .backend)
+            } ?? problem(error, .backend)
+            showBanner(.compactFailed(cause: cause)) { [weak self] in
                 self?.start(text: "/compact", images: [], files: [])
             }
             return

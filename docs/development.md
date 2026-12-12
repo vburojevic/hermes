@@ -614,9 +614,10 @@ session authority a stored chat changes through `session.mutate`, as on Hermes
 `turn_started_at`, so a running turn's clock starts from its stored message. A mutation takes
 exactly `session_id`, `request_id`, `expected_revision`, `operation` and `payload`, plus
 `expected_generation`, which only the policy operations (`model`, `reasoning`, `workspace`,
-`editor_mcp`, `edit_policy`) must carry (else 4001 `invalid_params`); `branch` (`through_message_id`) answers
+`editor_mcp`, `edit_policy`) and `compress` must carry (else 4001 `invalid_params`); `branch` (`through_message_id`) answers
 `branched_session_id`, `rewind` (`target_message_id`, a user row) drops that row and everything
-after it and moves the generation on, and `workspace` (`cwd`) moves the chat. A stale fence answers
+after it and moves the generation on, `workspace` (`cwd`) moves the chat, and `compress` (an empty
+`payload`) compacts it, as the retired `session.compress` did (the authority answers that -32601). A stale fence answers
 `revision_conflict` or `stale_generation` with the fresh `revision` and `execution_generation` in
 `data`, a running turn `session_busy`, and the same `request_id` again answers the first result.
 `mock.mutate.conflict {count}` makes the next mutations lose a race, to see the app's one retry.

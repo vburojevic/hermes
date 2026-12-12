@@ -117,7 +117,7 @@ class Mutations(MockCase):
 
     def test_the_old_one_call_methods_are_unknown(self):
         ws, sid, _stored = self.open_chat()
-        for method in ("session.branch", "session.undo", "session.close", "session.workspace.move"):
+        for method in ("session.branch", "session.undo", "session.close", "session.workspace.move", "session.compress"):
             answer = self.rpc(ws, method, {"session_id": sid})
             self.assertEqual(answer["error"]["code"], -32601, method)
 
