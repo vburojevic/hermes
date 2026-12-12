@@ -492,10 +492,6 @@ def apply_inspector_team_tab_fix(root):
             return store.team(forCall: String(teamID.dropFirst(5)))
         }
         return nil
-    }
-
-    private var prefersChinese: Bool {
-        (Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "").hasPrefix("zh")
     }""",
         ),
         (
@@ -521,9 +517,9 @@ def apply_inspector_team_tab_fix(root):
                 } else if loadFinished {
                     StateMessage(
                         symbol: "person.2",
-                        title: prefersChinese ? "协作团队不可用" : String(localized: "Team unavailable"),
-                        message: prefersChinese ? "该协作团队已结束或暂无保存记录。" : String(localized: "This helper team is no longer active or has no saved record."),
-                        actionTitle: inInspectorTab ? (prefersChinese ? "关闭标签" : String(localized: "Close Tab")) : nil,
+                        title: String(localized: "Team unavailable"),
+                        message: String(localized: "This helper team is no longer active or has no saved record."),
+                        actionTitle: inInspectorTab ? String(localized: "Close Tab") : nil,
                         action: inInspectorTab ? { conversation.inspector.close("team:\\(teamID)") } : nil
                     )
                     .padding(.vertical, 20)
@@ -594,11 +590,9 @@ def apply_inspector_team_tab_fix(root):
         let missing = max(0, team.total - top.count)
         if missing > 0 {
             Text(
-                prefersChinese
-                    ? "另有 \\(missing) 个助手在后台期间已完成。"
-                    : (missing == 1
-                        ? String(localized: "1 earlier helper finished while the app was away.")
-                        : String(localized: "\\(missing) earlier helpers finished while the app was away."))
+                missing == 1
+                    ? String(localized: "1 earlier helper finished while the app was away.")
+                    : String(localized: "\\(missing) earlier helpers finished while the app was away.")
             )
             .font(.footnote)
             .foregroundStyle(Theme.secondaryText)
@@ -1023,7 +1017,7 @@ def apply_model_settings_fix(root):
             do {
                 result = try await roster.request("config.set", [
                     "session_id": .string(runtime), "key": .string("model"),
-                    "value": .string("\\(model.model) --provider \\(model.provider)"),
+                    "value": .string("\(model.model) --provider \(model.provider)"),
                 ])
             } catch {
                 notApplied.append((model.shortName, error))
@@ -1044,7 +1038,7 @@ def apply_model_settings_fix(root):
                     "session_id": .string(runtime), "key": .string("reasoning"), "value": .string(reasoningEffort.rawValue),
                 ])
             } catch {
-                notApplied.append((String(localized: "\\(reasoningEffort == .off ? "off" : reasoningEffort.rawValue) reasoning"), error))
+                notApplied.append((String(localized: "\(reasoningEffort == .off ? "off" : reasoningEffort.rawValue) reasoning"), error))
                 applied.effort = previous?.effort
             }
         }
@@ -1082,7 +1076,7 @@ def apply_model_settings_fix(root):
             do {
                 result = try await roster.request("config.set", [
                     "session_id": .string(runtime), "key": .string("model"),
-                    "value": .string("\\(wireModel.model) --provider \\(wireModel.provider)"),
+                    "value": .string("\(wireModel.model) --provider \(wireModel.provider)"),
                 ])
             } catch {
                 notApplied.append((wireModel.shortName, error))
@@ -1103,7 +1097,7 @@ def apply_model_settings_fix(root):
                     "session_id": .string(runtime), "key": .string("reasoning"), "value": .string(desiredEffort.rawValue),
                 ])
             } catch {
-                notApplied.append((String(localized: "\\(desiredEffort == .off ? "off" : desiredEffort.rawValue) reasoning"), error))
+                notApplied.append((String(localized: "\(desiredEffort == .off ? "off" : desiredEffort.rawValue) reasoning"), error))
                 applied.effort = previous?.effort
             }
         }

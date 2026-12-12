@@ -1,4 +1,5 @@
 import Foundation
+import HermesPush
 import Observation
 #if os(iOS)
 import ActivityKit
@@ -134,24 +135,84 @@ final class HermesNextLocalLiveActivitySettings {
 }
 
 #if os(iOS)
-/// Posts an optional local completion notification when a background turn finishes (LAN/Tailscale friendly).
+/// Posts optional local notifications in SideStore/LAN mode with PushUserInfo routing so tapping jumps directly to the chat.
 enum HermesNextLocalNotification {
     @MainActor
-    static func postTurnFinished(title: String, body: String?, ok: Bool, sessionID: String) {
+    static func postTurnFinished(
+        title: String,
+        body: String?,
+        ok: Bool,
+        sessionID: String,
+        gatewayID: UUID,
+        gatewayName: String
+    ) {
         guard HermesNextLocalLiveActivitySettings.shared.localCompletionNotificationEnabled else { return }
-        let content = UNMutableNotificationContent()
-        content.title = ok
+        let identifier = "hermesnext.local.done.\(sessionID).\(Int(Date.now.timeIntervalSince1970))"
+        let notifTitle = ok
             ? String(localized: "\(title) · Done")
             : String(localized: "\(title) · Didn't finish")
         let trimmed = body?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        content.body = trimmed.isEmpty
+        let notifBody = trimmed.isEmpty
             ? (ok
                 ? String(localized: "Task finished. Tap to view the reply.")
                 : String(localized: "Task stopped or didn't finish."))
             : trimmed
+        let notice = PushNotice(
+            kind: .reply,
+            id: identifier,
+            title: notifTitle,
+            body: notifBody,
+            thread: sessionID,
+            sessionID: sessionID,
+            gateway: .init(id: gatewayID.uuidString, name: gatewayName),
+            failed: !ok
+        )
+        let content = UNMutableNotificationContent()
+        content.title = notifTitle
+        content.body = notifBody
         content.sound = .default
         content.threadIdentifier = sessionID
-        let identifier = "hermesnext.local.done.\(sessionID).\(Int(Date.now.timeIntervalSince1970))"
+        content.userInfo = PushUserInfo.values(for: notice).merging([PushUserInfo.localGateway: gatewayID.uuidString]) { $1 }
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    @MainActor
+    static func postNeedsYou(
+        title: String,
+        body: String?,
+        isApproval: Bool,
+        sessionID: String,
+        gatewayID: UUID,
+        gatewayName: String
+    ) {
+        guard HermesNextLocalLiveActivitySettings.shared.localCompletionNotificationEnabled else { return }
+        let identifier = "hermesnext.local.needsyou.\(sessionID).\(Int(Date.now.timeIntervalSince1970))"
+        let notifTitle = isApproval
+            ? String(localized: "\(title) · Approval needed")
+            : String(localized: "\(title) · Needs your reply")
+        let trimmed = body?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let notifBody = trimmed.isEmpty
+            ? (isApproval
+                ? String(localized: "Hermes is waiting for your approval.")
+                : String(localized: "Hermes is waiting for your answer."))
+            : trimmed
+        let notice = PushNotice(
+            kind: isApproval ? .approval : .question,
+            id: identifier,
+            title: notifTitle,
+            body: notifBody,
+            thread: sessionID,
+            sessionID: sessionID,
+            gateway: .init(id: gatewayID.uuidString, name: gatewayName)
+        )
+        let content = UNMutableNotificationContent()
+        content.title = notifTitle
+        content.body = notifBody
+        content.sound = .default
+        content.interruptionLevel = .timeSensitive
+        content.threadIdentifier = sessionID
+        content.userInfo = PushUserInfo.values(for: notice).merging([PushUserInfo.localGateway: gatewayID.uuidString]) { $1 }
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
@@ -244,12 +305,24 @@ final class HermesNextLocationKeepAlive {
         }
     }
 
+    private static let requestedAlwaysUpgradeKey = "hermesnext.requestedAlwaysUpgrade"
+
     func requestPermission() {
         switch authorizationStatus {
         case .notDetermined:
+            UserDefaults.standard.set(false, forKey: Self.requestedAlwaysUpgradeKey)
             manager.requestAlwaysAuthorization()
         case .authorizedWhenInUse:
-            manager.requestAlwaysAuthorization()
+            // iOS only presents the When-In-Use -> Always upgrade dialog once per install;
+            // on subsequent taps, jump straight to iOS Settings so the button never silently no-ops.
+            if UserDefaults.standard.bool(forKey: Self.requestedAlwaysUpgradeKey) {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            } else {
+                UserDefaults.standard.set(true, forKey: Self.requestedAlwaysUpgradeKey)
+                manager.requestAlwaysAuthorization()
+            }
         default:
             break
         }

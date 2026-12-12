@@ -1,6 +1,6 @@
 {
-  "version": "1.0.30",
-  "build": 30,
+  "version": "1.0.31",
+  "build": 31,
   "upstream_sha": "3f04695",
-  "notes": "Complete HermesKit Simplified Chinese localization (+1,002 runtime strings), bilingual custom components, model settings stability fixes (Gateway default reset, clamped reasoning effort sync, persistent Think effort choice), and build/UX bug fixes (Bark URLComponents encoding, reactive Live Activity permissions, 18/18 build manifest, dynamic upstream SHA)."
+  "notes": "Local notification deep-link routing (jumps to exact gateway & chat), background approval/question local alerts, bilingual Info.plist location permission descriptions, CoreLocation Always-upgrade Settings fallback, unified String(localized:) in TeamViews, and model_settings_fix unit tests."
 }

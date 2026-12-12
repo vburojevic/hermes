@@ -93,14 +93,15 @@ class StabilityOverlayTests(unittest.TestCase):
             self.assertIn("let lastTeamID = cleaned.last(where: { $0.kind == .team })?.id", inspector)
             self.assertIn("let staleTeamIDs = ownTabs.filter { $0.kind == .team && $0.id != targetID }.map(\\.id)", inspector)
             self.assertIn("return store.team(forCall: String(teamID.dropFirst(5)))", team_view)
-            self.assertIn("private var prefersChinese: Bool", team_view)
+            self.assertNotIn("prefersChinese", team_view)
+            self.assertIn('String(localized: "Team unavailable")', team_view)
             self.assertIn("@State private var loadFinished = false", team_view)
             self.assertIn("await store.listSavedTrees()", team_view)
             self.assertIn("await store.loadTree(delegationID: teamID)", team_view)
             self.assertIn("store.backfillFromTranscript(teamID: existing.id)", team_view)
             self.assertIn('conversation.items.count', team_view)
-            self.assertIn("协作团队不可用", team_view)
-            self.assertIn("个助手在后台期间已完成。", team_view)
+            self.assertIn('String(localized: "This helper team is no longer active or has no saved record.")', team_view)
+            self.assertIn('String(localized: "1 earlier helper finished while the app was away.")', team_view)
 
     def test_inspector_team_tab_fix_atomic_fallback(self):
         rels = [
@@ -160,6 +161,41 @@ class StabilityOverlayTests(unittest.TestCase):
             self.assertFalse(overlay.apply_helper_team_completeness_fix(root))
             self.assertEqual(tracker_target.read_text(), original_tracker)
             self.assertEqual(store_target.read_text(), mutated_store)
+
+
+    def test_model_settings_fix_overlay(self):
+        rels = [
+            "App/Model/ConversationModel.swift",
+            "App/Views/Composer/ComposerView.swift",
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            self._copy_sources(root, rels)
+            self.assertTrue(overlay.apply_model_settings_fix(root))
+            conv = (root / rels[0]).read_text()
+            composer = (root / rels[1]).read_text()
+            self.assertIn("reasoningEffort: effectiveEffort?.rawValue", conv)
+            self.assertIn("let desiredEffort = effectiveEffort", conv)
+            self.assertIn("let wanted = RunSettings(model: model, effort: desiredEffort)", conv)
+            self.assertIn("let wireModel: ModelSelection? = model ?? (previous?.model != nil ? defaultSelection : nil)", conv)
+            self.assertIn("workspace.rememberModelChoice(conversation.model, effort: $0)", composer)
+
+    def test_model_settings_fix_atomic_fallback(self):
+        rels = [
+            "App/Model/ConversationModel.swift",
+            "App/Views/Composer/ComposerView.swift",
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            self._copy_sources(root, rels)
+            conv_target = root / rels[0]
+            composer_target = root / rels[1]
+            original_conv = conv_target.read_text()
+            mutated_composer = composer_target.read_text().replace("set: { conversation.reasoningEffort = $0 }", "set: { _ = $0 }")
+            composer_target.write_text(mutated_composer)
+            self.assertFalse(overlay.apply_model_settings_fix(root))
+            self.assertEqual(conv_target.read_text(), original_conv)
+            self.assertEqual(composer_target.read_text(), mutated_composer)
 
 
 if __name__ == "__main__":

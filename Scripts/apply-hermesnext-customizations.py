@@ -911,10 +911,11 @@ def apply_local_live_activity(root):
     controller_path = root / "Push/App/TurnActivityController.swift"
     widget_path = root / "Push/Widgets/HermesWidgets.swift"
     activity_model_path = root / "Packages/HermesKit/Sources/HermesPush/TurnActivity.swift"
+    push_center_path = root / "Push/App/PushCenter.swift"
     if not source.is_file() or destination.exists():
         warning("local live activity component unavailable; keeping upstream")
         return False
-    if not plist_path.is_file() or not controller_path.is_file() or not widget_path.is_file() or not activity_model_path.is_file():
+    if not plist_path.is_file() or not controller_path.is_file() or not widget_path.is_file() or not activity_model_path.is_file() or not push_center_path.is_file():
         warning("local live activity: source missing; keeping upstream")
         return False
 
@@ -958,8 +959,10 @@ def apply_local_live_activity(root):
             "        guard let session = conversation.sessionID else { return }\n"
             "        let localMode = usesLocalFallback\n"
             "        if localMode, isBackground {\n"
-            '            let chatTitle = center.model?.workspaces[finished.gatewayID].map { center.chatTitle(of: conversation, in: $0) } ?? "HermesNext"\n'
-            "            HermesNextLocalNotification.postTurnFinished(title: chatTitle, body: result, ok: ok, sessionID: session)\n"
+            '            let ws = center.model?.workspaces[finished.gatewayID]\n'
+            '            let chatTitle = ws.map { center.chatTitle(of: conversation, in: $0) } ?? "HermesNext"\n'
+            '            let gatewayName = ws?.bot.name ?? "HermesNext"\n'
+            "            HermesNextLocalNotification.postTurnFinished(title: chatTitle, body: result, ok: ok, sessionID: session, gatewayID: finished.gatewayID, gatewayName: gatewayName)\n"
             "        }\n"
             "        let dismissSeconds: TimeInterval = localMode ? TimeInterval(HermesNextLocalLiveActivitySettings.shared.doneDismissDuration.rawValue) : 240\n"
             "        for activity in Activity<TurnActivityAttributes>.activities where activity.attributes.sessionID == session {\n"
@@ -1100,6 +1103,7 @@ def apply_local_live_activity(root):
             "        localSyncTasks[activityID]?.cancel()\n"
             "        localSyncTasks[activityID] = Task { [weak self, weak conversation, weak workspace] in\n"
             "            var lastState: TurnActivityState?\n"
+            "            var lastNeedsYou = false\n"
             "            var offlineSince: Date?\n"
             "            while let self, !Task.isCancelled {\n"
             "                try? await Task.sleep(for: .seconds(2))\n"
@@ -1123,6 +1127,12 @@ def apply_local_live_activity(root):
             "                    }\n"
             "                }\n"
             "                let next = self.buildLocalState(for: conversation, workspace: workspace, gatewayID: gatewayID, startedAt: startedAt, title: title, stepOverride: stepOverride)\n"
+            "                let isNeedsYou = next.phase == .needsYou\n"
+            "                if isNeedsYou && !lastNeedsYou && self.isBackground, let session = conversation.sessionID {\n"
+            "                    let isApproval = next.command != nil\n"
+            "                    HermesNextLocalNotification.postNeedsYou(title: title, body: next.command ?? next.question, isApproval: isApproval, sessionID: session, gatewayID: gatewayID, gatewayName: workspace.bot.name)\n"
+            "                }\n"
+            "                lastNeedsYou = isNeedsYou\n"
             "                guard next != lastState else { continue }\n"
             "                lastState = next\n"
             "                await Self.update(activityID, to: next, localMode: true)\n"
@@ -1207,14 +1217,18 @@ def apply_local_live_activity(root):
 
     activity_model_expected = "            if let local, let token, let expected, token == expected { return local }"
     activity_model_replacement = "            if let local, (sealed == nil && token == nil) || (token != nil && token == expected) { return local }"
+    push_center_expected = "        let appID = shared.gateway(notice.gateway?.id)?.appID ?? model.selectedBotID"
+    push_center_replacement = "        let appID = shared.gateway(notice.gateway?.id)?.appID ?? notice.gateway.flatMap({ UUID(uuidString: $0.id) }) ?? model.selectedBotID"
 
     c_text = controller_path.read_text()
     w_text = widget_path.read_text()
     m_text = activity_model_path.read_text()
+    p_text = push_center_path.read_text()
     if (
         any(c_text.count(e) != 1 for e, _ in controller_patches)
         or any(w_text.count(e) != 1 for e, _ in widget_patches)
         or m_text.count(activity_model_expected) != 1
+        or p_text.count(push_center_expected) != 1
     ):
         warning("local live activity: anchor changed; keeping upstream")
         return False
@@ -1228,6 +1242,7 @@ def apply_local_live_activity(root):
         w_text = w_text.replace(e, r, 1)
     widget_path.write_text(w_text)
     activity_model_path.write_text(m_text.replace(activity_model_expected, activity_model_replacement, 1))
+    push_center_path.write_text(p_text.replace(push_center_expected, push_center_replacement, 1))
 
     with plist_path.open("rb") as f:
         plist = plistlib.load(f)
@@ -1237,7 +1252,7 @@ def apply_local_live_activity(root):
         plist["UIBackgroundModes"] = bg_modes
     if "location" not in bg_modes:
         bg_modes.append("location")
-    usage = "仅在开启本地灵动岛并切到后台时按需启用 3km 粗定位保活，用于持续刷新长任务进度，任务结束后自动停止。"
+    usage = "Used only on demand (3 km coarse accuracy) when Local Live Activity runs in the background to keep long-running task updates alive; stops automatically once the task finishes."
     plist["NSLocationWhenInUseUsageDescription"] = usage
     plist["NSLocationAlwaysAndWhenInUseUsageDescription"] = usage
     with plist_path.open("wb") as f:

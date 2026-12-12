@@ -155,6 +155,7 @@ class CustomizationsTests(unittest.TestCase):
             for rel in (
                 "Customizations/Components/HermesNextLocalLiveActivity.swift",
                 "App/Resources/Info.plist",
+                "Push/App/PushCenter.swift",
                 "Push/App/TurnActivityController.swift",
                 "Push/Widgets/HermesWidgets.swift",
                 "Packages/HermesKit/Sources/HermesPush/TurnActivity.swift",
@@ -186,6 +187,10 @@ class CustomizationsTests(unittest.TestCase):
                 plist = plistlib.load(f)
             self.assertIn("location", plist["UIBackgroundModes"])
             self.assertIn("NSLocationAlwaysAndWhenInUseUsageDescription", plist)
+            self.assertIn("Local Live Activity", plist["NSLocationAlwaysAndWhenInUseUsageDescription"])
+            push_center = (root / "Push/App/PushCenter.swift").read_text()
+            self.assertIn("notice.gateway.flatMap({ UUID(uuidString: $0.id) })", push_center)
+            self.assertIn("HermesNextLocalNotification.postNeedsYou", controller)
 
     def test_about_customizations_overlay_and_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
