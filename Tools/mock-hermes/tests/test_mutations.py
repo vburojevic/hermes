@@ -1,7 +1,8 @@
 """The session authority's `session.mutate` and `session.detach` (mutations.py), shaped like Hermes's own
 (gateway/session_controls.py@v1.0.0:822-870, 1007-1028): the fences `session.resume` carries, exact
-params, a lost race refused with the fresh fences, `session_busy` mid-turn, a retry applied once, and the
-old one-call methods answering -32601.
+params, a lost race refused with the fresh fences, `session_busy` mid-turn, a retry applied once, compaction
+(gateway/session_mutation_compress.py@v1.0.0), and the old one-call methods answering -32601, while a gateway
+without the authority keeps `session.compress`.
 
     python3 -I -m unittest discover -s Tools/mock-hermes/tests -p test_mutations.py
 """
@@ -20,11 +21,12 @@ class Mutations(MockCase):
         self.assertEqual(status, 200)
         return page["data"]
 
-    def chat_with_a_turn(self):
+    def chat_with_a_turn(self, turns=1):
         ws, sid, stored = self.open_chat()
-        self.submit(ws, sid, "hello", submission_id=f"turn-{time.time()}")
-        self.until_event(ws, "message.complete")
-        time.sleep(0.3)
+        for _ in range(turns):
+            self.submit(ws, sid, "hello", submission_id=f"turn-{time.time()}")
+            self.until_event(ws, "message.complete")
+            time.sleep(0.3)
         return ws, sid, stored
 
     def fences(self, ws, stored):
@@ -44,6 +46,16 @@ class Mutations(MockCase):
         self.assertEqual(snapshot["stored_session_id"], stored)
         self.assertNotIn("turn_started_at", snapshot)
         self.assertNotIn("inflight", snapshot)
+
+    def test_a_chat_resumes_and_compacts_by_the_id_a_resume_reported(self):
+        # The app reads the fences and mutates by the id `session.resume` answered, which on Hermes 1.0 is
+        # the stored id itself (gateway/session_active_list.py).
+        ws, _sid, stored = self.chat_with_a_turn(turns=3)
+        reported = self.fences(ws, stored)["session_id"]
+        snapshot = self.fences(ws, reported)
+        self.assertEqual(snapshot["stored_session_id"], stored)
+        result = self.mutate(ws, snapshot, "compress", {}, "compact-by-reported-id")["result"]
+        self.assertEqual(result["target_session_id"], stored)
 
     def test_branch_copies_through_a_message_and_bumps_the_revision(self):
         ws, _sid, stored = self.chat_with_a_turn()
@@ -115,11 +127,75 @@ class Mutations(MockCase):
                                                  "subscription_id": snapshot["subscription_id"]})
         self.assertTrue(answer["result"]["detached"])
 
+    def test_compress_compacts_in_place_and_moves_both_fences(self):
+        ws, _sid, stored = self.chat_with_a_turn(turns=3)
+        before = len(self.messages(stored))
+        snapshot = self.fences(ws, stored)
+        result = self.mutate(ws, snapshot, "compress", {}, "compact-1")["result"]
+        self.assertEqual(result["operation"], "compress")
+        self.assertEqual(result["target_session_id"], stored)
+        self.assertEqual(result["revision"], snapshot["revision"] + 1)
+        self.assertEqual(result["execution_generation"], snapshot["execution_generation"] + 1)
+        self.assertTrue(result["summary"]["headline"].startswith(f"Compressed: {before} → "))
+        self.assertEqual(len(self.messages(stored)), before + 1)
+        after = self.fences(ws, stored)
+        self.assertEqual((after["revision"], after["execution_generation"]),
+                         (result["revision"], result["execution_generation"]))
+        again = self.mutate(ws, snapshot, "compress", {}, "compact-1")["result"]
+        self.assertEqual(again, result)
+        self.assertEqual(len(self.messages(stored)), before + 1)
+
+    def test_compress_on_a_short_chat_and_a_preview_change_nothing(self):
+        ws, _sid, stored = self.open_chat()
+        snapshot = self.fences(ws, stored)
+        noop = self.mutate(ws, snapshot, "compress", {}, "short")["result"]
+        self.assertEqual(noop["status"], "noop")
+        self.assertTrue(noop["summary"]["noop"])
+        self.assertTrue(noop["summary"]["headline"].startswith("No changes from compression"))
+        preview = self.mutate(ws, snapshot, "compress", {"preview": True}, "preview")["result"]
+        self.assertEqual(preview["status"], "preview")
+        self.assertTrue(preview["lines"])
+        after = self.fences(ws, stored)
+        self.assertEqual((after["revision"], after["execution_generation"]),
+                         (snapshot["revision"], snapshot["execution_generation"]))
+
+    def test_compress_must_name_the_generation_and_takes_only_its_payload(self):
+        # persistence/authority/runtime.py@v1.0.0: `_GENERATION_REQUIRED` has compress; `_COMPRESS_FIELDS`.
+        ws, _sid, stored = self.chat_with_a_turn()
+        snapshot = self.fences(ws, stored)
+        params = {"session_id": snapshot["session_id"], "request_id": "no-generation",
+                  "expected_revision": snapshot["revision"], "operation": "compress", "payload": {}}
+        self.assertEqual(self.refusal(self.rpc(ws, "session.mutate", params))[:2], (4001, "invalid_params"))
+        for payload in ({"aggressive": True}, {"focus": 3}, {"keep_last": 2}, {"partial": True, "keep_last": 0}):
+            answer = self.mutate(ws, snapshot, "compress", payload, f"bad-{payload}")
+            self.assertEqual(self.refusal(answer)[:2], (4001, "invalid_params"), payload)
+
+    def test_compress_mid_turn_refuses_with_session_busy(self):
+        ws, sid, stored = self.open_chat()
+        self.submit(ws, sid, "slow please", submission_id="slow-compress")
+        self.until_event(ws, "message.start")
+        answer = self.mutate(ws, self.fences(ws, stored), "compress", {}, "busy-compress")
+        self.assertEqual(self.refusal(answer)[:2], (4001, "session_busy"))
+        self.rpc(ws, "session.interrupt", {"session_id": sid})
+
     def test_the_old_one_call_methods_are_unknown(self):
         ws, sid, _stored = self.open_chat()
-        for method in ("session.branch", "session.undo", "session.close", "session.workspace.move"):
+        for method in ("session.branch", "session.undo", "session.close", "session.workspace.move",
+                       "session.compress"):
             answer = self.rpc(ws, method, {"session_id": sid})
             self.assertEqual(answer["error"]["code"], -32601, method)
+
+
+class LegacyCompress(MockCase):
+    """A gateway without the session authority keeps the one-call `session.compress`."""
+
+    def test_session_compress_still_compacts(self):
+        ws, sid, _stored = self.open_chat()
+        answer = self.rpc(ws, "session.compress", {"session_id": sid})
+        self.assertEqual(answer["result"]["status"], "compressed")
+        self.assertTrue(answer["result"]["summary"]["headline"].startswith("Compressed: "))
+        unknown = self.rpc(ws, "session.mutate", {"session_id": sid})
+        self.assertEqual(unknown["error"]["code"], -32601)
 
 
 if __name__ == "__main__":

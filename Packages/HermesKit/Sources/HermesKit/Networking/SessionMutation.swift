@@ -1,13 +1,14 @@
 import Foundation
 
-/// A change to a stored chat on a gateway with the session authority: branch, rewind and move
-/// (`docs/chat.md` §4, `docs/checkpoints.md` §2, `docs/projects.md` §3).
+/// A change to a stored chat on a gateway with the session authority: branch, rewind, move and
+/// compact (`docs/chat.md` §4, `docs/checkpoints.md` §2, `docs/projects.md` §3,
+/// `docs/sessions-and-models.md` §3).
 ///
 /// The authority dropped the old one-call methods (`session.branch`, `session.undo`,
-/// `session.close`, `session.workspace.move`) for one `session.mutate` that names the operation and
-/// carries the chat's fences: the revision and execution generation it last saw
-/// (`gateway/session_mutations.py`). The app reads both with a `session.resume` that leaves the
-/// transcript out, then sends the change. A change that lost a race with another one is refused
+/// `session.close`, `session.workspace.move`, `session.compress`) for one `session.mutate` that
+/// names the operation and carries the chat's fences: the revision and execution generation it
+/// last saw (`gateway/session_mutations.py`). The app reads both with a `session.resume` that
+/// leaves the transcript out, then sends the change. A change that lost a race with another one is refused
 /// `revision_conflict` or `stale_generation` with the fresh fences on the refusal, and is sent once
 /// more with them and the same request id, so Hermes applies it at most once.
 public struct SessionMutation: Sendable {
@@ -50,12 +51,41 @@ public struct SessionMutation: Sendable {
                 switch operation {
                 case "workspace": "Hermes is still writing a reply in this chat. Move it when the reply is done."
                 case "rewind": "Hermes is still writing a reply in this chat. Try again when it's done."
+                case "compress": "Hermes is still writing a reply in this chat. Compact it when the reply is done."
                 default: "Hermes is still writing a reply in this chat. Branch it when the reply is done."
                 }
             case "revision_conflict", "stale_generation": "This chat changed on another device. Try again."
             case "not_found": "This chat is no longer on the gateway."
+            // Compaction's own refusals (gateway/session_mutation_compress.py): the gateway's
+            // compression settings ask for a checkpoint first, or the Bot's model runs as a Codex
+            // app server, which Hermes compacts only from its own turn.
+            case "compression_checkpoint_required":
+                "Hermes's compression settings need a checkpoint first, so this chat wasn't compacted."
+            case "runtime_coordination_required" where operation == "compress":
+                "Hermes can't compact this chat from the app while its model runs this way."
             default: message
             }
+        }
+    }
+
+    /// What compacting a chat came to, from `session.mutate`'s `compress` result or the older
+    /// `session.compress`. Both carry Hermes's own report under `summary`
+    /// (`agent/manual_compression_feedback.py`): its headline ("Compressed: 12 → 4 messages") and
+    /// an optional note, which says why nothing was removed when the summary failed.
+    public struct Compaction: Sendable, Equatable {
+        /// Hermes's report, headline then note; nil when the result carries neither.
+        public var text: String?
+        /// False when Hermes removed nothing: `status: "noop"`, or a summary that says so.
+        public var changed: Bool
+
+        public init(result: JSONValue) {
+            let summary = result["summary"]
+            let parts = [summary?["headline"]?.stringValue, summary?["note"]?.stringValue]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            text = parts.isEmpty ? nil : parts.joined(separator: " ")
+            changed = result["status"]?.stringValue != "noop" && summary?["noop"]?.boolValue != true
+                && summary?["aborted"]?.boolValue != true
         }
     }
 
