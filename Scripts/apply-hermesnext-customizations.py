@@ -1102,6 +1102,16 @@ def apply_local_live_activity(root):
             "            }",
         ),
         (
+            "            if existing.contains(where: { $0.attributes.sessionID == session && $0.activityState == .active }) { continue }",
+            "            if let active = existing.first(where: { $0.attributes.sessionID == session && $0.activityState == .active }) {\n"
+            "                if usesLocalFallback, localSyncTasks[active.id] == nil, let workspace = center.model?.workspaces[gatewayID] {\n"
+            "                    let title = center.chatTitle(of: conversation, in: workspace)\n"
+            "                    observeLocalUpdates(of: active, conversation: conversation, workspace: workspace, gatewayID: gatewayID, startedAt: turn.startedAt, title: title)\n"
+            "                }\n"
+            "                continue\n"
+            "            }",
+        ),
+        (
             "        do {\n"
             "            let activity = try Activity.request(\n"
             "                attributes: attributes, content: .init(state: .init(state, token: Self.token), staleDate: .now.addingTimeInterval(900), relevanceScore: 50),\n"
@@ -1173,38 +1183,50 @@ def apply_local_live_activity(root):
             "            }\n"
             "        }\n"
             "    }\n\n"
+            "    private static func pendingNeedsYouID(in conversation: ConversationModel) -> String? {\n"
+            "        if let approval = conversation.pendingApproval { return approval.requestID }\n"
+            "        if let request = conversation.requests.first { return request.id }\n"
+            "        return nil\n"
+            "    }\n\n"
+            "    private func hasOtherOnlineLocalWork(excluding activityID: String) -> Bool {\n"
+            "        if localSyncTasks.keys.contains(where: { $0 != activityID }) { return true }\n"
+            "        return running.values.contains { turn in\n"
+            "            guard let conv = turn.conversation, conv.isWorking,\n"
+            "                  let ws = center.model?.workspaces[turn.gatewayID], ws.connection.isOnline else { return false }\n"
+            "            return true\n"
+            "        }\n"
+            "    }\n\n"
             "    private func startLocalNeedsYouMonitor() {\n"
             "        guard usesLocalBackgroundAlerts else { return }\n"
             "        localNeedsYouTask?.cancel()\n"
-            "        let initiallyPending = Set(running.compactMap { key, turn -> ObjectIdentifier? in\n"
+            "        let initiallyPending = Set(running.values.compactMap { turn -> String? in\n"
             "            guard let conversation = turn.conversation, conversation.isWorking else { return nil }\n"
-            "            return (conversation.pendingApproval != nil || Self.pendingQuestion(in: conversation) != nil) ? key : nil\n"
+            "            return Self.pendingNeedsYouID(in: conversation)\n"
             "        })\n"
             "        localNeedsYouTask = Task { [weak self] in\n"
             "            var notified = initiallyPending\n"
             "            while let self, !Task.isCancelled, self.isBackground {\n"
             "                try? await Task.sleep(for: .seconds(2))\n"
             "                guard !Task.isCancelled, self.isBackground else { break }\n"
-            "                var activeIDs = Set<ObjectIdentifier>()\n"
-            "                for (key, turn) in self.running {\n"
+            "                var activeRequestIDs = Set<String>()\n"
+            "                var hasWorkingTurn = false\n"
+            "                for (_, turn) in self.running {\n"
             "                    guard let conversation = turn.conversation, conversation.isWorking else { continue }\n"
-            "                    activeIDs.insert(key)\n"
+            "                    hasWorkingTurn = true\n"
             "                    let question = Self.pendingQuestion(in: conversation)\n"
             "                    let command = conversation.pendingApproval?.command\n"
-            "                    let isNeedsYou = (conversation.pendingApproval != nil || question != nil)\n"
-            "                    if isNeedsYou {\n"
-            "                        if !notified.contains(key), let session = conversation.sessionID,\n"
+            "                    if let reqID = Self.pendingNeedsYouID(in: conversation), (conversation.pendingApproval != nil || question != nil) {\n"
+            "                        activeRequestIDs.insert(reqID)\n"
+            "                        if !notified.contains(reqID), let session = conversation.sessionID,\n"
             "                           let ws = self.center.model?.workspaces[turn.gatewayID] {\n"
-            "                            notified.insert(key)\n"
+            "                            notified.insert(reqID)\n"
             "                            let chatTitle = self.center.chatTitle(of: conversation, in: ws)\n"
-            "                            HermesNextLocalNotification.postNeedsYou(title: chatTitle, body: command ?? question, isApproval: command != nil, sessionID: session, gatewayID: turn.gatewayID, gatewayName: ws.bot.name)\n"
+            "                            HermesNextLocalNotification.postNeedsYou(title: chatTitle, body: command ?? question, isApproval: command != nil, sessionID: session, gatewayID: turn.gatewayID, gatewayName: ws.bot.name, requestID: reqID)\n"
             "                        }\n"
-            "                    } else {\n"
-            "                        notified.remove(key)\n"
             "                    }\n"
             "                }\n"
-            "                notified.formIntersection(activeIDs)\n"
-            "                if activeIDs.isEmpty {\n"
+            "                notified.formIntersection(activeRequestIDs)\n"
+            "                if !hasWorkingTurn {\n"
             "                    HermesNextLocationKeepAlive.shared.endKeepAlive()\n"
             "                    break\n"
             "                }\n"
@@ -1237,7 +1259,10 @@ def apply_local_live_activity(root):
             "                    if offlineSeconds >= 180 {\n"
             '                        let stopped = self.buildLocalState(for: conversation, workspace: workspace, gatewayID: gatewayID, startedAt: startedAt, title: title, stepOverride: String(localized: "Disconnected · Keep-alive stopped"))\n'
             "                        await Self.update(activityID, to: stopped, localMode: true)\n"
-            "                        HermesNextLocationKeepAlive.shared.endKeepAlive()\n"
+            "                        self.localSyncTasks.removeValue(forKey: activityID)\n"
+            "                        if !self.hasOtherOnlineLocalWork(excluding: activityID) {\n"
+            "                            HermesNextLocationKeepAlive.shared.endKeepAlive()\n"
+            "                        }\n"
             "                        break\n"
             "                    } else if offlineSeconds >= 10 {\n"
             '                        stepOverride = String(localized: "Connection interrupted · Reconnecting…")\n'
@@ -1410,7 +1435,7 @@ def write_build_manifest(root, result):
     upstream = (
         os.environ.get("HERMES_UPSTREAM_SHA", "").strip()[:7]
         or str(release.get("upstream_sha", "")).strip()[:7]
-        or "44533cf"
+        or "0a1ccde"
     )
 
     specs = [
@@ -1437,7 +1462,14 @@ def write_build_manifest(root, result):
 
     stability_report = root / ".hermesnext-stability-report.json"
     stability = json.loads(stability_report.read_text()) if stability_report.is_file() else {}
+    voice_report = root / ".hermesnext-voice-report.json"
+    voice = json.loads(voice_report.read_text()) if voice_report.is_file() else {}
+    ux_report = root / ".hermesnext-ux-report.json"
+    ux = json.loads(ux_report.read_text()) if ux_report.is_file() else {}
     specs.extend([
+        ("chinese_voice_barge_in", "Chinese Voice Barge-In & Stop Phrases", "HermesKit/Voice/TalkEars.swift", bool(voice.get("chinese_voice_barge_in"))),
+        ("apps_and_tools_cancel_fix", "Apps & Tools Refresh Cancellation Fix", "App/Model/AppsAndToolsModel.swift", bool(ux.get("apps_and_tools_cancel_fix"))),
+        ("relative_time_localization", "Relative Time Units Localization", "App/Support/Formatting.swift", bool(ux.get("relative_time_localization"))),
         ("helper_team_dedup", "Helper Team Deduplication", "ConversationModel · SessionState", bool(stability.get("helper_team_dedup"))),
         ("resting_and_local_items_fix", "Resting & Local Items Stability Fix", "ConversationModel · TurnExtras", bool(stability.get("resting_and_local_items_fix"))),
         ("inspector_team_tab_fix", "Inspector Team Tab Resilience", "InspectorView · TeamViews", bool(stability.get("inspector_team_tab_fix"))),

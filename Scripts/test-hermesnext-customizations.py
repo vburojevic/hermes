@@ -222,6 +222,13 @@ class CustomizationsTests(unittest.TestCase):
                 "helper_team_completeness_fix": True,
                 "model_settings_fix": True,
             }))
+            (root / ".hermesnext-voice-report.json").write_text(json.dumps({
+                "chinese_voice_barge_in": True,
+            }))
+            (root / ".hermesnext-ux-report.json").write_text(json.dumps({
+                "apps_and_tools_cancel_fix": True,
+                "relative_time_localization": True,
+            }))
             manifest_rel = overlay.write_build_manifest(root, {"catalog": "App/Resources/Localizable.xcstrings", "widgets_catalog": "Push/Widgets/Localizable.xcstrings", "url_scheme": True, "local_live_activity": True, "about_customizations": True})
             manifest_text = (root / manifest_rel).read_text()
             self.assertIn("enum HermesNextBuildManifest", manifest_text)
@@ -231,6 +238,9 @@ class CustomizationsTests(unittest.TestCase):
             self.assertIn('id: "about_customizations"', manifest_text)
             self.assertIn('id: "model_settings_fix", title: "Model Settings & Effort Persistence Fix", target: "ConversationModel · ComposerViews", applied: true', manifest_text)
             self.assertIn('id: "helper_team_dedup"', manifest_text)
+            self.assertIn('id: "chinese_voice_barge_in", title: "Chinese Voice Barge-In & Stop Phrases", target: "HermesKit/Voice/TalkEars.swift", applied: true', manifest_text)
+            self.assertIn('id: "apps_and_tools_cancel_fix", title: "Apps & Tools Refresh Cancellation Fix", target: "App/Model/AppsAndToolsModel.swift", applied: true', manifest_text)
+            self.assertIn('id: "relative_time_localization", title: "Relative Time Units Localization", target: "App/Support/Formatting.swift", applied: true', manifest_text)
             self.assertIn("applied: true", manifest_text)
 
     def test_upstream_catalog_precedence_and_missing_translations(self):
@@ -317,9 +327,9 @@ class CustomizationsTests(unittest.TestCase):
         manifest_body = apply_src[manifest_start:apply_src.index("    rows = []", manifest_start)]
         import re
         patch_ids = re.findall(r'\("([a-z0-9_]+)",\s*"', manifest_body)
-        self.assertGreaterEqual(len(patch_ids), 24)
-        for pid in patch_ids:
-            self.assertIn(f"| `{pid}` |", readme, f"Missing patch id {pid} in Customizations/README.md")
+        readme_ids = re.findall(r"^\|\s*`([a-z0-9_]+)`\s*\|", readme, re.MULTILINE)
+        self.assertEqual(len(patch_ids), 27)
+        self.assertEqual(set(patch_ids), set(readme_ids), "Build manifest and Customizations/README.md must match bidirectionally")
 
     def test_local_alerts_decoupled_and_needs_you_preseeded(self):
         repo_root = pathlib.Path(__file__).resolve().parents[1]
@@ -333,6 +343,12 @@ class CustomizationsTests(unittest.TestCase):
         self.assertIn("needsBackgroundKeepAlive", lla_src)
         self.assertIn("func requestNotificationPermission()", lla_src)
         self.assertIn('Button("Request Notification Permission")', about_src)
+        self.assertIn("hasOtherOnlineLocalWork(excluding:", apply_src)
+        self.assertIn("localSyncTasks[active.id] == nil", apply_src)
+        self.assertIn("pendingNeedsYouID(in:", apply_src)
+        self.assertIn("requestID: String? = nil", lla_src)
+        self.assertIn("requestID: requestID,", lla_src)
+        self.assertIn("includeBarkURLInPrompt = false", about_src)
 
 
     def test_chinese_voice_end_call_overlay(self):

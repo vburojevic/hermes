@@ -1017,7 +1017,7 @@ def apply_model_settings_fix(root):
             do {
                 result = try await roster.request("config.set", [
                     "session_id": .string(runtime), "key": .string("model"),
-                    "value": .string("\(model.model) --provider \(model.provider)"),
+                    "value": .string("\\(model.model) --provider \\(model.provider)"),
                 ])
             } catch {
                 notApplied.append((model.shortName, error))
@@ -1038,7 +1038,7 @@ def apply_model_settings_fix(root):
                     "session_id": .string(runtime), "key": .string("reasoning"), "value": .string(reasoningEffort.rawValue),
                 ])
             } catch {
-                notApplied.append((String(localized: "\(reasoningEffort == .off ? "off" : reasoningEffort.rawValue) reasoning"), error))
+                notApplied.append((String(localized: "\\(reasoningEffort == .off ? "off" : reasoningEffort.rawValue) reasoning"), error))
                 applied.effort = previous?.effort
             }
         }
@@ -1076,7 +1076,7 @@ def apply_model_settings_fix(root):
             do {
                 result = try await roster.request("config.set", [
                     "session_id": .string(runtime), "key": .string("model"),
-                    "value": .string("\(wireModel.model) --provider \(wireModel.provider)"),
+                    "value": .string("\\(wireModel.model) --provider \\(wireModel.provider)"),
                 ])
             } catch {
                 notApplied.append((wireModel.shortName, error))
@@ -1097,7 +1097,7 @@ def apply_model_settings_fix(root):
                     "session_id": .string(runtime), "key": .string("reasoning"), "value": .string(desiredEffort.rawValue),
                 ])
             } catch {
-                notApplied.append((String(localized: "\(desiredEffort == .off ? "off" : desiredEffort.rawValue) reasoning"), error))
+                notApplied.append((String(localized: "\\(desiredEffort == .off ? "off" : desiredEffort.rawValue) reasoning"), error))
                 applied.effort = previous?.effort
             }
         }

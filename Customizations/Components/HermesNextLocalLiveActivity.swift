@@ -188,10 +188,12 @@ enum HermesNextLocalNotification {
         isApproval: Bool,
         sessionID: String,
         gatewayID: UUID,
-        gatewayName: String
+        gatewayName: String,
+        requestID: String? = nil
     ) {
         guard HermesNextLocalLiveActivitySettings.shared.localCompletionNotificationEnabled else { return }
-        let identifier = "hermesnext.local.needsyou.\(sessionID).\(Int(Date.now.timeIntervalSince1970))"
+        let identifier = requestID.map { "hermesnext.local.needsyou.\(sessionID).\($0)" }
+            ?? "hermesnext.local.needsyou.\(sessionID).\(Int(Date.now.timeIntervalSince1970))"
         let notifTitle = isApproval
             ? String(localized: "\(title) · Approval needed")
             : String(localized: "\(title) · Needs your reply")
@@ -208,6 +210,7 @@ enum HermesNextLocalNotification {
             body: notifBody,
             thread: sessionID,
             sessionID: sessionID,
+            requestID: requestID,
             gateway: .init(id: gatewayID.uuidString, name: gatewayName)
         )
         let content = UNMutableNotificationContent()

@@ -62,4 +62,11 @@ if voice_test.is_file():
 if voice_apply.is_file():
     subprocess.run([sys.executable, str(voice_apply), "--report", str(root / ".hermesnext-voice-report.json")], check=True)
 
+ux_test = root / "Scripts/test-hermesnext-ux-overlays.py"
+ux_apply = root / "Scripts/apply-hermesnext-ux-overlays.py"
+if ux_test.is_file():
+    subprocess.run([sys.executable, str(ux_test)], check=True)
+if ux_apply.is_file():
+    subprocess.run([sys.executable, str(ux_apply), "--report", str(root / ".hermesnext-ux-report.json")], check=True)
+
 print("HermesNext build", build, "prepared; upstream source remains unchanged in Git.")

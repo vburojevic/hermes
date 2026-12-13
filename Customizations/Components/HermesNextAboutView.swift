@@ -349,6 +349,7 @@ struct HermesNextBarkHelperView: View {
     @State private var copiedBotID: UUID?
     @State private var statusMessage: String?
     @State private var statusIsError = false
+    @State private var includeBarkURLInPrompt = false
 
     private var orderedBots: [BotConfiguration] {
         HermesNextGatewayOrder.shared.ordered(app.bots)
@@ -363,10 +364,11 @@ struct HermesNextBarkHelperView: View {
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
                     #endif
+                Toggle("Include Bark URL (with key) in copied text", isOn: $includeBarkURLInPrompt)
             } header: {
                 Text("Bark Push Endpoint")
             } footer: {
-                Text("Enter your full Bark endpoint URL (including key). Stored locally on this device only to send test notifications for hermesnext:// deep links.")
+                Text("Enter your full Bark endpoint URL (including key). Stored locally on this device only. By default, \"Copy for Hermes\" omits your Bark URL so your device key is not saved into agent chat history.")
             }
 
             if let statusMessage {
@@ -438,7 +440,7 @@ struct HermesNextBarkHelperView: View {
 
     private func copyPrompt(for bot: BotConfiguration) {
         let endpoint = barkEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        let endpointNote = endpoint.isEmpty ? "" : "\n- Bark URL: \(endpoint)"
+        let endpointNote = (includeBarkURLInPrompt && !endpoint.isEmpty) ? "\n- Bark URL: \(endpoint)" : ""
         let prompt = String(
             localized: "Update your existing Bark push script to send POST JSON and include these fields so tapping the notification opens the matching chat in HermesNext:\n- url: \"hermesnext://chat?gateway=\(bot.id.uuidString)&session=<current_session_id>\"\n- group: \"HermesNext\"\(endpointNote)\n(Keep gateway fixed to \"\(bot.name)\" UUID \(bot.id.uuidString), and replace session with the actual session_id that triggered the alert.)"
         )

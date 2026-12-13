@@ -1,5 +1,7 @@
 {
   "%@ runs a Hermes older than 0.23.6, which can't list skills on its own. Link Bot Mode, or update Hermes and try again.": "%@ 运行的 Hermes 版本低于 0.23.6，无法单独列出技能。请关联 Bot 模式，或更新 Hermes 后重试。",
+  "%lldh": "%lld 小时",
+  "%lldm": "%lld 分钟",
   "A quiet pulse while Hermes works on an answer, so a silence doesn’t sound like a dropped call. Realtime calls on the Mac stay quiet, so GPT-Live doesn’t hear it. Say “hang up” or “bye for now” to end a call.": "Hermes 思考回复时播放轻柔提示音，避免安静等待听起来像掉线。Mac 上的 Realtime 通话保持静音，以免被 GPT-Live 拾音。说出“挂断”“再见”或“hang up”即可结束通话。",
   "A quiet pulse while Hermes works on an answer, so a silence doesn’t sound like a dropped call. Say “hang up” or “bye for now” to end a call.": "Hermes 思考回复时播放轻柔提示音，避免安静等待听起来像掉线。说出“挂断”“再见”或“hang up”即可结束通话。",
   "Cancel editing": "取消编辑",

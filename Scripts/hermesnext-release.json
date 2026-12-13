@@ -1,6 +1,6 @@
 {
-  "version": "1.0.35",
-  "build": 35,
+  "version": "1.0.36",
+  "build": 36,
   "upstream_sha": "0a1ccde",
-  "notes": "Sync upstream vburojevic/hermes @ 0a1ccde (Up Next row Edit & Remove with Undo and Resume fixes), fix TalkEars Chinese voice barge-in & stop-phrase detection (CJK filler bug + Chinese stop/backchannel words), translate all 13 new Up Next UI strings, and validate all zh-Hans-*.json overlay catalogs in CI."
+  "notes": "Fix multi-gateway local Live Activity keep-alive & reconnect recovery (#51), deduplicate sequential local needs-you notifications by requestID with delivery withdrawal (#52), sync 27-item Build Manifest & README bidirectionally (#53), omit Bark URL key by default in Copy for Hermes (#54), ignore CancellationError on Apps & Tools refresh (#48), localize shortRelative minute/hour units (#49), and eliminate Python SyntaxWarnings (#55)."
 }
