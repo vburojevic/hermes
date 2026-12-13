@@ -16,6 +16,15 @@ on:
         required: false
         default: ''
         type: string
+      build_mode:
+        description: Optional override for Swift build mode (incremental or wmo; defaults to vars.HERMES_BUILD_MODE or incremental)
+        required: false
+        default: ''
+        type: choice
+        options:
+          - ''
+          - incremental
+          - wmo
 permissions:
   contents: read
 concurrency:
@@ -28,6 +37,7 @@ jobs:
     timeout-minutes: 45
     env:
       HERMES_SIGNING_TEAM: ${{ vars.HERMES_SIGNING_TEAM }}
+      HERMES_BUILD_MODE_VAR: ${{ vars.HERMES_BUILD_MODE }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,18 +48,27 @@ jobs:
         env:
           INPUT_BUILD: ${{ inputs.build_number }}
           INPUT_VERSION: ${{ inputs.marketing_version }}
+          INPUT_BUILD_MODE: ${{ inputs.build_mode }}
         run: |
           python3 - <<'PY'
-          import json, os, pathlib
+          import json, os, pathlib, sys
           release = json.loads(pathlib.Path("Scripts/hermesnext-release.json").read_text())
           build = os.environ.get("INPUT_BUILD", "").strip() or str(release["build"])
           version = os.environ.get("INPUT_VERSION", "").strip() or str(release["version"])
           notes = str(release.get("notes", "")).strip()
+          mode = (
+              os.environ.get("INPUT_BUILD_MODE", "").strip()
+              or os.environ.get("HERMES_BUILD_MODE_VAR", "").strip()
+              or "incremental"
+          ).lower()
+          if mode not in ("incremental", "wmo"):
+              sys.exit(f"Invalid HERMES_BUILD_MODE: {mode!r} (expected 'incremental' or 'wmo')")
           with open(os.environ["GITHUB_ENV"], "a") as env:
               env.write(f"BUILD_NUMBER={build}\n")
               env.write(f"MARKETING_VERSION={version}\n")
+              env.write(f"HERMES_BUILD_MODE={mode}\n")
           pathlib.Path(os.environ["RUNNER_TEMP"], "release-notes.txt").write_text(notes + "\n")
-          print(f"Resolved release: {version} / build{build}")
+          print(f"Resolved release: {version} / build{build} (mode={mode})")
           PY
       - name: Toolchain
         id: toolchain
@@ -59,15 +78,39 @@ jobs:
           xcodebuild -version | grep -E '^Xcode 27([.]|$)'
           command -v xcodegen || brew install xcodegen
           xcodegen --version
-          { xcodebuild -version; xcrun --sdk iphoneos --show-sdk-build-version; sw_vers; uname -m; xcodegen --version; } > "$RUNNER_TEMP/hermesnext-toolchain.txt"
+          {
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-build-version
+            sw_vers
+            uname -m
+            xcodegen --version
+            echo "configuration=Release"
+            echo "build_mode=${HERMES_BUILD_MODE}"
+            echo "workspace=${GITHUB_WORKSPACE}"
+            echo "derived_data=${RUNNER_TEMP}/hermesnext-build"
+            echo "packages=${RUNNER_TEMP}/hermesnext-packages"
+          } > "$RUNNER_TEMP/hermesnext-toolchain.txt"
           echo "fingerprint=$(shasum -a 256 "$RUNNER_TEMP/hermesnext-toolchain.txt" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Restore Swift package and binary dependency cache
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/hermesnext-packages
           key: hermesnext-spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('project.yml', '**/Package.resolved', '**/Package.swift') }}
+      - name: Restore incremental DerivedData cache
+        id: dd_cache
+        if: env.HERMES_BUILD_MODE == 'incremental'
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: |
+            ${{ runner.temp }}/hermesnext-build
+            ${{ runner.temp }}/hermesnext-mtime-manifest.json
+          key: hermesnext-dd-inc-v1-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('project.yml', '**/Package.resolved', '**/Package.swift') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            hermesnext-dd-inc-v1-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('project.yml', '**/Package.resolved', '**/Package.swift') }}-
       - name: Restore compiler CAS
         id: cas
+        if: env.HERMES_BUILD_MODE == 'wmo'
         uses: actions/cache/restore@v4
         continue-on-error: true
         with:
@@ -98,22 +141,85 @@ jobs:
           set -euo pipefail
           time xcodebuild -resolvePackageDependencies -project Hermes.xcodeproj -scheme Hermes \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/hermesnext-packages"
+      - name: Restore unchanged input timestamps for incremental build
+        if: env.HERMES_BUILD_MODE == 'incremental'
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+
+          root = pathlib.Path.cwd()
+          manifest_path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "hermesnext-mtime-manifest.json"
+          dd_path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "hermesnext-build"
+
+          def iter_inputs():
+              for top in ("App", "Packages", "Push"):
+                  base = root / top
+                  if not base.is_dir():
+                      continue
+                  for p in base.rglob("*"):
+                      if p.is_file() and ".git" not in p.parts:
+                          yield p
+              for single in ("project.yml", "Hermes.xcodeproj/project.pbxproj"):
+                  p = root / single
+                  if p.is_file():
+                      yield p
+
+          previous = {}
+          if dd_path.is_dir() and manifest_path.is_file():
+              try:
+                  previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+              except Exception:
+                  previous = {}
+
+          restored = 0
+          changed = 0
+          current = {}
+          for p in iter_inputs():
+              rel = p.relative_to(root).as_posix()
+              digest = hashlib.sha256(p.read_bytes()).hexdigest()
+              prev = previous.get(rel)
+              if isinstance(prev, dict) and prev.get("sha256") == digest and isinstance(prev.get("mtime_ns"), int):
+                  os.utime(p, ns=(prev["mtime_ns"], prev["mtime_ns"]))
+                  current[rel] = {"sha256": digest, "mtime_ns": prev["mtime_ns"]}
+                  restored += 1
+              else:
+                  st = p.stat()
+                  current[rel] = {"sha256": digest, "mtime_ns": st.st_mtime_ns}
+                  changed += 1
+
+          manifest_path.write_text(json.dumps(current, separators=(",", ":")), encoding="utf-8")
+          summary = f"Incremental input timestamps: restored={restored}, changed_or_new={changed}, cache_present={dd_path.is_dir()}"
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(summary + "\n")
+          PY
       - name: Build iOS device app
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/hermesnext-cas"
           start="$(date +%s)"
-          xcodebuild -showBuildTimingSummary -project Hermes.xcodeproj -scheme Hermes -configuration Release \
-            COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES \
-            "COMPILATION_CACHE_CAS_PATH=$RUNNER_TEMP/hermesnext-cas" \
-            -clonedSourcePackagesDirPath "$RUNNER_TEMP/hermesnext-packages" -disableAutomaticPackageResolution \
-            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/hermesnext-build" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" PROVISIONING_PROFILE="" \
-            COMPILER_INDEX_STORE_ENABLE=NO build 2>&1 | tee "$RUNNER_TEMP/hermesnext-xcode.log"
-          echo "XCODE_SECONDS=$(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "${HERMES_BUILD_MODE}" = "wmo" ]; then
+            mkdir -p "$RUNNER_TEMP/hermesnext-cas"
+            xcodebuild -showBuildTimingSummary -project Hermes.xcodeproj -scheme Hermes -configuration Release \
+              COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES \
+              "COMPILATION_CACHE_CAS_PATH=$RUNNER_TEMP/hermesnext-cas" \
+              -clonedSourcePackagesDirPath "$RUNNER_TEMP/hermesnext-packages" -disableAutomaticPackageResolution \
+              -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/hermesnext-build" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+              DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" PROVISIONING_PROFILE="" \
+              COMPILER_INDEX_STORE_ENABLE=NO build 2>&1 | tee "$RUNNER_TEMP/hermesnext-xcode.log"
+          else
+            xcodebuild -showBuildTimingSummary -project Hermes.xcodeproj -scheme Hermes -configuration Release \
+              SWIFT_COMPILATION_MODE=incremental \
+              COMPILATION_CACHE_ENABLE_CACHING=NO \
+              -clonedSourcePackagesDirPath "$RUNNER_TEMP/hermesnext-packages" -disableAutomaticPackageResolution \
+              -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/hermesnext-build" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+              DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" PROVISIONING_PROFILE="" \
+              COMPILER_INDEX_STORE_ENABLE=NO build 2>&1 | tee "$RUNNER_TEMP/hermesnext-xcode.log"
+          fi
+          echo "XCODE_SECONDS=$(( $(date +%s) - start )) (mode=${HERMES_BUILD_MODE})" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compiler cache diagnostics
-        if: always()
+        if: always() && env.HERMES_BUILD_MODE == 'wmo'
         run: |
           python3 - <<'PY'
           import os, pathlib, re
@@ -177,8 +283,26 @@ jobs:
           xcodebuild -version >> dist/source.txt
           cp "$RUNNER_TEMP/release-notes.txt" dist/release-notes.txt
           cat dist/SHA256SUMS
+      - name: Prune DerivedData before saving cache
+        if: success() && env.HERMES_BUILD_MODE == 'incremental' && github.repository == 'Whale7-git/HermesNext' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          dd="$RUNNER_TEMP/hermesnext-build"
+          rm -rf "$dd/Logs" "$dd/Index.noindex" "$dd/Build/Products/Release-iphoneos/Hermes.app"
+          find "$dd" -maxdepth 4 \( -name '*.dSYM' -o -name '*.ipa' -o -name '*.mobileprovision' -o -name '*.p12' \) -exec rm -rf {} + 2>/dev/null || true
+          size="$(du -sh "$dd" | cut -f1)"
+          echo "Pruned incremental DerivedData cache size: $size" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Save incremental DerivedData cache
+        if: success() && env.HERMES_BUILD_MODE == 'incremental' && github.repository == 'Whale7-git/HermesNext' && github.ref == 'refs/heads/main' && steps.dd_cache.outputs.cache-primary-key != '' && steps.dd_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            ${{ runner.temp }}/hermesnext-build
+            ${{ runner.temp }}/hermesnext-mtime-manifest.json
+          key: ${{ steps.dd_cache.outputs.cache-primary-key }}
       - name: Save compiler CAS
-        if: success() && steps.cas.outputs.cache-primary-key != '' && steps.cas.outputs.cache-hit != 'true'
+        if: success() && env.HERMES_BUILD_MODE == 'wmo' && steps.cas.outputs.cache-primary-key != '' && steps.cas.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
