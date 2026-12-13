@@ -134,6 +134,13 @@ final class BotWorkspace: Identifiable {
     /// those (Only).
     var inboxShow = InboxShow.atLaunch
     var inboxFilter = InboxFilter.all
+    /// The Bots list's own filter (`docs/inbox.md` §5a): Bots and group chats, never Show.
+    var botInboxFilter = InboxFilter.botsAtLaunch
+    /// Needs You answers sent from the list, by row (`docs/inbox.md` §5a). A row stays under
+    /// Needs You while its answer sends and briefly after, so its result can show.
+    var inlineAnswers: [String: InlineAnswer] = [:]
+    /// Each row's result timer, cancelled when the row lets go of its answer or the workspace goes.
+    @ObservationIgnored var inlineTasks: [String: Task<Void, Never>] = [:]
     /// A chat just archived, for Undo.
     var recentlyArchived: HermesSession?
     /// Where it was archived from: Undo shows there, once per window.
@@ -879,8 +886,10 @@ final class BotWorkspace: Identifiable {
 
     /// The sidebar's rows in order: the group chats and Bots in Bots mode, else the chats.
     var sidebarOrder: [SidebarItem] {
-        if sidebarMode == .bots, let roster {
-            return roster.groupRooms.rooms.map { .group($0.id) } + roster.visibleBots.map { .bot($0.name) }
+        if filtersBots {
+            let query = searchText.trimmingCharacters(in: .whitespaces)
+            return inboxGroups.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }.map { .group($0.id) }
+                + inboxBots.filter { $0.matchesInboxQuery(query) }.map { .bot($0.name) }
         }
         return inboxSessions.map { .session($0.stableID) }
     }
@@ -1949,6 +1958,8 @@ final class BotWorkspace: Identifiable {
         widgets.tearDown()
         setupCenter?.tearDown()
         titleRefreshTasks.values.forEach { $0.cancel() }
+        inlineTasks.values.forEach { $0.cancel() }
+        inlineTasks.removeAll()
         botCardModels.values.forEach { $0.tearDown() }
         // Last, after the chats' `cancelAll` recounts that may have started it again.
         busyClearing?.cancel()

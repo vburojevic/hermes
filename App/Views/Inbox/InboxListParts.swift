@@ -3,6 +3,86 @@ import SwiftUI
 
 // MARK: - Filters
 
+/// The filter that's on, under the navigation rows, so a narrowed list is never a surprise once
+/// the menu has closed (`inboxFilterSummary`, `docs/inbox.md` §5a): its glyph, "Needs You · 2",
+/// what it filters, and Clear.
+struct InboxFilterSummary: View {
+    @Bindable var workspace: BotWorkspace
+
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var filter: InboxFilter { workspace.sidebarFilter }
+
+    /// What the filter narrows: the Bots tab's Bots and group chats, or the chats Show holds.
+    private var scope: String {
+        if workspace.filtersBots {
+            return String(localized: "Bots and group chats on \(workspace.bot.name)")
+        }
+        return switch workspace.inboxShow {
+        case .thisApp: String(localized: "Chats in this app")
+        case .all: String(localized: "All chats")
+        case .otherPlatforms: String(localized: "Chats from other platforms")
+        case .scheduled: String(localized: "Scheduled task runs")
+        }
+    }
+
+    var body: some View {
+        if filter != .all {
+            let count = workspace.sidebarCount(for: filter)
+            // At accessibility sizes Clear moves below the words, so a narrow sidebar keeps the
+            // whole width for them instead of a column a word wide that pushes the rows away.
+            let stacked = typeSize.isAccessibilitySize
+            let layout = stacked
+                ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 10))
+            layout {
+                HStack(spacing: 10) {
+                    Image(systemName: filter.symbol)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.secondaryText)
+                        .frame(width: 18)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(filter.title) · \(count)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.primaryText)
+                        Text(scope)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text("Showing \(filter.title), \(count), \(scope)"))
+                    .accessibilityAddTraits(.isHeader)
+                }
+                Button("Clear") { workspace.sidebarFilter = .all }
+                    .font(.footnote)
+                    .cardButton()
+                    .controlSize(.small)
+                    .accessibilityLabel("Clear filter")
+                    .accessibilityIdentifier("inbox.filter.clear")
+            }
+            .padding(EdgeInsets(top: 9, leading: 12, bottom: 9, trailing: 10))
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                // The hairline sets it apart from the rows; Increase Contrast strengthens it.
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(contrast == .increased ? Theme.secondaryText : Theme.hairline,
+                                  lineWidth: contrast == .increased ? 1 : 0.5)
+            }
+            .padding(.vertical, 6)
+            .listRowInsets(EdgeInsets(top: 0, leading: SidebarMetrics.listInset, bottom: 0, trailing: SidebarMetrics.listInset))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            // A container, so Clear keeps its own identifier.
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("inbox.filter.summary")
+        }
+    }
+}
+
 /// The list's filter menu (`docs/inbox.md` §5): which chats show, then Only Unread, Needs You or
 /// Running, then Mark All as Read. The sidebar's filter button, iPhone's bottom bar and the Mac's
 /// View ▸ Filter menu all show it.
@@ -10,38 +90,44 @@ struct InboxFilterMenuContent: View {
     @Bindable var workspace: BotWorkspace
 
     var body: some View {
-        Section("Show") {
-            Picker("Show", selection: $workspace.inboxShow) {
-                ForEach(InboxShow.allCases, id: \.self) { show in
-                    Label(show.title, systemImage: show.symbol).tag(show)
+        // Show picks among chats, so the Bots tab has only Only (`docs/inbox.md` §5a).
+        if !workspace.filtersBots {
+            Section("Show") {
+                Picker("Show", selection: $workspace.inboxShow) {
+                    ForEach(InboxShow.allCases, id: \.self) { show in
+                        Label(show.title, systemImage: show.symbol).tag(show)
+                    }
                 }
+                .pickerStyle(.inline)
+                .labelsHidden()
             }
-            .pickerStyle(.inline)
-            .labelsHidden()
         }
         Section("Only") {
             ForEach([InboxFilter.unread, .needsYou, .running], id: \.self) { filter in
                 Toggle(isOn: only(filter)) {
-                    Text(filter.title)
-                    let count = workspace.count(for: filter)
+                    Label(filter.title, systemImage: filter.symbol)
+                    let count = workspace.sidebarCount(for: filter)
                     if count > 0 { Text("\(count)") }
                 }
             }
         }
         Section {
-            Button("Mark All as Read", systemImage: "envelope.open") {
-                Task { await workspace.unread.markAllRead(workspace.unreadChatKeys) }
+            if workspace.sidebarFilter != .all {
+                Button("Clear Filter", systemImage: "xmark.circle") { workspace.sidebarFilter = .all }
             }
-            .disabled(workspace.unreadChatKeys.isEmpty)
+            Button("Mark All as Read", systemImage: "envelope.open") {
+                Task { await workspace.unread.markAllRead(workspace.sidebarUnreadKeys) }
+            }
+            .disabled(workspace.sidebarUnreadKeys.isEmpty)
         }
     }
 
     /// One filter on at a time; turning the one that's on off shows everything again.
     private func only(_ filter: InboxFilter) -> Binding<Bool> {
         Binding {
-            workspace.inboxFilter == filter
+            workspace.sidebarFilter == filter
         } set: { on in
-            workspace.inboxFilter = on ? filter : .all
+            workspace.sidebarFilter = on ? filter : .all
         }
     }
 }
@@ -52,13 +138,12 @@ struct InboxFilterButton: View {
     @Bindable var workspace: BotWorkspace
 
     private var isNarrowed: Bool {
-        workspace.inboxShow != .thisApp || workspace.inboxFilter != .all
+        (!workspace.filtersBots && workspace.inboxShow != .thisApp) || workspace.sidebarFilter != .all
     }
 
     private var value: String {
-        workspace.inboxFilter == .all
-            ? workspace.inboxShow.title
-            : "\(workspace.inboxShow.title), \(workspace.inboxFilter.title)"
+        let scope = workspace.filtersBots ? String(localized: "Bots") : workspace.inboxShow.title
+        return workspace.sidebarFilter == .all ? scope : "\(scope), \(workspace.sidebarFilter.title)"
     }
 
     var body: some View {
@@ -81,6 +166,8 @@ struct CaughtUpState: View {
     private let symbol: String
     private let title: String
     private let message: String
+    /// Clear Filter, where a filter emptied the list (`docs/inbox.md` §5a).
+    private var clear: (() -> Void)?
 
     init(filter: InboxFilter) {
         symbol = "checkmark.circle.fill"
@@ -94,6 +181,36 @@ struct CaughtUpState: View {
         case .running:
             title = String(localized: "Nothing running")
             message = String(localized: "No chat is running right now.")
+        }
+    }
+
+    /// The Bots tab under a filter that matches nothing (`bots.filter.empty`), with its glyph.
+    init(filter: InboxFilter, bots: Bool, clear: @escaping () -> Void) {
+        symbol = filter.symbol
+        self.clear = clear
+        switch filter {
+        case .unread, .all:
+            title = String(localized: "You’re all caught up")
+            message = String(localized: "Nothing unread from your Bots.")
+        case .needsYou:
+            title = String(localized: "Nothing needs you")
+            message = String(localized: "No Bot or group chat is waiting for you.")
+        case .running:
+            title = String(localized: "Nothing running")
+            message = String(localized: "No Bot or group chat is working right now.")
+        }
+    }
+
+    /// A search that found nothing under a Bots filter.
+    init(searchMiss query: String, filter: InboxFilter, clear: @escaping () -> Void) {
+        symbol = "magnifyingglass"
+        self.clear = clear
+        title = String(localized: "No results")
+        message = switch filter {
+        case .unread: String(localized: "No unread Bot matches “\(query)”.")
+        case .needsYou: String(localized: "No Bot that needs you matches “\(query)”.")
+        case .running: String(localized: "No running Bot matches “\(query)”.")
+        case .all: String(localized: "No Bot matches “\(query)”.")
         }
     }
 
@@ -126,10 +243,18 @@ struct CaughtUpState: View {
                 .font(.subheadline)
                 .foregroundStyle(Theme.secondaryText)
                 .multilineTextAlignment(.center)
+            if let clear {
+                Button("Clear Filter", action: clear)
+                    .font(.subheadline.weight(.semibold))
+                    .cardButton()
+                    .controlSize(.small)
+                    .padding(.top, 6)
+                    .accessibilityIdentifier("inbox.filter.clearEmpty")
+            }
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: clear == nil ? .combine : .contain)
     }
 }
 
