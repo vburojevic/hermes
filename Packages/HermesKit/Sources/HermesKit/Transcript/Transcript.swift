@@ -297,11 +297,12 @@ public struct AssistantTurn: Identifiable, Hashable, Sendable {
     }
 
     /// The turn as the chat list, a notification or the Live Activity shows it: its words
-    /// without widgets, not even their `alt` (`docs/widgets.md` §8).
+    /// without widgets, not even their `alt` (`docs/widgets.md` §8), or boards (`docs/chat.md` §3).
     public var previewText: String {
         let source = answer.isEmpty ? narration : answer
         let words = WidgetPrivacy.previewText(source)
         if words.isEmpty, WidgetPrivacy.hasWidgets(source) { return String(localized: "Sent a widget") }
+        if words.isEmpty, WidgetPrivacy.hasBoards(source) { return String(localized: "Sent a board") }
         return words
     }
 

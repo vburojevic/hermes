@@ -3,8 +3,8 @@ import HermesMarkdown
 import SwiftUI
 
 /// A reply's text with its widgets where its directives are (`docs/widgets.md` §2): Markdown as
-/// before between them, and a card for each `::widget{…}` line. A reply without widgets is one
-/// `MarkdownView`, untouched.
+/// before between them, a card for each `::widget{…}` line and a board's text for each
+/// `::blocks{…}` line (`docs/chat.md` §3). A reply without either is one `MarkdownView`, untouched.
 struct ReplyBody: View, Equatable {
     let text: String
     var streaming = false
@@ -34,6 +34,7 @@ struct ReplyBody: View, Equatable {
                         case .inline(let json): InlineWidgetSlot(json: json)
                         case .typed(let json): WidgetFallbackView(fallback: Self.typedFallback(json))
                         case .unreadable: WidgetFallbackView(fallback: Self.unreadableFallback)
+                        case .blocks(let id): BoardSlot(id: id, caches: caches)
                         }
                     }
                     .modifier(VoiceOverLandingEnds(isLast: index == segments.count - 1))
@@ -66,6 +67,67 @@ struct ReplyBody: View, Equatable {
             id: nil, rev: 1, type: nil, title: nil, text: String(localized: "Couldn't show this card."),
             reason: .invalid(String(localized: "its payload couldn't be read")),
             isPrivate: false, json: .object([:]))
+    }
+}
+
+/// A board from Hermes Desktop (`docs/chat.md` §3): the hermes-genui plugin's text for it, read
+/// through the chat's Bot Mode backend and shown as the reply's own Markdown. Until that text is
+/// here, and wherever it can't be read (no Bot Mode, a group chat, the plugin off or missing, the
+/// board gone), a quiet line says where to see it. Never the raw tag, never a spinner.
+struct BoardSlot: View {
+    let id: String
+    var caches = true
+
+    @Environment(\.widgetHost) private var host
+    @State private var markdown: String?
+
+    var body: some View {
+        let backend = host?.conversation?.audioBackend
+        Group {
+            if let markdown = markdown ?? backend.flatMap({ BoardTexts.text(id, client: $0.client, profile: $0.profile) }) {
+                MarkdownView(text: markdown, caches: caches, selectsWhole: true)
+            } else {
+                Text("A board from Hermes Desktop. Open it there.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.secondaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .task(id: backend.map { BoardTexts.Key(id: id, client: ObjectIdentifier($0.client), profile: $0.profile) }) {
+            guard let backend else { return }
+            markdown = await BoardTexts.load(id, client: backend.client, profile: backend.profile)
+        }
+    }
+}
+
+/// Boards' text for this run of the app, so scrolling back to one shows it at once. A board
+/// changes in Desktop, so one read more than a minute ago is read again, its old text shown
+/// meanwhile; only a board that's gone loses it.
+enum BoardTexts {
+    struct Key: Hashable {
+        var id: String
+        var client: ObjectIdentifier
+        var profile: String?
+    }
+
+    private static var texts: [Key: (markdown: String, at: Date)] = [:]
+    private static let freshFor: TimeInterval = 60
+
+    static func text(_ id: String, client: BackendClient, profile: String?) -> String? {
+        texts[Key(id: id, client: ObjectIdentifier(client), profile: profile)]?.markdown
+    }
+
+    static func load(_ id: String, client: BackendClient, profile: String?) async -> String? {
+        let key = Key(id: id, client: ObjectIdentifier(client), profile: profile)
+        if let kept = texts[key], Date().timeIntervalSince(kept.at) < freshFor { return kept.markdown }
+        do {
+            let markdown = try await client.genuiBoardMarkdown(id: id, profile: profile)
+            texts[key] = (markdown, Date())
+            return markdown
+        } catch {
+            if GenuiBoard.unavailable(error) == .gone { texts[key] = nil }
+            return texts[key]?.markdown
+        }
     }
 }
 

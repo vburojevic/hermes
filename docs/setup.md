@@ -843,6 +843,30 @@ start`, with Copy, and count as things to set up; Starting doesn't. While it say
 at most 30 times (two minutes, `rereadLimit`), and Check Again reads it at once. Setup reads
 `/api/status` for the row even while Bot Mode is stopped on a 4513, so the row tells why.
 
+### 4.26 Boards from Hermes Desktop
+
+Boards come from the community hermes-genui plugin, which Desktop and the dashboard use: it
+writes `::blocks{id="…"}` into their replies, and other platforms get text instead. The app reads
+a board as Markdown through Bot Mode (`GET /api/plugins/hermes-genui/blocks/{id}/markdown`,
+`GenuiBoardsAPI.swift`, tested in `TranscriptDirectiveTests.swift`) and shows it in the reply
+([chat.md](chat.md) §3). The app doesn't install the plugin and doesn't need it, so there is no
+row on Settings → Setup: each state shows where the board is. Its fallback in every state below
+but Ready is the line "A board from Hermes Desktop. Open it there.", never the raw tag.
+
+| State | Told by (`GenuiBoard.unavailable`) | The step elsewhere |
+|---|---|---|
+| Ready | 200 `{"markdown": "…"}` | None: the board's text shows in the reply |
+| Not set up: no Bot Mode | Bot Mode not linked or offline, or a group chat | Link Bot Mode (§4.1) |
+| Not set up: plugin off | 404 "Plugin not found" (`hermes-genui` in `plugins.disabled`) | `hermes plugins enable hermes-genui`, then a restart |
+| Not set up: not installed | 404 "Not Found" or "No such API endpoint" | Install hermes-genui from its repository: `hermes plugins install <repository> --enable`, then a restart |
+| Gone | 404 `{"error": "not found"}`: another profile's board, or deleted | None: it lives in Desktop, if anywhere |
+| Can't read | 400 (an id or version the plugin refuses), or 500 "text writer unavailable" | Update hermes-genui |
+| Can't check | Offline, signed out, busy | Read again when the chat shows the reply again |
+
+The mock serves each state ([development.md](development.md), "desktop board"): `--genui
+installed|disabled|absent` on the backend, `POST /api/mock/genui {"plugin", "writer"}` while it
+runs.
+
 ## 5. Mocks and launch flags
 
 `Tools/mock-hermes/setup.py` serves each "not set up" state: start the backend with `--setup

@@ -691,6 +691,19 @@ code with syntax colours, a language label and Copy, horizontal rules, and image
   fenced block they show as code.
 - **Bots and gateway files** named in a reply draw as pills (`mentionInline`,
   [commands-and-references.md](commands-and-references.md) §3).
+- **Boards from Hermes Desktop**: the community hermes-genui plugin writes `::blocks{id="…"}` on
+  a line of its own into Desktop and dashboard replies, and Desktop draws a board there. The app
+  reads directives with Desktop's grammar (`TranscriptDirective`) and shows the board's Markdown
+  text in its place, read through the chat's Bot Mode with its profile (`BoardSlot`, setup in
+  [setup.md](setup.md) §4.26). Until the text arrives, and wherever it can't be read, a quiet
+  line says "A board from Hermes Desktop. Open it there.": without Bot Mode, in a group chat,
+  with the plugin off or not installed, for a board that's gone, a writer that won't load or a
+  read that failed. Never a spinner, never the raw tag: while a reply streams, a last line that
+  could still become one is held back, as for widgets. Text read in the last minute shows at
+  once; older text shows while it is read again. Inside code, within a sentence or with an id
+  that isn't the plugin's eight hex digits, the tag stays text. Copy, Share and Read Aloud leave
+  it out, and so do the chat list, notifications and the Live Activity; a reply that is only a
+  board reads "Sent a board" there.
 - **Streaming**: finished paragraphs are parsed once and kept (`MarkdownDocument.Stream`), and the
   search for the next safe cut carries on from where it stopped, so an update parses only the text
   after the last safe cut and never scans the finished part again. A code block still arriving

@@ -1049,6 +1049,15 @@ an unknown command and `status` says 1.5.0. On a simulator, enrol Face ID with `
 <udid> notifyutil -s com.apple.BiometricKit.enrollmentChanged 1` (then `-p` the same name) and pass
 a check with `notifyutil -p com.apple.BiometricKit_Sim.pearl.match`.
 
+Boards from Hermes Desktop (`Tools/mock-hermes/genui.py`, [chat.md](chat.md) §3,
+[setup.md](setup.md) §4.26) play on the backend mock, in gateway runs, socket chats and Bot Chat
+alike. "Desktop board" makes the reply end with a `::blocks{…}` line for a stored board, whose
+Markdown text the app reads through Bot Mode; "desktop board gone" names a board that was deleted,
+so the app shows its quiet line instead. `--genui installed|disabled|absent` starts the plugin
+enabled, turned off (Hermes answers "Plugin not found") or not installed (Hermes answers "Not
+Found"); `POST /api/mock/genui {plugin?, writer?}` changes that and whether the text writer loads
+while it runs, and `POST /api/mock/genui/reset` puts the boards and the plugin back.
+
 UI tests (`HermesUITests`, `UITests/`) run against the mock: start it first, then
 
 ```sh
