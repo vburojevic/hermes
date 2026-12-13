@@ -48,12 +48,13 @@ struct PushPresentation: ViewModifier {
     }
 
     #if DEBUG
-    /// `-HERMES_PUSH_OPEN prime|setup|settings|ask|tidied|botchat:<session>|botreply:<profile>|chatreply:<profile>:<session>`
+    /// `-HERMES_PUSH_OPEN prime|setup|settings|ask|tidied|botchat:<session>|botreply:<profile>|chatreply:<profile>:<session>|roomreply:<room>`
     /// (screenshots and UI tests; `ask` requests permission straight away; `tidied` opens a tidy's
     /// notice as a tap would, `botchat:` a reply's in that chat with no profile, as the primary
     /// Bot's arrive, `botreply:` a Bot's reply after 20 s, time to deliver it off the socket, and
     /// `chatreply:` a reply's in that chat tagged with that profile after 8 s, through what a click
-    /// on the Mac's own notification runs there). `answer:<session>` denies an approval in that chat
+    /// on the Mac's own notification runs there, and `roomreply:<room>` a member's message in that
+    /// group chat after 8 s). `answer:<session>` denies an approval in that chat
     /// after 8 s, as Deny on its notification would, so a failing mock shows the notice that the
     /// answer didn't go out (`docs/errors.md` §13.2), posted and shown in the app as an alert.
     private func openDebugSheet() async {
@@ -78,6 +79,22 @@ struct PushPresentation: ViewModifier {
             var notice = PushNotice(kind: .reply, id: "reply-debug", body: "Done.", summary: "Chat", sessionID: parts[1],
                                     gateway: .init(id: gateway.uuidString, name: ""))
             notice.profile = parts[0]
+            notice.sentAt = .now
+            #if os(macOS)
+            MacNotifier.shared.open(notice)
+            #else
+            push.open(notice)
+            #endif
+            return
+        }
+        if flag.hasPrefix("roomreply:") {
+            // A member's message in a group chat, shaped like the push plugin's `message` notice.
+            let room = String(flag.dropFirst("roomreply:".count))
+            try? await Task.sleep(for: .seconds(8))
+            guard !room.isEmpty, let gateway = push.model?.selectedBotID else { return }
+            var notice = PushNotice(kind: .message, id: "message-debug", title: "Research Buddy", body: "Done.",
+                                    thread: "room:\(room)", gateway: .init(id: gateway.uuidString, name: ""),
+                                    bot: "Research Buddy", memberID: "researcher", roomID: room)
             notice.sentAt = .now
             #if os(macOS)
             MacNotifier.shared.open(notice)

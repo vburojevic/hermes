@@ -68,3 +68,128 @@ public struct NoticeRouting: Sendable {
         return nil
     }
 }
+
+/// What a tap on a notice does with what the app knows right now (`docs/notifications.md` §3).
+public enum NoticeStep: Equatable, Sendable {
+    /// Open this, now.
+    case go(NoticeDestination?)
+    /// Wait for the gateway's lists before deciding.
+    case wait
+    /// Ask the gateway whether it holds the chat: a chat with a Bot's profile that no list holds
+    /// is either the gateway's own, made since the list loaded, or one of the Bot's other chats (a
+    /// scheduled run's, a helper's), which live in the Bot's profile and never reach the chat
+    /// list. The gateway answers "not found" for the Bot's, which then opens the Bot.
+    case lookUp(chat: String, bot: String)
+}
+
+/// How far the gateway's lists are in, for a tap that came before them.
+public struct NoticeReadiness: Equatable, Sendable {
+    /// The gateway's chat list has loaded at least once since it connected.
+    public var chatsListed: Bool
+    /// Bot Mode's live list of Bots is in, or this gateway has no Bot Mode.
+    public var botsListed: Bool
+    /// The group chats are listed, or this gateway has none to list.
+    public var roomsListed: Bool
+    /// The gateway or Bot Mode is still connecting (a cold launch, or the reconnect after the app
+    /// comes back), so the lists are on their way.
+    public var connecting: Bool
+
+    public init(chatsListed: Bool, botsListed: Bool, roomsListed: Bool, connecting: Bool) {
+        self.chatsListed = chatsListed
+        self.botsListed = botsListed
+        self.roomsListed = roomsListed
+        self.connecting = connecting
+    }
+
+    /// How long a tap waits for the lists: a few seconds always, and while the gateway or Bot Mode
+    /// is still connecting, up to `reconnect`, so a slow reconnect opens the chat late rather than
+    /// the chat list with an error.
+    public static let settle: Duration = .seconds(5)
+    public static let reconnect: Duration = .seconds(30)
+
+    /// Whether a tap that has waited `elapsed` still waits.
+    public func keepsWaiting(after elapsed: Duration) -> Bool {
+        elapsed < Self.settle || (connecting && elapsed < Self.reconnect)
+    }
+
+    /// Whether the gateway or Bot Mode is still on its way. A failure the app retries by itself
+    /// counts: right after a wake the first connect often fails before the network is back, and
+    /// the quiet retries that follow leave the failure showing while they run.
+    public static func isConnecting(gateway: NoticeConnection, botMode: NoticeConnection?) -> Bool {
+        gateway.isOnTheWay || botMode?.isOnTheWay == true
+    }
+
+    /// Whether a lookup the gateway couldn't answer is asked again: for as long as a tap waits on a
+    /// reconnect, whatever the connection shows, since one that still reads online after a wake
+    /// can have a dead socket until its next check.
+    public static func asksAgain(after elapsed: Duration) -> Bool {
+        elapsed < reconnect
+    }
+}
+
+/// Where one connection stands, as a tap waiting on it reads it (`docs/notifications.md` §3).
+public enum NoticeConnection: Equatable, Sendable {
+    case idle
+    case connecting
+    /// Connected; for Bot Mode, `listed` says its live list of Bots is in.
+    case online(listed: Bool)
+    /// Failed; `retrying` when the app tries again by itself (a gateway it can't reach yet), not
+    /// when the person has to fix something first.
+    case failed(retrying: Bool)
+
+    var isOnTheWay: Bool {
+        switch self {
+        case .idle, .connecting, .online(listed: false), .failed(retrying: true): true
+        case .online(listed: true), .failed(retrying: false): false
+        }
+    }
+}
+
+extension NoticeRouting {
+    /// The next step for a tap (`docs/notifications.md` §3). A chat the app knows opens at once; a
+    /// room waits for the room list, so it never opens as "not found"; a chat no list holds waits
+    /// for the gateway's lists, then is looked up when its profile is a Bot's.
+    /// - Parameters:
+    ///   - bots: the profiles this gateway runs as Bots (the live roster, or the device's copy).
+    ///   - waited: the tap has waited as long as it will, so it decides with what it has.
+    public func step(for notice: PushNotice, readiness: NoticeReadiness, bots: Set<String>, waited: Bool = false) -> NoticeStep {
+        let destination = destination(for: notice)
+        if case .room? = destination {
+            return readiness.roomsListed || waited ? .go(destination) : .wait
+        }
+        guard let chat = Self.chat(of: notice), botChats[chat] == nil, chatKeys[chat] == nil else {
+            return .go(destination)
+        }
+        if !waited, !(readiness.chatsListed && readiness.botsListed) { return .wait }
+        if let profile = notice.profile, bots.contains(profile) { return .lookUp(chat: chat, bot: profile) }
+        return .go(destination)
+    }
+
+    /// Where a looked-up chat goes: one the gateway holds opens itself; one it doesn't is the
+    /// Bot's. `found` is nil when the gateway couldn't be asked, and then the chat opens by its id,
+    /// as before the lookup.
+    public static func lookedUp(_ chat: String, bot: String, found: Bool?) -> NoticeDestination {
+        found == false ? .bot(bot) : .chat(chat)
+    }
+}
+
+/// Which of the app's gateways a notice opens in (`docs/notifications.md` §3). Never one it isn't
+/// from: a chat opened on another gateway is a chat that doesn't exist there.
+public enum NoticeGateway {
+    /// - Parameters:
+    ///   - id: the notice's gateway id: the relay's installation id, or on the Mac's own
+    ///     notifications the app's own id for the gateway.
+    ///   - installations: installation id → the app's gateway (`PushShared.gateways`).
+    ///   - workspaces: the gateways the app has.
+    ///   - selected: the gateway the last-used window shows.
+    public static func resolve(_ id: String?, installations: [String: UUID], workspaces: Set<UUID>, selected: UUID?) -> UUID? {
+        guard let id, !id.isEmpty else {
+            // An older plugin, or a notice that names no gateway: only the one there is can be it.
+            return workspaces.count == 1 ? workspaces.first : selected.flatMap { workspaces.contains($0) ? $0 : nil }
+        }
+        if let appID = installations[id], workspaces.contains(appID) { return appID }
+        if let appID = UUID(uuidString: id), workspaces.contains(appID) { return appID }
+        // A gateway whose Hermes home changed since it paired, with nothing else to confuse it with.
+        return workspaces.count == 1 ? workspaces.first : nil
+    }
+}

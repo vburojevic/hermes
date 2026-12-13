@@ -641,8 +641,13 @@ public final class PushShared: @unchecked Sendable {
     static func open(_ envelope: PushEnvelope, gateways: [String: Gateway], keys: [String: PushDeviceKey],
                      legacy: PushDeviceKey?) -> (notice: PushNotice, gateway: Gateway)? {
         for (installation, key) in keys {
-            guard let gateway = gateways[installation], let notice = try? key.open(PushNotice.self, from: envelope) else { continue }
+            guard let gateway = gateways[installation], var notice = try? key.open(PushNotice.self, from: envelope) else { continue }
             if let claimed = notice.gateway?.id, !claimed.isEmpty, claimed != installation { return nil }
+            // The key that opened it says which gateway it's from, so a notice that names none
+            // still opens there when tapped, never on the gateway that happens to be on screen.
+            if notice.gateway?.id.isEmpty ?? true {
+                notice.gateway = PushNotice.Gateway(id: installation, name: notice.gateway?.name ?? gateway.name)
+            }
             return (notice, gateway)
         }
         guard let legacy, let notice = try? legacy.open(PushNotice.self, from: envelope),

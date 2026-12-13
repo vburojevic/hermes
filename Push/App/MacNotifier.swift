@@ -179,7 +179,7 @@ final class MacNotifier {
 
     func open(_ notice: PushNotice) {
         NSApp.activate()
-        guard let model = center.model, let id = posted[notice.id]?.gatewayID ?? notice.gateway.flatMap({ UUID(uuidString: $0.id) }),
+        guard let model = center.model, let id = posted[notice.id]?.gatewayID ?? center.openingGateway(of: notice),
               let workspace = model.workspaces[id]
         else { return }
         model.select(id)
