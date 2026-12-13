@@ -214,6 +214,14 @@ public struct UnreadChat: Codable, Sendable, Hashable {
         return !chat.ids.isDisjoint(with: ids)
     }
 
+    /// The same chat however it was named: the app's entry and the extension's (`push:<id>`) share
+    /// a session id, a room or a Bot's key.
+    public func isSameChat(as other: UnreadChat) -> Bool {
+        if key == other.key { return true }
+        if let room, room == other.room { return true }
+        return !Set(ids).isDisjoint(with: other.ids)
+    }
+
     /// Read since it became unread, by these marks.
     public func isRead(by marks: ReadMarks) -> Bool {
         let times = ids.compactMap { marks.chats[$0] } + (room.flatMap { marks.rooms[$0] }.map { [$0] } ?? [])

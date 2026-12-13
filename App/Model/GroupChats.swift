@@ -132,7 +132,9 @@ final class GroupRooms {
                 seededAny = true
                 continue
             }
-            if roster.workspace?.unread.openKey == UnreadStore.groupKey(room.id) {
+            // The room being read is read; left open in the background, behind other apps or a
+            // locked screen, its news counts (`docs/inbox.md` §4).
+            if roster.workspace?.unread.readingKey == UnreadStore.groupKey(room.id) {
                 markRead(room.id)
                 continue
             }
@@ -460,13 +462,7 @@ final class GroupChatModel {
         poller = nil
     }
 
-    private static var isInFront: Bool {
-        #if os(iOS)
-        UIApplication.shared.applicationState == .active
-        #else
-        NSApp.isActive
-        #endif
-    }
+    private static var isInFront: Bool { BotRoster.isInFront }
 
     func poll() async {
         // Paused (the app away, or just back): no poll brings the socket back; the next one after
@@ -523,7 +519,7 @@ final class GroupChatModel {
                 rooms?.touched(room)
                 rooms?.noteLine(RoomRowLine.newest(in: fresh), room: room.id, readTo: lastSeq)
                 // Read as it comes in, while it's on screen.
-                if Self.isInFront, roster.workspace?.unread.openKey == UnreadStore.groupKey(room.id) { rooms?.markRead(room.id) }
+                if roster.workspace?.unread.readingKey == UnreadStore.groupKey(room.id) { rooms?.markRead(room.id) }
             }
             let state = try await roster.request("groups.state", ["room_id": .string(room.id)])
             if let revision = state["room"]?["revision"]?.truncatedIntValue { room.revision = revision }

@@ -324,11 +324,17 @@ public final class PushShared: @unchecked Sendable {
     }
 
     /// The app counted a gateway's unread chats (`UnreadStore`); returns whether the badge changed.
+    /// `awaiting` are chats unread whose count isn't in yet: what the extension already noted for
+    /// them stays, so a reply that arrived in the background doesn't leave the badge until its
+    /// count lands (which, with the app suspended again, may be never). Nothing is added for them.
     @discardableResult
-    public func recordUnread(_ counted: [UnreadChat], gateway appID: UUID) -> Bool {
+    public func recordUnread(_ counted: [UnreadChat], awaiting: [UnreadChat] = [], gateway appID: UUID) -> Bool {
         guard !wasRemoved(appID) else { return false }
         let read = reads(gateway: appID)
-        let chats = counted.filter { !$0.isRead(by: read) }
+        let noted = (unreadLists[appID.uuidString] ?? []).filter { entry in
+            awaiting.contains { $0.isSameChat(as: entry) } && !counted.contains { $0.isSameChat(as: entry) }
+        }
+        let chats = (counted + noted).filter { !$0.isRead(by: read) }
         var lists = unreadLists
         guard lists[appID.uuidString] ?? [] != chats else { return false }
         lists[appID.uuidString] = chats
