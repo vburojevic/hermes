@@ -1082,6 +1082,7 @@ opened with `-HERMES_OPEN_SESSION` opens at its New Messages line when it has ne
 The list starts with this app's chats; the seeded Telegram, Slack, Discord and CLI chats and the
 scheduled run "Morning briefing · …" (`cron`) show under the filter's Show (`docs/inbox.md` §5).
 `-HERMES_INBOX_SHOW all|otherPlatforms|scheduled` starts the list there.
+`-HERMES_BOTS_FILTER unread|needsYou|running` starts the Bots list filtered (`docs/inbox.md` §5a).
 `VoiceOverFocusUITests` turns VoiceOver on inside the simulator, puts it on a row or a message, and only then
 starts a "slow marathon" turn: in the open chat, or in a chat listed below the row, which moves above it. Each
 test checks the reply landed while it listened and that VoiceOver stayed put (about 3 minutes each).

@@ -5334,14 +5334,20 @@ final class ConversationModel: Identifiable {
     }
 
     /// `inBatch` runs instead of the receipt when Allow All answered it: the batch counts it.
+    /// `reported` hears what became of the answer, for a Needs You row that sent it
+    /// (`docs/inbox.md` §5a).
     func respond(to approval: ApprovalRequest, with choice: ApprovalChoice, quietly: Bool = false,
-                 inBatch: (@MainActor () -> Void)? = nil) {
+                 inBatch: (@MainActor () -> Void)? = nil, reported: (@MainActor (AnswerOutcome) -> Void)? = nil) {
         // A card fill is answered once or not at all: Hermes remembers nothing for cards, and no
         // card offers more (`docs/web.md` §4).
-        if approval.isPaymentFill, choice == .session || choice == .always { return }
+        if approval.isPaymentFill, choice == .session || choice == .always {
+            reported?(.failed)
+            return
+        }
         // Hermes stopped waiting on it (`approval.settled`): the answer would go nowhere.
         if approval.gatewayRequestID == nil, runApprovals.isSettled(approval.id) {
             addReceipt(String(localized: "Not sent · already answered on another device"), symbol: "info.circle")
+            reported?(.answeredElsewhere)
             return
         }
         WelcomeProgress.shared.mark(.runCommand)
@@ -5355,16 +5361,17 @@ final class ConversationModel: Identifiable {
             guard let roster = gatewayRoster, let requestID = approval.gatewayRequestID else {
                 // `docs/errors.md` §8.4 approve.noRoster: the card stays in the dock to be answered.
                 showBanner(.answerNotSent(gateway: gatewayName))
+                reported?(.failed)
                 return
             }
             waitingApprovals.remove(at: index)
             sendAnswer(.object(["choice": .string(choice.rawValue), "all": .bool(false)]), to: requestID, about: approval.summary,
-                       roster: roster, landed: landed, again: again)
+                       roster: roster, landed: landed, again: again, reported: reported)
             return
         }
         defer { showNextApproval() }
         if approval.gatewayRequestID != nil {
-            respondInBotChat(to: approval, with: choice, landed: landed, again: again)
+            respondInBotChat(to: approval, with: choice, landed: landed, again: again, reported: reported)
             return
         }
         // The run that asked, as its event named it: a session stream's approval can come to a turn
@@ -5372,15 +5379,18 @@ final class ConversationModel: Identifiable {
         // stays up to be answered (`docs/errors.md` §8.4 approve.noRoster, approve.noRun).
         guard let client = workspace?.client else {
             showBanner(.answerNotSent(gateway: gatewayName))
+            reported?(.failed)
             return
         }
         guard let runID = approval.answeringRun(turnRunID: live?.runID) else {
             showBanner(.answerNoRun)
+            reported?(.failed)
             return
         }
         runApprovals.answer(approval.id)
         apply(.approvalResolved(requestID: approval.requestID))
-        sendRunAnswer(.approval(approval, choice: choice), runID: runID, client: client, about: approval.summary, landed: landed) { [weak self] cause in
+        sendRunAnswer(.approval(approval, choice: choice), runID: runID, client: client, about: approval.summary, landed: landed,
+                      reported: reported) { [weak self] cause in
             guard let self else { return }
             // The card comes back with the cause and Try Again; a turn that ended has no card to answer.
             guard self.live?.isTurn(ofRun: runID) == true, self.isWorking, self.runApprovals.unanswer(approval.id) else {
@@ -5400,6 +5410,7 @@ final class ConversationModel: Identifiable {
     /// question's answer goes to: its item says it wasn't sent.
     private func sendRunAnswer(_ answer: RunPromptAnswer, runID: String, client: HermesClient, about summary: String,
                                question: String? = nil, landed: (@MainActor () -> Void)? = nil,
+                               reported: (@MainActor (AnswerOutcome) -> Void)? = nil,
                                failed: @escaping @MainActor (Problem) -> Void) {
         Task {
             let began = Date.now
@@ -5409,9 +5420,13 @@ final class ConversationModel: Identifiable {
                     if outcome != .notPending || attempt > 0 {
                         // A repeat that finds nothing waiting most likely found its own first answer.
                         landed?()
-                    } else if !(question.map { markNotSent($0, .stoppedWaiting) } ?? false) {
-                        // Answered on another device, timed out, or the turn ended.
-                        addReceipt(String(localized: "Hermes stopped waiting before your answer got there · \(summary)"), symbol: "clock")
+                        reported?(.landed)
+                    } else {
+                        if !(question.map { markNotSent($0, .stoppedWaiting) } ?? false) {
+                            // Answered on another device, timed out, or the turn ended.
+                            addReceipt(String(localized: "Hermes stopped waiting before your answer got there · \(summary)"), symbol: "clock")
+                        }
+                        reported?(.stoppedWaiting)
                     }
                     return
                 } catch let error as HermesError where error.isTransient && Date.now.timeIntervalSince(began) < 240
@@ -5419,6 +5434,7 @@ final class ConversationModel: Identifiable {
                     try? await Task.sleep(for: .seconds(min(30, 2 << min(attempt, 4))))
                 } catch {
                     failed(problem(error))
+                    reported?(.failed)
                     return
                 }
             }
@@ -5427,12 +5443,17 @@ final class ConversationModel: Identifiable {
 
     /// Answers a question a `/v1/runs` turn asked (`RunQuestions`) with its card's result, over
     /// HTTP: the card goes, its receipt stays, and an answer that couldn't go brings it back.
-    private func answerRunQuestion(_ request: HermesRequest, with result: JSONValue, receipt: String?, symbol: String) {
-        guard let client = workspace?.client, let asked = runQuestions.answer(request.id) else { return }
+    private func answerRunQuestion(_ request: HermesRequest, with result: JSONValue, receipt: String?, symbol: String,
+                                   reported: (@MainActor (AnswerOutcome) -> Void)?) {
+        guard let client = workspace?.client, let asked = runQuestions.answer(request.id) else {
+            reported?(.failed)
+            return
+        }
         moveCards { requests.removeAll { $0.id == request.id } }
         if let receipt { addReceipt(receipt, symbol: symbol, question: SettledQuestion.local(request: request, result: result)) }
         let answer = RunPromptAnswer.clarify(request, result: result, generation: asked.generation)
-        sendRunAnswer(answer, runID: asked.runID, client: client, about: Self.title(of: request), question: request.id) { [weak self] cause in
+        sendRunAnswer(answer, runID: asked.runID, client: client, about: Self.title(of: request), question: request.id,
+                      reported: reported) { [weak self] cause in
             guard let self else { return }
             // Its item says it wasn't sent, and why (`docs/errors.md` §8.4 approve.settledQuestion).
             self.markNotSent(request.id, .failed(Problem.shortCause(of: cause)))
@@ -6833,12 +6854,18 @@ extension ConversationModel {
     }
 
     /// Sends the card's answer. `receipt` is the line left in the chat; never put a secret in it.
-    func answer(_ request: HermesRequest, with result: JSONValue, receipt: String?, symbol: String = "checkmark.circle") {
+    /// `reported` hears what became of a question's answer, for a Needs You row that sent it
+    /// (`docs/inbox.md` §5a).
+    func answer(_ request: HermesRequest, with result: JSONValue, receipt: String?, symbol: String = "checkmark.circle",
+                reported: (@MainActor (AnswerOutcome) -> Void)? = nil) {
         // A double tap answers once.
-        guard requests.contains(where: { $0.id == request.id }) else { return }
+        guard requests.contains(where: { $0.id == request.id }) else {
+            reported?(.failed)
+            return
+        }
         // A `/v1/runs` turn's question goes back over HTTP, whatever else this gateway talks.
         if runQuestions.owns(request.id) {
-            answerRunQuestion(request, with: result, receipt: receipt, symbol: symbol)
+            answerRunQuestion(request, with: result, receipt: receipt, symbol: symbol, reported: reported)
             return
         }
         guard let roster = gatewayRoster else {
@@ -6849,6 +6876,7 @@ extension ConversationModel {
             case .clarify, .choose: break
             default:
                 showBanner(.answerNotSent(gateway: gatewayName))
+                reported?(.failed)
                 return
             }
             moveCards { requests.removeAll { $0.id == request.id } }
@@ -6856,6 +6884,7 @@ extension ConversationModel {
             answers.finishSending(request.id, sent: false)
             if let receipt { addReceipt(receipt, symbol: symbol, question: SettledQuestion.local(request: request, result: result)) }
             addQueuedReceipt(for: request.id)
+            reported?(.queued)
             return
         }
         moveCards { requests.removeAll { $0.id == request.id } }
@@ -6867,7 +6896,7 @@ extension ConversationModel {
         switch request.kind {
         case .clarify, .choose:
             // Kept until Hermes has it, like an approval (`AnswerLedger`).
-            sendAnswer(result, to: request.id, about: Self.title(of: request), roster: roster)
+            sendAnswer(result, to: request.id, about: Self.title(of: request), roster: roster, reported: reported)
         case .secret, .sudo, .vaultUnlock, .vaultSaveLogin, .vaultCode:
             // A password or key is never kept for later: with no socket to take it now, the card
             // comes back to be answered again.
@@ -7728,26 +7757,30 @@ extension ConversationModel {
     }
 
     private func respondInBotChat(to approval: ApprovalRequest, with choice: ApprovalChoice,
-                                  landed: (@MainActor () -> Void)?, again: (@MainActor () -> Void)?) {
+                                  landed: (@MainActor () -> Void)?, again: (@MainActor () -> Void)?,
+                                  reported: (@MainActor (AnswerOutcome) -> Void)?) {
         guard let roster = gatewayRoster, let requestID = approval.gatewayRequestID else {
             // `docs/errors.md` §8.4 approve.noRoster: the card stays to be answered.
             showBanner(.answerNotSent(gateway: gatewayName))
+            reported?(.failed)
             return
         }
         apply(.approvalResolved(requestID: approval.requestID))
         let result: JSONValue = .object(["choice": .string(choice.rawValue), "all": .bool(false)])
-        sendAnswer(result, to: requestID, about: approval.summary, roster: roster, landed: landed, again: again)
+        sendAnswer(result, to: requestID, about: approval.summary, roster: roster, landed: landed, again: again, reported: reported)
     }
 
     /// Sends the person's answer to request `id` and keeps it until an attach shows Hermes has it
     /// (`AnswerLedger`): with no socket to send it on, it goes as soon as the chat is attached again,
     /// to that request only, if Hermes still waits for it.
     /// `landed` runs once the answer went out; `again` is the banner's Try Again when it didn't.
+    /// `reported` hears what became of it, for a Needs You row that sent it.
     private func sendAnswer(_ result: JSONValue, to id: String, about summary: String, roster: BotRoster,
-                            landed: (@MainActor () -> Void)? = nil, again: (@MainActor () -> Void)? = nil) {
+                            landed: (@MainActor () -> Void)? = nil, again: (@MainActor () -> Void)? = nil,
+                            reported: (@MainActor (AnswerOutcome) -> Void)? = nil) {
         // Asked as a session event: answered in the same shape, never as a server request's response.
         if sessionPrompts.owns(id) {
-            answerSessionPrompt(id, with: result, about: summary, roster: roster, landed: landed, again: again)
+            answerSessionPrompt(id, with: result, about: summary, roster: roster, landed: landed, again: again, reported: reported)
             return
         }
         answers.record(id: id, result: result, summary: summary)
@@ -7758,14 +7791,19 @@ extension ConversationModel {
                 if !markNotSent(id, .answeredElsewhere) {
                     addReceipt(String(localized: "Not sent · already answered on another device"), symbol: "info.circle")
                 }
+                reported?(.answeredElsewhere)
                 return
             }
             let sent = await roster.respond(to: id, result: result)
             answers.finishSending(id, sent: sent)
             if sent {
                 landed?()
+                reported?(.landed)
             } else if answers.holds(id) {
                 addQueuedReceipt(for: id)
+                reported?(.queued)
+            } else {
+                reported?(.failed)
             }
         }
     }
@@ -7774,11 +7812,13 @@ extension ConversationModel {
     /// its id and generation. Answered elsewhere or in an ended generation settles the card
     /// quietly; an answer Hermes refused or never got raises the card again to be answered.
     private func answerSessionPrompt(_ id: String, with result: JSONValue, about summary: String, roster: BotRoster,
-                                     landed: (@MainActor () -> Void)?, again: (@MainActor () -> Void)?) {
+                                     landed: (@MainActor () -> Void)?, again: (@MainActor () -> Void)?,
+                                     reported: (@MainActor (AnswerOutcome) -> Void)?) {
         // A Bot's session is found by its profile; without it the answer comes back `not_found`.
         guard let runtime = runtimeSessionID,
               let call = sessionPrompts.answer(id, result: result, sessionID: runtime, profile: gatewayProfile) else {
             showBanner(.answerNotSent(gateway: gatewayName))
+            reported?(.failed)
             return
         }
         Task {
@@ -7795,28 +7835,34 @@ extension ConversationModel {
             switch outcome {
             case .resolved:
                 landed?()
+                reported?(.landed)
             case .answeredElsewhere:
                 if !markNotSent(id, .answeredElsewhere) {
                     addReceipt(String(localized: "Not sent · already answered on another device"), symbol: "info.circle")
                 }
+                reported?(.answeredElsewhere)
             case .stoppedWaiting:
                 if !markNotSent(id, .stoppedWaiting) {
                     addReceipt(String(localized: "Hermes stopped waiting before your answer got there · \(summary)"), symbol: "clock")
                 }
+                reported?(.stoppedWaiting)
             case .notWaiting:
                 // The session is gone or moved on: the card stays down rather than asking again.
                 if !markNotSent(id, .stoppedWaiting) {
                     addReceipt(String(localized: "Hermes isn't waiting on this answer any more · \(summary)"), symbol: "clock")
                 }
+                reported?(.stoppedWaiting)
             case .refused(let message):
                 // Hermes's own words, with invisible characters shown, never red (`docs/chat.md` §4d).
                 let shown = Problem.answerRefused(message)
                 if card != nil, let again { showBanner(shown, retry: again) } else { showBanner(shown.withoutButtons) }
+                reported?(.failed)
             case .notSent:
                 // The real cause, not always the connection (`docs/errors.md` §8.4 approve.blamedConnection).
                 let cause = failure.map { problem($0, .backend) } ?? .answerNotSent(gateway: gatewayName)
                 let shown = Problem.answerFailed(cause)
                 if card != nil, let again { showBanner(shown, retry: again) } else { showBanner(shown.withoutButtons) }
+                reported?(.failed)
             }
         }
     }

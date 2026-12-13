@@ -84,7 +84,89 @@ final class InboxUITests: XCTestCase {
         try await eventually(timeout: 30) { disk.label.contains("marked unread") }
     }
 
+    /// Bots use the same menu without Show, keep their own choice apart from Chats' and mark only
+    /// their own rows read (`docs/inbox.md` §5a).
+    @MainActor
+    func testBotsFiltersStayIndependentOfChats() async throws {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        }
+        let app = launch(["-HERMES_INBOX_SHOW", "all", "-HERMES_OPEN", "bots",
+                          "-push.primeDeclines", "2", "-welcome.checklist.hidden", "YES"])
+        let bots = app.buttons["Bots"].firstMatch
+        // On iPad the Bots page opens with the sidebar hidden.
+        if !bots.waitForExistence(timeout: 15), app.buttons["Show Sidebar"].exists {
+            app.buttons["Show Sidebar"].tap()
+        }
+        XCTAssertTrue(bots.waitForExistence(timeout: 30))
+        bots.tap()
+        // Ada runs no routines in the mock, so nothing marks her unread behind the test's back.
+        let ada = { self.botRow("Ada", in: app) }
+        XCTAssertTrue(ada().waitForExistence(timeout: 30))
+
+        app.buttons["inbox.filter"].firstMatch.tap()
+        XCTAssertFalse(app.buttons["All Chats"].exists, "Bots took the Chats' Show")
+        app.buttons["Mark All as Read"].tap()
+        try await eventually(timeout: 15, explain: { "Ada's row reads \"\(ada().label)\"" }) { !ada().label.contains("unread") }
+        // A menu can stay on screen while its marks settle.
+        if app.buttons["Mark All as Read"].exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.2)).tap()
+            XCTAssertTrue(app.buttons["Mark All as Read"].waitForNonExistence(timeout: 5))
+        }
+        ada().press(forDuration: 1.2)
+        app.buttons["Mark as Unread"].tap()
+        try await eventually(timeout: 15, explain: { "Ada's row reads \"\(ada().label)\"" }) {
+            ada().label.contains("marked unread")
+        }
+        choose("Unread", in: app)
+        XCTAssertTrue(heading("Unread", in: app).waitForExistence(timeout: 10))
+        // The card on iPad's Bots page says "Unread"; only the list row says "marked unread".
+        try await eventually(timeout: 10, explain: { "Ada's row reads \"\(ada().label)\"" }) { ada().label.contains("marked unread") }
+        XCTAssertFalse(row("Scout", in: app).exists, "a hidden Bot showed under a filter")
+
+        app.buttons["Chats"].firstMatch.tap()
+        XCTAssertFalse(heading("Unread", in: app).exists, "the Bots filter narrowed Chats")
+        choose("Running", in: app)
+        XCTAssertTrue(heading("Running", in: app).waitForExistence(timeout: 5))
+        bots.tap()
+        XCTAssertTrue(heading("Unread", in: app).waitForExistence(timeout: 5), "Bots lost their own filter")
+        XCTAssertTrue(ada().label.contains("marked unread"), "Ada left the Unread filter")
+        keep("bots-filter-unread")
+        app.buttons["inbox.filter.clear"].firstMatch.tap()
+        XCTAssertTrue(botRow("Ops", in: app).waitForExistence(timeout: 10))
+        choose("Needs You", in: app)
+        XCTAssertTrue(heading("Needs You", in: app).waitForExistence(timeout: 5))
+        app.buttons["inbox.filter.clear"].firstMatch.tap()
+        app.buttons["Chats"].firstMatch.tap()
+        XCTAssertTrue(heading("Running", in: app).waitForExistence(timeout: 5), "Chats lost their own filter")
+    }
+
     // MARK: Helpers
+
+    /// A screenshot kept with the result.
+    @MainActor
+    private func keep(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    /// Picks an Only in the filter menu.
+    @MainActor
+    private func choose(_ title: String, in app: XCUIApplication) {
+        app.buttons["inbox.filter"].firstMatch.tap()
+        let option = app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", title, title + ",")).firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 5), "no \(title) in the filter")
+        option.tap()
+    }
+
+    /// The heading card of the filter that's on ("Unread · 1, Bots and group chats on …").
+    @MainActor
+    private func heading(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", title + " ·")).firstMatch
+    }
 
     @MainActor
     private func launch(_ arguments: [String]) -> XCUIApplication {
@@ -92,7 +174,7 @@ final class InboxUITests: XCTestCase {
         app.launchArguments = [
             "-HERMES_BOOTSTRAP_URL", mock.gateway.absoluteString, "-HERMES_BOOTSTRAP_KEY", mock.key,
             "-HERMES_BOOTSTRAP_BACKEND", mock.backend.absoluteString,
-            "-HERMES_RESET_INBOX", "YES", "-HERMES_TIPS", "hide", "-HERMES_WHATS_NEW", "NO",
+            "-HERMES_RESET_INBOX", "YES", "-HERMES_TIPS", "hide", "-HERMES_WHATS_NEW", "NO", "-HERMES_PASTEBOARD", "none",
         ] + arguments
         app.launch()
         return app
@@ -114,6 +196,15 @@ final class InboxUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
     }
 
+    /// A Bot's row in the list. On iPad the Bots page beside the list has a card for each Bot that
+    /// starts with the same name, so this takes the match nearest the leading edge. It's resolved
+    /// when called: call it again after the list changes.
+    @MainActor
+    private func botRow(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        let matches = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "\(title), "))
+        return matches.allElementsBoundByIndex.min { $0.frame.minX < $1.frame.minX } ?? matches.firstMatch
+    }
+
     /// The row with this title whose last message says this, when other rows share the title.
     @MainActor
     private func row(_ title: String, saying text: String, in app: XCUIApplication) -> XCUIElement {
@@ -131,13 +222,14 @@ final class InboxUITests: XCTestCase {
 
     /// Waits for something that takes a round trip or two to come true.
     @MainActor
-    private func eventually(timeout: TimeInterval, _ check: @escaping @MainActor () async throws -> Bool) async throws {
+    private func eventually(timeout: TimeInterval, explain: @MainActor () -> String = { "" },
+                            _ check: @escaping @MainActor () async throws -> Bool) async throws {
         let deadline = Date.now.addingTimeInterval(timeout)
         while Date.now < deadline {
             if try await check() { return }
             try await Task.sleep(for: .milliseconds(500))
         }
-        XCTFail("still not true after \(Int(timeout)) s")
+        XCTFail("still not true after \(Int(timeout)) s. \(explain())")
     }
 }
 

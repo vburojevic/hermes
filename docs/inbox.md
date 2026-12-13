@@ -393,12 +393,16 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
 
 ## 5. Lists: filters, menus, swipes, counts
 
-- **Filters** (Chats mode): one filter button (`inboxFilterMenu`; `InboxFilterButton`) with a
+- **Filters** (Chats and Bots): one filter button (`inboxFilterMenu`; `InboxFilterButton`) with a
   menu: a Show section, then Only Unread n, Only Needs You n, Only Running n (one at a time;
-  turning the one that's on off shows everything again), then Mark All as Read. On iPhone it
-  leads the root's bottom toolbar, on iPad it sits in the sidebar's toolbar, on the Mac in the
-  source list's titlebar and as View ▸ Filter. For anything but This App with no Only the button
-  fills, and VoiceOver reads both choices ("This App", "Other Platforms, Unread").
+  turning the one that's on off shows everything again), then Clear Filter while one is on, then
+  Mark All as Read. On iPhone it leads the root's bottom toolbar, on iPad it sits in the
+  sidebar's toolbar, on the Mac in the source list's titlebar and as View ▸ Filter. For anything
+  but This App with no Only the button fills, and VoiceOver reads both choices ("This App",
+  "Other Platforms, Unread"). Bots has the same Only choices without Show, and keeps its own
+  (§5a). While an Only is on, a heading card above the rows names it with its count, says what it
+  covers and has Clear (`filterHeading`, `InboxFilterSummary`). At accessibility text sizes Clear
+  sits below the words, so a narrow sidebar keeps its width for them.
 - **Show** picks which chats the list holds, by the session's `source`
   ([sessions-and-models.md](sessions-and-models.md) §1; `SessionOrigin`, `InboxShow`):
   - **This App**, the default: chats started here, in Hermes Desktop or another API client (no
@@ -432,9 +436,9 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
   the list where it was left. With one list for both modes every switch replaced each row, and
   AppKit compared and measured the whole list again, which held up the window for a quarter of a
   second or more. While Bots shows, the chats list keeps what it showed before the switch, with
-  no search results in it (entering Bots clears the search). Bots mode hides the toolbar's filter
-  button instead of taking it out, so a switch doesn't build the toolbar again. iPhone and iPad
-  keep one list for every mode.
+  no search results in it (entering Bots clears the search). The filter button stays in the
+  toolbar in both modes, so a switch doesn't build the toolbar again. iPhone and iPad keep one
+  list for every mode.
 - **Empty lists** (`CaughtUpState`): an Only with nothing in it shows "You're all caught up". A
   Show that holds nothing, once every page is in, says so, with or without an Only: "No chats
   from this app" (This App), "No chats from other platforms", "No scheduled runs", each with
@@ -481,6 +485,65 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
     Badge). Woken in the background, the app reads Hermes' marks with the chats before it counts
     again (`UnreadStore.catchUpMarks`), so a chat read on another device while it slept stays off.
     Set with `UNUserNotificationCenter.setBadgeCount` and `NSApp.dockTile.badgeLabel`.
+
+## 5a. Filtering Bots and answering from the list
+
+- **Bots filters** (`BotWorkspace.botInboxFilter`, `InboxFilter`): Only Unread, Only Needs You and
+  Only Running over the Bots list, kept apart from the Chats filter, so switching tabs keeps each
+  one. They cover the visible Bots and the group chats on this gateway; hidden Bots show only
+  with no filter, and "Your Bots" and "Hidden · N" go while one is on. The menu's counts and Mark
+  All as Read cover the same rows. A Bot is Running while its chat runs a turn or one of its
+  background workers beat in the last 150 s (`BotRoster.isBusy`, [bots-groups-skills.md](bots-groups-skills.md)
+  §1.2); a group chat while a member works. A request waiting for the person puts the row under
+  Needs You, not Running. Search narrows the filtered rows further. A filter with no rows shows
+  its own empty state with Clear Filter: "You’re all caught up" / "Nothing unread from your Bots.",
+  "Nothing needs you" / "No Bot or group chat is waiting for you.", "Nothing running" / "No Bot or
+  group chat is working right now."; a search with no match in it, "No results" / "No Bot that
+  needs you matches “…”." (`CaughtUpState`).
+- **Needs You rows** (`needsYouRow`, `InboxRequestRow`): under Only Needs You a Bot's row and a
+  chat's row carry a chevron. On iPhone a tap on the row unfolds a panel under it with what waits,
+  and a 12 pt chevron after the time marks that it does; on iPad and the Mac (`sidebarRequest`,
+  `macRequestPanel`) a tap on the row opens the chat and the chevron button beside the badge
+  unfolds the panel. Unfolding never opens the chat or answers. The unfolded row sits on
+  `surfaceRaised` and the panel on `surface`. What the panel offers comes from the chat's open
+  card, by its request id (`InboxRequestActions`):
+  - A one-time approval whose command shows whole (240 characters on four lines at most, through
+    `VisibleText`): the command, Deny and Allow Once. Always, Session and the batch's choices stay
+    on the card.
+  - One clarifying question with a single pick: its choices as capsules, and "Or open the chat to
+    answer in your own words."
+  - On iPhone the approval and the question also offer Open Chat. In the iPad and Mac sidebar
+    they don't: selecting the row opens the chat.
+  - Open Chat only, with why: a flagged command (`smart_denied`), a command too long to show
+    whole, a memory save, a payment card, several questions or one that takes words, one that
+    takes several picks, a key or a password, a request that ran out of time ("Ops stopped
+    waiting · no answer after 5 min") and a chat not open in this launch ("Couldn’t load this
+    request"). The list never attaches to a chat to find its requests.
+- **Answering:** a tap checks that what waits is still exactly what the panel showed (the same
+  request, command and choices, not out of time) and then answers through the chat's own path
+  (`ConversationModel.respond`, `answer`), as the card would. A request that changed sends nothing
+  and the row says "This request changed. Check it again before you answer." The row shows
+  "Allowing once…" (or Denying…, Sending…) until the chat reports what became of the answer
+  (`AnswerOutcome`, `InlineAnswerPhase`), and stays under Needs You while it's on its way:
+  - Hermes took it: "Allowed once" (Denied, "Answered · <pick>") for 2 s.
+  - Someone answered first: "Answered on another device", and the buttons go.
+  - Hermes stopped waiting before it arrived: "<Bot> stopped waiting", and the buttons go.
+  - It couldn't be sent: "Couldn’t send your answer. <Bot> is still waiting." with Open Chat and
+    Try Again, which sends the same pick again only if the same request still waits.
+  - A question's answer the chat holds until its turn can take it: the row lets go, and the
+    chat's own receipt says it's queued.
+  VoiceOver announces each of these. A panel whose request was answered elsewhere before it
+  opened says "Nothing waits here any more."
+- **Group chats** under Needs You stay plain rows and open their chat.
+- **Mac:** with a panel focused, Return is Allow Once, Esc folds it and ⌘O opens the chat. The
+  design's ⌥⌘ shortcuts for the filters aren't used: ⌥⌘1–9 already pick the Inspector's tabs.
+- **Accessibility:** on iPhone the row's hint is "Shows the request" (or "Hides the request")
+  and Open Chat is a custom action on it; on iPad and the Mac the chevron reads "Show Request" /
+  "Hide Request" and is a custom action on the row; the command reads as "Command: …"; Deny and Allow Once have hints. Under Increase
+  Contrast the heading card and the panel get a stronger edge. A question's choices wrap onto
+  more lines. The buttons sit in one row against the trailing edge; at the accessibility text
+  sizes they stack, each on its own line across the panel, and a label too long for a narrow
+  sidebar wraps rather than cutting off.
 
 ## 6. Accessibility
 
