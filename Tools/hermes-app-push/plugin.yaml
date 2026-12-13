@@ -1,13 +1,13 @@
 name: hermes-app-push
 label: Hermes app push
-version: 1.4.11
+version: 1.5.0
 manifest_version: 2
 kind: standalone
 description: >
   Push notifications for the Hermes iPhone, iPad and Mac app: approvals, questions, password
-  prompts, finished replies, scheduled tasks, background work and group chats. Each notice is
-  encrypted for the device and sent through the Caffeinated Code push relay to Apple; the relay
-  never sees the content. Answers go back over the normal gateway protocol.
+  prompts, finished replies, scheduled tasks, background work and group chats, and Live
+  Activities for chats and Board cards. Each notice is encrypted for the device and sent through
+  the Caffeinated Code push relay to Apple; the relay never sees the content. Answers go back over the normal gateway protocol.
 author: Caffeinated Code
 provides_hooks:
   - pre_llm_call
@@ -19,9 +19,12 @@ provides_hooks:
   - on_human_input_request
   - on_human_input_resolved
   - on_room_member_activity
+  - kanban_task_claimed
   - kanban_task_completed
   - kanban_task_blocked
   - on_session_delete
+  - subagent_start
+  - subagent_stop
 config_schema:
   relay_url:
     type: string

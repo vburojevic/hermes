@@ -105,6 +105,14 @@ struct NotificationSettingsView: View {
                     Text("Live Activity")
                     Text(Self.lockScreen.liveActivity)
                 }
+                // A Bot's Board card starts its own Live Activity by push, Hermes open or not
+                // (`docs/notifications.md` §4.3). Off, no gateway gets a push-to-start token.
+                Toggle(isOn: $push.preferences.boardWork) {
+                    Text("Board work")
+                    Text("Starts one when a Bot picks up a Board card, even while Hermes is closed.")
+                }
+                .disabled(!push.preferences.liveActivity)
+                .accessibilityIdentifier("notifications.boardWork")
             } header: {
                 Text("Lock Screen")
             } footer: {
@@ -149,11 +157,14 @@ struct NotificationSettingsView: View {
                 ForEach(app.bots) { bot in
                     let state = push.gatewayStates[bot.id] ?? .unknown
                     if state.isOn {
+                        // Push on always opens its detail (the test, Stop Notifications). A plugin
+                        // too old for Board work adds Update… when the app has a newer one to
+                        // install; it opens the plugin's review, as Set Up… does (§5).
                         NavigationLink {
                             GatewayPushDetail(bot: bot)
                                 .settingsPage(back: String(localized: "Notifications"))
                         } label: {
-                            GatewayPushRow(bot: bot, state: state) {}
+                            GatewayPushRow(bot: bot, state: state, boardUpdate: offersBoardUpdate(bot.id) ? { updatingPlugin = SetupGateway(id: bot.id) } : nil) {}
                         }
                     } else {
                         GatewayPushRow(bot: bot, state: state) { setupGateway = SetupGateway(id: bot.id) }
@@ -246,6 +257,16 @@ struct NotificationSettingsView: View {
         .padding(.vertical, 4)
     }
 
+    /// Whether a gateway with push on has a plugin too old for Board work while this device wants
+    /// it, and the app has the update to offer.
+    private func offersBoardUpdate(_ id: UUID) -> Bool {
+        #if os(iOS)
+        push.preferences.liveActivity && push.preferences.boardWork && push.offersBoardWorkUpdate(id)
+        #else
+        false
+        #endif
+    }
+
     #if os(iOS)
     /// The Lock Screen section's words for this device: iPad or iPhone, and how it unlocks.
     private static let lockScreen: LockScreenWording = {
@@ -275,6 +296,8 @@ struct NotificationSettingsView: View {
 struct GatewayPushRow: View {
     let bot: BotConfiguration
     let state: PushCenter.GatewayState
+    /// Push is on, but the plugin is too old for Board work: the row offers Update….
+    var boardUpdate: (() -> Void)?
     let setUp: () -> Void
     @State private var editingSignIn = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -319,7 +342,8 @@ struct GatewayPushRow: View {
     /// Whether the trailing place holds a button (or its kept place) rather than a dot or a spinner.
     private var hasCapsule: Bool {
         switch state {
-        case .on, .unknown, .failed: false
+        case .on: boardUpdate != nil
+        case .unknown, .failed: false
         case .checking: PushCenter.shared.checkingAgain.contains(bot.id)
         default: true
         }
@@ -345,6 +369,13 @@ struct GatewayPushRow: View {
 
     @ViewBuilder private var trailing: some View {
         switch state {
+        case .on where boardUpdate != nil:
+            Button("Update…") { boardUpdate?() }
+                #if os(macOS)
+                .buttonStyle(.bordered)
+                #else
+                .cardButton()
+                #endif
         case .on(relay: .ok):
             #if os(macOS)
             Text("Push on").foregroundStyle(Theme.secondaryText)
@@ -406,6 +437,8 @@ struct GatewayPushRow: View {
 
     private var detail: String? {
         switch state {
+        case .on where boardUpdate != nil:
+            String(localized: "Push on. Board work needs a plugin update.")
         case .on(relay: let relay) where relay != .ok:
             // The card under the row names the relay's problem; the row only says push is on.
             String(localized: "Push on")

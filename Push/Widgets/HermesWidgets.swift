@@ -12,21 +12,26 @@ struct HermesWidgets: WidgetBundle {
     }
 }
 
-/// A long turn on the Lock Screen and in the Dynamic Island (`docs/notifications.md` §4). The
-/// gateway's updates arrive sealed; the device key opens them here.
+/// A long turn, or a Bot's work on a Board card, on the Lock Screen and in the Dynamic Island
+/// (`docs/notifications.md` §4). The gateway's updates arrive sealed; the device key opens them here.
 struct TurnActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: TurnActivityAttributes.self) { context in
-            TurnActivityView(attributes: context.attributes, state: DeviceKey.state(context.state, gateway: context.attributes.gatewayID))
+            let state = DeviceKey.state(context.state, gateway: context.attributes.gatewayID)
+            TurnActivityView(attributes: context.attributes, state: state)
                 .padding(16)
-                .widgetURL(Self.chatLink(context.attributes))
+                // The Lock Screen gives an activity 160 points: past the first accessibility size
+                // the answers and the step would be cut instead of wrapping (§4).
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .widgetURL(Self.link(context.attributes, state))
         } dynamicIsland: { context in
             let state = DeviceKey.state(context.state, gateway: context.attributes.gatewayID)
             let attributes = context.attributes
+            let face = Self.face(attributes, state)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     Group {
-                        if let face = attributes.face {
+                        if let face {
                             IslandFace(look: face, state: state, size: 24)
                         } else {
                             HermesWing()
@@ -38,56 +43,130 @@ struct TurnActivityWidget: Widget {
                     .accessibilityHidden(true)
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(state.title ?? attributes.chatTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(ActivityText.title(attributes, state))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        if let subtitle = ActivityText.subtitle(attributes, state) {
+                            Text(subtitle)
+                                .font(.footnote)
+                                .foregroundStyle(.white.opacity(0.6))
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    IslandStatus(state: state)
+                    IslandStatus(state: state, expanded: true)
                         .padding(.trailing, 6)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     IslandDetail(attributes: attributes, state: state)
                 }
             } compactLeading: {
-                if let face = attributes.face {
+                if let face {
                     IslandFace(look: face, state: state, size: 20)
-                        .accessibilityLabel(attributes.bot ?? "Hermes")
+                        .accessibilityLabel(ActivityText.who(attributes, state))
                 } else {
                     HermesWing()
                         .fill(.white)
-                        .frame(width: 18, height: 18)
+                        .frame(width: 20, height: 20)
                         .accessibilityLabel("Hermes")
                 }
             } compactTrailing: {
-                IslandStatus(state: state)
-            } minimal: {
-                if let face = attributes.face, state.phase != .needsYou {
-                    IslandFace(look: face, state: state, size: 20)
-                        .accessibilityLabel(attributes.bot ?? "Hermes")
-                } else {
-                    HermesWing()
-                        .fill(state.phase == .needsYou ? Palette.warning : .white)
-                        .frame(width: 16, height: 16)
-                        .accessibilityLabel(state.phase == .needsYou ? "Hermes needs you" : "Hermes")
+                HStack(spacing: 6) {
+                    // The count only beside a short timer: past 10:00 the timer needs the room,
+                    // and Needs you always takes the whole side (§4).
+                    if state.phase == .working, let helpers = state.helperCount, let started = state.startedAt,
+                       Date.now.timeIntervalSince(started) < 600 {
+                        HStack(spacing: 3) {
+                            Image(systemName: "person.2.fill")
+                                .font(.system(size: 15))
+                            Text("\(helpers)")
+                                .font(.subheadline.weight(.semibold).monospacedDigit())
+                        }
+                        .foregroundStyle(.white.opacity(0.6))
+                        .fixedSize()
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(ActivityText.helpers(helpers))
+                    }
+                    IslandStatus(state: state, expanded: false)
                 }
+            } minimal: {
+                Group {
+                    if let face, state.phase != .needsYou {
+                        StillFace(look: face, mood: IslandFace.mood(state), size: 22, time: 0.6)
+                            .frame(width: 22, height: 24)
+                            .accessibilityLabel(ActivityText.who(attributes, state))
+                    } else {
+                        HermesWing()
+                            .fill(state.phase == .needsYou ? Palette.warning : .white)
+                            .frame(width: 20, height: 20)
+                            .accessibilityLabel(state.phase == .needsYou ? "Hermes needs you" : "Hermes")
+                    }
+                }
+                .frame(width: 37, height: 37)
             }
             .keylineTint(state.phase == .needsYou ? Palette.warning : nil)
-            .widgetURL(Self.chatLink(attributes))
+            .widgetURL(Self.link(attributes, state))
         }
     }
 
-    /// A tap opens the turn's chat (`ChatLink`), in the scheme this build registers: Hermes Dev
-    /// answers its own links, not the App Store app's (as `BoardModel.link(to:)`). Allow and Deny
-    /// keep their own intents; the link only shows the chat.
-    static func chatLink(_ attributes: TurnActivityAttributes) -> URL {
+    /// The face to show: the one the app started the turn with, or, for Board work started by a
+    /// push, the face of the profile the sealed state names.
+    static func face(_ attributes: TurnActivityAttributes, _ state: TurnActivityState) -> FaceLook? {
+        attributes.face ?? state.botFace.map { FaceLook(profile: $0) }
+    }
+
+    /// A tap opens the turn's chat (`ChatLink`), or the card for Board work (`CardLink`, §4.3), in
+    /// the scheme this build registers: Hermes Dev answers its own links, not the App Store app's
+    /// (as `BoardModel.link(to:)`). Allow and Deny keep their own intents; the link only shows.
+    static func link(_ attributes: TurnActivityAttributes, _ state: TurnActivityState) -> URL {
         #if DEBUG
         let scheme = "hermesapp-dev"
         #else
         let scheme = "hermesapp"
         #endif
+        if attributes.isBoard, let card = attributes.cardID {
+            // A push-started activity carries the board's slug sealed, not in its attributes.
+            let board = attributes.board ?? state.boardSlug
+            return CardLink(gateway: attributes.gatewayID, card: card, projectID: attributes.projectID, board: board)
+                .url(scheme: scheme)
+        }
         return ChatLink(gateway: attributes.gatewayID, session: attributes.sessionID).url(scheme: scheme)
+    }
+}
+
+/// The words an activity shows, the same on the Lock Screen and in the Island.
+enum ActivityText {
+    static func title(_ attributes: TurnActivityAttributes, _ state: TurnActivityState) -> String {
+        state.title ?? attributes.chatTitle
+    }
+
+    /// Who is working: the Bot's name, or Hermes.
+    static func who(_ attributes: TurnActivityAttributes, _ state: TurnActivityState) -> String {
+        state.bot ?? attributes.bot ?? "Hermes"
+    }
+
+    /// The gateway for a turn, the Bot and its board for Board work. While the activity waits on
+    /// the person the helper count moves here, so the step row holds only what they answer.
+    static func subtitle(_ attributes: TurnActivityAttributes, _ state: TurnActivityState) -> String? {
+        var parts: [String]
+        if state.isBoard || attributes.isBoard {
+            parts = [state.bot, state.boardName].compactMap { $0?.isEmpty == false ? $0 : nil }
+        } else {
+            let gateway = attributes.gatewayName.isEmpty ? state.gateway : attributes.gatewayName
+            parts = gateway.map { [$0] } ?? []
+        }
+        if state.phase == .needsYou, let helpers = state.helperCount {
+            parts.append(helpers == 1 ? String(localized: "1 helper running") : String(localized: "\(helpers) helpers running"))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    static func helpers(_ count: Int) -> String {
+        count == 1 ? String(localized: "1 helper") : String(localized: "\(count) helpers")
     }
 }
 
@@ -107,50 +186,54 @@ enum DeviceKey {
 
 // MARK: - Lock Screen
 
-/// `liveActivity`, `liveActivityNeedsYou`, `liveActivityDone`.
+/// `liveActivity`, `liveActivityNeedsYou`, `liveActivityDone`, and Board work (§4.3).
 struct TurnActivityView: View {
     let attributes: TurnActivityAttributes
     let state: TurnActivityState
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 12) {
-                if let face = attributes.face {
-                    IslandFace(look: face, state: state, size: 36)
+            HStack(alignment: .center, spacing: 10) {
+                if let face = TurnActivityWidget.face(attributes, state) {
+                    IslandFace(look: face, state: state, size: 30)
+                        .accessibilityHidden(true)
                 } else {
-                    AppTile()
+                    AppTile(size: 30)
                 }
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(state.title ?? attributes.chatTitle)
-                        .font(.headline)
+                    Text(ActivityText.title(attributes, state))
+                        .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    Text(state.gateway.map { _ in attributes.gatewayName } ?? attributes.gatewayName)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    if let subtitle = ActivityText.subtitle(attributes, state) {
+                        Text(subtitle)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
-                Spacer(minLength: 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 trailing
             }
             switch state.phase {
             case .working:
                 if let step = state.step {
-                    Label(step, systemImage: "apple.terminal")
-                        .font(.subheadline)
-                        .lineLimit(1)
+                    StepRow(glyph: "apple.terminal", tint: Color.secondary, helpers: state.helperCount) {
+                        Text(step)
+                            .font(.subheadline)
+                            .lineLimit(2)
+                    }
+                } else if let helpers = state.helperCount {
+                    HelperChip(count: helpers)
                 }
                 if let progress = state.progress, progress.total > 1 {
                     ProgressSegments(progress: progress)
                 }
             case .needsYou:
                 if let command = state.command {
-                    Label {
+                    StepRow(glyph: "hand.raised.fill", tint: Palette.warning) {
                         Text(command)
-                            .font(.system(.subheadline, design: .monospaced))
-                            .lineLimit(2)
-                    } icon: {
-                        Image(systemName: "hand.raised.fill")
-                            .foregroundStyle(Palette.warning)
+                            .font(.system(.footnote, design: .monospaced))
+                            .lineLimit(3)
                     }
                     // Allow here only beside a command shown whole; a longer one, or a card fill
                     // (Face ID on its card, `docs/web.md` §4), opens the app.
@@ -158,18 +241,23 @@ struct TurnActivityView: View {
                         AnswerButtons(attributes: attributes, requestID: requestID, onDark: false)
                     }
                 } else if let question = state.question {
-                    Label(question, systemImage: "questionmark.bubble.fill")
-                        .font(.subheadline)
-                        .lineLimit(2)
+                    StepRow(glyph: "hand.raised.fill", tint: Palette.warning) {
+                        Text(question)
+                            .font(.subheadline)
+                            .lineLimit(3)
+                    }
+                    if state.isBoard || attributes.isBoard {
+                        Text("Open the card to answer")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             case .done:
-                Label {
-                    Text(doneLine)
+                StepRow(glyph: state.ok == false ? "xmark.circle.fill" : "checkmark.circle.fill",
+                        tint: state.ok == false ? Palette.danger : Palette.success) {
+                    Text(ActivityText.doneLine(state))
                         .font(.subheadline)
                         .lineLimit(2)
-                } icon: {
-                    Image(systemName: state.ok == false ? "xmark.circle.fill" : "checkmark.circle.fill")
-                        .foregroundStyle(state.ok == false ? Palette.danger : Palette.success)
                 }
             }
         }
@@ -181,25 +269,29 @@ struct TurnActivityView: View {
         case .working:
             if let started = state.startedAt {
                 Text(timerInterval: started...Date.distantFuture, countsDown: false)
-                    .font(.title3.monospacedDigit())
+                    .font(.subheadline.weight(.medium).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.trailing)
                     .frame(maxWidth: 72, alignment: .trailing)
             }
         case .needsYou:
             Text("Waiting")
-                .font(.title3.weight(.medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(Palette.warning)
+                .fixedSize()
         case .done:
             if let started = state.startedAt, let ended = state.endedAt {
                 Text(Duration.seconds(max(0, ended.timeIntervalSince(started))).formatted(.time(pattern: .minuteSecond)))
-                    .font(.title3.monospacedDigit())
+                    .font(.subheadline.weight(.medium).monospacedDigit())
                     .foregroundStyle(.secondary)
+                    .fixedSize()
             }
         }
     }
+}
 
-    private var doneLine: String {
+extension ActivityText {
+    static func doneLine(_ state: TurnActivityState) -> String {
         let result = state.result?.trimmingCharacters(in: .whitespaces) ?? ""
         if state.ok == false { return result.isEmpty ? String(localized: "Didn't finish") : result }
         if result.isEmpty { return String(localized: "Done") }
@@ -208,33 +300,92 @@ struct TurnActivityView: View {
     }
 }
 
-/// The app icon: the white wing on black.
+/// The step, the command or the question beside its glyph, with the helper count after it. The
+/// words take the room left by the count and wrap: the count never gives way (§4).
+struct StepRow<Label: View>: View {
+    let glyph: String
+    let tint: Color
+    var helpers: Int?
+    var onDark = false
+    @ViewBuilder let label: Label
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: glyph)
+                .font(.system(size: 15))
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                label
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let helpers {
+                HelperChip(count: helpers, onDark: onDark)
+            }
+        }
+    }
+}
+
+/// `helpersChip`: how many helpers this turn or card still has running (`docs/helpers.md` §5).
+struct HelperChip: View {
+    let count: Int
+    var onDark = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "person.2.fill")
+                .font(.system(size: 15))
+            Text(ActivityText.helpers(count))
+                .font(.footnote.weight(.medium))
+        }
+        .foregroundStyle(onDark ? AnyShapeStyle(Color.white.opacity(0.6)) : AnyShapeStyle(.secondary))
+        .padding(EdgeInsets(top: 3, leading: 7, bottom: 3, trailing: 8))
+        .background(onDark ? AnyShapeStyle(Color.white.opacity(0.15)) : AnyShapeStyle(.fill.tertiary), in: .capsule)
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(ActivityText.helpers(count))
+    }
+}
+
 /// A Bot's face in the Island and on the Lock Screen (`docs/bot-faces.md` §5.6): working with
-/// its dots while the turn runs, idle when it's done. Activities don't animate, so it's one frame.
+/// its dots while the turn runs, listening while it waits on the person, idle when it's done,
+/// happy when a card is done. Activities don't animate, so it's one frame.
 struct IslandFace: View {
     let look: FaceLook
     let state: TurnActivityState
     let size: CGFloat
 
     var body: some View {
-        StillFace(look: look, mood: state.phase == .done ? .idle : .working, size: size, time: 0.6)
+        StillFace(look: look, mood: Self.mood(state), size: size, time: 0.6)
             // Small faces: the body's box, the dots tucked under it.
             .frame(width: size, height: size * 1.1)
     }
+
+    static func mood(_ state: TurnActivityState) -> FaceMood {
+        switch state.phase {
+        case .working: .working
+        case .needsYou: .listening
+        case .done: state.isBoard && state.ok != false ? .happy : .idle
+        }
+    }
 }
 
+/// The app icon: the white wing on black.
 struct AppTile: View {
+    var size: CGFloat = 40
+
     var body: some View {
-        RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let corner = size * 7 / 30
+        RoundedRectangle(cornerRadius: corner, style: .continuous)
             .fill(.black)
-            .frame(width: 40, height: 40)
+            .frame(width: size, height: size)
             .overlay {
                 HermesWing()
                     .fill(.white)
-                    .padding(9)
+                    .padding(size * 0.22)
             }
             .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
                     .strokeBorder(.white.opacity(0.12), lineWidth: 0.5)
             }
             .accessibilityHidden(true)
@@ -252,7 +403,7 @@ struct ProgressSegments: View {
             ForEach(0..<total, id: \.self) { index in
                 Capsule()
                     .fill(index < done ? AnyShapeStyle(.primary) : index == done ? AnyShapeStyle(.secondary) : AnyShapeStyle(.quaternary))
-                    .frame(height: 5)
+                    .frame(height: 4)
             }
         }
         .accessibilityElement()
@@ -260,19 +411,22 @@ struct ProgressSegments: View {
     }
 }
 
-/// Deny and Allow Once, each after Face ID.
+/// Deny and Allow Once, each after Face ID. Side by side, or stacked at accessibility sizes so
+/// neither label is cut.
 struct AnswerButtons: View {
     let attributes: TurnActivityAttributes
     let requestID: String
     let onDark: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 10) {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        layout {
             Button(intent: AnswerFromActivityIntent(gatewayID: attributes.gatewayID, sessionID: attributes.sessionID, requestID: requestID, allow: false)) {
                 Text("Deny")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(Palette.danger)
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .frame(maxWidth: .infinity, minHeight: onDark ? 36 : 44)
                     .background(onDark ? AnyShapeStyle(Color.white.opacity(0.14)) : AnyShapeStyle(.fill.tertiary), in: .capsule)
             }
             .buttonStyle(.plain)
@@ -280,7 +434,7 @@ struct AnswerButtons: View {
                 Text("Allow Once")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(onDark ? Color.black : Palette.onInk)
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .frame(maxWidth: .infinity, minHeight: onDark ? 36 : 44)
                     .background(onDark ? AnyShapeStyle(Color.white) : AnyShapeStyle(Palette.ink), in: .capsule)
             }
             .buttonStyle(.plain)
@@ -290,8 +444,10 @@ struct AnswerButtons: View {
 
 // MARK: - Dynamic Island
 
+/// The timer while working, orange Needs you while waiting, the done mark at the end.
 struct IslandStatus: View {
     let state: TurnActivityState
+    let expanded: Bool
 
     var body: some View {
         switch state.phase {
@@ -300,12 +456,14 @@ struct IslandStatus: View {
                 Text(timerInterval: started...Date.distantFuture, countsDown: false)
                     .font(.subheadline.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.white)
+                    .multilineTextAlignment(.trailing)
                     .frame(maxWidth: 52, alignment: .trailing)
             }
         case .needsYou:
             Text("Needs you")
-                .font(.subheadline.weight(.semibold))
+                .font(expanded ? .footnote.weight(.semibold) : .subheadline.weight(.semibold))
                 .foregroundStyle(Palette.warning)
+                .fixedSize()
         case .done:
             Image(systemName: state.ok == false ? "xmark.circle.fill" : "checkmark.circle.fill")
                 .foregroundStyle(state.ok == false ? Palette.danger : Palette.success)
@@ -314,7 +472,7 @@ struct IslandStatus: View {
     }
 }
 
-/// `islandExpanded`: the command and the answers, or the current step.
+/// `islandActivity`: the step with the helper count, the command and the answers, or the question.
 struct IslandDetail: View {
     let attributes: TurnActivityAttributes
     let state: TurnActivityState
@@ -324,35 +482,51 @@ struct IslandDetail: View {
             switch state.phase {
             case .needsYou:
                 if let command = state.command {
-                    Text(command)
-                        .font(.system(.subheadline, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .lineLimit(2)
+                    StepRow(glyph: "hand.raised.fill", tint: Palette.warning, onDark: true) {
+                        Text(command)
+                            .font(.system(.footnote, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.7))
+                            .lineLimit(2)
+                    }
                     if let requestID = state.requestID, VisibleText.fitsAtAGlance(command, limit: 50), !PaymentFill.isPaymentFill(command) {
                         AnswerButtons(attributes: attributes, requestID: requestID, onDark: true)
                     }
                 } else if let question = state.question {
-                    Text(question)
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.85))
-                        .lineLimit(2)
+                    StepRow(glyph: "hand.raised.fill", tint: Palette.warning, onDark: true) {
+                        Text(question)
+                            .font(.subheadline)
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                    }
+                    if state.isBoard || attributes.isBoard {
+                        Text("Open the card to answer")
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
                 }
             case .working:
                 if let step = state.step {
-                    Text(step)
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.85))
-                        .lineLimit(1)
+                    StepRow(glyph: "apple.terminal", tint: Color.white.opacity(0.6), helpers: state.helperCount, onDark: true) {
+                        Text(step)
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.85))
+                            .lineLimit(2)
+                    }
+                } else if let helpers = state.helperCount {
+                    HelperChip(count: helpers, onDark: true)
                 }
                 if let progress = state.progress, progress.total > 1 {
                     ProgressSegments(progress: progress)
                         .environment(\.colorScheme, .dark)
                 }
             case .done:
-                Text(state.result ?? String(localized: "Done"))
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.85))
-                    .lineLimit(2)
+                StepRow(glyph: state.ok == false ? "xmark.circle.fill" : "checkmark.circle.fill",
+                        tint: state.ok == false ? Palette.danger : Palette.success, onDark: true) {
+                    Text(ActivityText.doneLine(state))
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(2)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

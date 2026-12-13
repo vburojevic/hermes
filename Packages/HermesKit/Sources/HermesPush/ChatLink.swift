@@ -43,3 +43,36 @@ public struct ChatLink: Equatable, Sendable {
     /// What a query value may carry unencoded: the unreserved characters.
     private static let valueCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
 }
+
+/// `<scheme>://board/<project>?card=<id>&gateway=<id>`: a tap on Board work's Live Activity opens
+/// the card (`docs/notifications.md` §4.3), the same link as the Board's Copy Link. A card whose
+/// project the plugin couldn't name goes by its board's slug (`board/?board=<slug>&card=<id>`), and
+/// the app opens it only when that board is one of the gateway's own.
+public struct CardLink: Equatable, Sendable {
+    public var gateway: UUID
+    public var card: String
+    public var projectID: String?
+    public var board: String?
+
+    public init(gateway: UUID, card: String, projectID: String?, board: String?) {
+        self.gateway = gateway
+        self.card = card
+        self.projectID = projectID.flatMap { $0.isEmpty ? nil : $0 }
+        self.board = board.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    public func url(scheme: String) -> URL {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        func encoded(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "" }
+        var components = URLComponents()
+        components.scheme = scheme
+        components.host = "board"
+        components.percentEncodedPath = "/" + (projectID.map(encoded) ?? "")
+        var query = "card=\(encoded(card))"
+        if projectID == nil, let board { query += "&board=\(encoded(board))" }
+        query += "&gateway=\(gateway.uuidString)"
+        components.percentEncodedQuery = query
+        // Every part is valid by construction, so the components always make a URL.
+        return components.url!
+    }
+}

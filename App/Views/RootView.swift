@@ -420,17 +420,24 @@ struct RootView: View {
 
     /// A new gateway that other devices can reach goes straight to its pairing code on the Mac.
     /// `hermesapp://board/<project id>?card=<id>&gateway=<id>` (Copy Link, a card's push):
-    /// opens the project's board on that gateway with the card open.
+    /// opens the project's board on that gateway with the card open. A Board work Live Activity
+    /// whose card has no project names its board instead (`board/?card=<id>&board=<slug>`).
     private func openBoardLink(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(), PairingLink.acceptedSchemes.contains(scheme), url.host() == "board" else { return false }
         let projectID = url.pathComponents.dropFirst().first ?? ""
-        guard !projectID.isEmpty else { return true }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let card = items.first(where: { $0.name == "card" })?.value
+        let slug = items.first(where: { $0.name == "board" })?.value
+        guard !projectID.isEmpty || (card != nil && slug != nil) else { return true }
         if let gateway = items.first(where: { $0.name == "gateway" })?.value.flatMap(UUID.init(uuidString:)), app.workspaces[gateway] != nil {
             app.select(gateway, in: router.windowID)
         }
         guard let workspace = windowWorkspace else { return true }
-        let card = items.first(where: { $0.name == "card" })?.value
+        if projectID.isEmpty, let card, let slug {
+            // Found among the gateway's own boards, so nothing new is made here either.
+            workspace.openCard(card, board: slug, projectID: nil)
+            return true
+        }
         // Any app or page can send this link, and opening a board makes it when it's missing: only
         // one of the gateway's own projects opens, once the list is in (security scan F37).
         Task {

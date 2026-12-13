@@ -219,6 +219,10 @@ def emit(helper, kind, extra=None):
     # Hermes leaves out falsy keys.
     payload = {k: v for k, v in payload.items() if v not in (None, "", [], {}) or k in ("task_index", "tool_count", "depth")}
     C.emit(helper["sid"], kind, payload)
+    # The push plugin hears Hermes's subagent_start and subagent_stop hooks: the chat's Live Activity
+    # counts its helpers (push.py).
+    if kind in ("subagent.start", "subagent.complete") and B.get("MOCK_PUSH_HELPER"):
+        B["MOCK_PUSH_HELPER"](helper["stored"], helper["id"], kind == "subagent.start")
 
 
 def run_team(sid, stored, helpers, scale, nested, delegation):

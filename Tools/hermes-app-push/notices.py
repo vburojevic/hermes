@@ -568,3 +568,30 @@ def activity_request(device: dict, activity: dict, state: dict, *, event: str = 
     return {"token": activity["token"], "environment": device.get("environment", "production"),
             "topic": f"{device['topic']}.push-type.liveactivity", "push_type": "liveactivity",
             "priority": 10 if alert or event == "end" else 5, "payload": {"aps": aps}}
+
+
+# The push-to-start alert's words, by kind only: the app's string catalog has them, so iOS shows them
+# in the person's language and nothing about the card travels in the clear.
+BOARD_START_TITLE = "A Bot picked up a card"
+BOARD_START_BODY = "Open Hermes to see it."
+
+
+def activity_start_request(device: dict, start: dict, state: dict, *, card_id: str, project_id: str = "") -> dict:
+    """Starts a Board card's Live Activity on a device whose app is closed (push-to-start, iOS 17.2+).
+    The attributes carry ids only (the app's id for this gateway, the card, its project): the card's
+    title, board and Bot go sealed in ``content-state`` like any update (docs/notifications.md §4.3)."""
+    now = int(time.time())
+    attributes = {"gatewayID": start["app_id"], "gatewayName": "", "sessionID": "", "chatTitle": "",
+                  "kind": "board", "cardID": card_id}
+    if project_id:
+        attributes["projectID"] = project_id
+    aps = {
+        "timestamp": now, "event": "start",
+        "content-state": {"phase": state.get("phase", "working"), "sealed": crypto.seal(device["public_key"], state)},
+        "attributes-type": "TurnActivityAttributes", "attributes": attributes,
+        "alert": {"title": {"loc-key": BOARD_START_TITLE}, "body": {"loc-key": BOARD_START_BODY}},
+        "stale-date": now + 900, "relevance-score": 50,
+    }
+    return {"token": start["token"], "environment": device.get("environment", "production"),
+            "topic": f"{device['topic']}.push-type.liveactivity", "push_type": "liveactivity",
+            "priority": 10, "payload": {"aps": aps}}
