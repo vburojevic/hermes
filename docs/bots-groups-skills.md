@@ -52,6 +52,25 @@ Not built yet:
 
 ### 1.1 Bot Chats
 
+#### Home Screen and Lock Screen widgets
+
+Add the Bot widget in the small Home Screen or rectangular Lock Screen size. Edit Widget lists
+shown Bots on connected gateways, with the gateway name when needed. An unconfigured widget uses
+the default Bot on the last-used gateway. Chat opens that Bot's chat; Talk starts a call with that
+Bot on its own gateway. If a Bot is removed, its last name and face remain, but its reply is removed.
+Forgetting a gateway removes its widget data.
+
+The Lock Screen widget shows one bounded, plain-text line from the latest known finished Bot reply.
+The app reads replies from opened Bot Chat transcripts; unopened chats update only through reply
+notifications. Short replies may not send a notification, so the line can be older while the app
+is closed. Show Message Text set to Never removes stored lines and stops new ones being stored.
+The line is marked sensitive; iOS hides it on the Lock Screen only when the person's settings hide
+sensitive content. WidgetKit can delay a refresh.
+
+The app uses existing roster and chat calls, and the notification service uses existing reply
+notices. The widget makes no network calls. Check both sizes, gateway selection, Chat and Talk,
+the reply line, Never, and the removed-Bot and no-gateway states.
+
 A Bot Chat is the Bot's one continuous chat. It runs over the socket rather than the API server:
 the app resumes the stored session, sends with `prompt.submit`, receives the turn's events through
 the roster, and treats `session.info {running: false}` as the turn having settled.

@@ -6,6 +6,7 @@ import SwiftUI
 import UserNotifications
 #if os(iOS)
 import UIKit
+import WidgetKit
 #else
 import AppKit
 #endif
@@ -84,6 +85,10 @@ final class PushCenter {
             shared.preferences = preferences
             schedulePreferenceSync()
             #if os(iOS)
+            if preferences.showDetails == .never, oldValue.showDetails != .never {
+                BotWidgetReplyStore(defaults: shared.defaults).clearAll(at: .now)
+                WidgetCenter.shared.reloadTimelines(ofKind: "BotHomeWidget")
+            }
             if preferences.liveActivity != oldValue.liveActivity || preferences.boardWork != oldValue.boardWork {
                 (activities as? TurnActivityController)?.syncStartTokens()
             }
@@ -302,6 +307,7 @@ final class PushCenter {
         }
         ShareInbox.shared.syncCatalog(from: model)
         #if os(iOS)
+        syncWidgetDirectory(from: model)
         // Each gateway hears the chat open on it in a visible scene, or none: two scenes on two
         // gateways each have theirs on screen.
         let visible = visibleChats
@@ -849,6 +855,17 @@ final class PushCenter {
             }
         }
         if removed {
+            #if os(iOS)
+            BotWidgetReplyStore(defaults: shared.defaults).forget(gateway: workspace.id)
+            let store = BotWidgetDirectoryStore(defaults: shared.defaults)
+            var directory = store.read()
+            let removed = Set((directory.bots.map(\.target) + (directory.retiredBots ?? []).map(\.target))
+                .filter { $0.gatewayID == workspace.id })
+            let oldDefault = directory.defaultBot(lastGateway: directory.lastGateway)?.target
+            directory.forget(gateway: workspace.id)
+            store.write(directory)
+            reloadBotWidgets(changed: removed, oldDefault: oldDefault, newDefault: nil)
+            #endif
             shared.forget(appID: workspace.id)
         } else {
             // The stop holds on every device until Set Up (`docs/notifications.md` §1.2).
@@ -1411,6 +1428,65 @@ final class PushCenter {
     }
 
     // MARK: - Faces
+
+    #if os(iOS)
+    private func syncWidgetDirectory(from model: AppModel) {
+        let store = BotWidgetDirectoryStore(defaults: shared.defaults)
+        let old = store.read()
+        var directory = old
+        directory.lastGateway = model.selectedBotID
+        let sources = model.botShortcutSources
+        let loaded = Set(sources.map(\.gatewayID))
+        let oldByTarget = Dictionary(old.bots.map { ($0.target, $0) }, uniquingKeysWith: { first, _ in first })
+        var bots: [BotWidget] = []
+        for source in sources {
+            directory.gatewayNames[source.gatewayID] = source.gatewayName
+            guard let roster = model.workspaces[source.gatewayID]?.roster else { continue }
+            for item in source.bots {
+                guard let target = BotWidget.Target(gatewayID: source.gatewayID, profile: item.profile),
+                      let profile = roster.visibleBots.first(where: { $0.name == item.profile }) else { continue }
+                let oldBot = oldByTarget[target]
+                let faceMood = roster.faceMood(for: item.profile)
+                let mood: BotWidget.Mood = faceMood == .sleeping ? .sleeping : faceMood == .idle ? .idle : .working
+                let appearance = roster.appearance(for: profile)
+                var bot = BotWidget(target: target, name: item.title, look: appearance.look,
+                                    mood: mood, moodAt: oldBot?.mood == mood ? oldBot!.moodAt : .now,
+                                    reply: oldBot?.reply)
+                bot.isPhoto = appearance.imageURL != nil
+                bots.append(bot)
+            }
+        }
+        bots += old.bots.filter { !loaded.contains($0.target.gatewayID) && model.workspaces[$0.target.gatewayID] != nil }
+        let order = model.bots.filter { $0.id == model.selectedBotID } + model.bots.filter { $0.id != model.selectedBotID }
+        let ranks = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($0.element.id, $0.offset) })
+        bots = bots.enumerated().sorted {
+            let a = ranks[$0.element.target.gatewayID] ?? .max
+            let b = ranks[$1.element.target.gatewayID] ?? .max
+            return a == b ? $0.offset < $1.offset : a < b
+        }.map(\.element)
+        directory.bots = bots
+        let newByTarget = Dictionary(bots.map { ($0.target, $0) }, uniquingKeysWith: { first, _ in first })
+        var retired = (old.retiredBots ?? []).filter { newByTarget[$0.target] == nil }
+        for bot in old.bots where loaded.contains(bot.target.gatewayID) && newByTarget[bot.target] == nil {
+            BotWidgetReplyStore(defaults: shared.defaults).clear(target: bot.target, at: .now)
+            retired.removeAll { $0.target == bot.target }
+            retired.append(.init(target: bot.target, name: bot.name, look: bot.look, isPhoto: bot.isPhoto))
+        }
+        directory.retiredBots = retired
+        let changed = Set(oldByTarget.keys).union(newByTarget.keys).filter { oldByTarget[$0] != newByTarget[$0] }
+        let oldDefault = old.defaultBot(lastGateway: old.lastGateway)?.target
+        let newDefault = directory.defaultBot(lastGateway: directory.lastGateway)?.target
+        guard old.bots != directory.bots || old.gatewayNames != directory.gatewayNames || old.lastGateway != directory.lastGateway else { return }
+        store.write(directory)
+        reloadBotWidgets(changed: Set(changed), oldDefault: oldDefault, newDefault: newDefault)
+    }
+
+    private func reloadBotWidgets(changed: Set<BotWidget.Target>, oldDefault: BotWidget.Target?, newDefault: BotWidget.Target?) {
+        Task {
+            await BotWidgetReload.matching(changed, oldDefault: oldDefault, newDefault: newDefault)
+        }
+    }
+    #endif
 
     /// Saves each Bot's face where the extensions find it: communication notifications and the share sheet.
     func renderFaces(for workspace: BotWorkspace) {

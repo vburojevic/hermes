@@ -34,6 +34,24 @@ final class ConversationModel: Identifiable {
             lastLineVersion &+= 1
             syncDerivedState()
             refreshWidgetFacts()
+            #if os(iOS)
+            if let botName, let roster,
+               let target = BotWidget.Target(gatewayID: roster.botID, profile: botName),
+               BotWidgetDirectoryStore(defaults: PushShared.current.defaults).read().bot(target) != nil,
+               let turn = items.reversed().compactMap({ item -> AssistantTurn? in
+                   guard case .assistant(let turn) = item, case .complete = turn.state,
+                         !turn.answer.isEmpty, turn.finishedAt != nil else { return nil }
+                   return turn
+               }).first, let at = turn.finishedAt {
+                let shared = PushShared.current
+                let store = BotWidgetReplyStore(defaults: shared.defaults)
+                let before = store.read(target: target, showDetails: shared.preferences.showDetails)
+                store.write(turn.answer, at: at, target: target, writer: .app, showDetails: shared.preferences.showDetails)
+                if before != store.read(target: target, showDetails: shared.preferences.showDetails) {
+                    Task { await BotWidgetReload.matching(target) }
+                }
+            }
+            #endif
         }
     }
     /// Counts changes to what the chat list's last line is read from (`rowLastLine`): the rows,

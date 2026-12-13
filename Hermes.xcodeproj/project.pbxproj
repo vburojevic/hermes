@@ -330,6 +330,7 @@
 		D0813EADDF9BD2B04234CFFD /* ShareSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADA8CC6DBD90BCC7095CF604 /* ShareSheetView.swift */; };
 		D09B73680678CAC041EEF8F6 /* WidgetBodyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FF0B379533853643EB37ECD /* WidgetBodyView.swift */; };
 		D1B0804523C5A8F22363887E /* ProblemStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7E2353E7E3BF882BB0DA20 /* ProblemStyle.swift */; };
+		D21E8828586160F87FF99B21 /* TalkEntryIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B17E9BA456EBC36E0184A968 /* TalkEntryIntents.swift */; };
 		D26A0D659D895D1E0D3C7BAC /* DynamicColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A04B5C1D40414750FC712E /* DynamicColor.swift */; };
 		D371DD5DD9F4006A25DD0D1E /* ReplyTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3D0CA7A8235C4B72F2D1585 /* ReplyTextView.swift */; };
 		D456CC48B7297D0F3E7E80ED /* GatewaySwitcherUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E0BDA8AE672244126A2D971 /* GatewaySwitcherUITests.swift */; };
@@ -2298,6 +2299,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AC46B817408B5D653DA9A91F /* NotificationService.swift in Sources */,
+				D21E8828586160F87FF99B21 /* TalkEntryIntents.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2661,6 +2663,7 @@
 				"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = "Hermes Notifications App Store";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) HERMES_NOTIFICATION_SERVICE";
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
@@ -2846,6 +2849,7 @@
 				PRODUCT_NAME = HermesNotificationService;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) HERMES_NOTIFICATION_SERVICE";
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;

@@ -30,6 +30,7 @@ enum BotQuickActions {
 struct BotShortcutRequest: Equatable {
     let id = UUID()
     let target: BotMessageShortcut.Target
+    var existingChatOnly = false
 }
 
 /// Each window's scene delegate, for the quick action that launched or woke it. SwiftUI keeps its

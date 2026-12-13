@@ -356,6 +356,17 @@ Each moment is small and never blocks anything.
 
 ## 6. Checks
 
+### Bot Home Screen and Lock Screen widgets
+
+The small Home Screen widget shows the selected Bot's face, name, Chat and Talk. The rectangular
+Lock Screen widget shows its face, name and latest reply line. Both use the shared face look and
+photo, and the last known idle, working or sleeping mood. A working face has an idle fallback
+after about five minutes; WidgetKit can show it later. The Lock Screen removes colour.
+
+Check a shaped face and a photo face, each mood, light and dark, and tinted Home Screen mode.
+Remove a Bot and check its last face and name remain. With no gateway, check the setup state.
+These widgets use the existing roster and shared face images; they make no gateway calls.
+
 - Unit tests (`Packages/HermesKit/Tests/HermesKitTests/FaceTests.swift`): outlines follow Hermes's
   formulas, the cloud's arcs resolve as SVG does, morphs keep every outline the same way round,
   colours come from the name and eyes from luminance, every shape fits whole with room to move,

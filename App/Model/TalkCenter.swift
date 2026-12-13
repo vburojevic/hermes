@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import HermesKit
+import HermesPush
 import HermesMarkdown
 import Observation
 import os
@@ -29,6 +30,8 @@ final class TalkCenter {
     /// yet (`docs/voice.md` §4.4): it shows as waiting, ends by itself after a minute, and says why
     /// when it can't start. Kept in memory only, so it never outlives the app.
     private(set) var pending = PendingCallSlot()
+    var widgetRequest: BotWidget.Target?
+    var widgetGateway: UUID?
     /// A fix the pending call's screen asked for; the window's root view opens its sheet.
     var setupRequest: SetupRequest?
     /// What the app knows about where a call to this callee would go; `TalkEntry` sets it and
@@ -72,6 +75,16 @@ final class TalkCenter {
 
     /// Calls `botName` (`nil` is Hermes) as soon as it can, within `PendingCall.timeLimit`.
     func request(botName: String?) {
+        widgetGateway = nil
+        requestPinned(botName: botName)
+    }
+
+    func requestWidget(_ target: BotWidget.Target) {
+        widgetGateway = target.gatewayID
+        requestPinned(botName: target.profile)
+    }
+
+    private func requestPinned(botName: String?) {
         isExpanded = true
         let callee = PendingCall.Callee(botName: botName)
         let ready = pending.request(callee, now: .now, facts: facts(for: callee))

@@ -238,10 +238,25 @@ struct RootView: View {
             Text(app.currentWorkspace?.unread.refusal?.message ?? "")
         }
         .onOpenURL { url in
+            #if os(iOS) && HERMES_PUSH
+            if let target = BotWidget.Target(chatURL: url, acceptedSchemes: PairingLink.acceptedSchemes) {
+                quickActionScene.request = BotShortcutRequest(
+                    target: .init(gatewayID: target.gatewayID, profile: target.profile), existingChatOnly: true)
+                return
+            }
+            #endif
             if !openShareLink(url), !openChatLink(url), !openBoardLink(url) { router.open(url) }
         }
         #if os(iOS) && HERMES_PUSH
         .task(id: quickActionScene.request) { await openBotShortcut(quickActionScene.request) }
+        .task(id: TalkCenter.shared.widgetRequest) {
+            guard let target = TalkCenter.shared.widgetRequest else { return }
+            TalkCenter.shared.widgetRequest = nil
+            guard app.workspaces[target.gatewayID] != nil else { return }
+            app.select(target.gatewayID, in: router.windowID)
+            guard app.currentWorkspace?.id == target.gatewayID else { return }
+            TalkCenter.shared.requestWidget(target)
+        }
         #endif
         #if os(iOS)
         .modifier(WindowNoticeOverlay(notice: $router.windowNotice))
@@ -423,10 +438,24 @@ struct RootView: View {
             case .wait:
                 break
             case .open(let profile):
-                windowWorkspace?.messageBot(profile)
+                if request?.existingChatOnly == true, let workspace = windowWorkspace {
+                    if roster?.hasLiveList == true,
+                       let session = roster?.bot(named: profile)?.canonicalSession {
+                        PushCenter.shared.show(ChatLink(gateway: target.gatewayID, session: session.resolvedID), in: workspace)
+                    } else {
+                        workspace.sidebarMode = .bots
+                        workspace.selection = nil
+                    }
+                } else {
+                    windowWorkspace?.messageBot(profile)
+                }
                 quickActionScene.request = nil
                 return
             case .unavailable:
+                if request?.existingChatOnly == true {
+                    windowWorkspace?.sidebarMode = .bots
+                    windowWorkspace?.selection = nil
+                }
                 quickActionScene.request = nil
                 return
             }
