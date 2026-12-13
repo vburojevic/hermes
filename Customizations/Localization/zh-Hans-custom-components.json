@@ -33,6 +33,7 @@
   "Build Patch Status": "构建期补丁状态",
   "Build Patch Status (%lld/%lld)": "本次打包补丁状态（%1$lld/%2$lld）",
   "Built-In Enhancements & Fixes": "已内置增强与修复",
+  "Chinese Voice End-Call Phrases": "语音通话中文挂断词识别",
   "Close Tab": "关闭标签",
   "Compact Card Chat List": "紧凑卡片式会话列表",
   "Compact step counter, progress bar, prompts, local completion alerts & keep-alive": "紧凑态步骤计数、进度条、提问、本地完成提醒与保活控制",

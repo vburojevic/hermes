@@ -1410,7 +1410,7 @@ def write_build_manifest(root, result):
     upstream = (
         os.environ.get("HERMES_UPSTREAM_SHA", "").strip()[:7]
         or str(release.get("upstream_sha", "")).strip()[:7]
-        or "3f04695"
+        or "44533cf"
     )
 
     specs = [
@@ -1431,6 +1431,7 @@ def write_build_manifest(root, result):
         ("url_scheme", "Dedicated hermesnext:// Scheme", "Info.plist · PairingLink · BoardModel", _status_bool(result.get("url_scheme"))),
         ("local_live_activity", "Local Live Activity & Location Keep-Alive", "TurnActivityController · HermesWidgets · PushCenter", _status_bool(result.get("local_live_activity"))),
         ("tool_descriptor_localization", "Tool Step Title Localization", "HermesKit/Transcript/ToolDescriptor.swift", _status_bool(result.get("tool_descriptor_localization"))),
+        ("chinese_voice_end_call", "Chinese Voice End-Call Phrases", "HermesKit/Voice/EndCallIntent.swift", _status_bool(result.get("chinese_voice_end_call"))),
         ("about_customizations", "About Customizations Center & Bark Helper", "App/Views/Settings/SettingsView.swift", _status_bool(result.get("about_customizations"))),
     ]
 
@@ -1499,6 +1500,108 @@ def apply_tool_descriptor_localization(root):
     )
     return patch(root, "Packages/HermesKit/Sources/HermesKit/Transcript/ToolDescriptor.swift", expected, replacement, "tool descriptor localization")
 
+def apply_chinese_voice_end_call(root):
+    """Extend EndCallIntent.isEndingCall to recognize conservative Simplified Chinese hang-up and farewell phrases."""
+    expected = (
+        "        // A question is never a closing, however it ends.\n"
+        "        guard !words.contains(\"?\"), !words.contains(\"¿\") else { return false }\n"
+        "        let said = SpokenAnswers.normalized(words).split(separator: \" \").map(String.init)\n"
+        "        guard !said.isEmpty, said.count <= longest else { return false }\n"
+        "        let named = Set(names.flatMap { SpokenAnswers.normalized($0).split(separator: \" \").map(String.init) })\n"
+        "        var kinds: Set<Kind> = []\n"
+        "        var index = 0\n"
+        "        while index < said.count {\n"
+        "            if let (kind, length) = phrase(in: said, at: index) {\n"
+        "                kinds.insert(kind)\n"
+        "                index += length\n"
+        "            } else if fillers.contains(said[index]) || named.contains(said[index]) {\n"
+        "                index += 1\n"
+        "            } else {\n"
+        "                return false\n"
+        "            }\n"
+        "        }\n"
+        "        if kinds.contains(.hangUp) || kinds.contains(.farewell) { return true }\n"
+        "        return kinds.contains(.done) && (kinds.contains(.thanks) || kinds.contains(.forNow))\n"
+        "    }"
+    )
+    replacement = (
+        "        // A question is never a closing, however it ends.\n"
+        "        guard !words.contains(\"?\"), !words.contains(\"¿\"), !words.contains(\"？\") else { return false }\n"
+        "        let said = SpokenAnswers.normalized(words).split(separator: \" \").map(String.init)\n"
+        "        guard !said.isEmpty, said.count <= longest else { return false }\n"
+        "        let named = Set(names.flatMap { SpokenAnswers.normalized($0).split(separator: \" \").map(String.init) })\n"
+        "        var kinds: Set<Kind> = []\n"
+        "        var index = 0\n"
+        "        var englishMatched = true\n"
+        "        while index < said.count {\n"
+        "            if let (kind, length) = phrase(in: said, at: index) {\n"
+        "                kinds.insert(kind)\n"
+        "                index += length\n"
+        "            } else if fillers.contains(said[index]) || named.contains(said[index]) {\n"
+        "                index += 1\n"
+        "            } else {\n"
+        "                englishMatched = false\n"
+        "                break\n"
+        "            }\n"
+        "        }\n"
+        "        if englishMatched {\n"
+        "            if kinds.contains(.hangUp) || kinds.contains(.farewell) { return true }\n"
+        "            if kinds.contains(.done) && (kinds.contains(.thanks) || kinds.contains(.forNow)) { return true }\n"
+        "        }\n"
+        "        return isChineseEndingCall(words, names: names)\n"
+        "    }\n\n"
+        "    private static func isChineseEndingCall(_ words: String, names: [String]) -> Bool {\n"
+        "        let hasCJK = words.unicodeScalars.contains { scalar in\n"
+        "            (0x4E00...0x9FFF).contains(scalar.value) || (0x3400...0x4DBF).contains(scalar.value)\n"
+        "        }\n"
+        "        guard hasCJK else { return false }\n"
+        "        let compact = SpokenAnswers.normalized(words).replacingOccurrences(of: \" \", with: \"\")\n"
+        "        guard !compact.isEmpty, compact.count <= 16 else { return false }\n"
+        "        let compactNames = names\n"
+        "            .map { SpokenAnswers.normalized($0).replacingOccurrences(of: \" \", with: \"\") }\n"
+        "            .filter { !$0.isEmpty }\n"
+        "            .sorted { $0.count > $1.count }\n"
+        "        var kinds: Set<Kind> = []\n"
+        "        var cursor = compact.startIndex\n"
+        "        while cursor < compact.endIndex {\n"
+        "            let rest = compact[cursor...]\n"
+        "            if let (token, kind) = zhPhrases.first(where: { rest.hasPrefix($0.0) }) {\n"
+        "                kinds.insert(kind)\n"
+        "                cursor = compact.index(cursor, offsetBy: token.count)\n"
+        "            } else if let filler = zhFillers.first(where: { rest.hasPrefix($0) }) {\n"
+        "                cursor = compact.index(cursor, offsetBy: filler.count)\n"
+        "            } else if let name = compactNames.first(where: { rest.hasPrefix($0) }) {\n"
+        "                cursor = compact.index(cursor, offsetBy: name.count)\n"
+        "            } else {\n"
+        "                return false\n"
+        "            }\n"
+        "        }\n"
+        "        if kinds.contains(.hangUp) || kinds.contains(.farewell) { return true }\n"
+        "        return kinds.contains(.done) && (kinds.contains(.thanks) || kinds.contains(.forNow))\n"
+        "    }\n\n"
+        "    private static let zhPhrases: [(String, Kind)] = {\n"
+        "        let hangUp = [\n"
+        "            \"挂断通话\", \"挂断电话\", \"结束通话\", \"结束语音\", \"挂掉电话\", \"挂掉通话\", \"挂电话\", \"挂断\", \"挂掉\",\n"
+        "        ]\n"
+        "        let farewell = [\n"
+        "            \"先这样拜拜\", \"先这样再见\", \"一会儿见\", \"明天见\", \"回头见\", \"下次见\", \"再见\", \"拜拜\", \"晚安\",\n"
+        "        ]\n"
+        "        let done = [\n"
+        "            \"今天就到这里\", \"今天就到这\", \"没有其他事\", \"没有别的事\", \"先到这里\", \"先到这\", \"先这样\", \"没别的了\", \"就这么多\", \"就这些\", \"没事了\",\n"
+        "        ]\n"
+        "        let thanks = [\"非常感谢\", \"谢谢你\", \"多谢\", \"谢谢\", \"感谢\"]\n"
+        "        let forNow = [\"今天就\", \"今天\"]\n"
+        "        let all = hangUp.map { ($0, Kind.hangUp) } + farewell.map { ($0, Kind.farewell) } + done.map { ($0, Kind.done) }\n"
+        "            + thanks.map { ($0, Kind.thanks) } + forNow.map { ($0, Kind.forNow) }\n"
+        "        return all.sorted { $0.0.count > $1.0.count }\n"
+        "    }()\n\n"
+        "    private static let zhFillers: [String] = [\n"
+        "        \"hermes\", \"那就这样\", \"麻烦\", \"帮我\", \"一下\", \"现在\", \"咱们\", \"我们\", \"好的\", \"好吧\", \"好了\", \"行吧\", \"可以\", \"那就\",\n"
+        "        \"好\", \"嗯\", \"行\", \"那\", \"吧\", \"啦\", \"呀\", \"啊\", \"哦\", \"哈\", \"了\", \"的\", \"请\", \"你\",\n"
+        "    ]"
+    )
+    return patch(root, "Packages/HermesKit/Sources/HermesKit/Voice/EndCallIntent.swift", expected, replacement, "chinese voice end-call")
+
 def apply(root):
     catalog = apply_catalog(root)
     hermespush_catalog = apply_hermespush_catalog(root)
@@ -1528,6 +1631,7 @@ def apply(root):
         "url_scheme": apply_url_scheme(root),
         "local_live_activity": apply_local_live_activity(root),
         "tool_descriptor_localization": apply_tool_descriptor_localization(root),
+        "chinese_voice_end_call": apply_chinese_voice_end_call(root),
         "about_customizations": apply_about_customizations(root),
     }
     if result["about_customizations"]:

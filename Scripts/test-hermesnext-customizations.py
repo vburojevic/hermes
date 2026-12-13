@@ -317,7 +317,7 @@ class CustomizationsTests(unittest.TestCase):
         manifest_body = apply_src[manifest_start:apply_src.index("    rows = []", manifest_start)]
         import re
         patch_ids = re.findall(r'\("([a-z0-9_]+)",\s*"', manifest_body)
-        self.assertGreaterEqual(len(patch_ids), 23)
+        self.assertGreaterEqual(len(patch_ids), 24)
         for pid in patch_ids:
             self.assertIn(f"| `{pid}` |", readme, f"Missing patch id {pid} in Customizations/README.md")
 
@@ -333,6 +333,24 @@ class CustomizationsTests(unittest.TestCase):
         self.assertIn("needsBackgroundKeepAlive", lla_src)
         self.assertIn("func requestNotificationPermission()", lla_src)
         self.assertIn('Button("Request Notification Permission")', about_src)
+
+
+    def test_chinese_voice_end_call_overlay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "Packages/HermesKit/Sources/HermesKit/Voice/EndCallIntent.swift"
+            target.parent.mkdir(parents=True)
+            real = (ROOT / "Packages/HermesKit/Sources/HermesKit/Voice/EndCallIntent.swift").read_text()
+            target.write_text(real)
+            self.assertTrue(overlay.apply_chinese_voice_end_call(root))
+            patched = target.read_text()
+            self.assertIn("isChineseEndingCall", patched)
+            self.assertIn('!words.contains("？")', patched)
+            self.assertIn('"挂断通话"', patched)
+            # Graceful fallback when upstream anchor changes
+            target.write_text("public enum EndCallIntent {}\n")
+            self.assertFalse(overlay.apply_chinese_voice_end_call(root))
+            self.assertEqual(target.read_text(), "public enum EndCallIntent {}\n")
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 {
-  "version": "1.0.33",
-  "build": 33,
-  "upstream_sha": "3f04695",
-  "notes": "Pre-seed background needsYou monitor to avoid duplicate alerts for foreground-seen prompts, decouple Background Local Notifications and on-demand keep-alive from the Local Live Activity toggle, clean up localSyncTasks on natural exit, add a Request Notification Permission button, and enforce Customizations/README.md sync in unit tests."
+  "version": "1.0.34",
+  "build": 34,
+  "upstream_sha": "44533cf",
+  "notes": "Sync upstream vburojevic/hermes through 44533cf (Hermes 1.0 GUI chat classification, Bot Chat session.mutate compaction, voice working sound & end-call by voice, Skills on/off toggle), add Chinese voice end-call phrase support, translate all 26 newly added/remaining upstream UI strings into Simplified Chinese, and document disabled upstream CI workflow conventions."
 }
