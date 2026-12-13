@@ -349,17 +349,20 @@ struct ComposerView: View {
         let _ = imeRedraws
         #endif
         return VStack(alignment: .leading, spacing: 0) {
-            if !conversation.queue.isEmpty || !conversation.gatewayQueued.isEmpty {
+            if !conversation.queue.isEmpty || !conversation.gatewayQueued.isEmpty || conversation.removedQueued != nil {
                 QueueTray(conversation: conversation)
                     .padding(.horizontal, 10)
                     .padding(.top, 10)
                     .transition(Self.rowAppears)
             }
             if let editing = conversation.editingQueued {
+                // `composerEditingQueued`: its own spoken sentence, never the line split at "·".
+                let number = conversation.queuedNumber(of: editing.original.id) ?? 1
                 ComposerStrip(
                     symbol: "pencil",
-                    text: String(localized: "Editing queued message \(conversation.gatewayQueued.count + editing.index + 1) · Send puts it back"),
-                    closeLabel: "Stop editing",
+                    text: String(localized: "Editing message \(number) in Up Next · Send saves it"),
+                    spoken: String(localized: "Editing message \(number) in Up Next. Send saves it"),
+                    closeLabel: "Cancel editing",
                     onClose: { conversation.cancelEditingQueued() }
                 )
                 .padding(.horizontal, 12)
@@ -1049,6 +1052,11 @@ struct ComposerView: View {
             }
             if conversation.draftCommand != nil, conversation.draft.isEmpty {
                 conversation.draftCommand = nil
+                return true
+            }
+            // Escape cancels editing a queued message: it stays as it was (docs/follow-ups.md §4b).
+            if conversation.editingQueued != nil {
+                conversation.cancelEditingQueued()
                 return true
             }
             return false

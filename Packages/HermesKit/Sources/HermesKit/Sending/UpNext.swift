@@ -53,10 +53,122 @@ public enum UpNext {
     /// doesn't wait for a Send, once nothing holds the chat. The app asks whenever the chat becomes
     /// idle and reachable (a turn's end, a load after a relaunch, an idle reconnect, a turn recovered
     /// as idle, a hold that cleared), and sending it starts a turn, so one goes at a time, in order.
-    /// Not sent and Maybe sent messages go only with the person's Send.
-    public static func next<Item>(in queue: [Item], chat: Chat, isHeld: (Item) -> Bool) -> Item? {
+    /// Not sent and Maybe sent messages go only with the person's Send. A message being edited
+    /// never goes: the one after it goes instead (§4b).
+    public static func next<Item>(in queue: [Item], chat: Chat, isHeld: (Item) -> Bool,
+                                  isEditing: (Item) -> Bool = { _ in false }) -> Item? {
         guard chat.isFree else { return nil }
-        return queue.first { !isHeld($0) }
+        return queue.first { !isHeld($0) && !isEditing($0) }
+    }
+
+    /// How long a removed message's place offers Undo, unless the queue changes first (§4b).
+    public static let undoWindow: Duration = .seconds(5)
+
+    /// The queue once Send saves an edited message (§4b): in its own place, so its number stays.
+    /// One that left the queue meanwhile goes last rather than being lost.
+    public static func saving<Item: Identifiable>(_ item: Item, in queue: [Item]) -> [Item] {
+        var queue = queue
+        if let index = queue.firstIndex(where: { $0.id == item.id }) {
+            queue[index] = item
+        } else {
+            queue.append(item)
+        }
+        return queue
+    }
+
+    /// A queued row's number in the tray (§4b): what the gateway holds comes first. While a
+    /// removed message's place offers Undo, the rows after it keep their numbers; they close up
+    /// once it folds away.
+    /// - Parameters:
+    ///   - index: the row's place in the app's queue.
+    ///   - removedAt: the place of the message just removed, while it offers Undo.
+    public static func number(at index: Int, gatewayHeld: Int, removedAt: Int? = nil) -> Int {
+        let behindRemoved = removedAt.map { index >= $0 } ?? false
+        return gatewayHeld + index + 1 + (behindRemoved ? 1 : 0)
+    }
+
+    /// What Resume on a paused Up Next does (§4c). It is the person's Send with an empty field,
+    /// by the same rule whether or not the stopped turn has ended: the first message goes, even
+    /// one that waits for a Send (Not sent, Maybe sent, cleared by Stop), skipping only the one
+    /// being edited, and only once nothing holds the chat and the gateway is there.
+    public static func resume<Item>(_ queue: [Item], turnHoldsChat: Bool, reachable: Bool, waitsForChat: Bool,
+                                    isEditing: (Item) -> Bool) -> UpNextResume<Item> {
+        if turnHoldsChat { return .whenTurnEnds }
+        guard reachable, !waitsForChat, let first = queue.first(where: { !isEditing($0) }) else { return .lift }
+        return .send(first)
+    }
+}
+
+/// What Resume does now (`UpNext.resume`).
+public enum UpNextResume<Item> {
+    /// Send this message now.
+    case send(Item)
+    /// The stopped turn still holds the chat: the same rule runs again once it ends.
+    case whenTurnEnds
+    /// Nothing can go now (the gateway is away, another process holds the chat, or only the
+    /// edited message waits): the pause lifts and the queue waits the way it would without it.
+    case lift
+}
+
+extension UpNextResume: Equatable where Item: Equatable {}
+
+/// What a queued row lets the person do (`docs/follow-ups.md` §4b, §4c). A row the gateway holds
+/// is read-only and has none of these.
+public struct UpNextRowActions: Sendable, Equatable {
+    /// Edit, by its button, a tap on the row, Return on Mac or the menu.
+    public var edit: Bool
+    /// Remove, by its button, Delete on Mac or the menu.
+    public var remove: Bool
+    /// Drag to reorder, Move up and Move down, Move to Top.
+    public var reorder: Bool
+    /// Steer Now while a turn runs, Send Now otherwise.
+    public var sendNow: Bool
+
+    public static let all = UpNextRowActions(edit: true, remove: true, reorder: true, sendNow: true)
+    public static let none = UpNextRowActions(edit: false, remove: false, reorder: false, sendNow: false)
+    public static let removeOnly = UpNextRowActions(edit: false, remove: true, reorder: false, sendNow: false)
+
+    /// - Parameters:
+    ///   - beingEdited: the message is in the field: its row says Editing and offers nothing until
+    ///     the edit ends.
+    ///   - paused: Stop paused Up Next: a row can only be removed until Resume or a Send.
+    public static func of(beingEdited: Bool, paused: Bool) -> UpNextRowActions {
+        if beingEdited { return .none }
+        return paused ? .removeOnly : .all
+    }
+}
+
+/// A message just removed from Up Next, kept so Undo can put it back in its place
+/// (`docs/follow-ups.md` §4b). Undo holds for `UpNext.undoWindow`, and only while nothing else in
+/// the queue has changed: a message that sent, moved or arrived since ends it, so Undo never puts
+/// a message back ahead of what already went, or twice.
+public struct UpNextRemoval<Item: Identifiable & Equatable>: Equatable {
+    /// The message as it was.
+    public let item: Item
+    /// Its place in the queue.
+    public let index: Int
+    /// The queue as removing it left it.
+    public let left: [Item]
+
+    /// Takes the message out of the queue: nil when it's no longer there (it started sending, or
+    /// another removal took it first), so nothing offers Undo for it.
+    public static func remove(_ id: Item.ID, from queue: inout [Item]) -> UpNextRemoval? {
+        guard let index = queue.firstIndex(where: { $0.id == id }) else { return nil }
+        let item = queue.remove(at: index)
+        return UpNextRemoval(item: item, index: index, left: queue)
+    }
+
+    /// Undo still applies: the queue is as the removal left it.
+    public func holds(in queue: [Item]) -> Bool {
+        queue == left
+    }
+
+    /// Puts the message back in its place, if Undo still applies.
+    @discardableResult
+    public func undo(in queue: inout [Item]) -> Bool {
+        guard holds(in: queue) else { return false }
+        queue.insert(item, at: min(index, queue.count))
+        return true
     }
 }
 
@@ -201,6 +313,8 @@ public enum SendsNextReason: String, Sendable, Equatable {
 public enum UpNextWait: Sendable, Equatable {
     /// A queued message is being edited: just "Up next".
     case editing
+    /// Stop paused Up Next: it waits for Resume or a Send ("paused after Stop", §4c).
+    case paused
     /// Something else holds the chat (another process, the gateway's turn, the chat limit): the
     /// tray says what, from `ChatHolder`.
     case chat
@@ -220,9 +334,11 @@ public enum UpNextWait: Sendable, Equatable {
     ///   - turnHoldsChat: a turn runs, finishes or stops here, or is open on the gateway.
     ///   - heldOnGateway: the gateway's own queue holds messages and nothing runs here.
     ///   - allHeld: every message in the app's queue waits for a Send.
-    public static func of(isEditing: Bool, waitsForChat: Bool, turnHoldsChat: Bool, reachable: Bool,
+    ///   - paused: Stop paused the queue, and nothing has resumed it since.
+    public static func of(isEditing: Bool, paused: Bool = false, waitsForChat: Bool, turnHoldsChat: Bool, reachable: Bool,
                           heldOnGateway: Bool, allHeld: Bool) -> UpNextWait {
         if isEditing { return .editing }
+        if paused { return .paused }
         if waitsForChat { return .chat }
         if allHeld { return turnHoldsChat ? .yourSend : .sendSendsFirst }
         if !reachable { return .gatewayAway }
