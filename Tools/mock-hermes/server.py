@@ -175,6 +175,10 @@ RUNTIME = {"pid": 40000}
 NETWORK = {"kbps": 0, "busy": 0}  # --bandwidth: a phone on Wi-Fi or Tailscale, not localhost; --busy: see below
 # --token-flush: how long the chat list waits on a reply that's running (`token_flush_wait`).
 TOKEN_FLUSH = {"seconds": 0.0}
+# --skills-500: `/v1/skills` fails as Hermes older than 0.23.6 can (its skill scan raising), with the
+# gateway's own envelope. SKILLS_SOURCE: backend.py's skills.py lists them when it runs alongside.
+SKILLS_FAIL = {"on": False}
+SKILLS_SOURCE = []
 
 
 def token_flush_wait():
@@ -1438,7 +1442,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/model/options":
             return self.send_json(200, MODEL_OPTIONS)
         if path == "/v1/skills":
-            return self.send_json(200, {"object": "list", "data": SKILLS})
+            if SKILLS_FAIL["on"]:
+                return self.send_json(500, {"error": {"message": "Failed to enumerate skills", "type": "server_error"}})
+            return self.send_json(200, {"object": "list", "data": SKILLS_SOURCE[0]() if SKILLS_SOURCE else SKILLS})
         if path == "/v1/toolsets":
             return self.send_json(200, {"object": "list", "platform": "api_server", "data": TOOLSETS})
         if path == "/api/sessions":
@@ -1950,7 +1956,10 @@ def main():
     parser.add_argument("--token-flush", type=float, default=0, metavar="SECONDS",
                         help="the chat list waits up to this long while a run is live, as Hermes's "
                              "token barrier does (token_flush_wait; Hermes: 5)")
+    parser.add_argument("--skills-500", action="store_true",
+                        help="GET /v1/skills fails with 500 (Failed to enumerate skills), as some Hermes before 0.23.6 does")
     args = parser.parse_args()
+    SKILLS_FAIL["on"] = args.skills_500
     if args.starve:
         STARVE.start(float("inf"), gap=STARVE.parse_gap(args.starve))
     TOKEN_FLUSH["seconds"] = args.token_flush

@@ -112,6 +112,11 @@ final class TalkSession: Identifiable, TalkDisplay {
     @ObservationIgnored private var ended = false
     /// Realtime's delegation being worked on, and how much of its reply has gone back.
     @ObservationIgnored private var delegation: (id: String, turnID: String?, sent: Int, lastTool: String?)?
+    /// The quiet working sound's timing, and the loop that drives it while Hermes works.
+    @ObservationIgnored private var workingCue = WorkingCue()
+    @ObservationIgnored private var workingLoop: Task<Void, Never>?
+    /// The person said goodbye: the call is waiting to end, unless more words call it off.
+    @ObservationIgnored private var closing = EndCallTracker()
 
     init(conversation: ConversationModel, workspace: BotWorkspace) {
         self.conversation = conversation
@@ -448,6 +453,9 @@ final class TalkSession: Identifiable, TalkDisplay {
         ended = true
         watchers.forEach { $0.cancel() }
         watchers = []
+        workingLoop?.cancel()
+        workingLoop = nil
+        voice.stopWorking()
         stepNote?.cancel()
         announcement?.cancel()
         reply = nil
@@ -583,6 +591,8 @@ final class TalkSession: Identifiable, TalkDisplay {
         let realtime = RealtimeTalk()
         realtime.onDelegation = { [weak self] id, prompt, context in self?.delegated(id, prompt: prompt, context: context) }
         realtime.onEnded = { [weak self] reason in self?.realtimeEnded(reason) }
+        realtime.onPersonTurn = { [weak self] words, overBot in _ = self?.endsByVoice(words, overBot: overBot) }
+        realtime.onPersonWords = { [weak self] words in self?.closing.transcribed(words) }
         self.realtime = realtime
         engine = .realtime
         do {
@@ -640,6 +650,13 @@ final class TalkSession: Identifiable, TalkDisplay {
     /// GPT-Live asked Hermes to act: what the person said becomes a turn (a newer request
     /// supersedes one still running), and its progress and reply go back to the voice.
     private func delegated(_ id: String, prompt: String, context: String) {
+        // The request carries the person's whole turn: a goodbye followed by a request goes ahead.
+        if closing.isEnding {
+            if closing.another(prompt) { return }
+            endingCalledOff()
+        } else if endsByVoice(prompt, overBot: realtime?.heardOverBot ?? false) {
+            return
+        }
         if TalkEars.isStopPhrase(prompt), prompt.split(separator: " ").count <= 2 {
             TalkCenter.shared.end()
             return
@@ -716,11 +733,19 @@ final class TalkSession: Identifiable, TalkDisplay {
     private func deliver(_ words: String, endedAt: TimeInterval) {
         // Noise the transcriber wrote down as "." is nobody's turn.
         guard SpokenAnswers.hasWords(words) else { return }
+        // Said while the call is ending: another goodbye is dropped, anything else carries on.
+        if closing.isEnding {
+            if closing.another(words) { return }
+            endingCalledOff()
+        }
         // Words arrived (said again, or the lost turn tried again): the lost turn is settled.
         if lostWords != nil {
             lostWords = nil
             voice.forgetLostTurn()
         }
+        // A closing ends the call, and isn't sent. Never while the Bot speaks: what's heard
+        // then may be its own words.
+        if endsByVoice(words, overBot: isSpeaking) { return }
         noteShownApproval()
         if let approval = conversation.pendingApproval {
             answer(approval, with: words)
@@ -793,6 +818,105 @@ final class TalkSession: Identifiable, TalkDisplay {
         // After a real phone call the call carries on with a tone.
         if !began { voice.cue(.start) }
         updatePhase()
+    }
+
+    /// “Hang up”, “bye for now”: the call ends after a moment to show why, with the end tone,
+    /// and the words aren't sent (`docs/voice.md` §4.7). `EndCallTracker` decides which words
+    /// count and what calls the ending off.
+    private func endsByVoice(_ words: String, overBot: Bool) -> Bool {
+        guard !ended else { return false }
+        closing.names = [speakerName]
+        guard closing.settled(words, overBot: overBot, enabled: TalkPreferences.endByVoice) else { return false }
+        let generation = closing.generation
+        TalkCenter.logger.info("the person ended the call by voice")
+        notice = String(localized: "Ending the call")
+        followWorking()
+        // Realtime's transcript of the turn may still be arriving: give it longer to finish.
+        let settle = realtime == nil ? 600 : 1200
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(settle))
+            // Realtime may be saying goodbye back: let it finish, briefly.
+            var waited = 0
+            while self?.isSpeaking == true, waited < 25 {
+                try? await Task.sleep(for: .milliseconds(100))
+                waited += 1
+            }
+            guard let self, !self.ended, TalkCenter.shared.session === self else { return }
+            let stillWaiting = self.closing.isEnding && self.closing.generation == generation
+            guard self.closing.confirm(generation) else {
+                // The rest of the turn wasn't a goodbye.
+                if stillWaiting { self.endingCalledOff() }
+                return
+            }
+            TalkCenter.shared.end()
+        }
+        return true
+    }
+
+    /// More words called the ending off: the call carries on.
+    private func endingCalledOff() {
+        TalkCenter.logger.info("the call carries on: more was said after the goodbye")
+        if notice == String(localized: "Ending the call") { notice = nil }
+        followWorking()
+    }
+
+    // MARK: The working sound
+
+    /// The tool step running now, by its call id.
+    private var runningStepID: String? {
+        guard let turn = conversation.liveTurn else { return nil }
+        for step in turn.steps.reversed() {
+            if case .tool(let tool) = step, tool.status == .running { return tool.id }
+        }
+        return nil
+    }
+
+    /// On the Mac, Realtime runs on WebRTC's own audio, whose echo canceller never hears the
+    /// working sound, so GPT-Live would: it stays quiet there (`docs/voice.md` §4.2).
+    private var workingSoundStaysOffMic: Bool {
+        #if os(macOS)
+        realtime == nil
+        #else
+        true
+        #endif
+    }
+
+    private var workingMoment: WorkingCue.Moment {
+        WorkingCue.Moment(
+            isEnabled: TalkPreferences.workingSound && workingSoundStaysOffMic,
+            isWorking: phase == .working && !closing.isEnding && !ended,
+            isBotSpeaking: isSpeaking,
+            isPersonSpeaking: isHearingSpeech || !(realtime?.heard.isEmpty ?? true),
+            isMuted: isMuted,
+            step: runningStepID
+        )
+    }
+
+    /// Plays the quiet working sound while Hermes works (`docs/voice.md` §4.2), checked on every
+    /// change of state and five times a second while it can sound; it stops at once when anyone
+    /// speaks, the call is muted, the work ends or the setting is off.
+    private func followWorking() {
+        let moment = workingMoment
+        guard WorkingCue.isActive(moment) else {
+            workingCue.reset()
+            voice.stopWorking()
+            workingLoop?.cancel()
+            workingLoop = nil
+            return
+        }
+        if moment.isBotSpeaking || moment.isPersonSpeaking || moment.isMuted { voice.stopWorking() }
+        if let sound = workingCue.update(moment, at: ProcessInfo.processInfo.systemUptime) {
+            TalkCenter.logger.debug("working sound: \(String(describing: sound), privacy: .public)")
+            voice.playWorking(sound)
+        }
+        guard workingLoop == nil else { return }
+        workingLoop = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self, !Task.isCancelled else { return }
+                self.followWorking()
+            }
+        }
     }
 
     // MARK: Following the chat
@@ -1022,6 +1146,7 @@ final class TalkSession: Identifiable, TalkDisplay {
     }
 
     private func updatePhase() {
+        defer { followWorking() }
         noteShownApproval()
         let next: Phase
         switch voice.state {

@@ -36,7 +36,7 @@ the Bot "Hermes", with the handle `@hermes`. A Bot's look and organisation live 
 | Photo avatars | `profiles.get_asset {name, asset: "avatar"}` | Fetched when `has_avatar` is set and the meta revision changed. Desktop also stores a 160 × 160 PNG raster of every drawn face; the app skips those (unless `imageKind` is `photo`) so the native face can animate. Photos are decoded and downsampled off the main thread (`FaceImageCache`), in a cache of their own that chat images can't push out. When memory pressure drops one, the next face to ask draws the Bot's own face, never a blank, and the roster fetches that same revision again, once however many faces ask (`FacePhotoBook`). A failed fetch is tried at the next roster refresh; a missing or unreadable picture isn't asked for again until the revision changes. |
 | Open a Bot's chat | `canonical_session.resolved_id` from the roster, else `session.list {profile, title: "Bot Chat", include_hidden: true, limit: 200}`, then resume; if there is none, `session.create {profile, title: "Bot Chat", hidden: true, follow_profile_config: true}` and `session.title` | **The title "Bot Chat" is the chat's identity.** The lookup fails closed: an error never reads as "no chat", so the app never mints a second one. The session authority has no `session.title` (error -32601, "unknown method"); the chat is created hidden with its title, so the app goes on without it. |
 | Bot hello | `prompt.submit` with "Hey, tell me about yourself!" | Sent once, right after creation, so the Bot introduces itself. |
-| Compact | `session.compress {session_id}` | In a Bot Chat, `/new`, `/reset`, `/compact` and `/compress` all compact. The transcript reloads and a note says what happened ("Bot Chats are one continuous conversation, so this one was compacted instead."). |
+| Compact | `session.compress {session_id}`; Hermes 1.0 (the session authority) answers that -32601 and compacts with `session.mutate {operation: "compress", payload: {}}`, fenced ([sessions-and-models.md](sessions-and-models.md) §3) | In a Bot Chat, `/new`, `/reset`, `/compact` and `/compress` all compact. The transcript reloads and a note says what happened ("Bot Chats are one continuous conversation, so this one was compacted instead."). A refusal shows "Couldn't compact this chat" with Details, whose card has Try Again. |
 | Routines | `cron.manage` with `profile` | See §1.3. |
 | Bot-to-Bot messages | No client call | The agent uses its `message_agent` tool (`target`, `message`; tools/bot_mode_dm.py). Its step in the sender's chat shows the words it sent and, once the delivery's background process finishes, the reply it carried back ([chat.md](chat.md) §2a). The receiving Bot Chat stores `Message from 🤖 Name (@handle): …`; the app shows it as the sender's card (`AgentMessageRow`, `botMessageCard`), long text folded and a machine-style handoff as a one-line brief. The receiving Bot answers in a one-shot `hermes -p <bot> chat` that sends no events: its row, tile, face and chat show it working from its stored rows ([chat.md](chat.md), a turn going on elsewhere). |
 | Mark a Bot Chat read on every device | `GET /api/sessions/<id>/mutation-snapshot?profile=`, then `PATCH /api/sessions/<id> {unread: false, request_id, expected_revision, expected_generation, profile}`; read back with `GET /api/sessions/<id>?profile=` (`last_read_at`) | See §1.2. |
@@ -345,7 +345,8 @@ messages, all or only those that mention the person, are sent by the gateway plu
 
 | Action | Call | Notes |
 |---|---|---|
-| Skills page (by category) | `GET /v1/skills` (the API server, `HermesClient.skills()`) | Name, description and category, grouped by category, with search. |
+| Skills page (by category) | With Bot Mode linked, `GET /api/skills?profile=<profile>` (`BackendClient.backendSkills`); without it, or when that read fails, `GET /v1/skills` (`HermesClient.skills()`) | Name, description and category, grouped by category, with search. Bot Mode's list has every skill with `enabled`, `locked` and `provenance`; the API server's has only the skills that are on. Not `skills.manage {action: "list"}`, which only plugin skills use. |
+| Turn a skill on or off | `PUT /api/skills/toggle?profile=<profile>` with `{name, enabled, profile}` → `{ok, name, enabled}` (`BackendClient.toggleSkill`) | Bot Mode only. The switch moves at once and goes back if the call fails (`skill.toggle`). |
 | Use | none | Puts the skill in the composer's skill tray of the chat that was open last, or of a new chat. A chat that only talks to the API server gets "Use the <name> skill to " typed instead. |
 | "/" menu skills | `commands.catalog {profile}` for names, `complete.slash {profile, text: "/"}` for descriptions | Over the socket only (`SlashCatalog`). |
 | Run with skills | `command.dispatch {name: <first skill>, arg: "/<other skills> <message>", session_id}`, then `prompt.submit` with the expanded message | The gateway expands the skills into the message. See [commands-and-references.md](commands-and-references.md). |
@@ -353,9 +354,31 @@ messages, all or only those that mention the person, are sent by the gateway plu
 | Archive a learned skill | `DELETE /api/learning/node {id}` | Restorable. See [learned.md](learned.md). |
 
 Not built yet: hub search, browse, inspect and install (`skills.manage {action: "search" |
-"browse" | "inspect" | "install"}`; a failed install answers 5031 with a log), turning a skill on or
-off per Bot (`profiles.configure {disabled_skills}`; `skills.manage` has no enable action), and
-Rescan (`skills.reload`).
+"browse" | "inspect" | "install"}`; a failed install answers 5031 with a log), and Rescan
+(`skills.reload`).
+
+### Skills that are off
+
+- With Bot Mode linked, Skills reads Bot Mode's list for the open Bot's profile, so skills that are
+  off show too, with a switch and no Use; their tile fades and their words step down a level, so
+  off never rests on color alone (`skillRowOff`, `skillCardOff`). A skill that's on has Use and
+  its switch. `locked` is not shown and doesn't stop the switch.
+- Flipping a switch turns the skill on or off for that profile at once, and goes back if Hermes
+  says no. The failure floats over the foot of the page (`skillsToggleFailed`): "Couldn't turn off
+  arxiv", why, "It's still on.", and Try Again. Leaving Skills dismisses it. One switch saves at a
+  time per skill; a second flip while one saves is ignored.
+- The footer under Tools and Apps says "Turning a skill on or off applies to new chats." whenever
+  Bot Mode is linked, in every state of the page.
+- On the Mac a card's menu adds Turn On or Turn Off after a divider; Use in a Chat is dimmed on a
+  skill that's off (`macSkillsMenuOff`).
+- If Bot Mode's list fails, Skills reads the API server's list instead and shows no switches. If
+  both fail, Bot Mode's error is shown.
+- Without Bot Mode, Skills lists what the API server returns, Use only, and shows the Skills setup
+  row ("Partly set up", Link Bot Mode…) below Tools and Apps: a row on iPhone, a wide card on iPad
+  and the Mac (`skillsGatewayOnly`). It hides while searching or when the list failed.
+- A Hermes older than 0.23.6 answers `/v1/skills` with a 500. Without Bot Mode that's
+  `skill.listOld` ([errors.md](errors.md) §14.4): the notice offers Link Bot Mode… and Try Again
+  (`skillsOldHermes`). With Bot Mode linked the list comes from Bot Mode and that 500 is never seen.
 
 ### Skills on iPad and Mac
 
@@ -382,10 +405,10 @@ Rescan (`skills.reload`).
   The failed and offline notices are the warning card Memory and Learned use (`MemoryNotice`).
   A list that loaded stays shown through a later failure.
 - On the Mac a card fills on hover, shows its description as help, and has a menu: Use in a
-  Chat and Copy Name (`macSkills`).
-- At the accessibility text sizes iPhone rows stack the glyph, then the words, then Use
-  (`skillsAx5`); iPad and the Mac show two wider cards a row, each as tall as its words, with Use
-  at the top right (`ipadSkillsAx5`). Glyph tiles keep their size.
+  Chat and Copy Name, then Turn On or Turn Off with Bot Mode (`macSkills`).
+- At the accessibility text sizes iPhone rows stack the glyph, then the words, then Use and the
+  switch (`skillsAx5`); iPad and the Mac show two wider cards a row, each as tall as its words,
+  with Use and the switch at the top right (`ipadSkillsAx5`). Glyph tiles keep their size.
 - The top of Skills links to What Hermes Learned. On the Mac, Skills has a Library | Learned
   picker in the toolbar (`macLearned`).
 - The sidebar button sits at the top left on iPhone and iPad, as in Tasks; in iPad portrait the

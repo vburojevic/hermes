@@ -1,0 +1,298 @@
+# The checks for every pull request and every commit to main (docs/development.md, Checks).
+#
+# Pull requests run only the jobs their files touch; a commit to main runs them all. `CI` at the end
+# is the one check a branch rule requires: it fails when any job failed or was cancelled, and passes
+# when the rest passed or had nothing to check.
+#
+# It runs on GitHub's standard runners with read-only access and no secrets, so a pull request from
+# a fork runs exactly what one from this repository does (never `pull_request_target`).
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  XCODE_APP: /Applications/Xcode_27.2.app
+  XCODEGEN_VERSION: 2.49.1
+  XCODEGEN_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
+  # The plugins' tests load the plugins through this Hermes Agent release's own plugin manager.
+  HERMES_AGENT_REF: v0.23.1
+
+jobs:
+  changes:
+    name: Changed files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      apple: ${{ github.event_name == 'push' || steps.filter.outputs.apple == 'true' }}
+      swift: ${{ github.event_name == 'push' || steps.filter.outputs.swift == 'true' }}
+      relay: ${{ github.event_name == 'push' || steps.filter.outputs.relay == 'true' }}
+      mock: ${{ github.event_name == 'push' || steps.filter.outputs.mock == 'true' }}
+      plugins: ${{ github.event_name == 'push' || steps.filter.outputs.plugins == 'true' }}
+    steps:
+      # On a pull request the filter reads the changed files from the API; nothing to check out.
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          filters: |
+            apple:
+              - 'App/**'
+              - 'Push/**'
+              - 'Packages/**'
+              - 'project.yml'
+              - 'Hermes.xcodeproj/**'
+              - 'Scripts/check-build-warnings.sh'
+              - '.github/workflows/ci.yml'
+            swift:
+              - 'Packages/HermesKit/**'
+              - '.github/workflows/ci.yml'
+            relay:
+              - 'Relay/**'
+              - '.github/workflows/ci.yml'
+            mock:
+              - 'Tools/mock-hermes/**'
+              - '.github/workflows/ci.yml'
+            plugins:
+              - 'Tools/hermes-app-push/**'
+              - 'Tools/hermes-app-widgets/**'
+              - 'Relay/convex/**'
+              - '.github/workflows/ci.yml'
+
+  relay:
+    name: Relay
+    needs: changes
+    if: needs.changes.outputs.relay == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: Relay
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: Relay/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+
+  mock-tests:
+    name: Mock gateway tests
+    needs: changes
+    if: needs.changes.outputs.mock == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      # The mocks are standard library only, so the tests need nothing installed.
+      - run: python3 -I -m unittest discover -s Tools/mock-hermes/tests -v
+
+  plugin-tests:
+    name: Plugin tests
+    needs: changes
+    if: needs.changes.outputs.plugins == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out Hermes Agent ${{ env.HERMES_AGENT_REF }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: NousResearch/hermes-agent
+          ref: ${{ env.HERMES_AGENT_REF }}
+          path: build/hermes-agent
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: build/hermes-agent/uv.lock
+      - name: Cache the Hermes Agent environment
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/hermes-agent/.venv
+          key: hermes-agent-venv-${{ runner.os }}-${{ env.HERMES_AGENT_REF }}-${{ hashFiles('build/hermes-agent/uv.lock') }}
+      - name: Install Hermes Agent
+        working-directory: build/hermes-agent
+        run: uv sync --locked --python 3.14 --extra all --group dev
+      # Each test session makes its own throwaway HERMES_HOME; HOME is a throwaway too, so nothing
+      # can reach a real ~/.hermes even by mistake.
+      - name: Run the plugins' tests
+        run: |
+          home="$RUNNER_TEMP/home"
+          mkdir -p "$home"
+          export HOME="$home" HERMES_HOME="$home/.hermes" HERMES_SOURCE="$GITHUB_WORKSPACE/build/hermes-agent"
+          python="$HERMES_SOURCE/.venv/bin/python"
+          "$python" -m pytest Tools/hermes-app-push/tests --import-mode=importlib -p no:cacheprovider -rs
+          "$python" -m pytest Tools/hermes-app-widgets/tests --import-mode=importlib -p no:cacheprovider -rs
+
+  swift-test:
+    name: HermesKit tests
+    needs: changes
+    if: needs.changes.outputs.swift == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select Xcode 27.2
+        run: |
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          swift --version
+          df -h /
+      - name: Cache Swift packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            Packages/HermesKit/.build/repositories
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('Packages/HermesKit/Package.resolved') }}
+          restore-keys: swiftpm-${{ runner.os }}-
+      - name: swift test
+        working-directory: Packages/HermesKit
+        run: swift test --jobs 3
+
+  build-ios:
+    name: iPhone build
+    needs: changes
+    if: needs.changes.outputs.apple == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select Xcode 27.2
+        run: |
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          swift --version
+          df -h /
+      - name: Install XcodeGen ${{ env.XCODEGEN_VERSION }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      - run: xcodegen generate
+      - name: Cache Swift packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/SourcePackages
+          key: source-packages-${{ runner.os }}-${{ hashFiles('project.yml', 'Packages/*/Package.swift', 'Packages/*/Package.resolved') }}
+          restore-keys: source-packages-${{ runner.os }}-
+      # Signed ad hoc: no identity, no keychain, no profile.
+      - name: Debug build
+        run: |
+          mkdir -p build/logs
+          xcodebuild -project Hermes.xcodeproj -scheme Hermes -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData \
+            -clonedSourcePackagesDirPath build/SourcePackages -jobs 3 \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= \
+            build > build/logs/build-ios.log 2>&1 || status=$?
+          grep -E ': (fatal )?error: ' build/logs/build-ios.log | sort -u | head -n 80 || true
+          tail -n 5 build/logs/build-ios.log
+          exit "${status:-0}"
+      - name: No warnings in our code
+        run: Scripts/check-build-warnings.sh build/logs/build-ios.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: build-ios-log
+          path: build/logs/build-ios.log
+          retention-days: 14
+
+  build-mac:
+    name: Mac build
+    needs: changes
+    if: needs.changes.outputs.apple == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select Xcode 27.2
+        run: |
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          swift --version
+          df -h /
+      - name: Install XcodeGen ${{ env.XCODEGEN_VERSION }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      - run: xcodegen generate
+      - name: Cache Swift packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/SourcePackages
+          key: source-packages-${{ runner.os }}-${{ hashFiles('project.yml', 'Packages/*/Package.swift', 'Packages/*/Package.resolved') }}
+          restore-keys: source-packages-${{ runner.os }}-
+      # Signed ad hoc: no identity, no keychain, no profile.
+      - name: Debug build
+        run: |
+          mkdir -p build/logs
+          xcodebuild -project Hermes.xcodeproj -scheme Hermes -configuration Debug \
+            -destination 'platform=macOS' -derivedDataPath build/DerivedData \
+            -clonedSourcePackagesDirPath build/SourcePackages -jobs 3 \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= \
+            build > build/logs/build-mac.log 2>&1 || status=$?
+          grep -E ': (fatal )?error: ' build/logs/build-mac.log | sort -u | head -n 80 || true
+          tail -n 5 build/logs/build-mac.log
+          exit "${status:-0}"
+      - name: No warnings in our code
+        run: Scripts/check-build-warnings.sh build/logs/build-mac.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: build-mac-log
+          path: build/logs/build-mac.log
+          retention-days: 14
+
+  ci:
+    name: CI
+    needs: [changes, relay, mock-tests, plugin-tests, swift-test, build-ios, build-mac]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed or had nothing to check
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          if echo "$RESULTS" | jq -e 'any(.[]; .result == "failure" or .result == "cancelled")' >/dev/null; then
+            echo "::error::A check failed or was cancelled; open it above for the log."
+            exit 1
+          fi

@@ -13,6 +13,9 @@ struct SkillsView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(WindowRouter.self) private var router: WindowRouter?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Edit Gateway, open to link Bot Mode (`docs/setup.md` §4.1).
+    @State private var linkingBotMode = false
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #endif
@@ -27,6 +30,21 @@ struct SkillsView: View {
     private var shown: SkillCatalog.Shown {
         catalog.shown(for: workspace.bot.baseURL, isLoading: workspace.isLoadingSkills,
                       isUnreachable: workspace.connection.isFailed)
+    }
+
+    /// Bot Mode is linked: its list has the skills that are off and the switches.
+    private var botModeLinked: Bool { workspace.roster != nil }
+
+    /// Without Bot Mode, the Skills setup row says what linking it adds (`docs/setup.md` §4).
+    /// Not over a failed read, whose own notice offers Link Bot Mode.
+    private var showsBotModeSetup: Bool {
+        !botModeLinked && query.isEmpty && (shown == .list || shown == .empty)
+    }
+
+    private var skillsSetup: SetupStatus { GatewaySetup.skills(workspace.setup.facts) }
+
+    private func toggle(_ skill: Skill, on enabled: Bool) {
+        Task { await workspace.toggleSkill(skill.name, enabled: enabled) }
     }
 
     /// iPad (regular width) and Mac: the grid of cards.
@@ -103,6 +121,31 @@ struct SkillsView: View {
                 ContentUnavailableView.search(text: query)
             }
         }
+        // A switch that didn't save went back; the banner says why, with Try Again.
+        .safeAreaInset(edge: .bottom) {
+            if let failure = catalog.toggleFailure, !workspace.showsLearned {
+                SkillToggleBanner(failure: failure) {
+                    toggle(named: failure.skill, on: failure.enabled)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: catalog.toggleFailure)
+        .onDisappear { workspace.dismissSkillToggleFailure() }
+        .sheet(isPresented: $linkingBotMode) {
+            NavigationStack {
+                BotEditorView(mode: .edit(workspace.bot)) { linkingBotMode = false }
+            }
+            #if os(macOS)
+            .frame(width: 520).frame(minHeight: 420, idealHeight: 540)
+            #endif
+        }
+    }
+
+    private func toggle(named name: String, on enabled: Bool) {
+        Task { await workspace.toggleSkill(name, enabled: enabled) }
     }
 
     // MARK: iPhone
@@ -121,7 +164,20 @@ struct SkillsView: View {
                 Section {
                     ToolsAndAppsRow(model: workspace.appsAndTools, isWide: false, action: openAppsAndTools)
                 } footer: {
-                    Text("Skills teach Hermes how to do things; tools and apps are what it can reach. Manage those in Settings → Apps and Tools.")
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Skills teach Hermes how to do things; tools and apps are what it can reach. Manage those in Settings → Apps and Tools.")
+                        if botModeLinked {
+                            Text("Turning a skill on or off applies to new chats.")
+                        }
+                    }
+                }
+            }
+            if showsBotModeSetup {
+                Section {
+                    botModeSetupRow
+                    Button(skillsSetup.fix?.title ?? String(localized: "Link Bot Mode…")) { linkingBotMode = true }
+                        .foregroundStyle(Theme.primaryText)
+                        .accessibilityIdentifier("skills.linkBotMode")
                 }
             }
             if shown != .list {
@@ -134,7 +190,8 @@ struct SkillsView: View {
             ForEach(groupedSkills) { group in
                 Section(group.title) {
                     ForEach(group.skills) { skill in
-                        SkillRow(skill: skill) { workspace.use(skill) }
+                        SkillRow(skill: skill, canToggle: catalog.canToggle,
+                                 onToggle: { toggle(skill, on: $0) }) { workspace.use(skill) }
                     }
                 }
             }
@@ -164,8 +221,19 @@ struct SkillsView: View {
                         LearnedSkillsRow(workspace: workspace, isWide: true) { workspace.showsLearned = true }
                     }
                     #endif
-                    ToolsAndAppsRow(model: workspace.appsAndTools, isWide: true, action: openAppsAndTools)
-                        .padding(.bottom, 8)
+                    VStack(alignment: .leading, spacing: 10) {
+                        ToolsAndAppsRow(model: workspace.appsAndTools, isWide: true, action: openAppsAndTools)
+                        if botModeLinked {
+                            Text("Turning a skill on or off applies to new chats.")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.secondaryText)
+                                .padding(.horizontal, 16)
+                        }
+                        if showsBotModeSetup {
+                            SkillsBotModeCard(status: skillsSetup, workspace: workspace)
+                        }
+                    }
+                    .padding(.bottom, 8)
                 }
                 if shown != .list {
                     gridState
@@ -179,7 +247,8 @@ struct SkillsView: View {
                         .accessibilityAddTraits(.isHeader)
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
                         ForEach(group.skills) { skill in
-                            SkillCard(skill: skill) { workspace.use(skill) }
+                            SkillCard(skill: skill, canToggle: catalog.canToggle,
+                                      onToggle: { toggle(skill, on: $0) }) { workspace.use(skill) }
                         }
                     }
                 }
@@ -263,11 +332,23 @@ struct SkillsView: View {
             .frame(maxWidth: .infinity)
     }
 
-    /// `skill.list` (`docs/errors.md` §14.4): only a missing method blames the Hermes version.
+    /// The Skills setup row on iPhone: opens its setup page; Link Bot Mode… is the row below.
+    private var botModeSetupRow: some View {
+        SetupRow(skillsSetup, symbol: SetupOverviewView.symbol(for: GatewaySetup.ID.skills),
+                 fix: { linkingBotMode = true }, open: {}) {
+            FeatureSetupPage(status: skillsSetup, check: { await workspace.setup.check() },
+                             fix: { linkingBotMode = true })
+        }
+    }
+
+    /// `skill.list`, `skill.listOld` (`docs/errors.md` §14.4): only a missing method or an older
+    /// Hermes without Bot Mode blames the Hermes version; the second offers Link Bot Mode.
     private func failedNotice(_ problem: Problem, in context: Problem.Context) -> some View {
         HeldProblemCard(problem: problem, context: context) { action in
             if action.readsAgain {
                 Task { await workspace.loadSkills(force: true) }
+            } else if action == .linkBotMode {
+                linkingBotMode = true
             } else if action.editsGateway {
                 router?.sheet = .editGateway(workspace.bot)
             }
@@ -405,18 +486,23 @@ private struct ToolsAndAppsRow: View {
     }
 }
 
-/// A skill on iPhone (`skillRow`): glyph, name, description, Use.
+/// A skill on iPhone (`skillRow`): glyph, name, description, Use and its switch. A skill that's
+/// off is dimmed and offers no Use; the switch shows only over Bot Mode's list.
 private struct SkillRow: View {
     let skill: Skill
+    let canToggle: Bool
+    let onToggle: (Bool) -> Void
     let onUse: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        // At the accessibility sizes the glyph, the words and Use stack (`skillsAx5`).
+        // At the accessibility sizes the glyph, the words and the controls stack (`skillsAx5`).
         let stacks = typeSize.isAccessibilitySize
         let layout = stacks ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                             : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        let off = SkillOffState(skill: skill, contrast: contrast)
         return layout {
             Image(systemName: SkillGlyph.symbol(for: skill))
                 .font(.subheadline.weight(.medium))
@@ -424,62 +510,86 @@ private struct SkillRow: View {
                 .foregroundStyle(Theme.primaryText)
                 .frame(width: 34, height: 34)
                 .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .opacity(off.tileOpacity)
                 .accessibilityHidden(true)
+            // The words take the room the controls leave, so a name stays on one line where it fits.
             VStack(alignment: .leading, spacing: 2) {
                 Text(skill.name)
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(Theme.primaryText)
+                    .foregroundStyle(off.nameColor)
                 if let description = skill.description, !description.isEmpty {
                     Text(description)
                         .font(.subheadline)
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(off.descriptionColor)
                         .lineLimit(stacks ? nil : 3)
                 }
             }
-            if !stacks { Spacer(minLength: 8) }
-            Button("Use", action: onUse)
-                .font(.subheadline.weight(.semibold))
-                .cardButton()
-                .controlSize(.small)
-                .accessibilityLabel("Use \(skill.name)")
+            .frame(maxWidth: stacks ? nil : .infinity, alignment: .leading)
+            HStack(spacing: 12) {
+                if skill.isEnabled {
+                    Button("Use", action: onUse)
+                        .font(.footnote.weight(.semibold))
+                        .cardButton()
+                        .controlSize(.small)
+                        .accessibilityLabel("Use \(skill.name)")
+                }
+                if canToggle {
+                    SkillSwitch(skill: skill, onToggle: onToggle)
+                }
+            }
         }
         .padding(.vertical, 4)
+        #if os(iOS)
+        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+        #endif
     }
 }
 
-/// A skill on iPad and Mac (`skillCard`): glyph tile and Use, the name, two lines of description.
+/// A skill on iPad and Mac (`skillCard`): glyph tile, Use and its switch, the name, two lines of
+/// description. A skill that's off is dimmed and offers no Use.
 private struct SkillCard: View {
     let skill: Skill
+    let canToggle: Bool
+    let onToggle: (Bool) -> Void
     let onUse: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var hovering = false
 
     var body: some View {
+        let off = SkillOffState(skill: skill, contrast: contrast)
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top) {
+            HStack(alignment: .top, spacing: 10) {
                 Image(systemName: SkillGlyph.symbol(for: skill))
                     .font(.subheadline.weight(.medium))
                     .dynamicTypeSize(...DynamicTypeSize.xLarge)
                     .foregroundStyle(Theme.primaryText)
                     .frame(width: 34, height: 34)
                     .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .opacity(off.tileOpacity)
                     .accessibilityHidden(true)
                 Spacer()
-                Button("Use", action: onUse)
-                    .font(.footnote.weight(.semibold))
-                    .cardButton()
-                    .controlSize(.small)
-                    .accessibilityLabel("Use \(skill.name)")
+                if skill.isEnabled {
+                    Button("Use", action: onUse)
+                        .font(.footnote.weight(.semibold))
+                        .cardButton()
+                        .controlSize(.small)
+                        .accessibilityLabel("Use \(skill.name)")
+                }
+                if canToggle {
+                    SkillSwitch(skill: skill, onToggle: onToggle)
+                        .padding(.top, 4)
+                }
             }
             Text(skill.name)
                 .font(.body.weight(.semibold))
-                .foregroundStyle(Theme.primaryText)
+                .foregroundStyle(off.nameColor)
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 .padding(.top, 4)
             Text(skill.description ?? "")
                 .font(.subheadline)
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(off.descriptionColor)
                 // At accessibility sizes the description wraps in full and reserves nothing.
                 .lineLimit(typeSize.isAccessibilitySize ? Int.max : 2, reservesSpace: !typeSize.isAccessibilitySize)
         }
@@ -498,9 +608,142 @@ private struct SkillCard: View {
         .help(skill.description ?? skill.name)
         .contextMenu {
             Button("Use in a Chat", systemImage: "text.bubble", action: onUse)
+                .disabled(!skill.isEnabled)
             Button("Copy Name", systemImage: "doc.on.doc") { Pasteboard.copy(skill.name) }
+            if canToggle {
+                Divider()
+                Button(skill.isEnabled ? "Turn Off" : "Turn On", systemImage: "power") { onToggle(!skill.isEnabled) }
+            }
         }
         #endif
+    }
+}
+
+/// A skill's on/off switch, named for VoiceOver by the skill.
+private struct SkillSwitch: View {
+    let skill: Skill
+    let onToggle: (Bool) -> Void
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { skill.isEnabled }, set: { onToggle($0) })) {
+            Text(skill.name)
+        }
+        .labelsHidden()
+        .toggleStyle(.switch)
+        .tint(Theme.switchOn)
+        #if os(macOS)
+        .controlSize(.small)
+        #endif
+        .accessibilityIdentifier("skills.switch.\(skill.name)")
+    }
+}
+
+/// How a skill that's off looks (`skillRowOff`, `skillCardOff`): its tile fades and its words step
+/// down a level, so off never rests on the switch's color alone. With Increase Contrast the tile
+/// fades less and the text tokens carry their own contrast.
+private struct SkillOffState {
+    let tileOpacity: Double
+    let nameColor: Color
+    let descriptionColor: Color
+
+    init(skill: Skill, contrast: ColorSchemeContrast) {
+        if skill.isEnabled {
+            tileOpacity = 1
+            nameColor = Theme.primaryText
+            descriptionColor = Theme.secondaryText
+        } else {
+            tileOpacity = contrast == .increased ? 0.7 : 0.5
+            nameColor = Theme.secondaryText
+            descriptionColor = Theme.tertiaryText
+        }
+    }
+}
+
+/// The Skills setup card on iPad and Mac without Bot Mode (`macSkillsGatewayOnly`): what linking
+/// adds, its state and Link Bot Mode….
+private struct SkillsBotModeCard: View {
+    let status: SetupStatus
+    let workspace: BotWorkspace
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let stacks = typeSize.isAccessibilitySize
+        let layout = stacks ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        layout {
+            HStack(spacing: 12) {
+                GlyphTile(symbol: SetupOverviewView.symbol(for: status.id), size: 30)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(status.title)
+                        .foregroundStyle(Theme.primaryText)
+                    if let line = status.line {
+                        Text(line)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .accessibilityElement(children: .combine)
+            if !stacks { Spacer(minLength: 8) }
+            HStack(spacing: 12) {
+                SetupStateLabel(state: status.state)
+                BotModeLinkButton(workspace: workspace)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.groupedCell, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .accessibilityIdentifier("skills.botModeSetup")
+    }
+}
+
+/// A switch that didn't save (`skillToggleFailed`): what happened, that the skill kept its state,
+/// and Try Again, floating over the list's foot.
+private struct SkillToggleBanner: View {
+    let failure: SkillCatalog.ToggleFailure
+    let tryAgain: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let problem = failure.problem
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Theme.warning)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(problem.headline)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.primaryText)
+                    if let cause = problem.cause {
+                        Text(problemCopy: cause)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityElement(children: .combine)
+            Button("Try Again", action: tryAgain)
+                .font(.subheadline.weight(.semibold))
+                .inkFilledButton()
+                .controlSize(.small)
+        }
+        .padding(.vertical, 12)
+        .padding(.leading, 14)
+        .padding(.trailing, 12)
+        .frame(maxWidth: 520)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityIdentifier("skills.toggleProblem")
     }
 }
 

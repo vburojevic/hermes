@@ -53,6 +53,14 @@ final class RealtimeTalk: NSObject {
     /// The person asked for something: the delegation's id, what they said last and the recent
     /// spoken exchange (`voice_context`).
     var onDelegation: ((String, String, String) -> Void)?
+    /// The person's turn so far, once GPT-Live starts answering it, and whether it was heard
+    /// over GPT-Live (`heardOverBot`). Its transcript can still be arriving.
+    var onPersonTurn: ((String, Bool) -> Void)?
+    /// Each piece of the person's transcript as it arrives.
+    var onPersonWords: ((String) -> Void)?
+    /// The person's last turn started while GPT-Live had been speaking for a while: a barge-in
+    /// or its own echo, not a transcript arriving late for the turn it is answering.
+    private(set) var heardOverBot = false
     /// The session ended or failed (its reason).
     var onEnded: ((String) -> Void)?
 
@@ -63,6 +71,8 @@ final class RealtimeTalk: NSObject {
     @ObservationIgnored private var fragments: [(isUser: Bool, text: String, at: Date)] = []
     @ObservationIgnored private var eventNumber = 0
     @ObservationIgnored private var speakingSince: Date?
+    /// When GPT-Live started speaking this time.
+    @ObservationIgnored private var speakingStarted: Date?
     @ObservationIgnored private var levelWatch: Task<Void, Never>?
     #if DEBUG && os(iOS)
     @ObservationIgnored private var loopback: RealtimeLoopback?
@@ -254,6 +264,7 @@ final class RealtimeTalk: NSObject {
                 let speaking = self.speakingSince.map { Date.now.timeIntervalSince($0) < 0.4 } ?? false
                 if speaking != self.isSpeaking {
                     self.isSpeaking = speaking
+                    self.speakingStarted = speaking ? .now : nil
                     #if os(iOS)
                     self.speakingChanged(speaking)
                     #endif
@@ -327,7 +338,16 @@ final class RealtimeTalk: NSObject {
             let delta = event["delta"]?.stringValue ?? ""
             fragments.append((isUser, delta, .now))
             if fragments.count > 2000 { fragments.removeFirst(500) }
-            if isUser { heard += delta; saying = "" } else { saying += delta; heard = "" }
+            if isUser {
+                if heard.isEmpty { heardOverBot = isOverBot }
+                heard += delta
+                saying = ""
+                onPersonWords?(delta)
+            } else {
+                if !heard.isEmpty { onPersonTurn?(heard, heardOverBot) }
+                saying += delta
+                heard = ""
+            }
             #if os(iOS)
             if isUser {
                 personSpoke = true
@@ -349,6 +369,13 @@ final class RealtimeTalk: NSObject {
         default:
             break
         }
+    }
+
+    /// The transcript of a turn often arrives after GPT-Live has started answering it, so only
+    /// words that start once it has spoken for 2.5 s count as said over it.
+    private var isOverBot: Bool {
+        guard isSpeaking, let speakingStarted else { return false }
+        return Date.now.timeIntervalSince(speakingStarted) > 2.5
     }
 
     /// What the person said last (the turn's text) and the spoken exchange of the last 5

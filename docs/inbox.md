@@ -402,8 +402,8 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
 - **Show** picks which chats the list holds, by the session's `source`
   ([sessions-and-models.md](sessions-and-models.md) §1; `SessionOrigin`, `InboxShow`):
   - **This App**, the default: chats started here, in Hermes Desktop or another API client (no
-    source, `api_server`, `desktop`, `hermes_app`), plus any chat the person pinned, wherever it
-    came from. Each launch starts here.
+    source, `api_server`, `desktop`, `hermes_app`, `gui`), plus any chat the person pinned,
+    wherever it came from. Each launch starts here.
   - **All Chats**: every chat, scheduled runs left out (below).
   - **Other Platforms**: the terminal, messaging platforms, editors and the Board's workers
     (`cli`, `tui`, `telegram`, `discord`, `acp`, `kanban`…).

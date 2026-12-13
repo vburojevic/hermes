@@ -4,12 +4,12 @@
 
 | | |
 |---|---|
-| [development.md](development.md) | Build the app, run the tests, run it against the mock Hermes, and open any screen in any state |
+| [development.md](development.md) | Build the app, run the tests, run it against the mock Hermes, open any screen in any state, take before and after screenshots, and what CI checks on each pull request |
 | [architecture.md](architecture.md) | How the app, Hermes Agent, the push relay and the gateway plugin fit together, and the safety rules the code keeps |
 | [plugins.md](plugins.md) | The app's own Hermes Agent plugins: what each adds, what works without them, installing them in every profile, updating, and changing them |
 | [setup.md](setup.md) | Features that need something configured: the rule (state, fix, steps, fallback), the shared setup views, Settings → Setup, and every feature's states and how to set it up |
 | [errors.md](errors.md) | Every error and warning the app shows: what happened, why, how to fix it, the checks that tell causes apart, and the worst ten |
-| [releasing.md](releasing.md) | How official builds reach TestFlight and the Mac (maintainers) |
+| [releasing.md](releasing.md) | How official builds reach TestFlight and the Mac through the Release workflow, and setting up its `release` environment (maintainers) |
 
 ## The app, area by area
 

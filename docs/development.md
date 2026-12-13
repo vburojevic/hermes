@@ -57,10 +57,10 @@ folder, so a queued item it hasn't opened since stays in the shared folders too.
 
 ### Releases
 
-Official releases are signed and shipped by the studio's Buildkite pipeline `hermes-release`, on its
-own Mac mini's agent (`.buildkite/release.yml`, which runs `Scripts/release.sh`), with a trusted
-MacBook as the fallback while that pipeline is new. Both need the studio's keys, so neither runs
-anywhere else; [releasing.md](releasing.md) says how, a dry run first. Forks release with their own
+Official releases are signed and shipped by the Release workflow (`.github/workflows/release.yml`,
+which runs `Scripts/release.sh` on a GitHub-hosted Mac), started by hand, with a trusted MacBook as
+the fallback. Both need the studio's keys, which only the workflow's `release` environment and that
+MacBook have; [releasing.md](releasing.md) says how, a dry run first. Forks release with their own
 team and their own tools.
 
 ## Test
@@ -183,27 +183,116 @@ with the `-HERMES_BOOTSTRAP_*` flags and its own `CFFIXED_USER_HOME`. Two second
 both are empty, the turn still runs, and the mock prints the question behind a block quote of "Blog
 published". `-HERMES_FOLLOWUP_MODE background` does the same for Run in Background.
 
-## Checks on main
+## Checks (continuous integration)
 
-Every commit to `main` runs the checks in the studio's Buildkite pipeline `hermes-checks`, on its
-own Mac mini's agent (the self-hosted `macos` queue, never a Buildkite-hosted Mac):
-`.buildkite/checks.yml` runs `.buildkite/steps/checks.sh`, which runs
+Every pull request to `main` and every commit on `main` runs the CI workflow
+(`.github/workflows/ci.yml`) on GitHub's own runners. The repository is public, so they cost
+nothing, and nothing that runs there holds a secret: the builds sign ad hoc and the workflow can
+only read the repository. A pull request runs only the jobs its files touch; a commit on `main`
+runs them all.
 
-- `xcodegen generate`, then `swift test` in Packages/HermesKit;
-- the relay's tests (`npm ci && npm test` in Relay);
-- the iPhone (`generic/platform=iOS Simulator`) and Mac Debug builds, which fail on any warning in
-  our own files (`Scripts/check-build-warnings.sh <log>` checks a build's log the same way).
+- **Relay**: `npm ci`, `npm run typecheck` and `npm test` in Relay.
+- **Mock tests**: `python3 -I -m unittest discover -s Tools/mock-hermes/tests`.
+- **Plugin tests**: the two plugins' tests against a Hermes Agent checkout pinned in the workflow
+  (`HERMES_AGENT_REF`), in its own `uv` environment, with a throwaway `HOME` and `HERMES_HOME`.
+- **Swift tests**: `swift test` in Packages/HermesKit, on a macOS runner with Xcode 27.2 selected.
+- **iPhone and Mac builds**: `xcodegen generate`, then the Debug build for
+  `generic/platform=iOS Simulator` and for `platform=macOS`, which fail on any warning in our own
+  files (`Scripts/check-build-warnings.sh <log>` checks a build's log the same way). A failed
+  build's log is kept as the run's artifact.
+- **CI** sums them up, and it's the one check a pull request must pass: it fails when any job
+  failed or was cancelled, and passes when the rest passed or had nothing to check.
 
-The builds sign ad hoc, with no signing identity, and the pipeline has no secrets. The agent
-builds with the mini's selected Xcode (it follows `xcode-select`), and the job's log starts with
-its version. The job runs in the mini's desktop session, where the Keychain tests reach the login
-keychain, and never during a release, which swaps that keychain out while it signs.
+Each macOS job's log starts with the Xcode and Swift versions and the free disk space. Swift
+packages and the plugin environment are cached between runs.
 
-Pull requests, forks, tags and other branches are never built, on purpose. The repository is
-public and the mini holds the studio's signing keys, so code that hasn't been merged doesn't run
-there. The pipeline's settings build `main` only, and the step and the script each refuse anything
-else as well. Before you open a pull request, run the commands under [Build](#build) and
-[Test](#test) yourself.
+A pull request from a fork runs the same jobs the same way: the workflows use `pull_request`,
+never `pull_request_target`, so they hold no secrets and can only read. You don't need a Mac to get
+the Swift tests and both Apple builds checked; open the pull request and CI runs them.
+
+The PR Check workflow (`.github/workflows/pr-check.yml`) runs the **PR Screenshots** check on every
+pull request: when it changes UI files (`App/Views`, `App/Design`, `Push` or an asset catalog), its
+description needs before and after screenshots or recordings (at least two, dragged in so GitHub
+hosts them) or a ticked `Non-visual change (no UI or layout changes)` box. It also refuses a
+description with a home folder path in it, or with the template's hints left in its Summary or
+Screenshots section. `.github/scripts/check-pr-screenshots.py` does the checking, and its message
+says what to add. The template is `.github/PULL_REQUEST_TEMPLATE.md`.
+
+Before you open a pull request, run the commands under [Build](#build) and [Test](#test) yourself:
+CI checks the same things, but a run takes a while.
+
+## Before and after screenshots
+
+A pull request that changes what the app looks like shows it twice: **Before** built from `main`,
+**After** from the branch. Take both against the mocks with the same launch flags, so the only
+difference is the change.
+
+1. Start the mock gateway and backend ([Run without a real gateway](#run-without-a-real-gateway)):
+
+   ```sh
+   python3 -I Tools/mock-hermes/backend.py --port 19119 --gateway-port 18642
+   ```
+
+2. Build Before in a second worktree with its own derived data, detached at the `main` your pull
+   request merges into (`upstream/main` in a fork), and After from your branch as usual
+   ([Build](#build)). Detached, because Git won't check out a branch that another worktree has:
+
+   ```sh
+   git fetch origin
+   git worktree add --detach ../hermes-before origin/main
+   cd ../hermes-before && xcodegen generate
+   xcodebuild -project Hermes.xcodeproj -scheme Hermes -configuration Debug \
+     -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData -jobs 5 build
+   cd -
+   ```
+
+   Build `platform=macOS` into `build/DerivedData-mac` the same way for the Mac. Remove the worktree
+   with `git worktree remove ../hermes-before` when you're done.
+
+3. **iPhone and iPad.** Boot one simulator of each, note its UDID (`xcrun simctl list devices`),
+   and give its status bar fixed values so the two sides match:
+
+   ```sh
+   udid=<simulator UDID>
+   xcrun simctl status_bar "$udid" override --time 9:41 --batteryState charged --batteryLevel 100
+   xcrun simctl ui "$udid" appearance light        # or dark
+   xcrun simctl install "$udid" build/DerivedData/Build/Products/Debug-iphonesimulator/Hermes.app
+   xcrun simctl launch --terminate-running-process "$udid" co.caffeinatedcode.hermes.dev \
+     -HERMES_BOOTSTRAP_URL http://127.0.0.1:18642 -HERMES_BOOTSTRAP_KEY dev-key-0123456789abcdef \
+     -HERMES_BOOTSTRAP_BACKEND http://127.0.0.1:19119 -HERMES_OPEN bots
+   xcrun simctl io "$udid" screenshot after-iphone-light.png
+   ```
+
+   Install Before's app, launch it with the same flags and take `before-iphone-light.png`. Repeat
+   in dark, and on iPad in portrait and landscape (⌘← and ⌘→ in Simulator turn it).
+   `xcrun simctl io "$udid" recordVideo after.mov` records motion until Ctrl-C. `simctl` takes
+   `booted` instead of a UDID when only one simulator runs.
+
+4. **Mac.** Run Hermes Dev with its own `CFFIXED_USER_HOME`, so it keeps its data and settings in
+   that folder and the Hermes Dev you use on this Mac is left as it was. `-HERMES_MAC_DRIVE "look
+   dark"` (or `light`) picks the appearance for that run without changing the setting, `frame
+   <width> <height>` gives the window the same size on both sides, and `-HERMES_QUIT_AFTER` ends it:
+
+   ```sh
+   home="$(mktemp -d)"
+   app=build/DerivedData-mac/Build/Products/Debug/Hermes.app/Contents/MacOS/Hermes
+   CFFIXED_USER_HOME="$home" "$app" \
+     -HERMES_BOOTSTRAP_URL http://127.0.0.1:18642 -HERMES_BOOTSTRAP_KEY dev-key-0123456789abcdef \
+     -HERMES_BOOTSTRAP_BACKEND http://127.0.0.1:19119 -HERMES_OPEN bots \
+     -HERMES_MAC_DRIVE "look dark; frame 1200 760" -HERMES_QUIT_AFTER 60
+   ```
+
+   Capture the window with ⇧⌘4, then Space and a click on it (hold Option to leave out the
+   shadow), or `screencapture -x -o -l <window id>`. Run Before's app from `../hermes-before` the
+   same way, with a folder of its own.
+
+5. Look at each pair before you post it: same screen, same data, same size, nothing private. Drag
+   the images into the pull request's table so GitHub hosts them, and a recording onto its own line
+   under the table. Never commit them, and never paste a local path.
+
+`-HERMES_OPEN` and the other flags in this document open any screen in any state, and words in a
+message drive the mock's scenarios ([Run without a real gateway](#run-without-a-real-gateway)).
+Shut the simulators down and stop the mocks when you're done.
 
 ## Run without a real gateway
 
@@ -278,6 +367,15 @@ waiting · no answer in time".
 once, both prompts in the run's `pending_controls` (the approval first), each answered by its own
 `request_id`, and the reply goes on once both are answered. While the approval is on show, the
 composer's words send next ("Sends next · the approval comes first", `docs/quick-actions.md` §7).
+
+Skills (`Tools/mock-hermes/skills.py`, `docs/bots-groups-skills.md` §3): the backend serves
+`GET /api/skills` (every skill, blogwatcher and excalidraw seeded off, each profile on its own) and
+`PUT /api/skills/toggle`; the gateway's `/v1/skills` lists the default profile's skills that are
+on. `--skills-500` (backend.py with `--gateway-port`, or server.py) makes `/v1/skills` answer 500,
+as a Hermes older than 0.23.6 can; without Bot Mode that's the Link Bot Mode notice, with it the
+list still loads. `POST /api/mock/skills/toggle-fails {"on": true}` makes each toggle answer 500,
+so a switch goes back and shows its banner. `POST /api/mock/skills/reset` puts the seeded skills
+back and lets toggles save again.
 
 Onboarding (`Tools/mock-hermes/onboarding.py`): `setup.status`, `model.options`,
 `model.save_key` and `free_tier.provision`. `--no-model` starts the backend with no model
@@ -613,12 +711,17 @@ session authority a stored chat changes through `session.mutate`, as on Hermes
 `execution_generation`, `subscription_id` and `stored_session_id`, and no `inflight` or
 `turn_started_at`, so a running turn's clock starts from its stored message. A mutation takes
 exactly `session_id`, `request_id`, `expected_revision`, `operation` and `payload`, plus
-`expected_generation`, which only the policy operations (`model`, `reasoning`, `workspace`,
-`editor_mcp`, `edit_policy`) must carry (else 4001 `invalid_params`); `branch` (`through_message_id`) answers
-`branched_session_id`, `rewind` (`target_message_id`, a user row) drops that row and everything
-after it and moves the generation on, and `workspace` (`cwd`) moves the chat. A stale fence answers
-`revision_conflict` or `stale_generation` with the fresh `revision` and `execution_generation` in
-`data`, a running turn `session_busy`, and the same `request_id` again answers the first result.
+`expected_generation`, which the policy operations (`model`, `reasoning`, `workspace`,
+`editor_mcp`, `edit_policy`) and `compress` must carry (else 4001 `invalid_params`); `branch`
+(`through_message_id`) answers `branched_session_id`, `rewind` (`target_message_id`, a user row)
+drops that row and everything after it and moves the generation on, `workspace` (`cwd`) moves the
+chat, and `compress` (`focus`, `preview`, `partial`, `keep_last`, all optional) stores the summary
+in place, moves the generation on and answers Hermes's `summary`. A chat too short to shrink
+answers `status: "noop"` and a preview its `lines`, without a new revision. `session.compress`
+answers -32601 there, as on Hermes 1.0, and still compacts without the authority. A stale fence
+answers `revision_conflict` or `stale_generation` with the fresh `revision` and
+`execution_generation` in `data`, a running turn `session_busy`, and the same `request_id` again
+answers the first result.
 `mock.mutate.conflict {count}` makes the next mutations lose a race, to see the app's one retry.
 `session.detach` takes exactly `session_id` and `subscription_id` (and an `end_reason`) and answers
 `detached: false` for a subscription that isn't this socket's. Its tests: `python3 -I -m unittest

@@ -101,6 +101,7 @@ final class HermesVoiceEngine {
     @ObservationIgnored private var prefersSpeaker = true
     @ObservationIgnored private var endingTurn = false
     @ObservationIgnored private var cueChain: AudioPlayerChain?
+    @ObservationIgnored private let workingSound = TalkWorkingSound()
 
     /// The call's sounds (`docs/voice.md` §4.2), quiet, in the same engine. Off with Sounds and
     /// haptics off.
@@ -109,10 +110,19 @@ final class HermesVoiceEngine {
         case start
         /// A tick when a turn is sent.
         case sent
-        /// A low pulse while Hermes works.
-        case working
         /// A fall when the call ends.
         case end
+    }
+
+    /// Talk's quiet working sound (`docs/voice.md` §4.2), as `WorkingCue` decides: never over
+    /// the Bot or while muted.
+    func playWorking(_ sound: WorkingCue.Sound) {
+        guard let graph = lease?.graph, !isMuted, !isSpeaking else { return }
+        workingSound.play(sound, on: graph)
+    }
+
+    func stopWorking() {
+        workingSound.stop()
     }
 
     func cue(_ cue: Cue) {
@@ -128,7 +138,6 @@ final class HermesVoiceEngine {
         let (from, to, seconds, volume): (Double, Double, Double, Float) = switch cue {
         case .start: (520, 880, 0.18, 0.18)
         case .sent: (1250, 1250, 0.035, 0.12)
-        case .working: (220, 200, 0.12, 0.08)
         case .end: (880, 470, 0.22, 0.18)
         }
         let format = SpokenPlayer.format
@@ -318,6 +327,7 @@ final class HermesVoiceEngine {
         lostTurnHolder = nil
         if let cueChain { lease?.graph.removePlayer(cueChain) }
         cueChain = nil
+        workingSound.remove(from: lease?.graph)
         tasks.forEach { $0.cancel() }
         tasks = []
         turnCalls?.cancel()
@@ -422,6 +432,9 @@ final class HermesVoiceEngine {
             heardVolatile = volatile
             apply(ears.heard(HeardWords(final: final, volatile: volatile, runs: runs), at: ProcessInfo.processInfo.systemUptime))
         case .frames(let start, let levels):
+            // The working sound isn't the person: the ears skip it, as they skip a muted
+            // microphone.
+            guard !workingSound.isSounding else { return }
             // The Bot's level as the face shows it (0…1 over −50…0 dB), back in dBFS.
             let bot = isSpeaking ? (player?.level).flatMap { $0 > 0 ? $0 * 50 - 50 : nil } : nil
             let wasHearing = ears.isHearingPerson

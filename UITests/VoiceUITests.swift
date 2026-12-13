@@ -322,6 +322,44 @@ final class VoiceUITests: XCTestCase {
 
     // MARK: Helpers
 
+    /// Settings → Voice & Audio → During a call (`docs/voice.md` §6): Working sound and End call
+    /// by voice, both on by default, with the existing Talk settings around them. On iPad in
+    /// landscape, with a screenshot to look at.
+    @MainActor
+    func testDuringACallSettings() throws {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        }
+        let app = launch(["-HERMES_OPEN", "settings"])
+        // On iPhone the plugin ask can close the sheet the launch flag opened, so open it again.
+        if !app.navigationBars["Settings"].firstMatch.waitForExistence(timeout: 10) {
+            let gear = app.buttons["Settings"].firstMatch
+            XCTAssertTrue(gear.waitForExistence(timeout: 10), "no Settings button")
+            gear.tap()
+        }
+        let voice = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Voice & Audio'")).firstMatch
+        for _ in 0..<4 where !voice.waitForExistence(timeout: 5) || !voice.isHittable { app.swipeUp() }
+        XCTAssertTrue(voice.isHittable, "no Voice & Audio in Settings")
+        voice.tap()
+
+        let working = app.switches["Working sound"]
+        let byVoice = app.switches["End call by voice"]
+        for _ in 0..<6 where !byVoice.waitForExistence(timeout: 3) || !byVoice.isHittable { app.swipeUp() }
+        XCTAssertTrue(working.isHittable && byVoice.isHittable, "no During a call section")
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "voice-settings-during-a-call"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertEqual(working.value as? String, "1", "Working sound isn't on by default")
+        XCTAssertEqual(byVoice.value as? String, "1", "End call by voice isn't on by default")
+        XCTAssertTrue(app.staticTexts["During a call"].exists, "no During a call header")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let window = app.windows.firstMatch.frame
+            XCTAssertGreaterThan(window.width, window.height, "the iPad isn't in landscape")
+        }
+    }
+
     @MainActor
     private func launch(_ arguments: [String]) -> XCUIApplication {
         let app = XCUIApplication()

@@ -19,6 +19,8 @@ struct VoiceSettingsView: View {
     @AppStorage(TalkPreferences.Key.transcribeOn) private var transcribeOn = TalkPreferences.TranscribeOn.device
     @AppStorage(TalkPreferences.Key.heyHermes) private var heyHermes = false
     @AppStorage(TalkPreferences.Key.sounds) private var sounds = true
+    @AppStorage(TalkPreferences.Key.workingSound) private var workingSound = true
+    @AppStorage(TalkPreferences.Key.endByVoice) private var endByVoice = true
     @State private var realtimeAvailable: Bool?
     @State private var hermesVoice: BotVoiceModel?
     @State private var showsHermesVoice = false
@@ -57,6 +59,25 @@ struct VoiceSettingsView: View {
                     Text("This gateway has no Realtime voice, so Talk uses Hermes Voice: it transcribes on this device and answers in Hermes’s voice.")
                 } else {
                     Text("Realtime answers fastest and handles interruptions best; your voice goes to OpenAI through Hermes’s key. Hermes Voice transcribes on this device.")
+                }
+            }
+
+            // docs/voice.md §4.2 and §4.7.
+            Section {
+                Toggle("Working sound", isOn: $workingSound)
+                    .disabled(!sounds)
+                Toggle("End call by voice", isOn: $endByVoice)
+            } header: {
+                Text("During a call")
+            } footer: {
+                if sounds {
+                    #if os(macOS)
+                    Text("A quiet pulse while Hermes works on an answer, so a silence doesn’t sound like a dropped call. Realtime calls on the Mac stay quiet, so GPT-Live doesn’t hear it. Say “hang up” or “bye for now” to end a call.")
+                    #else
+                    Text("A quiet pulse while Hermes works on an answer, so a silence doesn’t sound like a dropped call. Say “hang up” or “bye for now” to end a call.")
+                    #endif
+                } else {
+                    Text("The working sound needs Sounds and haptics. Say “hang up” or “bye for now” to end a call.")
                 }
             }
 

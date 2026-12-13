@@ -2,8 +2,8 @@
 
 Official builds are released by Caffeinated Code with `Scripts/release.sh`. It needs the studio's
 signing identities and keys, which live in its secret stores and never in this repository, so it
-only works where those are: the studio's Buildkite pipeline on its own Mac mini, and the trusted
-MacBook while that pipeline is new (§Where releases run). Forks build and sign with their own team (see [development.md](development.md)).
+only works where those are: the Release workflow on GitHub Actions, through its `release`
+environment, and the studio's trusted MacBook (§Where releases run). Forks build and sign with their own team (see [development.md](development.md)).
 
 ```sh
 Scripts/release.sh --dry-run        # sign, validate, notarize and package; publish nothing
@@ -11,7 +11,7 @@ Scripts/release.sh                  # ship iOS to TestFlight and the Mac DMG
 ```
 
 **Every release ships iOS and macOS together** (the maintainers' standing rule since 2026-10-28). There
-is no one-platform release: `release.sh` refuses `--ios-only` and `--mac-only`, and the pipeline has
+is no one-platform release: `release.sh` refuses `--ios-only` and `--mac-only`, and the workflow has
 no platform choice. If one leg fails (an upload, notarization, the appcast), the release reports it.
 Fix the cause and release both again under a new build number, never one platform alone.
 
@@ -36,47 +36,48 @@ the script refuses to ship a Release build that still contains the Debug demo co
 
 ## Where releases run
 
-Releases run on the studio's Buildkite pipeline **hermes-release**, on the Mac mini's own agent
-(the self-hosted `macos` queue), never on a Buildkite-hosted Mac. The trusted MacBook keeps working
-the same way until a release through the pipeline has matched one from the MacBook; then its path
-is retired.
+Releases run in the **Release** workflow (`.github/workflows/release.yml`) on a GitHub-hosted Mac
+(the `xcode-27` runner, Xcode 27.2), a fresh one each run. The trusted MacBook can still run the same
+script (§On the MacBook).
 
-### Through Buildkite
+### Through GitHub Actions
 
-1. **A dry run first**, whenever the pipeline, the script or a secret has changed. Start a build of
-   `main` by hand (New Build in Buildkite, or `bk build create`) and choose **Dry run** in its form,
-   or skip the form by giving the build `RELEASE_MODE=dry-run`:
+1. **A dry run first**, whenever the workflow, the script or a secret has changed. Start it by hand:
+   Actions → Release → Run workflow, with **dry-run** chosen, or
 
    ```sh
-   bk build create --pipeline hermes-release --branch main --commit "$(git rev-parse origin/main)" \
-     --message "Hermes dry run" --env RELEASE_MODE=dry-run
+   gh workflow run release.yml --repo vburojevic/hermes --ref main -f mode=dry-run
    ```
 
    It signs, validates, notarizes and packages, and publishes nothing. Check its log for
    `push entitlements ok`, `iCloud key-value entitlement ok` (once for iOS, once for macOS), two
-   `Accepted` notarizations and `macOS: dry run`, and its artifacts for
-   the DMG and the appcast.
-2. **Then the release**: the same with **Release** chosen (`RELEASE_MODE=release`). It builds only a
-   commit that is on `main`, and always ships both platforms.
+   `Accepted` notarizations and `macOS: dry run`, and its artifacts for the DMG and the appcast.
+   A dry run can build any branch.
+2. **Then the release**: the same with **release** chosen (`-f mode=release`). It builds only
+   `main`, and only a commit that is on `origin/main`, and always ships both platforms.
 
-The pipeline only starts by hand: a tag can't start it, because the release makes its own tag at the
-end. One release runs at a time, at low priority, with a four-hour limit. The build number is made
-once per build and kept, so a retried job ships under the same number and can't publish twice;
-`RELEASE_BUILD_NUMBER` reuses one on purpose (a `mac` rerun after a failed appcast, say).
+The workflow only starts by hand: a tag can't start it, because the release makes its own tag at
+the end. One release runs at a time, with a five-hour limit. The build number comes from the run's
+creation time, which a re-run keeps, so a re-run ships under the same number and can't publish
+twice; the `build_number` input reuses one on purpose (finishing the Mac after a failed appcast,
+say).
 
-The job's `.buildkite/steps/release.sh` readies the agent and runs `Scripts/release.sh` with the same
-flags. Before that it removes whatever a killed release left behind (its keychain, its work folder
-and its App Store and Developer ID profiles, by name, both `.mobileprovision` and
-`.provisionprofile`), installs a pinned, checksum-checked `asc` and checks the other tools.
-It refuses a pipeline that doesn't clone over https. `Scripts/release.sh` sees `BUILDKITE=true` and then reads its secrets from the cluster instead of
-Infisical: each one with `buildkite-agent secret get`, where it's used, given to the log redactor
-before anything prints, and never put in the job's environment, argv or a file outside its private
-work folder. Its keychain is the job's own, alone in the search list and the default, with no lock
-timeout, and deleted on exit, a cancel or a failure; the user's own search list and default
-keychain come back, and the next job puts them back after a run that was killed outright. The secrets, each limited to `hermes-release`,
-mirror Infisical, which stays the source of truth; rotate a value in both:
+Before the script runs, the job selects Xcode 27.2, frees disk by deleting the runner's older
+Xcodes when less than 30 GB is free, installs a pinned, checksum-checked XcodeGen and `asc`, and
+checks the other tools (OpenSSL 3 among them). The job's token can only read the repository.
 
-| Cluster secret | What it is | Source |
+The secrets live in the repository's `release` environment, which only the maintainers can change.
+One step writes each into its own owner-only file in an owner-only folder under the runner's
+temporary directory; only that folder's path (`HERMES_CI_SECRETS_DIR`) reaches
+`Scripts/release.sh`, so no secret is in the environment that xcodebuild and the other tools see.
+The script sees `GITHUB_ACTIONS=true` and then reads its secrets from those files instead of
+Infisical: each one where it's used, masked in the log (`::add-mask::`) before anything prints, and
+never put in the job's environment or argv. It shreds the folder when it exits, and the job shreds
+it again whatever happened. Its keychain is the run's own, alone in the search list and the default,
+and deleted on exit, a cancel or a failure. The secrets mirror Infisical, which stays the source of
+truth; rotate a value in both:
+
+| Environment secret | What it is | Source |
 |---|---|---|
 | `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY_B64` | the studio's App Store Connect key 8BNZ87QD3D | `/shared/apple` |
 | `APPLE_DISTRIBUTION_CERT_BASE64`, `_PASSWORD` | the Apple Distribution identity | the signing escrow |
@@ -84,17 +85,57 @@ mirror Infisical, which stays the source of truth; rotate a value in both:
 | `HERMES_SPARKLE_ED_PRIVATE_KEY` | Sparkle's EdDSA key | `/hermes/ci` `SPARKLE_ED_PRIVATE_KEY` |
 | `HERMES_GITHUB_TOKEN` | releases on both repositories, the tag and the CHANGELOG push (not read by a dry run) | `/hermes/ci` |
 
-The job's artifacts are the run's logs, the validation and notarization answers, the appcast, the
-notes and the DMG; never the work folder, the export options or the archives. The archives build in
+#### Setting up the `release` environment
+
+A maintainer with admin rights on the repository does this once, and again for each rotation:
+
+1. **Settings → Environments → New environment**, named `release` (the workflow's
+   `environment: release`).
+2. **Required reviewers:** add the maintainers, so every run waits for one of them to approve it
+   before any secret is read. Tick **Prevent self-review** when there is more than one maintainer.
+3. **Deployment branches and tags:** leave it open if dry runs of other branches should keep
+   working, or choose **Selected branches** with `main` only, which also limits dry runs to `main`.
+   A release builds only `main` either way.
+4. **Environment secrets:** the nine in the table above. Set them with `gh`, which reads each value
+   from a hidden prompt or from standard input, so no value lands in the shell's history or argv:
+
+   ```sh
+   repo=vburojevic/hermes
+   for name in ASC_KEY_ID ASC_ISSUER_ID APPLE_DISTRIBUTION_CERT_PASSWORD \
+     DEVELOPER_ID_APPLICATION_CERT_PASSWORD HERMES_GITHUB_TOKEN; do
+     gh secret set "$name" --env release --repo "$repo"    # paste the value at the prompt
+   done
+   base64 -i <the .p8 key> | gh secret set ASC_PRIVATE_KEY_B64 --env release --repo "$repo"
+   base64 -i <the Apple Distribution .p12> \
+     | gh secret set APPLE_DISTRIBUTION_CERT_BASE64 --env release --repo "$repo"
+   base64 -i <the Developer ID Application .p12> \
+     | gh secret set DEVELOPER_ID_APPLICATION_CERT_BASE64 --env release --repo "$repo"
+   gh secret set HERMES_SPARKLE_ED_PRIVATE_KEY --env release --repo "$repo"
+   gh secret list --env release --repo "$repo"    # names and dates only, never values
+   ```
+
+   Take each value from the source the table names. Delete any decoded key or `.p12` copy you made
+   once it's set, and run a dry run to check the new values.
+
+The run uploads one artifact, `hermes-release-<build number>`, kept for 30 days, even when the run
+fails: the step logs (`*.log`), App Store Connect's validation answer (`validate-iOS.json`), the
+notarization answers (`notary-*.json`), `appcast.xml`, What to Test (`whats-new.txt`), the release
+notes (`release-notes.md`), the public beta's answer (`public-testflight.json`) and the DMG
+(`Hermes-*.dmg`). Never the work folder, the export options or the archives. The archives build in
 `build/DerivedData-release`, so the Sparkle tools are the ones this release resolved.
+
+The secrets block of `Scripts/release.sh` (between `# >>> secrets` and `# <<< secrets`) can be
+checked without real secrets: source it in a shell with `GITHUB_ACTIONS=true` and
+`HERMES_CI_SECRETS_DIR` set to a 0700 folder of 0600 dummy files, and call `secrets_json`,
+`secret_file`, `ci_asc_key` and `ci_shred_secrets`.
 
 ### On the MacBook
 
-Until the pipeline has proven itself, the MacBook runs the same script from a clean detached
-checkout of `origin/main`, as before: `nohup nice -n 15 Scripts/release.sh`. Without `BUILDKITE` set
-it reads the identities and the Sparkle key from its Infisical login, the App Store Connect key from
-its file, and publishes with its own `gh` and git sign-in. Its keychain joins the search list for
-the run and locks after two idle hours.
+The MacBook runs the same script from a clean detached checkout of `origin/main`, as before:
+`nohup nice -n 15 Scripts/release.sh`. Without `GITHUB_ACTIONS` set it reads the identities and the
+Sparkle key from its Infisical login, the App Store Connect key from its file, and publishes with
+its own `gh` and git sign-in. Its keychain joins the search list for the run and locks after two
+idle hours.
 
 ## Public TestFlight
 

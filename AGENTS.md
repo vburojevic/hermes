@@ -23,8 +23,9 @@ without a real Hermes or a paid model.
 | `Tools/hermes-app-push/` | The Hermes Agent plugin that sends notices to the relay. Published to `vburojevic/hermes-app-push` with `Scripts/publish-push-plugin.sh`. |
 | `Tools/hermes-app-widgets/` | The Hermes Agent plugin for widgets agents send to the app: the `widget` tool, its checks and store, and plain text on other platforms. Published to `vburojevic/hermes-app-widgets` with `Scripts/publish-widgets-plugin.sh`. |
 | `Tools/IconGen/` | Renders the app icons from the same path the UI draws. |
-| `Scripts/release.sh` | The maintainers' release (TestFlight, including the public beta, + notarized Mac DMG). Needs the studio's signing escrow; never run it unless asked. |
-| `.buildkite/` | Where releases run: the `hermes-release` pipeline on the studio Mac mini's self-hosted `macos` queue (never a Buildkite-hosted Mac), started by hand, a dry run first. Its job runs `Scripts/release.sh`, which reads its secrets from the cluster there (docs/releasing.md). |
+| `Scripts/release.sh` | The maintainers' release (TestFlight, including the public beta, + notarized Mac DMG), run by the Release workflow. Needs the studio's signing escrow; never run it unless asked. |
+| `.github/workflows/` | GitHub Actions: `ci.yml` (relay, mock and plugin tests, `swift test`, the iPhone and Mac builds, summed up as the required `CI` check) and `pr-check.yml` (PR Screenshots) on every pull request and on `main`; `release.yml`, the Release workflow, started by hand, a dry run first, which runs `Scripts/release.sh` with the secrets of the `release` environment (docs/releasing.md). |
+| `.github/PULL_REQUEST_TEMPLATE.md` | The description every pull request fills in (Pull requests and screenshots, below). |
 
 ## Build and test
 
@@ -233,3 +234,32 @@ subject, which should read as a release note). Each release's notes and its CHAN
 built from these subjects (docs/releasing.md); subjects in `Docs`, `Tests`, `Mock`, `README`,
 `Release` and the other tooling areas are left out of them. Never commit secrets, `.env` files,
 signing material or build output.
+
+## Pull requests and screenshots
+
+These bind every agent that opens or updates a pull request on `vburojevic/hermes`.
+
+- Fill in `.github/PULL_REQUEST_TEMPLATE.md` completely. Replace each `<!-- hint -->` with your own
+  words, then delete the hints and every row, line or section that doesn't apply: no placeholders,
+  no empty bullets. The PR Screenshots check fails while a hint is left in Summary or Screenshots.
+- Summary first: one to three bullets on what changes for the person using the app, `Closes #<n>`
+  for each issue, and the areas (`docs/<area>.md`) it touches.
+- A change anyone can see (`App/Views`, `App/Design`, `Push` or an asset catalog, or anything else
+  that moves pixels) gets real screenshots in the template's table: **Before** built from `main`,
+  **After** from the branch, both against `Tools/mock-hermes` with the same launch flags, in light
+  and dark, on every platform it changes (iPhone, iPad, Mac). The recipe is in
+  [docs/development.md](docs/development.md#before-and-after-screenshots): on a simulator by UDID,
+  on the Mac with Hermes Dev under its own `CFFIXED_USER_HOME`, so the Hermes Dev you or a person
+  uses on that Mac keeps its data and settings. A short recording shows motion better than stills.
+- Tick `Non-visual change (no UI or layout changes)` only when nothing anyone can see changed, and
+  delete the table then. Never tick it to get past the check.
+- Upload images and recordings to the pull request itself (drag them in, or attach them through
+  the GitHub web editor), so GitHub hosts them. Never commit screenshots to git, and never paste a
+  local path (`/Users/…`, a temp folder), a gateway address, a key, a real name or anything from a
+  real gateway; the PR Screenshots check refuses a home folder path. If you can't upload, say so
+  and hand the files to the person who asked for the change; never host them anywhere else.
+- Under Checked, tick only what you ran on the head you're opening, and name the mock scenarios
+  and launch flags you used. Say when CI ran something for you instead.
+- Review notes carry what a reviewer can't see in the diff: design decisions, edge cases, protocol
+  or mock changes, risks and follow-ups. Keep it short; delete the section when there's nothing.
+- When a later commit changes what the screenshots show, take them again and update the table.
