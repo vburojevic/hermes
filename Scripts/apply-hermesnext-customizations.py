@@ -1472,6 +1472,8 @@ def write_build_manifest(root, result):
     voice = json.loads(voice_report.read_text()) if voice_report.is_file() else {}
     ux_report = root / ".hermesnext-ux-report.json"
     ux = json.loads(ux_report.read_text()) if ux_report.is_file() else {}
+    chat_tools_report = root / ".hermesnext-chat-tools-report.json"
+    chat_tools = json.loads(chat_tools_report.read_text()) if chat_tools_report.is_file() else {}
     specs.extend([
         ("chinese_voice_barge_in", "Chinese Voice Barge-In & Stop Phrases", "HermesKit/Voice/TalkEars.swift", bool(voice.get("chinese_voice_barge_in"))),
         ("apps_and_tools_cancel_fix", "Apps & Tools Refresh Cancellation Fix", "App/Model/AppsAndToolsModel.swift", bool(ux.get("apps_and_tools_cancel_fix"))),
@@ -1486,6 +1488,9 @@ def write_build_manifest(root, result):
         ("inspector_team_tab_fix", "Inspector Team Tab Resilience", "InspectorView · TeamViews", bool(stability.get("inspector_team_tab_fix"))),
         ("helper_team_completeness_fix", "Helper Team Completeness Fix", "ConversationModel · BotWorkspace", bool(stability.get("helper_team_completeness_fix"))),
         ("model_settings_fix", "Model Settings & Effort Persistence Fix", "ConversationModel · ComposerViews", bool(stability.get("model_settings_fix"))),
+        ("chat_context_usage", "Context Usage Breakdown & Safe Compact", "ChatScreen · ConversationModel", bool(chat_tools.get("chat_context_usage"))),
+        ("chat_questions_outline", "My Questions Outline & Row Jump", "ChatScreen · TranscriptView", bool(chat_tools.get("chat_questions_outline"))),
+        ("chat_message_export", "Multi-Select Message Markdown/TXT Export", "ChatScreen · User/Voice/Assistant Bubbles", bool(chat_tools.get("chat_message_export"))),
     ])
 
     rows = []

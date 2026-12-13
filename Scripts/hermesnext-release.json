@@ -1,6 +1,6 @@
 {
-  "version": "1.0.38",
-  "build": 38,
+  "version": "1.0.39",
+  "build": 39,
   "upstream_sha": "0a1ccde",
-  "notes": "Add safe legacy migration for gateway-scoped queues/outboxes (#63), make attachment deferred send bounded and draft-bound (#64), prevent FollowUpQueueStore from pruning old blobs on write failure (#65), guard local needs-you monitor cleanup with generation counter (#66), scope local notification dedup/identifiers by gatewayID+sessionID (#67), migrate Bark endpoint storage to device-only Keychain (#68), and keep previous model state when Gateway Default options are not yet loaded (#69)."
+  "notes": "Add 1.0.39 Chat Efficiency Toolkit (#75): on-demand Context Usage breakdown ring and sheet with bounded timeout and draft-safe compact (#70), My Questions outline with search and stable rowID/displayID jump (#71), and Multi-Select Message Markdown/TXT export across text, image, voice, and assistant bubbles (#72)."
 }

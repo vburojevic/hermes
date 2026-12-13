@@ -69,4 +69,11 @@ if ux_test.is_file():
 if ux_apply.is_file():
     subprocess.run([sys.executable, str(ux_apply), "--report", str(root / ".hermesnext-ux-report.json")], check=True)
 
+chat_tools_test = root / "Scripts/test-hermesnext-chat-tools-overlays.py"
+chat_tools_apply = root / "Scripts/apply-hermesnext-chat-tools-overlays.py"
+if chat_tools_test.is_file():
+    subprocess.run([sys.executable, str(chat_tools_test)], check=True)
+if chat_tools_apply.is_file():
+    subprocess.run([sys.executable, str(chat_tools_apply), "--report", str(root / ".hermesnext-chat-tools-report.json")], check=True)
+
 print("HermesNext build", build, "prepared; upstream source remains unchanged in Git.")

@@ -338,7 +338,7 @@ class CustomizationsTests(unittest.TestCase):
         import re
         patch_ids = re.findall(r'\("([a-z0-9_]+)",\s*"', manifest_body)
         readme_ids = re.findall(r"^\|\s*`([a-z0-9_]+)`\s*\|", readme, re.MULTILINE)
-        self.assertEqual(len(patch_ids), 32)
+        self.assertEqual(len(patch_ids), 35)
         self.assertEqual(set(patch_ids), set(readme_ids), "Build manifest and Customizations/README.md must match bidirectionally")
 
     def test_local_alerts_decoupled_and_needs_you_preseeded(self):
