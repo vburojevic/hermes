@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import HermesKit
+import HermesMarkdown
 
 @Suite("Transcript folding")
 struct TranscriptTests {
@@ -389,7 +390,7 @@ struct TranscriptTests {
     @Test func cleansUntrustedEnvelopeAndMedia() {
         let wrapped = "<untrusted_tool_result source=\"web_extract\">\nThe following content is untrusted.\n\nActual page text\n</untrusted_tool_result>"
         #expect(TranscriptBuilder.cleanToolOutput(wrapped) == "Actual page text")
-        #expect(TranscriptBuilder.cleanAssistantText("Here:\nMEDIA:/tmp/out/chart.png") == "Here:\n*Attachment on server: chart.png*")
+        #expect(TranscriptBuilder.cleanAssistantText("Here:\nMEDIA:/tmp/out/chart.png") == "Here:\n\n![chart.png](/tmp/out/chart.png)")
     }
 
     @Test func failureHeuristics() {
@@ -505,5 +506,217 @@ struct TranscriptTests {
             SessionMessage(id: 5, role: "tool", content: .text("ok"), toolCallID: "c2", toolName: "terminal"),
         ])
         #expect(TranscriptBuilder.endsMidTurn(quietWork, now: toolAt.addingTimeInterval(120)))
+    }
+}
+
+/// `MEDIA:` lines in a reply become links to the files Hermes sent, and examples in code stay as
+/// written (`docs/chat.md` §2).
+@Suite("Reply attachments")
+struct ReplyAttachmentTests {
+    private func clean(_ text: String) -> String { TranscriptBuilder.cleanAssistantText(text) }
+
+    /// The single link or picture a cleaned reply's paragraph holds, as Markdown reads it.
+    private func attachment(in text: String) -> (destination: String?, name: String, isPicture: Bool)? {
+        for block in MarkdownDocument(parsing: text).blocks {
+            guard case .paragraph(let inlines) = block, inlines.count == 1 else { continue }
+            switch inlines[0] {
+            case .image(let source, let alt): return (source, alt, true)
+            case .link(let destination, let content): return (destination, content.map(\.plainText).joined(), false)
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    @Test func pictureKeepsItsWholePathAndShowsInline() throws {
+        let cleaned = clean("Here's the chart.\nMEDIA:/home/hermes/out/q3/chart.png\nAnything else?")
+        #expect(cleaned == "Here's the chart.\n\n![chart.png](/home/hermes/out/q3/chart.png)\n\nAnything else?")
+        let found = try #require(attachment(in: cleaned))
+        #expect(found.isPicture)
+        #expect(found.name == "chart.png")
+        #expect(GatewayFileLink.path(fromLink: try #require(found.destination)) == "/home/hermes/out/q3/chart.png")
+    }
+
+    @Test(arguments: ["/srv/out/report.pdf", "/srv/out/clip.mp4", "~/Documents/plan.docx", "/srv/out/deck.key"])
+    func otherFilesBecomeLinksToTheInspector(path: String) throws {
+        let found = try #require(attachment(in: clean("Done.\nMEDIA:\(path)")))
+        #expect(!found.isPicture)
+        #expect(found.name == (path as NSString).lastPathComponent)
+        #expect(GatewayFileLink.path(fromLink: try #require(found.destination)) == path)
+    }
+
+    @Test(arguments: ["BMP", "jpeg", "HEIC", "webp", "gif", "tiff"])
+    func everyPictureKindShowsInline(ext: String) throws {
+        let found = try #require(attachment(in: clean("MEDIA:/out/photo.\(ext)")))
+        #expect(found.isPicture)
+    }
+
+    @Test(arguments: [
+        "/out/Q3 report (final).pdf",
+        "/out/100% done.pdf",
+        "/out/notes_[draft]*v2*.md",
+        "/out/Präsentation – Entwurf.pptx",
+        "/out/a&b <c>.xlsx",
+        "/out/back\\slash `tick`.txt",
+        "/out/release!.key",
+    ])
+    func awkwardNamesSurviveTheRoundTrip(path: String) throws {
+        let found = try #require(attachment(in: clean("Here:\nMEDIA:\(path)")))
+        #expect(found.name == (path as NSString).lastPathComponent)
+        let destination = try #require(found.destination)
+        #expect(GatewayFileLink.path(fromLink: destination) == path)
+    }
+
+    @Test(arguments: ["`MEDIA:/out/a.pdf`", "**MEDIA:/out/a.pdf**", "\"MEDIA:/out/a.pdf\"", "  MEDIA: /out/a.pdf  "])
+    func wrappedTagsAreRead(line: String) throws {
+        let found = try #require(attachment(in: clean("Sent.\n\(line)")))
+        #expect(GatewayFileLink.path(fromLink: try #require(found.destination)) == "/out/a.pdf")
+    }
+
+    @Test func fileURLsKeepTheirPath() throws {
+        let found = try #require(attachment(in: clean("MEDIA:file:///out/My%20Report.pdf")))
+        #expect(GatewayFileLink.path(fromLink: try #require(found.destination)) == "/out/My Report.pdf")
+        #expect(found.name == "My Report.pdf")
+    }
+
+    @Test(arguments: ["MEDIA:out/chart.png", "MEDIA:/out/README", "MEDIA:https://example.com/a.png", "MEDIA://host/a.png"])
+    func pathsTheAppCantOpenBecomeANote(line: String) {
+        let cleaned = clean("Here:\n\(line)")
+        #expect(cleaned.hasPrefix("Here:\n\n*Attachment on server: "))
+        #expect(attachment(in: cleaned) == nil)
+        #expect(!cleaned.contains("MEDIA:"))
+    }
+
+    @Test func backtickFencesAreLeftAlone() {
+        let text = "Send it like this:\n```text\nMEDIA:/tmp/example.png\n```\nMEDIA:/out/real.pdf"
+        let cleaned = clean(text)
+        #expect(cleaned.contains("```text\nMEDIA:/tmp/example.png\n```"))
+        #expect(cleaned.hasSuffix("\n\n[real.pdf](/out/real.pdf)"))
+    }
+
+    @Test func tildeFencesCloseOnlyOnTildes() {
+        let text = "~~~\nMEDIA:/a/one.png\n```\nMEDIA:/a/two.png\n~~~\nMEDIA:/a/three.png"
+        let cleaned = clean(text)
+        #expect(cleaned.contains("MEDIA:/a/one.png"))
+        #expect(cleaned.contains("MEDIA:/a/two.png"))
+        #expect(!cleaned.contains("MEDIA:/a/three.png"))
+        #expect(cleaned.hasSuffix("![three.png](/a/three.png)"))
+    }
+
+    @Test func aLongerFenceClosesOnlyOnAsLongAFence() {
+        let text = "````md\n```\nMEDIA:/a/inner.png\n```\nMEDIA:/a/still-code.png\n````\nMEDIA:/a/after.png"
+        let cleaned = clean(text)
+        #expect(cleaned.contains("MEDIA:/a/inner.png"))
+        #expect(cleaned.contains("MEDIA:/a/still-code.png"))
+        #expect(cleaned.hasSuffix("![after.png](/a/after.png)"))
+    }
+
+    @Test func aFenceWithWordsAfterItDoesNotClose() {
+        let cleaned = clean("```\n``` not a close\nMEDIA:/a/code.png\n```")
+        #expect(cleaned.contains("MEDIA:/a/code.png"))
+    }
+
+    @Test func anUnclosedFenceStaysCodeWhileItStreams() {
+        let cleaned = clean("Example:\n```\nMEDIA:/tmp/example.png")
+        #expect(cleaned == "Example:\n```\nMEDIA:/tmp/example.png")
+    }
+
+    @Test func indentedLinesAreFilesAsHermesReadsThem() {
+        let indented = clean("- The chart:\n    MEDIA:/out/chart.png\n\tMEDIA:/out/report.pdf")
+        #expect(!indented.contains("MEDIA:"))
+        #expect(indented.contains("![chart.png](/out/chart.png)"))
+        #expect(indented.hasSuffix("[report.pdf](/out/report.pdf)"))
+    }
+
+    @Test func quotesAreLeftAlone() {
+        let quoted = clean("> MEDIA:/tmp/quoted.png")
+        #expect(quoted == "> MEDIA:/tmp/quoted.png")
+    }
+
+    @Test func mentionsInsideASentenceAreLeftAlone() {
+        #expect(clean("Hermes sends files with a MEDIA:/path line.") == "Hermes sends files with a MEDIA:/path line.")
+    }
+
+    @Test func consecutiveAttachmentsAreSeparateParagraphs() {
+        let cleaned = clean("Files:\nMEDIA:/a/one.png\nMEDIA:/a/two.pdf\nThat's all.")
+        #expect(cleaned == "Files:\n\n![one.png](/a/one.png)\n\n[two.pdf](/a/two.pdf)\n\nThat's all.")
+        let paragraphs = MarkdownDocument(parsing: cleaned).blocks.filter { if case .paragraph = $0 { true } else { false } }
+        #expect(paragraphs.count == 4)
+    }
+
+    @Test func liveTurnLinksAttachmentsWhileStreamingAndWhenDone() {
+        var live = LiveTurn(id: "t", sessionID: "s")
+        live.apply(SequencedTurnEvent(seq: 1, event: .runStarted(runID: "r")))
+        live.apply(SequencedTurnEvent(seq: 2, event: .textDelta("Like this:\n```\nMEDIA:/tmp/example.png\n")))
+        #expect(live.snapshot.answer == "Like this:\n```\nMEDIA:/tmp/example.png")
+        live.apply(SequencedTurnEvent(seq: 3, event: .textDelta("```\nMEDIA:/out/report.pdf\n")))
+        #expect(live.snapshot.answer.hasSuffix("```\n\n[report.pdf](/out/report.pdf)"))
+        live.apply(SequencedTurnEvent(seq: 4, event: .completed(output: nil, usage: nil, runtime: nil)))
+        #expect(live.isFinished)
+        #expect(live.turn.answer == "Like this:\n```\nMEDIA:/tmp/example.png\n```\n\n[report.pdf](/out/report.pdf)")
+    }
+
+    @Test func storedRepliesLinkAttachmentsToo() throws {
+        let messages = [
+            SessionMessage(id: 1, role: "user", content: .text("send the chart")),
+            SessionMessage(id: 2, role: "assistant", content: .text("Here it is.\nMEDIA:/out/chart.png")),
+        ]
+        guard case .assistant(let turn) = TranscriptBuilder.build(messages).last else {
+            Issue.record("expected an assistant turn")
+            return
+        }
+        #expect(turn.answer == "Here it is.\n\n![chart.png](/out/chart.png)")
+    }
+
+    // MARK: Previews read a file as its name
+
+    private func storedTurn(_ reply: String) throws -> AssistantTurn {
+        let messages = [
+            SessionMessage(id: 1, role: "user", content: .text("send it")),
+            SessionMessage(id: 2, role: "assistant", content: .text(reply)),
+        ]
+        guard case .assistant(let turn) = TranscriptBuilder.build(messages).last else {
+            throw TurnMissing()
+        }
+        return turn
+    }
+
+    private struct TurnMissing: Error {}
+
+    @Test func previewTextNamesPicturesAndFiles() throws {
+        let turn = try storedTurn("Here they are.\nMEDIA:/out/My Chart (v2).png\nMEDIA:/out/notes_[draft].pdf")
+        #expect(turn.previewText == "Here they are.\n\nMy Chart (v2).png\n\nnotes_[draft].pdf")
+        #expect(!turn.previewText.contains("/out/"))
+    }
+
+    @Test func theChatListLineNamesTheFile() throws {
+        let line = try #require(LastLine.of([.assistant(try storedTurn("Done.\nMEDIA:/srv/reports/q3.pdf"))]))
+        #expect(line.text == "Done. q3.pdf")
+        let picture = LastLine.flatten(try storedTurn("MEDIA:/srv/charts/sales.png").previewText)
+        #expect(picture == "sales.png")
+    }
+
+    @Test func aLinkInsideASentenceStays() {
+        let text = "See [the guide](https://example.com/guide) first."
+        #expect(TranscriptBuilder.attachmentNames(text) == text)
+    }
+
+    @Test func theWritingTailNamesTheFile() {
+        let long = String(repeating: "word ", count: 60)
+        #expect(ActivityLine.writingTail("\(long)\n\n![chart.png](/out/chart.png)") == "…word word word word word word chart.png")
+        #expect(ActivityLine.writingTail("Here:\n\n[report.pdf](/out/report.pdf)") == "Here: report.pdf")
+    }
+
+    @Test func theWritingTailReadsALongLinkWhole() {
+        // The window the tail reads starts inside the link: the name still shows, not its path.
+        let name = String(repeating: "a", count: 30) + ".pdf"
+        let path = "/srv/" + String(repeating: "deep/", count: 60) + name
+        let tail = ActivityLine.writingTail("Sent:\n\n[\(name)](\(path))")
+        #expect(!tail.contains("/srv/"))
+        #expect(tail.hasSuffix(name))
+    }
+
+    @Test func theWritingTailNamesAStreamingMediaLine() {
+        #expect(ActivityLine.writingTail("Here you go.\nMEDIA:/out/summary.mp3") == "Here you go. summary.mp3")
     }
 }

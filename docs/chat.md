@@ -482,7 +482,7 @@ that opens to them, and consecutive subagents share one row.
 | Source | Shown as | Component |
 |---|---|---|
 | Images in the reply's Markdown (`data:` URLs from image tools, or web URLs) | The image, up to 480 pt. A picture from anywhere but the gateway itself (its own host or its backend's) waits for a tap ("Show Image from …"), this device's network included: loading it would tell that server the chat was read, and let a reply send requests into the network. A picture that redirects to another server doesn't load (`RemotePicture`): a tap allows the host it names, not wherever that host sends it | `MarkdownImage` |
-| A `MEDIA:/path` line in the reply | "*Attachment on server: name*"; audio plays as a listen strip before the words ([voice.md](voice.md) §2) | |
+| A `MEDIA:/path` line in the reply | A file Hermes sends, named by its file and kept with its whole path, in a paragraph of its own (`TranscriptBuilder.cleanAssistantText`). A picture (PNG, JPEG, GIF, HEIC, WebP, TIFF, BMP) shows in the reply as a gateway picture; a tap opens it in the viewer, where it zooms and has Save and Share ([widgets.md](widgets.md) §9.1). Any other file is a link (`GatewayFileLink`) that opens in the chat's Inspector, read through the gateway: media and documents as [inspector.md](inspector.md) §2.8 and §2.9 say, text in the editor. Audio plays as a listen strip before the words instead ([voice.md](voice.md) §2). A `MEDIA:` line inside a fenced code block is an example and stays as written; an indented one is a file, as Hermes reads it. The chat list, notifications and the Live Activity show a file as its name, never its path (`TranscriptBuilder.attachmentNames`). A path the app can't turn into a link (not absolute, or with characters a link can't carry) stays a note: "*Attachment on server: name*" | `MarkdownImage`, file link |
 | `message.reaction` (`row_id`, `reactions`) | A pill under that message with the emoji Hermes sent | `reactionRow` |
 | Usage on `message.complete` or `run.completed` | Tokens, cost and context percent, under the reply when "Show usage under replies" is on, or after tapping the header or choosing Show Usage | `usageFooter` |
 | Context at 80% or more on the latest reply | "This chat is 84% full" with Compact (runs `/compress`) | `contextNotice` |
@@ -1324,9 +1324,10 @@ says so instead of "finished". Hermes's own refusals keep its words and are neve
 
 Not built yet:
 
-- Image and file result cards (`imageResult` with Save and Share, `fileResult` with Quick Look),
-  and screenshot thumbnails inside tool steps (`screenshotResult`). Images reach the chat only
-  through the reply's Markdown; files on the gateway show as an "Attachment on server" line.
+- Image and file result cards (`imageResult`, `fileResult`) and screenshot thumbnails inside
+  tool steps (`screenshotResult`). A file a reply sends is a picture in the reply or a link that
+  opens in the Inspector (§2), where Save, Share and Quick Look are; a `MEDIA:` line in the middle
+  of a sentence stays as written.
 - Toasts and sticky banners for `notification.show` and `notification.clear`.
 - "Preparing {tool}…" from `tool.generating`, and live usage from `session.usage`.
 - Goal, loop and heartbeat status updates: the goal bar shows only the goal set from this app
@@ -1349,6 +1350,9 @@ Not built yet:
   shows when it ends.
 - "aside" (server.py) replays a reply written beside a memory save with an empty follow-up: the
   words show as the reply, live and reopened, never in the steps.
+- "attachments" (media.py) shows the chart as a picture that opens in the viewer with Save and
+  Share, links for the video, the PDF, the Word document and the OpenDocument text that open in
+  the Inspector, and its fenced `MEDIA:` line as code, live and reopened.
 - Light, dark and Increase Contrast match the design, on iPhone, iPad and Mac.
 
 ## 8. Setup

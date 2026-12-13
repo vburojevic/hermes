@@ -351,10 +351,12 @@ nonisolated enum PhotoSaver {
         }
     }
 }
-#else
-/// A picture's own bytes, saved where the person chooses.
+#endif
+
+/// A file's own bytes, saved where the person chooses: a picture from the viewer, or a file from
+/// the Inspector or a reply (`FileSaveShare`).
 nonisolated struct MediaFileDocument: FileDocument {
-    static let readableContentTypes: [UTType] = [.image]
+    static let readableContentTypes: [UTType] = [.data]
     let data: Data
 
     init(data: Data) { self.data = data }
@@ -367,7 +369,120 @@ nonisolated struct MediaFileDocument: FileDocument {
         FileWrapper(regularFileWithContents: data)
     }
 }
-#endif
+
+// MARK: Files
+
+/// A file to hand on, by name, with its bytes read only when Save or Share asks for them and
+/// held in memory: nothing is written to disk on the way (docs/chat.md §2).
+nonisolated struct SharedFile: Transferable, Sendable {
+    let name: String
+    let load: @Sendable () async throws -> Data
+
+    init(name: String, data: Data) {
+        self.name = name
+        load = { data }
+    }
+
+    init(name: String, load: @escaping @Sendable () async throws -> Data) {
+        self.name = name
+        self.load = load
+    }
+
+    /// The file's type by its extension; anything the system doesn't know goes as plain data.
+    var type: UTType {
+        UTType(filenameExtension: (name as NSString).pathExtension).flatMap { $0.conforms(to: .data) ? $0 : nil } ?? .data
+    }
+
+    /// The kinds a reply most often carries go under their own type, so the share sheet offers
+    /// what fits them (Save Image, a PDF's markup); everything else goes as data with its name.
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .png) { try await $0.load() }
+            .exportingCondition { $0.type == .png }
+            .suggestedFileName { $0.name }
+        DataRepresentation(exportedContentType: .jpeg) { try await $0.load() }
+            .exportingCondition { $0.type == .jpeg }
+            .suggestedFileName { $0.name }
+        DataRepresentation(exportedContentType: .heic) { try await $0.load() }
+            .exportingCondition { $0.type == .heic }
+            .suggestedFileName { $0.name }
+        DataRepresentation(exportedContentType: .gif) { try await $0.load() }
+            .exportingCondition { $0.type == .gif }
+            .suggestedFileName { $0.name }
+        DataRepresentation(exportedContentType: .pdf) { try await $0.load() }
+            .exportingCondition { $0.type == .pdf }
+            .suggestedFileName { $0.name }
+        DataRepresentation(exportedContentType: .mpeg4Movie) { try await $0.load() }
+            .exportingCondition { $0.type == .mpeg4Movie }
+            .suggestedFileName { $0.name }
+        DataRepresentation(exportedContentType: .quickTimeMovie) { try await $0.load() }
+            .exportingCondition { $0.type == .quickTimeMovie }
+            .suggestedFileName { $0.name }
+        DataRepresentation(exportedContentType: .data) { try await $0.load() }
+            .suggestedFileName { $0.name }
+    }
+}
+
+/// Share and Save for a file in a bar (the Inspector's File and Preview tabs, an artifact): Share
+/// opens the system's share sheet, Save puts a copy where the person chooses (Files on iPhone
+/// and iPad, a save panel on the Mac).
+struct FileSaveShare: View {
+    let file: SharedFile
+    var saveLabel = String(localized: "Save a Copy")
+    /// Why the bytes didn't arrive, in the words of the place they come from.
+    var readProblem: ((any Error) -> Problem)?
+
+    @State private var document: MediaFileDocument?
+    @State private var exporting = false
+    @State private var preparing = false
+    @State private var saveProblem: Problem?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ShareLink(item: file, preview: SharePreview(file.name)) {
+                Image(systemName: "square.and.arrow.up").font(.system(size: 13))
+            }
+            .buttonStyle(IconButtonStyle(size: 30))
+            .accessibilityLabel("Share")
+            .help(Text("Share \(file.name)"))
+            Button(action: save) {
+                ZStack {
+                    Image(systemName: "arrow.down.to.line").font(.system(size: 13))
+                        .opacity(preparing ? 0 : 1)
+                    if preparing { Spinner() }
+                }
+            }
+            .buttonStyle(IconButtonStyle(size: 30))
+            .disabled(preparing)
+            .accessibilityLabel(saveLabel)
+            .help(saveLabel)
+        }
+        .foregroundStyle(Theme.primaryText)
+        .fileExporter(isPresented: $exporting, document: document, contentType: file.type,
+                      defaultFilename: file.name) { result in
+            document = nil
+            if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
+                saveProblem = Problem.export(error, fileName: file.name)
+            }
+        }
+        .modifier(SaveProblemAlert(problem: $saveProblem))
+    }
+
+    /// The bytes are read first, so the save panel opens on a file that's whole.
+    private func save() {
+        preparing = true
+        let file = file
+        Task {
+            defer { preparing = false }
+            do {
+                document = MediaFileDocument(data: try await file.load())
+                exporting = true
+            } catch is CancellationError {
+            } catch {
+                saveProblem = readProblem?(error) ?? Problem.export(error, fileName: file.name)
+            }
+        }
+    }
+}
 
 // MARK: States
 

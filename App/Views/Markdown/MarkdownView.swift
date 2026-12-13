@@ -651,6 +651,10 @@ private struct MarkdownImage: View {
     let source: String
 
     @Environment(\.gatewayHosts) private var gatewayHosts
+    @Environment(\.references) private var references
+    @Environment(\.mediaViewer) private var viewer
+    @Environment(\.mediaViewerNamespace) private var namespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var decoded: PlatformImage?
     @State private var failed = false
     /// The person asked for a picture from somewhere other than the gateway (`WebLink.isOnGateway`).
@@ -690,7 +694,7 @@ private struct MarkdownImage: View {
             } else if let path = gatewayPicture {
                 GatewayFileImage(source: .path(path), fits: CGSize(width: 480, height: 480), transaction: Transaction(animation: .smooth(duration: 0.3))) { phase in
                     switch phase {
-                    case .success(let image): image.resizable().scaledToFit().transition(.opacity)
+                    case .success(let image): opens(path, image.resizable().scaledToFit()).transition(.opacity)
                     case .failure(let note): Self.placeholder(note)
                     case .empty: Theme.surface.frame(height: 160)
                     }
@@ -711,6 +715,28 @@ private struct MarkdownImage: View {
         }
     }
 
+    /// A gateway picture opens in the full-screen viewer, where it can be zoomed, saved and
+    /// shared (`docs/chat.md` §2). Without a window to open it over, it's only shown.
+    @ViewBuilder
+    private func opens(_ path: String, _ picture: some View) -> some View {
+        if let viewer {
+            Button {
+                viewer.open(MediaViewerRequest(replyPicture: path, references: references, gatewayHosts: gatewayHosts),
+                            reducesMotion: reduceMotion)
+            } label: {
+                picture.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .modifier(MediaTransitionSource(id: MediaViewerRequest.replyTransitionID(path), namespace: namespace))
+            .accessibilityLabel((path as NSString).lastPathComponent)
+            .accessibilityHint(Text("Opens the picture, to zoom, save or share it"))
+            .accessibilityAddTraits(.isImage)
+            .help(Text("Open \((path as NSString).lastPathComponent)"))
+        } else {
+            picture
+        }
+    }
+
     /// A picture that isn't shown says why in one line (`docs/errors.md` §10.2).
     private static func placeholder(_ note: String) -> some View {
         Label(note, systemImage: "photo")
@@ -723,13 +749,10 @@ private struct MarkdownImage: View {
     /// that names a log or an archive doesn't download it.
     private var gatewayPicture: String? {
         guard let path = GatewayFileLink.path(fromLink: source),
-              let dot = path.lastIndex(of: "."),
-              Self.pictureExtensions.contains(path[path.index(after: dot)...].lowercased())
+              TranscriptBuilder.pictureExtensions.contains((path as NSString).pathExtension.lowercased())
         else { return nil }
         return path
     }
-
-    private static let pictureExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "heif", "webp", "tif", "tiff", "bmp"]
 }
 
 // MARK: - Inline rendering

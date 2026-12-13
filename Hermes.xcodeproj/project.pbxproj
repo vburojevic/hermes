@@ -120,6 +120,7 @@
 		4E7E7ED7FFBB02C6D005E18B /* HermesPush in Frameworks */ = {isa = PBXBuildFile; productRef = CD0709194343517D219D7201 /* HermesPush */; };
 		4F1145F47475D2CFEED8157E /* IndicatorsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1110800A83B6C987DEA232F2 /* IndicatorsUITests.swift */; };
 		4F247949E61DBF4AE19D2193 /* WidgetsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C345608D385B87D80B70485E /* WidgetsUITests.swift */; };
+		4FA1DED43E46B7A6E0A20581 /* FileDocumentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66592D20F0F732438B09237A /* FileDocumentView.swift */; };
 		505489629C1A4657A24EDC61 /* AreaProblemsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD11B6D39817C99BA5CAD643 /* AreaProblemsUITests.swift */; };
 		50B4719C864A56E8D6BE79B1 /* CodeBlockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC8933EA0ADEC930A6EC2949 /* CodeBlockView.swift */; };
 		51029ED14B31AD7FFAEA5EBF /* EmptyChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A20A7F4B520874AB71118EA /* EmptyChatView.swift */; };
@@ -566,6 +567,7 @@
 		641683BC38CC6ED1D64A4640 /* PushCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushCenter.swift; sourceTree = "<group>"; };
 		6503D50FE251017B2F3A4A76 /* PairingScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingScanner.swift; sourceTree = "<group>"; };
 		65B9564D89AC2C89465B2578 /* InspectorPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectorPresentation.swift; sourceTree = "<group>"; };
+		66592D20F0F732438B09237A /* FileDocumentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileDocumentView.swift; sourceTree = "<group>"; };
 		66E1BF571A6BF9AFEE131A53 /* ComposerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerView.swift; sourceTree = "<group>"; };
 		688513237C13FDE87E5FF515 /* PushSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushSheets.swift; sourceTree = "<group>"; };
 		69CB6124782192E27CA0BD71 /* TalkCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TalkCenter.swift; sourceTree = "<group>"; };
@@ -1380,6 +1382,7 @@
 				BEB322F91E634BC83629682A /* ArtifactViews.swift */,
 				54EC38687FB699FA4F43E751 /* ChangesTabView.swift */,
 				C8037ADEB48C6AD7870A4F59 /* CodeTextView.swift */,
+				66592D20F0F732438B09237A /* FileDocumentView.swift */,
 				57E18902E6043BEB1E947E79 /* FileMediaView.swift */,
 				884108F1CD8A0CE7EB026AD8 /* FileTabViews.swift */,
 				583613E23FB398599C126F39 /* HeldProblemCard.swift */,
@@ -1962,6 +1965,7 @@
 				51029ED14B31AD7FFAEA5EBF /* EmptyChatView.swift in Sources */,
 				E4039C9540493AE0E5A8F157 /* FaceLayers.swift in Sources */,
 				C52709BE09D9BC4B4A84C2EA /* FileAttachment.swift in Sources */,
+				4FA1DED43E46B7A6E0A20581 /* FileDocumentView.swift in Sources */,
 				C215A8126E42824521D0EB5B /* FileMediaView.swift in Sources */,
 				F109AA3D6EB3110B99205458 /* FileModels.swift in Sources */,
 				3A09312DE3665AEFB91B9046 /* FileTabViews.swift in Sources */,

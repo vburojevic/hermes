@@ -3586,6 +3586,9 @@ class Handler(BaseHTTPRequestHandler):
         fail = current_failure()
         if fail and fail["status"] == 401 and not fail["page"]:
             return False  # `POST /api/mock/fail {"status": 401}`: the session token or sign-in refused
+        url = urlparse(self.path)
+        if "FILE_TICKET" in globals() and FILE_TICKET(self.command, url.path, parse_qs(url.query)):
+            return True  # media.py: a file ticket admits its one download or stream without a session token
         if CONFIG["password"]:
             self.note_cookie_names()
             if WEBAPP["gateway"] and self.webapp_refusal() is None:
@@ -4686,6 +4689,11 @@ def main():
         inspector = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(inspector)
         inspector.install(globals(), gateway, chats, projects, dev_port=args.dev_port)
+        # Files a reply sends (docs/chat.md §2): on top of the Inspector's project and its downloads.
+        spec = importlib.util.spec_from_file_location("mock_media", here / "media.py")
+        media = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(media)
+        media.install(globals(), chats, inspector)
         spec = importlib.util.spec_from_file_location("mock_learned", here / "learned.py")
         learned = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(learned)

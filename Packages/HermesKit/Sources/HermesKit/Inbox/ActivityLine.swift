@@ -64,11 +64,22 @@ public enum ActivityLine: Hashable, Sendable {
     }
 
     /// The newest words of a reply, at most `limit` characters, from the start of a word, without
-    /// Markdown's marks (`**`, `__`, backticks). Only the end of the text is read: it's asked four
-    /// times a second while a reply streams, and walking the whole reply each time added up.
+    /// Markdown's marks (`**`, `__`, backticks), a file the reply sends read as its name. Only the
+    /// end of the text is read: it's asked four times a second while a reply streams, and walking
+    /// the whole reply each time added up.
     public static func writingTail(_ text: String, limit: Int = 40) -> String {
-        let recent = text.suffix(limit * 4 + 16)
-        let cutBefore = recent.startIndex != text.startIndex
+        var start = text.suffix(limit * 4 + 16).startIndex
+        // A file is a line of its own: start at the start of a line (when it's near) so a file's
+        // name and path are read whole.
+        var lineStart = start
+        var steps = 0
+        while lineStart > text.startIndex, steps < 1024, text[text.index(before: lineStart)] != "\n" {
+            lineStart = text.index(before: lineStart)
+            steps += 1
+        }
+        if steps < 1024 { start = lineStart }
+        let recent = TranscriptBuilder.attachmentNames(String(text[start...]))
+        let cutBefore = start != text.startIndex
         let flat = recent.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             .replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "__", with: "").replacingOccurrences(of: "`", with: "")
         guard flat.count > limit || cutBefore else { return flat }

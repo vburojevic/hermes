@@ -1386,6 +1386,20 @@ during Take Control, and what they typed into its sign-in form; `POST` clears th
 `…/gh {authenticated, available}`, `…/touch {path, text}` (a change on the gateway), `…/dev
 {running}`, `…/pace {seconds}` (slower driving, for screenshots) and `…/turn {session, text}`.
 
+And the files a reply sends (`Tools/mock-hermes/media.py`, [chat.md](chat.md) §2): in a chat,
+"attachments" answers with `MEDIA:` lines for a picture, a video, a PDF, a Word document and an
+OpenDocument text in the project's `out/` folder, and a fenced code block holding a `MEDIA:` line
+that stays code. The picture shows in the reply and opens in the viewer with Save and Share; the
+others open in the Inspector, the PDF and the Word document in Quick Look and the OpenDocument
+text with Save only ([inspector.md](inspector.md) §2.9). "the chart" answers with the picture as
+the reply's last line, so the chat list and notifications show it by its name, and "preview
+/<path>" opens that gateway file in the Preview (its bar's Save and Share), as "preview http://…"
+opens a page. `/api/fs/download` serves them with their
+real types (`out/scan.pdf`, 18 MB, too), `POST /api/files/ticket` mints Hermes's download and
+stream tickets (three reads in 60 s of exactly that query, or an hour of streaming, with no
+session token), and `GET /api/fs/read-data-url` answers a data URL, or 413 "File too large" over
+16 MB, with download's refusals.
+
 And What Hermes Learned (`Tools/mock-hermes/learned.py`), shaped like the gateway's
 `/api/learning/*` and curator: eleven skills (two new this week, one stale), memories spread over
 three months, three archived skills and a last tidy two days ago that merged two skills into

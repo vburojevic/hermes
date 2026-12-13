@@ -209,9 +209,12 @@ struct ArtifactTabView: View {
                     }
                     copyButton(content)
                     saveButton(artifact)
+                    FileSaveShare(file: Self.shared(artifact, content: content))
                 }
                 Menu {
                     Button(copied ? "Copied" : "Copy", systemImage: "doc.on.doc") { copy(content) }
+                    let file = Self.shared(artifact, content: content)
+                    ShareLink("Share", item: file, preview: SharePreview(file.name))
                     Button("Save to the Project…", systemImage: "square.and.arrow.down") { askToSave(artifact) }
                         .disabled(inspector.backend == nil)
                     if !showsCode, artifact.detection.kind == .html {
@@ -331,6 +334,11 @@ struct ArtifactTabView: View {
                 saveNote = [problem.message, problem.cause].compactMap { $0 }.joined(separator: " ")
             }
         }
+    }
+
+    /// This version as a file of its own, to share or save on this device.
+    static func shared(_ artifact: Artifact, content: String) -> SharedFile {
+        SharedFile(name: ArtifactDetector.fileName(for: artifact.detection), data: Data(content.utf8))
     }
 
     /// The page an artifact renders as: HTML as written, SVG centred on a page.
