@@ -286,8 +286,8 @@ final class PushCenter {
                 #endif
             }
             wasOnline[workspace.id] = online
-            if online, gatewayStates[workspace.id]?.isOn == true,
-               facesRenderedAt[workspace.id].map({ Date.now.timeIntervalSince($0) > 600 }) ?? true {
+            // Every online gateway, push on or off: the share sheet shows the same faces (docs/composer.md §8.2).
+            if online, facesRenderedAt[workspace.id].map({ Date.now.timeIntervalSince($0) > 600 }) ?? true {
                 renderFaces(for: workspace)
             }
             if online { shareBotChats(of: workspace) }
@@ -296,6 +296,7 @@ final class PushCenter {
                 await check(workspace)
             }
         }
+        ShareInbox.shared.syncCatalog(from: model)
         #if os(iOS)
         // Each gateway hears the chat open on it in a visible scene, or none: two scenes on two
         // gateways each have theirs on screen.
@@ -1308,7 +1309,7 @@ final class PushCenter {
 
     // MARK: - Faces
 
-    /// Saves each Bot's face where the service extension finds it (communication notifications).
+    /// Saves each Bot's face where the extensions find it: communication notifications and the share sheet.
     func renderFaces(for workspace: BotWorkspace) {
         #if os(iOS)
         guard let roster = workspace.roster, !roster.profiles.isEmpty else { return }
