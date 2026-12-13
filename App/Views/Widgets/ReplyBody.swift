@@ -3,8 +3,8 @@ import HermesMarkdown
 import SwiftUI
 
 /// A reply's text with its widgets where its directives are (`docs/widgets.md` §2): Markdown as
-/// before between them, and a card for each `::widget{…}` line. A reply without widgets is one
-/// `MarkdownView`, untouched.
+/// before between them, a card for each `::widget{…}` line and a page for each `::preview{…}` line
+/// (`docs/chat.md` §3b). A reply without either is one `MarkdownView`, untouched.
 struct ReplyBody: View, Equatable {
     let text: String
     var streaming = false
@@ -34,6 +34,7 @@ struct ReplyBody: View, Equatable {
                         case .inline(let json): InlineWidgetSlot(json: json)
                         case .typed(let json): WidgetFallbackView(fallback: Self.typedFallback(json))
                         case .unreadable: WidgetFallbackView(fallback: Self.unreadableFallback)
+                        case .preview(let page): ReplyPageCard(page: page)
                         }
                     }
                     .modifier(VoiceOverLandingEnds(isLast: index == segments.count - 1))
@@ -42,7 +43,7 @@ struct ReplyBody: View, Equatable {
         }
     }
 
-    /// Whether `text` has anything but Markdown in it.
+    /// Whether `text` has anything but Markdown in it: a widget, or a page (`docs/chat.md` §3b).
     static func hasWidgets(_ text: String, inlineWidgets: Bool, typedAsText: Bool = false) -> Bool {
         ReplySplitter.split(text, inlineWidgets: inlineWidgets, typedAsText: typedAsText).contains { segment in
             if case .markdown = segment { false } else { true }

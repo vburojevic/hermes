@@ -227,11 +227,15 @@ reason's fix and Check Again (`docs/errors.md` §13.2 `push.undecryptable`).
 The Mac app hears its chats over its own connections and posts local notifications (`MacNotifier`,
 `UNUserNotificationCenter`) only while it runs, and only when Hermes isn't in front or the chat
 isn't on screen. A chat open in any visible window counts, on that window's own gateway: two windows
-on two gateways each keep their chat quiet, and a minimized window's chat notifies again. Answers go
-straight back through the chat. The Mac checks that the plugin is there (`status`) but doesn't
-register, so the relay never pushes to it. It remembers the gateway's installation from that answer
-and asks `status` again every 30 s for the open requests, which its Dock badge counts as the
-iPhone's icon does (§2 Badge). A click opens where a push's tap does, by the same rules (§3).
+on two gateways each keep their chat quiet, and a minimized window's chat notifies again. Behind
+other apps or with the screen locked no chat is on screen (`PushCenter.visibleChats`,
+`BotRoster.isInFront`): the open chat's reply posts its notification as it counts on the Dock.
+Before, the scene stayed active behind other apps and the open chat never counted, so that reply
+did neither. Answers go straight back through the chat. The Mac checks that the plugin is there
+(`status`) but doesn't register, so the relay never pushes to it. It remembers the gateway's
+installation from that answer and asks `status` again every 30 s for the open requests, which its
+Dock badge counts as the iPhone's icon does (§2 Badge). A click opens where a push's tap does, by
+the same rules (§3).
 
 After Stop Notifications the Mac keeps the stop until Set Up… (§1.2): the gateway's row shows "You
 stopped notifications from this gateway." with Set Up…, its checks and reads ask the plugin
@@ -421,7 +425,14 @@ Rules:
   seconds after each write, so the Dock fell to 0 with unread rows in the list until the next count,
   every 30 s, and again after it), which the app writes whenever its counts move (`UnreadStore`),
   the service extension adds a chat to when a reply or message for it arrives (unless it's muted),
-  and every read takes chats off. Only chats the app's list shows ever count
+  and every read takes chats off. A chat the app knows is unread but hasn't counted yet (its count
+  in flight, or a cached one from an earlier read, `docs/inbox.md` §1 Counting) keeps what the
+  extension already noted for it (`recordUnread(awaiting:)`) and adds nothing of its own: the
+  app's list used to replace the extension's, so a reply that woke the app in the background put
+  the icon back to 0 before anyone read it. The chat open in front adds nothing; out of front
+  (the app in the background, another app in front on the Mac, a locked screen) it counts like any
+  other, and every move in or out of front counts again (`docs/inbox.md` §4 Marking read). Only
+  chats the app's list shows ever count
   (`PushShared.countable`, written with the list): a routine's run, a Bot-to-Bot one-shot chat or a
   helper's session is a new session the list never shows, and counting their replies took a badge to
   120 for two unread chats (build 2610210714). A list from before that rule keeps only the app's own
@@ -564,9 +575,26 @@ Rules:
   and any other chat opens that chat, by its place in the list or, when the list doesn't hold it
   yet, by its id. The plugin tags a reply with the profile that ran it, so a gateway that runs
   under a profile tags every chat it has, and nothing tells the app which profile that is when
-  its address isn't a `/p/<name>` one. A Bot's reply that names no chat opens the Bot. A tap that
-  launches the app waits up to 5 s for the gateway's Bots and chats (not the copies on the
-  device) before it decides.
+  its address isn't a `/p/<name>` one. A Bot's reply that names no chat opens the Bot. A room's
+  notice opens that room, never one of its members' chats.
+- The tap opens on the gateway the notice is from (`NoticeGateway`): the relay installation whose
+  key opened it, or the app's own gateway id on the Mac's notifications. A notice that names no
+  gateway takes the installation whose key opened it, so it never falls back to the gateway the
+  window shows. One the app can't place among several gateways opens nothing.
+- A tap that comes before the gateway's lists (the app launching, or reconnecting as it comes
+  back from the background) waits for them before it decides (`NoticeRouting.step`), never for
+  the copies on the device: a chat waits for the Bots and the chat list, a room for the room list.
+  It waits 5 s, and up to 30 s while the gateway or Bot Mode is still connecting
+  (`NoticeReadiness`), so it opens late rather than on the chat list with an error. A failure the
+  app is retrying by itself counts as connecting: right after a wake the first connect often
+  fails before the network is back. A chat neither list holds whose notice names a Bot (a Bot's
+  scheduled job, or a chat begun since) is looked up on the gateway (`GET /api/sessions/{id}`):
+  one the gateway holds opens in Chats, and one it answers `session_not_found` for is that Bot's,
+  so the Bot opens. A gateway that doesn't answer is asked again each second for up to 30 s, even
+  while it still reads online, since its socket can be dead until the next check.
+- Only the newest tap or chat link opens: one still waiting is dropped when another comes in. A
+  window that restores where it was (the Mac does that after the window appears) leaves what a
+  tap chose in place.
 - A reply or message it opens is fetched at once (`ConversationModel.notificationOpened`), not
   when the roster next notices the chat moved: on a busy Mac that waited for the socket, then
   `profiles.list`, then the whole page. Until the newest row is Hermes's, stored no earlier than
@@ -648,10 +676,11 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
   `hermesapp-dev` in Debug builds), and the app reads it beside the Board link. A Bot's own chat
   opens as its Bot Chat, any other chat the list holds opens in Chats, switching the window to that
   gateway first. The link only shows a chat: it never sends, answers, approves or starts anything,
-  and the app ignores whatever else it carries. An unknown gateway, or a chat the gateway's Bots
-  and chat list don't hold (once both have loaded), lands on the chat list and changes nothing
-  else: on iPhone the list comes back over what was open, and on iPad and Mac a sidebar put away
-  comes out beside it.
+  and the app ignores whatever else it carries. A tap before the lists load waits for them as a
+  notice's does (§3), and a newer tap or notice replaces it. An unknown gateway, or a chat the
+  gateway's Bots and chat list don't hold (once both have loaded), lands on the chat list and
+  changes nothing else: on iPhone the list comes back over what was open, and on iPad and Mac a
+  sidebar put away comes out beside it.
 - Toggle: Settings → Notifications → Live Activity.
 
 ### 4.1 Helpers
@@ -846,7 +875,8 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
 - The badge follows its mode (§2 Badge). Unread Chats, the default: one for each unread, unmuted
   chat, Bot and group chat, however many messages, plus the open requests; a muted chat, a muted
   Bot, a muted group chat and a hidden Bot add nothing while their rows still count, the chat on
-  screen adds nothing until you leave it, and a read on another device takes its chat off. Needs
+  screen adds nothing while Hermes is in front (it counts once the app leaves or the Mac locks),
+  and a read on another device takes its chat off. Needs
   You: the open requests only, reaching 0 when they're answered, whatever is unread. The Mac's Dock
   shows the same number as the icon, and keeps it after a relaunch.
 - Time Sensitive approvals break through a Focus that allows Hermes; passive task results never

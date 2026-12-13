@@ -430,6 +430,18 @@ struct FileSaveShare: View {
     var saveLabel = String(localized: "Save a Copy")
     /// Why the bytes didn't arrive, in the words of the place they come from.
     var readProblem: ((any Error) -> Problem)?
+    var placement = Placement.bar
+
+    enum Placement {
+        /// Share, then Save, as plain icons in a bar.
+        case bar
+        /// Save, then Share, as plain icons on a reply's file card (docs/chat.md §3a).
+        case card
+        /// Save, then Share, as dark glass circles over a video's poster.
+        case media
+    }
+
+    private var onMedia: Bool { placement == .media }
 
     @State private var document: MediaFileDocument?
     @State private var exporting = false
@@ -437,26 +449,23 @@ struct FileSaveShare: View {
     @State private var saveProblem: Problem?
 
     var body: some View {
-        HStack(spacing: 4) {
-            ShareLink(item: file, preview: SharePreview(file.name)) {
-                Image(systemName: "square.and.arrow.up").font(.system(size: 13))
-            }
-            .buttonStyle(IconButtonStyle(size: 30))
-            .accessibilityLabel("Share")
-            .help(Text("Share \(file.name)"))
+        HStack(spacing: onMedia ? 8 : 4) {
+            if placement == .bar { shareButton }
             Button(action: save) {
                 ZStack {
-                    Image(systemName: "arrow.down.to.line").font(.system(size: 13))
+                    Image(systemName: "arrow.down.to.line").font(.system(size: 13, weight: onMedia ? .semibold : .regular))
                         .opacity(preparing ? 0 : 1)
                     if preparing { Spinner() }
                 }
+                .frame(width: onMedia ? 34 : nil, height: onMedia ? 34 : nil)
             }
-            .buttonStyle(IconButtonStyle(size: 30))
+            .modifier(FileActionStyle(onMedia: onMedia))
             .disabled(preparing)
             .accessibilityLabel(saveLabel)
             .help(saveLabel)
+            if placement != .bar { shareButton }
         }
-        .foregroundStyle(Theme.primaryText)
+        .foregroundStyle(onMedia ? Color.white : Theme.primaryText)
         .fileExporter(isPresented: $exporting, document: document, contentType: file.type,
                       defaultFilename: file.name) { result in
             document = nil
@@ -465,6 +474,16 @@ struct FileSaveShare: View {
             }
         }
         .modifier(SaveProblemAlert(problem: $saveProblem))
+    }
+
+    private var shareButton: some View {
+        ShareLink(item: file, preview: SharePreview(file.name)) {
+            Image(systemName: "square.and.arrow.up").font(.system(size: 13, weight: onMedia ? .semibold : .regular))
+                .frame(width: onMedia ? 34 : nil, height: onMedia ? 34 : nil)
+        }
+        .modifier(FileActionStyle(onMedia: onMedia))
+        .accessibilityLabel("Share")
+        .help(Text("Share \(file.name)"))
     }
 
     /// The bytes are read first, so the save panel opens on a file that's whole.
@@ -562,5 +581,21 @@ struct MediaClearOfBars<Content: View>: View {
         }
         .padding(.top, insets.top)
         .padding(.bottom, insets.bottom)
+    }
+}
+
+/// A bar's plain icon button, or a dark glass circle over media.
+private struct FileActionStyle: ViewModifier {
+    let onMedia: Bool
+
+    func body(content: Content) -> some View {
+        if onMedia {
+            content
+                .buttonStyle(.plain)
+                .glassEffect(.regular.tint(.black.opacity(0.35)).interactive(), in: Circle())
+                .contentShape(Circle())
+        } else {
+            content.buttonStyle(IconButtonStyle(size: 30))
+        }
     }
 }

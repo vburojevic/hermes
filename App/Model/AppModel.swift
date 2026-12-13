@@ -679,6 +679,9 @@ final class AppModel {
             workspace.roster?.resume()
         }
         for workspace in shown { workspace.didBecomeActive() }
+        ShareInbox.shared.syncCatalog(from: self)
+        ShareInbox.shared.drainPending(in: self)
+        frontMoved()
         guard returning else { return }
         Task {
             await recycleConnections()
@@ -701,6 +704,8 @@ final class AppModel {
             workspace.stopKeepingConnected()
             workspace.roster?.didEnterBackground()
         }
+        // Before the push layer tells the plugin what the badge counts as the app leaves.
+        frontMoved()
         #if os(iOS)
         scheduleRefresh()
         #endif
@@ -779,14 +784,28 @@ final class AppModel {
     /// Behind other apps the gateways on screen are checked every 2 minutes, not every 30 s
     /// (`BotWorkspace.nextCheck`); back in front, a check that's due goes now.
     private func watchActivation() {
-        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        let center = NotificationCenter.default
+        center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.retryUnreadBots()
                 for workspace in self?.shownWorkspaces ?? [] { workspace.cameToFront() }
+                self?.frontMoved()
+            }
+        }
+        // Behind other apps or a locked screen nobody reads the open chat (`BotRoster.isInFront`).
+        for name in [NSApplication.didResignActiveNotification, ScreenLock.didChange] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.frontMoved() }
             }
         }
     }
     #endif
+
+    /// The app moved in or out of front: the open chat is read again, or counts like any other
+    /// until the person is back (`docs/inbox.md` §4), and the badge follows at once.
+    private func frontMoved() {
+        for workspace in workspaces.values { workspace.unread.frontMoved() }
+    }
 
     // MARK: - Probing
 

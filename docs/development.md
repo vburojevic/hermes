@@ -286,6 +286,12 @@ difference is the change.
    shadow), or `screencapture -x -o -l <window id>`. Run Before's app from `../hermes-before` the
    same way, with a folder of its own.
 
+   A window other windows cover draws web views as an empty box: a reply's SVG picture and the
+   page a `::preview` card shows stay blank in a copy launched with `-HERMES_LAUNCH_BEHIND`
+   (Hangs, below), though Copy, Expand, Source and the page's own requests to the mock still work.
+   The `window` step of `-HERMES_MAC_DRIVE` says whether the window is covered. Take those shots
+   with the window uncovered.
+
 5. Look at each pair before you post it: same screen, same data, same size, nothing private. Drag
    the images into the pull request's table so GitHub hosts them, and a recording onto its own line
    under the table. Never commit them, and never paste a local path.
@@ -765,6 +771,8 @@ stores it and refuses the turn as it runs instead (the `error` event shape). `PO
 as a tap would, and `-HERMES_PUSH_OPEN chatreply:<profile>:<session>` one about that chat, tagged
 with that profile, 8 s after launch (`chatreply:researcher:api_1760_welcome` is a chat the list
 holds; on the Mac it goes through what a click on the Mac's own notification runs).
+`-HERMES_PUSH_OPEN roomreply:<room>` opens a member's message in that group chat 8 s after launch
+(`roomreply:launch-crew`; with the backend's `--cold-start 22` it comes before `groups.list` answers).
 `-HERMES_PUSH_STATE <states>` (comma-separated, [errors.md](errors.md) §12-13) seeds the push
 states a simulator or a Mac can't reach by itself: `authorized` reads notifications as on (a
 simulator that gets no push address from Apple uses a stand-in, which the mock relay's simctl
@@ -989,6 +997,12 @@ answer only with `--session-relay`; without it they're -32601 "unknown method" a
   before it is refused with `room_membership_conflict`.
 - `-HERMES_GROUP_SHEET activity|settings|members` (with `-HERMES_OPEN group:<id>`) opens the
   room's Activity, Group Settings, or Manage Members over Group Settings, once per launch.
+
+Roster sections ([bots-groups-skills.md](bots-groups-skills.md) §1.2a):
+`backend.py --roster-sections` files the Bots into sections as Hermes Desktop does (`sectionId` and
+`sectionName` in their `ui_meta`): Home, Research and Work with two Bots, in the order the Bots
+come in `profiles.list`, with Scout shown and in no section, so the sidebar shows Group chats, the three sections and Other Bots. Without it no Bot
+has a section and the sidebar is one "Your Bots" list.
 
 Bot Mode's numbers ([inbox.md](inbox.md) §5, [bots-groups-skills.md](bots-groups-skills.md) §2):
 `backend.py --group-counts` adds two group chats to Launch crew. Ada and Ops are in all three.
@@ -1387,15 +1401,22 @@ during Take Control, and what they typed into its sign-in form; `POST` clears th
 `…/gh {authenticated, available}`, `…/touch {path, text}` (a change on the gateway), `…/dev
 {running}`, `…/pace {seconds}` (slower driving, for screenshots) and `…/turn {session, text}`.
 
-And the files a reply sends (`Tools/mock-hermes/media.py`, [chat.md](chat.md) §2): in a chat,
-"attachments" answers with `MEDIA:` lines for a picture, a video, a PDF, a Word document and an
-OpenDocument text in the project's `out/` folder, and a fenced code block holding a `MEDIA:` line
-that stays code. The picture shows in the reply and opens in the viewer with Save and Share; the
-others open in the Inspector, the PDF and the Word document in Quick Look and the OpenDocument
-text with Save only ([inspector.md](inspector.md) §2.9). "the chart" answers with the picture as
-the reply's last line, so the chat list and notifications show it by its name, and "preview
-/<path>" opens that gateway file in the Preview (its bar's Save and Share), as "preview http://…"
-opens a page. `/api/fs/download` serves them with their
+And the files a reply sends and its drawn parts (`Tools/mock-hermes/media.py`, [chat.md](chat.md)
+§2 and §3a), in the app's order: in a chat, "attachments" answers with `MEDIA:` lines for a
+picture, a video, a PDF, a Word document, an OpenDocument text, a spreadsheet and an archive in
+the project's `out/` folder, one for `out/old-draft.pdf`, which is never there (download and
+`HEAD` answer 404), and a fenced code block holding a `MEDIA:` line that stays code. The picture
+shows in the reply and opens in the viewer with Save and Share, the video is a card that plays in
+the viewer, and the rest are cards that open in the Inspector, the PDF and the Word document in
+Quick Look and the OpenDocument text with Save only ([inspector.md](inspector.md) §2.9). "math"
+answers with two display formulas (`$$` and `\[`), a third cut short and prices left as words;
+"mermaid" with a flowchart and a `gantt` chart the app shows as its source; "svg" with a badge
+carrying a script and an `onclick` to strip, and a broken one; "links" with a link to each
+service the app makes a card for and a plain one in a sentence ("widget links" still reaches
+widgets.py); and "preview" with `::preview{file=…}` for the project's beta page (§3b). "the
+chart" answers with the picture as the reply's last line, so the chat list and notifications show
+it by its name, and "preview /<path>" opens that gateway file in the Preview (its bar's Save and
+Share), as "preview http://…" opens a page. `/api/fs/download` serves them with their
 real types (`out/scan.pdf`, 18 MB, too), `POST /api/files/ticket` mints Hermes's download and
 stream tickets (three reads in 60 s of exactly that query, or an hour of streaming, with no
 session token), and `GET /api/fs/read-data-url` answers a data URL, or 413 "File too large" over

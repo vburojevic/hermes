@@ -47,7 +47,6 @@ Not built yet:
   retry), skills, toolsets, MCP servers and personality (`profiles.describe`, then
   `profiles.configure {disabled_skills, enabled_toolsets, enabled_mcp_servers, soul}`).
 - Uploading a photo (`profiles.set_asset`). Photos set in Hermes Desktop show.
-- Roster sections (Desktop's `groups`, `sectionId`, `sectionName`).
 - A "Sign-in needed" state for a Bot whose provider has no login.
 - Bots on other gateways (`bot_relay.*`).
 
@@ -142,7 +141,7 @@ seen starts its own turn ([chat.md](chat.md) §4c).
   Hidden Bots fold under "Hidden · N" in the sidebar. Their news shows on their own rows there,
   and counts like a muted Bot's: never on the app icon or Dock badge, nor in the Bots count
   ([notifications.md](notifications.md) §2 Badge). Show in Roster counts it again. The sidebar's "Your Bots" lists group chats
-  first, then Bots. The context menu offers Edit Bot…, Routines…, Pin or Unpin, Hide from Roster
+  first, then Bots, or the sections Desktop made (§1.2a). The context menu offers Edit Bot…, Routines…, Pin or Unpin, Hide from Roster
   or Show in Roster, and Copy @handle. Pin and Hide move the Bot at once; roster reads keep the
   change while `saveMeta` takes it to the gateway, and a failure moves it back with the error.
 - **Names:** Desktop's precedence: the meta `title`, then `display_name`, then "Hermes" for the
@@ -187,6 +186,50 @@ seen starts its own turn ([chat.md](chat.md) §4c).
   mark everything read for the iPhone. A Bot unread here asks the server whether another device
   read it: every 15 s at first, backing off to every 2 minutes. A stale revision answers 409
   `revision_conflict`; the app retries once with a fresh snapshot.
+
+### 1.2a Roster sections
+
+Hermes Desktop files Bots into sections of its own (`sidebarBotsSections`, `rosterSectionHeader`
+in the design). Membership lives on the Bot: `sectionId` and `sectionName` in its
+`ui_meta['hermes-bots']`, written by Desktop (`user-sections.ts`). The order of the sections is
+kept only on that Desktop, so the app reads them in roster order (`RosterSections`).
+
+- **Order:** "Group chats", then the named sections in the order their first Bot appears in
+  `profiles.list`, then "Other Bots" for Bots without a section, then "Hidden · N", which stays
+  flat. A section takes the first name one of its Bots carries; an id that no Bot names can't be
+  shown, so its Bots go under "Other Bots". Inside a heading the rows keep the roster's order
+  (§1.2). A heading shows only when it has rows.
+- **Flat:** when no shown Bot has a section, the sidebar keeps one "Your Bots" list (group chats,
+  then Bots), as before. Hidden Bots decide nothing.
+- **Writes keep them:** Pin and Hide replace the meta from what the gateway sent, so a Bot keeps
+  its section. The app doesn't move Bots between sections or rename them; that happens in Desktop.
+- **Heading:** the name, "· N" for its rows, and a chevron: down while open, right when folded.
+  Tapping or clicking the heading folds it or opens it. Folds are remembered on the device, per
+  gateway; every section starts open. "Your Bots" never folds.
+- **Folded rollup:** a folded heading shows what its rows would: the needsYou hand when any row
+  needs the person, muted or not, and the unread number, summed over the rows that aren't muted
+  (a row marked unread by hand counts as one). Needing the person adds nothing to the number. The
+  heading never shimmers; what a Bot is doing shows on its row.
+- **Search and filter:** while a search or a filter (§1.2) narrows the list, every section with
+  matches is open, headings without matches go away, and "· N" counts the matches, so nothing a
+  filter finds hides in a folded section. Under a filter the flat list has no "Your Bots" title
+  and "Hidden · N" goes away, as in [inbox.md](inbox.md) §5a, while section headings stay. The
+  folds come back when the list is whole again.
+- **Grid:** All Bots (`BotsHomeView`) shows the same named sections and "Other Bots" as headings
+  over the tiles (`rosterGridHeading`). They never fold, and the New Bot tile stays last.
+- **Sizes:** at the accessibility text sizes the name and count wrap, with the marks and chevron
+  on the first line; the chevron and the hand's glyph grow to 22 pt and the hand to 40 pt. The Mac
+  uses its smaller sidebar heading (`macRosterSectionHeader`).
+- **VoiceOver:** the heading is one button read as "Work, 2 Bots" ("Group chats, 3 chats"), with
+  the value "Expanded" or "Collapsed"; folded, the rollup comes first ("Needs you", "2 unread").
+  The heading carries the header trait, so the Headings rotor moves from section to section. The
+  rows stay the sidebar list's own rows, beside the heading rather than inside a container,
+  because a list row can't hold the rows below it.
+  On the Mac, Left Arrow folds a focused heading and Right Arrow opens it.
+- **Not read:** Desktop can also put group chats into sections, but it keeps that in its own
+  local store, not on the gateway, so the app shows every group chat under "Group chats".
+- **Mock:** `backend.py --roster-sections` files the mock's Bots into Home, Research and Work,
+  leaves one Bot in Other Bots and shows the hidden one ([development.md](development.md)).
 
 ### 1.3 Routines
 
@@ -329,7 +372,10 @@ settling and renames never move the time. An open room's poll hands the newest m
 the same line, so whichever reads first, the newer message stays. "Needs you" shows only for rooms
 opened since the app started (their chat model reads `groups.state`). Notifications for room
 messages, all or only those that mention the person, are sent by the gateway plugin
-([notifications.md](notifications.md)).
+([notifications.md](notifications.md)). Tapping one opens that room on its gateway, never a
+member's Bot Chat or another room that shares members; a tap that comes before `groups.list` has
+answered waits for it (up to 30 s while Bot Mode connects) rather than showing "Group chat not
+found" ([notifications.md](notifications.md) §3).
 
 ### What the app does about members, the lead and pausing
 
@@ -422,6 +468,10 @@ Not built yet: hub search, browse, inspect and install (`skills.manage {action: 
 
 - The roster matches `profiles.list`: pinned first, hidden Bots folded away, titles and roles as
   Desktop shows them.
+- With `backend.py --roster-sections`, the sidebar shows Group chats, Home, Research, Work and
+  Other Bots; a folded section shows its hand and unread number, a search opens every section
+  with matches, and the grid shows the same headings. Without the flag the sidebar is one "Your
+  Bots" list.
 - A new Bot appears with the shape and colour picked, its Bot Chat says hello, and Desktop shows
   the same face.
 - Two clients editing the same Bot's look at once both land, or the second gets "Someone else

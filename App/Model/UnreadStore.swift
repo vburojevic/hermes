@@ -46,6 +46,9 @@ final class UnreadStore {
     /// Chats whose last line was asked for, at the activity it was asked at.
     @ObservationIgnored private var lineAsked: [String: Date] = [:]
     @ObservationIgnored private var lineFetches = 0
+    /// Chats unread by their mark whose count since that mark isn't in yet: the badge keeps what
+    /// the extension noted for them until it is (`docs/notifications.md` §2 Badge).
+    @ObservationIgnored private var awaiting: Set<String> = []
     /// How far each chat being opened was read, taken just before opening marks anything read.
     @ObservationIgnored private var openings: [String: Opening] = [:]
 
@@ -125,6 +128,26 @@ final class UnreadStore {
         }
     }
 
+    /// The chat being read (`BadgeScope.reading`): the open one while the app is in front. Left
+    /// open in the background, behind other apps or a locked screen, its news counts like any
+    /// other chat's.
+    var readingKey: String? {
+        // Front moves aren't observable on their own; reading the counter lets a view that asks
+        // for the chat being read redraw when Hermes comes to the front or leaves it.
+        _ = frontMoves
+        return BadgeScope.reading(open: openKey, inFront: BotRoster.isInFront)
+    }
+
+    /// Moves each time the app comes to the front or leaves it, so the open chat reads what came
+    /// in meanwhile (`TranscriptView`'s read trigger).
+    private(set) var frontMoves = 0
+
+    /// The app came to the front or left it: every badge again, with the open chat read or not.
+    func frontMoved() {
+        frontMoves &+= 1
+        update()
+    }
+
     // MARK: Reading
 
     func badge(for key: String) -> UnreadBadge {
@@ -143,9 +166,9 @@ final class UnreadStore {
         return cache.watermarks[key].map { $0 == 0 ? .markedUnread : .readUntil(Date(timeIntervalSince1970: $0)) }
     }
 
-    /// Unread chats (not messages) that aren't muted or hidden Bots, leaving out the open one.
+    /// Unread chats (not messages) that aren't muted or hidden Bots, leaving out the one being read.
     func unreadChats(in keys: some Sequence<String>) -> Int {
-        let open = openKey
+        let open = readingKey
         let hidden = hiddenBots
         return keys.reduce(0) { total, key in
             counts(key, open: open, hidden: hidden) ? total + 1 : total
@@ -176,8 +199,9 @@ final class UnreadStore {
     /// The chat list, Hermes' marks, the open chat or a count moved: every badge again.
     func update() {
         guard let workspace else { return }
-        let open = openKey
+        let open = readingKey
         var next: [String: UnreadBadge] = [:]
+        awaiting = []
         var marksSeeded = false
         for session in workspace.sessions {
             let key = session.stableID
@@ -208,7 +232,7 @@ final class UnreadStore {
         #if HERMES_PUSH
         // The app icon (or Dock) badge counts them when the person chose Unread Chats; a mute moves
         // it without moving a row, so it's recorded every time (unchanged costs nothing).
-        PushCenter.shared.unreadChanged(badgeChats(), countable: countableChats(), gateway: gatewayID)
+        PushCenter.shared.unreadChanged(badgeChats(), awaiting: awaitingChats(), countable: countableChats(), gateway: gatewayID)
         // Whatever moved may have read a chat with notifications still on the Lock Screen.
         PushCenter.shared.readMayHaveMoved(in: workspace)
         #endif
@@ -225,9 +249,7 @@ final class UnreadStore {
             let cached = cache.counts[key]
             let fresh = cached.map { $0.since == read.timeIntervalSince1970 && $0.lastActive >= lastActive.timeIntervalSince1970 } ?? false
             if !fresh, !isRunning(key) { scheduleCount(key) { [weak self] in try await self?.countChat(session, since: read) } }
-            // Until it's counted again, the last count stands (no flicker as replies land).
-            guard let value = cached?.value, value > 0 else { return nil }
-            return .count(value)
+            return shown(key, cached, since: read)
         }
     }
 
@@ -246,8 +268,18 @@ final class UnreadStore {
                 return Cache.Count(value: tally.count, lastActive: active.timeIntervalSince1970, since: since.timeIntervalSince1970)
             }
         }
-        guard let value = cached?.value, value > 0 else { return nil }
-        return .count(value)
+        return shown(key, cached, since: since)
+    }
+
+    /// Until a chat is counted again, its last count stands (`BadgeScope.lastCount`). A chat still
+    /// waiting for its count shows nothing yet, and the badge keeps what the extension noted for it
+    /// meanwhile (`awaiting`).
+    private func shown(_ key: String, _ cached: Cache.Count?, since: Date) -> UnreadBadge? {
+        guard let cached, let value = BadgeScope.lastCount(cached.value, countedSince: cached.since, readSince: since) else {
+            awaiting.insert(key)
+            return nil
+        }
+        return value > 0 ? .count(value) : nil
     }
 
     private func countChat(_ session: HermesSession, since: Date) async throws -> Cache.Count? {
@@ -433,7 +465,7 @@ final class UnreadStore {
     func readThrough(_ chat: ReadNotices.Chat) -> Date? {
         guard let workspace else { return nil }
         let slack: TimeInterval = 10
-        let open = BotRoster.isInFront ? openKey : nil
+        let open = readingKey
         if let room = chat.room {
             if Self.groupKey(room) == open { return .now }
             guard let rooms = workspace.roster?.groupRooms, let read = rooms.readAt(room) else { return nil }
@@ -458,24 +490,41 @@ final class UnreadStore {
     /// The chats the app icon badge counts (`PushShared.recordUnread`): unread, unmuted, not on
     /// screen, not a hidden Bot, named every way a notice may name them.
     func badgeChats() -> [UnreadChat] {
-        guard let workspace else { return [] }
-        let open = openKey
+        let open = readingKey
         let hidden = hiddenBots
-        let botChats = workspace.roster?.botChats ?? [:]
-        return badges.keys.sorted().compactMap { key -> UnreadChat? in
-            guard counts(key, open: open, hidden: hidden) else { return nil }
-            if key.hasPrefix("bot:") {
-                let name = String(key.dropFirst(4))
-                return UnreadChat(key: key, ids: botChats.filter { $0.value == name }.keys.sorted(),
-                                  since: workspace.roster?.bot(named: name)?.chatActivity ?? .now)
-            }
-            if key.hasPrefix("group:") {
-                let id = String(key.dropFirst(6))
-                return UnreadChat(key: key, room: id, since: workspace.roster?.groupRooms.room(id)?.updatedAt ?? .now)
-            }
-            guard let session = workspace.session(forKey: key) else { return nil }
-            return UnreadChat(key: key, ids: Array(Set([session.id, key])).sorted(), since: session.lastActive ?? .now)
+        return badges.keys.sorted().compactMap { key in
+            counts(key, open: open, hidden: hidden) ? unreadChat(key) : nil
         }
+    }
+
+    /// The chats unread by their mark whose count isn't in yet, which the badge would count once
+    /// it is: what the extension already noted for them stays on the badge meanwhile
+    /// (`PushShared.recordUnread`).
+    func awaitingChats() -> [UnreadChat] {
+        let open = readingKey
+        let hidden = hiddenBots
+        return awaiting.sorted().compactMap { key in
+            BadgeScope.counts(key, isUnread: true, open: open, isMuted: mutes.isMuted(key), hiddenBots: hidden)
+                ? unreadChat(key) : nil
+        }
+    }
+
+    /// A chat as notices may name it: a Bot by its chats' ids, a group chat by its room, a chat by
+    /// its session's id and stable key.
+    private func unreadChat(_ key: String) -> UnreadChat? {
+        guard let workspace else { return nil }
+        let botChats = workspace.roster?.botChats ?? [:]
+        if key.hasPrefix("bot:") {
+            let name = String(key.dropFirst(4))
+            return UnreadChat(key: key, ids: botChats.filter { $0.value == name }.keys.sorted(),
+                              since: workspace.roster?.bot(named: name)?.chatActivity ?? .now)
+        }
+        if key.hasPrefix("group:") {
+            let id = String(key.dropFirst(6))
+            return UnreadChat(key: key, room: id, since: workspace.roster?.groupRooms.room(id)?.updatedAt ?? .now)
+        }
+        guard let session = workspace.session(forKey: key) else { return nil }
+        return UnreadChat(key: key, ids: Array(Set([session.id, key])).sorted(), since: session.lastActive ?? .now)
     }
 
     /// Every chat, Bot and group chat the app lists for this gateway: the badge never counts
@@ -539,10 +588,11 @@ final class UnreadStore {
     }
 
     /// What the badge counts and what's muted, as the plugin names them (`presence away`), so it
-    /// keeps the badge right while the app is away.
-    func badgeLists() -> (unread: AppPushClient.ChatLists, muted: AppPushClient.ChatLists) {
+    /// keeps the badge right while the app is away. `onBadge` is what the badge holds now: a chat
+    /// still being counted stays on the plugin's list when the extension noted it there.
+    func badgeLists(onBadge: [UnreadChat] = []) -> (unread: AppPushClient.ChatLists, muted: AppPushClient.ChatLists) {
         // The plugin counts ids: one per chat, the one its notices carry (the newest session).
-        let counted = badgeChats()
+        let counted = badgeChats() + awaitingChats().filter { chat in onBadge.contains { chat.isSameChat(as: $0) } }
         let unread = AppPushClient.ChatLists(
             chats: counted.compactMap { chat -> String? in
                 guard chat.room == nil else { return nil }
@@ -938,7 +988,7 @@ final class UnreadStore {
         PushShared.current.setMutes(ends, gateway: gatewayID)
         #if HERMES_PUSH
         // A muted chat leaves the app icon badge, an unmuted unread one comes back.
-        PushCenter.shared.unreadChanged(badgeChats(), countable: countableChats(), gateway: gatewayID)
+        PushCenter.shared.unreadChanged(badgeChats(), awaiting: awaitingChats(), countable: countableChats(), gateway: gatewayID)
         #endif
     }
 

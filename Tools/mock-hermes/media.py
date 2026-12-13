@@ -1,11 +1,14 @@
-"""Files Hermes sends in a reply (docs/chat.md §2, docs/inspector.md §2.8 and §2.9), for the
-combined mock, on top of inspector.py's project ("hermes-site").
+"""Files Hermes sends in a reply and the reply's other drawn parts (docs/chat.md §2, §3a, §3b,
+docs/inspector.md §2.8 and §2.9), for the combined mock, on top of inspector.py's project
+("hermes-site").
 
 - The files, in the project's `out/` folder, listed by `/api/fs/list` and read by
   `/api/fs/download` with their real types: a picture drawn here (`chart.png`), the mock's short
   clip (`walkthrough.mp4`), a one-page PDF (`brief.pdf`), a Word document (`launch-plan.docx`),
-  an OpenDocument text (`notes.odt`, which Quick Look doesn't draw) and an 18 MB PDF
-  (`scan.pdf`, over read-data-url's limit). All of them are made here, stdlib only.
+  an OpenDocument text (`notes.odt`, which Quick Look doesn't draw), a spreadsheet
+  (`budget.xlsx`), an archive (`site-export.zip`) and an 18 MB PDF (`scan.pdf`, over
+  read-data-url's limit). All of them are made here, stdlib only. `old-draft.pdf` is never there:
+  download and HEAD answer 404 `File not found`.
 - `POST /api/files/ticket {route: download|stream, path, profile?, session_id?}` -> `{"ticket"}`
   with `Cache-Control: no-store`, as Hermes mints one (hermes_cli/web_routers/files.py). A
   download ticket admits three requests of `/api/fs/download` with exactly that query (plus
@@ -16,17 +19,27 @@ combined mock, on top of inspector.py's project ("hermes-site").
   too large` over 16 MB (`WEBAPP_ATTACHMENT_MAX_BYTES`), and download's 400, 403 and 404.
 
 Scripted chat turn (on top of chats.py and inspector.py) by message content:
-  "attachments" -> a reply whose `MEDIA:` lines send each of those files, with a fenced code
-                   block that shows a `MEDIA:` line as written (it stays code, never a file)
+  "attachments" -> a reply whose `MEDIA:` lines send each of those files and one that's gone,
+                   with a fenced code block that shows a `MEDIA:` line as written (it stays
+                   code, never a file)
   "the chart"   -> a reply that ends with the picture alone, so the chat list and notifications
                    show a sent file as the reply's last line
   "preview /<path>" -> opens that gateway file in the Preview (`preview.open`), as inspector.py's
                    "preview http://…" opens a page
+  "math"        -> display formulas (`$$`, `\\[`), one that doesn't parse, and inline `$` left as
+                   words (§3a)
+  "mermaid"     -> a flowchart drawn offline and a kind it doesn't draw, shown as its source
+  "svg"         -> a small SVG with a script and an event handler the app strips, and one too
+                   broken to draw
+  "links"       -> one link to each service the app knows, as cards, and a plain link
+  "preview"     -> (any other message with the word) a reply that shows the project's beta page
+                   inline (`::preview{file=…}`, asked once per chat, §3b)
 """
 
 import base64
 import io
 import pathlib
+import re
 import secrets
 import threading
 import time
@@ -51,6 +64,8 @@ TYPES = {
     "pdf": "application/pdf",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "odt": "application/vnd.oasis.opendocument.text",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "zip": "application/zip",
 }
 
 
@@ -75,6 +90,9 @@ def install(backend_globals, chats_module, inspector_module):
             return run_attachments_turn(sid, text, chart_answer())
         if lower.startswith("preview /"):
             return I.run_open_turn(sid, text)
+        for word, answer in RICH:
+            if re.search(rf"\b{word}\b", lower) and not lower.startswith("preview http"):
+                return run_attachments_turn(sid, text, answer())
         return original(sid, text)
 
     C.run_chat_turn = run_chat_turn
@@ -187,6 +205,8 @@ FILES = {
     "out/launch-plan.docx": lambda: docx(["Launch plan", "Week 1: invite the first hundred people.",
                                           "Week 2: open the waitlist."]),
     "out/notes.odt": lambda: odt(["Meeting notes", "The beta page goes live on Monday."]),
+    "out/budget.xlsx": lambda: zipped({"xl/workbook.xml": "<workbook/>", "[Content_Types].xml": "<Types/>"}),
+    "out/site-export.zip": lambda: zipped({"index.html": "<!doctype html><title>Hermes Site</title>"}),
     "out/scan.pdf": lambda: pdf(["A scanned contract"], pad=18 * 1024 * 1024),
 }
 
@@ -290,13 +310,89 @@ def attachments_answer():
         f"MEDIA:{root}/out/walkthrough.mp4\n"
         f"MEDIA:{root}/out/brief.pdf\n"
         f"MEDIA:{root}/out/launch-plan.docx\n"
-        f"MEDIA:{root}/out/notes.odt\n\n"
+        f"MEDIA:{root}/out/notes.odt\n"
+        f"MEDIA:{root}/out/budget.xlsx\n"
+        f"MEDIA:{root}/out/site-export.zip\n"
+        f"MEDIA:{root}/out/old-draft.pdf\n\n"
         "To send a file yourself, put a line like this in a reply:\n\n"
         "```text\n"
         "MEDIA:/path/to/file.png\n"
         "```\n\n"
         "The PDF and the plan open beside the chat; the notes are an OpenDocument file, so save a copy to open them."
     )
+
+
+def math_answer():
+    return (
+        "The Gaussian integral:\n\n"
+        "$$\n\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}\n$$\n\n"
+        "And the quadratic formula:\n\n"
+        "\\[ x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a} \\]\n\n"
+        "This one is cut short, so it shows as written:\n\n"
+        "$$\n\\frac{1}{\n$$\n\n"
+        "Prices like $5 and $10 stay words."
+    )
+
+
+def mermaid_answer():
+    return (
+        "How the beta ships:\n\n"
+        "```mermaid\n"
+        "flowchart LR\n"
+        "  brief[Brief] --> review{Approved?}\n"
+        "  review -->|Yes| build(Build the page)\n"
+        "  review -.->|No| brief\n"
+        "  build ==> launch([Launch])\n"
+        "```\n\n"
+        "And the schedule, which the app shows as its source:\n\n"
+        "```mermaid\n"
+        "gantt\n"
+        "  title Beta\n"
+        "  Build :a1, 2026-01-05, 5d\n"
+        "```"
+    )
+
+
+def svg_answer():
+    return (
+        "The new badge:\n\n"
+        "```svg\n"
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120">'
+        '<script>alert(1)</script>'
+        '<circle cx="60" cy="60" r="52" fill="#2b3a67" onclick="alert(2)"/>'
+        '<path d="M38 62 L54 78 L84 44" stroke="#ffffff" stroke-width="10" fill="none" stroke-linecap="round"/>'
+        "</svg>\n"
+        "```\n\n"
+        "And one that's broken:\n\n"
+        "```svg\n"
+        '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"\n'
+        "```"
+    )
+
+
+def links_answer():
+    return (
+        "Everything from the launch thread:\n\n"
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=84s\n\n"
+        "https://vimeo.com/76979871\n\n"
+        "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M\n\n"
+        "https://soundcloud.com/studio/launch-mix\n\n"
+        "https://github.com/example/hermes-site/pull/42\n\n"
+        "https://www.bilibili.com/video/BV1GJ411x7h7\n\n"
+        "And the notes, as a plain link: https://example.com/notes"
+    )
+
+
+def preview_answer():
+    return (
+        "Here's the beta page as it stands:\n\n"
+        f'::preview{{file="{I.ROOT}/public/beta.html" title="Hermes Site beta"}}\n\n'
+        "Tell me what to change."
+    )
+
+
+RICH = [("math", math_answer), ("mermaid", mermaid_answer), ("svg", svg_answer), ("links", links_answer),
+        ("preview", preview_answer)]
 
 
 def chart_answer():

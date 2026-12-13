@@ -227,6 +227,9 @@ struct MarkdownBlockView: View, Equatable {
         case .paragraph(let inlines):
             if let source = Self.standaloneImage(inlines) {
                 MarkdownImage(source: source)
+            } else if let card = ReplyCard(paragraph: inlines), Self.drawsAsCard(card) {
+                // A file Hermes sends or a known service's link (`docs/chat.md` §3a).
+                ReplyCardView(card: card)
             } else if InlineRenderer.mayName(inlines) {
                 // Only a paragraph that can name a Bot or a file reads what the chat can name:
                 // the others don't redraw when that changes, as the roster and the commands
@@ -311,6 +314,12 @@ struct MarkdownBlockView: View, Equatable {
         var body: some View {
             MarkdownBlockView.paragraph(InlineRenderer.attributed(inlines, vocabulary: references.vocabulary), font: bodyFont, sentence: sentence, names: true)
         }
+    }
+
+    /// Files and service links become cards; a picture is `standaloneImage`'s.
+    static func drawsAsCard(_ card: ReplyCard) -> Bool {
+        if case .picture = card { return false }
+        return true
     }
 
     /// A paragraph that is nothing but one image renders the image itself.
@@ -638,6 +647,8 @@ private struct FencedCode: View {
         } else if let echo = ReplySplitter.echoedWidget(language: language, code: code),
                   let result = host?.store.result(echo.id), result.rev >= echo.rev {
             WidgetSlot(directive: WidgetDirective(id: echo.id))
+        } else if let rich = RichBlock(language: language, code: code) {
+            RichBlockView(block: rich)
         } else {
             CodeBlockView(language: language, code: code)
         }

@@ -51,6 +51,14 @@ extension BackendClient {
         return (data, type)
     }
 
+    /// A file's size without reading it (`HEAD /api/fs/download`), for a reply's file card
+    /// (docs/chat.md §3a); nil when the server gives none. A file that's gone throws
+    /// `Failure.http(404, _)`, the same refusal a download gets.
+    public func fileSize(_ path: String, profile: String? = nil) async throws -> Int64? {
+        let (_, head) = try await restResponse("api/fs/download", method: "HEAD", query: Self.query(["path": path, "profile": profile]))
+        return head.value(forHTTPHeaderField: "Content-Length").flatMap { Int64($0) }
+    }
+
     /// The repository a path is in (`GET /api/fs/git-root`); nil outside one.
     public func gitRoot(of path: String, profile: String? = nil) async throws -> String? {
         try await rest("api/fs/git-root", query: Self.query(["path": path, "profile": profile]))["root"]?.stringValue

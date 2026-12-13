@@ -99,6 +99,23 @@ final class BotRoster {
         // Hidden or shown again: a hidden Bot's news leaves the badge, a shown one's comes back.
         didSet { if hiddenBots.map(\.name) != oldValue.map(\.name) { workspace?.unread.update() } }
     }
+    /// The sections Desktop put the shown Bots in, in `profiles.list` order
+    /// (`docs/bots-groups-skills.md` §1.2a). Hidden Bots stay under "Hidden · N".
+    var sections: RosterSections {
+        RosterSections(listing: profiles.filter { !$0.meta.isHidden }.map(\.meta))
+    }
+    /// The sections folded on this device, remembered per gateway.
+    private(set) var folds = RosterFolds() {
+        didSet { UserDefaults.standard.set(Array(folds.folded).sorted(), forKey: Self.foldsKey(botID)) }
+    }
+
+    func toggleFold(_ section: RosterSection) {
+        folds.toggle(section)
+    }
+
+    func setFolded(_ section: RosterSection, _ fold: Bool) {
+        folds.setFolded(section, fold)
+    }
     /// Where the list came from (`RosterLoad`): the device's copy at a launch, then the gateway's.
     private(set) var load = RosterLoad()
     /// There are Bots to show, from the gateway or, while it loads, from the device's copy.
@@ -298,6 +315,7 @@ final class BotRoster {
         self.store = store
         self.client = Self.makeClient(botID: botID, link: link, credential: credential, store: store)
         watermarks = UserDefaults.standard.dictionary(forKey: Self.watermarkKey(botID)) as? [String: Double] ?? [:]
+        folds = RosterFolds(folded: Set(UserDefaults.standard.stringArray(forKey: Self.foldsKey(botID)) ?? []))
         #if os(macOS)
         // Coming to the front with a Bot Chat open is reading it (`isInFront`).
         activationObserver = NotificationCenter.default.addObserver(
@@ -357,6 +375,7 @@ final class BotRoster {
     }
 
     private static func watermarkKey(_ id: UUID) -> String { "botWatermarks.\(id.uuidString)" }
+    private static func foldsKey(_ id: UUID) -> String { "rosterFolds.\(id.uuidString)" }
 
     // MARK: - Roster
 
@@ -2187,9 +2206,8 @@ final class BotRoster {
         checkReadElsewhere()
     }
 
-    /// - Parameter share: tell Hermes and the other devices. A Bot writing in a chat left open on a
-    ///   Mac behind other apps is read here, but nobody saw it (`isInFront`).
-    func markRead(_ name: String, share: Bool = true) {
+    /// Read now, here and on every device.
+    func markRead(_ name: String) {
         if unread.contains(name) { unread.remove(name) }
         if markedUnread.contains(name) {
             markedUnread.remove(name)
@@ -2201,7 +2219,7 @@ final class BotRoster {
             watermarks[name] = active
             UserDefaults.standard.set(watermarks, forKey: Self.watermarkKey(botID))
         }
-        if share { shareRead(bot) }
+        shareRead(bot)
     }
 
     /// Tells Hermes the Bot Chat was read (the mark Hermes Desktop keeps), so the person's other
@@ -2443,7 +2461,9 @@ final class BotRoster {
         workspace?.activity.botReplied(name)
         Task {
             await refresh()
-            if openBot == name { markRead(name, share: Self.isInFront) }
+            // Only while someone can be reading it: a Bot writing in a chat left open in the
+            // background, behind other apps or a locked screen is news (`docs/inbox.md` §4).
+            if openBot == name, Self.isInFront { markRead(name) }
         }
     }
 

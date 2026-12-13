@@ -110,12 +110,16 @@ class MediaRoutes(unittest.TestCase):
         sent = [line[len("MEDIA:"):] for line in reply.splitlines() if line.startswith("MEDIA:")]
         fenced = reply.split("```text\n", 1)[1].split("```", 1)[0]
         self.assertEqual(fenced, "MEDIA:/path/to/file.png\n")
-        self.assertEqual(sent[:5], [f"{ROOT}/out/{name}" for name in
-                                    ("chart.png", "walkthrough.mp4", "brief.pdf", "launch-plan.docx", "notes.odt")])
-        for path in sent[:5]:
+        self.assertEqual(sent[:-1], [f"{ROOT}/out/{name}" for name in
+                                ("chart.png", "walkthrough.mp4", "brief.pdf", "launch-plan.docx", "notes.odt",
+                                 "budget.xlsx", "site-export.zip", "old-draft.pdf")])
+        for path in sent[:-2]:
             status, _type, data = self.download({"path": path})
             self.assertEqual(status, 200, path)
             self.assertGreater(len(data), 100, path)
+        # The last one is gone, so its card says so.
+        status, _type, _data = self.download({"path": sent[-2]})
+        self.assertEqual(status, 404)
 
     def test_the_chart_turn_ends_with_the_picture(self):
         _events, reply = self.turn("Send me the chart.")
@@ -127,6 +131,46 @@ class MediaRoutes(unittest.TestCase):
         opened = [event["payload"]["url"] for event in events if event["type"] == "preview.open"]
         self.assertEqual(opened, [path])
 
+    def test_the_math_turn_sends_display_formulas_and_leaves_prices_alone(self):
+        _events, reply = self.turn("Show me some math.")
+        self.assertIn("$$\n\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}\n$$", reply)
+        self.assertIn("\\[ x = \\frac{-b", reply)
+        self.assertIn("$$\n\\frac{1}{\n$$", reply)
+        self.assertIn("$5 and $10", reply)
+
+    def test_the_mermaid_turn_sends_a_flowchart_and_a_kind_the_app_shows_as_source(self):
+        _events, reply = self.turn("Draw the mermaid chart.")
+        fences = reply.split("```mermaid\n")[1:]
+        self.assertEqual([fence.split("\n", 1)[0] for fence in fences], ["flowchart LR", "gantt"])
+
+    def test_the_svg_turn_sends_a_script_to_strip_and_a_broken_one(self):
+        _events, reply = self.turn("Make the badge as an svg.")
+        fences = [fence.split("```", 1)[0] for fence in reply.split("```svg\n")[1:]]
+        self.assertEqual(len(fences), 2)
+        self.assertIn("<script>", fences[0])
+        self.assertIn('onclick="', fences[0])
+        self.assertNotIn("</svg>", fences[1])
+
+    def test_the_links_turn_puts_each_service_alone_in_its_paragraph(self):
+        _events, reply = self.turn("Send me the links from the launch.")
+        alone = [part for part in reply.split("\n\n") if part.startswith("https://")]
+        hosts = [urllib.parse.urlsplit(part).hostname for part in alone]
+        self.assertEqual(hosts, ["www.youtube.com", "vimeo.com", "open.spotify.com", "soundcloud.com", "github.com",
+                                 "www.bilibili.com"])
+        self.assertIn("as a plain link: https://example.com/notes", reply)
+
+    def test_widget_links_still_sends_the_widget(self):
+        _events, reply = self.turn("Show the widget links.")
+        # The widget's words reach the chat; the links reply never does.
+        self.assertIn("Sales:", reply)
+        self.assertNotIn("youtube", reply)
+
+    def test_the_preview_turn_names_the_beta_page_inline(self):
+        _events, reply = self.turn("Show me a preview of the beta page.")
+        self.assertIn(f'::preview{{file="{ROOT}/public/beta.html" title="Hermes Site beta"}}', reply)
+        status, content_type, _data = self.download({"path": f"{ROOT}/public/beta.html"})
+        self.assertEqual((status, content_type.split(";")[0]), (200, "text/html"))
+
     # ------------------------------------------------------------ the files
 
     def test_each_file_reads_with_its_type(self):
@@ -136,6 +180,8 @@ class MediaRoutes(unittest.TestCase):
             "out/brief.pdf": ("application/pdf", b"%PDF-1.4"),
             "out/launch-plan.docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", b"PK"),
             "out/notes.odt": ("application/vnd.oasis.opendocument.text", b"PK"),
+            "out/budget.xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", b"PK"),
+            "out/site-export.zip": ("application/zip", b"PK"),
         }
         for key, (content_type, magic) in expected.items():
             status, got, data = self.download({"path": f"{ROOT}/{key}"})
@@ -174,6 +220,14 @@ class MediaRoutes(unittest.TestCase):
         with urllib.request.urlopen(request, timeout=10) as response:
             self.assertEqual(int(response.headers["Content-Length"]), len(data))
             self.assertEqual(response.read(), b"")
+
+    def test_head_of_a_missing_file_is_not_found(self):
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/fs/download?path={ROOT}/out/old-draft.pdf",
+                                         method="HEAD")
+        request.add_header("X-Hermes-Session-Token", TOKEN)
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=10)
+        self.assertEqual(caught.exception.code, 404)
 
     def test_other_project_files_still_download(self):
         status, content_type, _data = self.download({"path": f"{ROOT}/media/walkthrough.mp4"})
