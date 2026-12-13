@@ -123,11 +123,12 @@ design's component names, used in code comments.
 ## 4. The queue (Send Next)
 
 - **Where:** at the top of the composer (`queueTray`). The header says what the queue waits for
-  (`UpNextWait`), with Clear:
+  (`UpNextWait`), with Clear (not while a message is being edited, when it reads just "Up next"):
 
   | The chat | "Up next · …" |
   |---|---|
   | A turn runs, finishes or stops here | "sends when this reply is done" |
+  | Stop paused the queue (§4c) | "paused after Stop", with Resume |
   | Nothing runs and the queue waits for a Send (after Stop, or only Not sent and Maybe sent messages wait) | "Send sends the first" |
   | The gateway can't be reached | "sends when <gateway> is back" |
   | Every message is Not sent or Maybe sent, while a turn runs | "waits for you to send" |
@@ -147,21 +148,16 @@ design's component names, used in code comments.
   sent**), and a refusal only the gateway can settle (Hermes's words). Not sent and Maybe sent go
   only with a Send. The reason is kept with the queue across a relaunch; a refusal isn't (the
   next send asks Hermes again). Items are numbered
-  in send order (`queueItem`: number, one line of text or the file name or "Photo", a paperclip
-  if it has attachments, a drag handle). A message with quotes shows a line above its text with
-  the first quote's author and words, and "+N" for the others (`queueItemQuoted`). Three show;
-  more fold into "+N more", which shows them all.
+  in send order (`queueItem`: number, up to four lines of text or the file name or "Photo", a
+  paperclip if it has attachments, Edit and Remove (§4b), a drag handle). A message with quotes
+  shows a line above its text with the first quote's author and words, and "+N" for the others
+  (`queueItemQuoted`). Three show; more fold into "+N more", which shows them all.
 - **Actions:**
   - Drag to reorder.
-  - Tap to edit (`composerQueueEditing`): the item leaves the queue while it is in the field, its
-    attachments and skills come with it, its quotes go back in the reply bar and its own words in
-    the field, and anything already typed or quoted is set aside until it goes. The strip says
-    "Editing queued message 2 · Send puts it back", and Send returns it to its place; the close
-    button puts it back unchanged. Picking another mode on the chip while editing sends it now
-    that way instead. Edited down to attachments with no words, it goes without its quotes, which
-    stay in the bar; what was set aside comes back beside them, while the bar has room.
+  - Tap the row, or its Edit button, to edit it in the field (§4b).
+  - Remove on the row takes it out, with Undo (§4b).
   - Long press (`queueItemMenu`): Edit, Steer Now (sends it as a steer into the running turn; Send
-    Now when nothing runs), Move to Top, Remove.
+    Now when nothing runs), Move to Top, Remove. While paused after Stop, Remove only (§4c).
 - **Draining:** when the turn has settled (`session.info {running: false}` over the gateway
   protocol, the run's end over the API server) the first item goes as the next turn. Over the
   gateway protocol it is sent with `prompt.submit {queued: true}`, so Hermes never turns it into a
@@ -180,8 +176,9 @@ design's component names, used in code comments.
   stopped 2 helpers and declined the approval Hermes was waiting on.", `StopReceipt`). The session
   authority stops only the turn on screen (Stop names its `execution_generation`) and keeps its
   queue, which runs once the turn ends; its helpers keep running, so there is no receipt. Over the API
-  server Stop ends only that run: other runs Hermes queued still run. The tray stays, and Send with an
-  empty field sends the first item. The next turn that starts resumes draining. A message sent
+  server Stop ends only that run: other runs Hermes queued still run. The tray stays, paused (§4c),
+  and Resume or Send with an empty field sends the first item. The next turn that starts resumes
+  draining. A message sent
   with Send while the turn is still stopping goes to Up Next, and the queue drains when it ends.
 - **Survives:** the queue is kept per chat on the device (Application Support, in the app's own
   folder on the Mac, `FollowUpQueues/<chat>/`, attachments included) and survives app restarts. It
@@ -221,17 +218,74 @@ hardware keyboard (iPad, or an iPhone with one): Return sends in the default mod
 the mode menu while a turn runs (when the chat has more than one mode), and ⌘Return sends as Send
 Next while a turn runs, or sends normally otherwise. With no turn running, ⌥Return is a new line.
 
+## 4b. Edit and Remove
+
+Every message in Up Next that the app holds has **Edit** and **Remove** on its row, between the
+message and the drag handle (`queueItemTouch`, `queueItemMac`). What the gateway holds itself stays
+read-only.
+
+- **iPhone and iPad:** both are always shown, 44 × 44 pt targets with secondary-text glyphs (Remove
+  is not red), and the row is at least 44 pt tall. At the accessibility text sizes the message
+  takes the row's width, shows two lines, and the buttons move to a line of their own below it;
+  the rows scroll inside 200 pt, so the field and the chat stay on screen. The header's title
+  wraps whole on its own line, with Resume and Clear on a line below it. No swipe actions.
+- **Mac:** both are 24 × 24 pt, shown while the pointer is over the row or the row has keyboard
+  focus, with their space kept while hidden so the text never moves; they carry the tooltips
+  "Edit" and "Remove". The hovered row's fill is raised. A row takes keyboard focus (a 3 pt focus
+  ring): Return edits, Delete removes, Up and Down move between rows. Click edits.
+- **Editing** (`composerQueueEditing`, `queueItemEditing`): the message stays in its place in the
+  queue, outlined in ink with an ink number, its text dimmed, "Editing" with a pencil where the
+  buttons were, and no handle. It is never sent while it is in the field (`UpNext.next` skips it),
+  and Steer Now, Move and Remove refuse it. Its attachments and skills come into the field, its
+  quotes go back in the reply bar and its own words in the field, and anything already typed or
+  quoted is set aside until the edit ends. The strip reads "Editing message 2 in Up Next · Send
+  saves it" (spoken "Editing message 2 in Up Next. Send saves it"). Send saves it in place; if
+  it is no longer in the queue, it goes last. The strip's ✕ ("Cancel editing") and Escape leave
+  it unchanged and bring back what was set aside. Picking another mode on the chip sends it now
+  that way instead, out of the queue. Edited down to attachments with no words, it goes without
+  its quotes, which stay in the bar; what was set aside comes back beside them, while the bar has
+  room.
+- **Remove** (`queueItemRemoved`): the row becomes "Message 2 removed" with **Undo**, which puts it
+  back in its place. Undo lasts 5 s (`UpNext.undoWindow`), or until the queue changes (a message
+  sent, added, moved or removed), then the placeholder folds away; rows behind it keep their numbers
+  until then. Removing the last message keeps the tray with its Undo. On the Mac ⌘Z also undoes it
+  while the placeholder shows. Remove is local: the app never sent the message, so no gateway call
+  is made (`UpNextRemoval`).
+- **Races:** the message in the field can't start sending, so an edit never saves over a message
+  that went. Remove of a message that has already gone does nothing, and Undo never puts back a
+  message once the queue has changed. Should the edited message leave the queue some other way,
+  Send saves it as the last message.
+
+## 4c. Paused after Stop
+
+Stop pauses Up Next (`queuePaused`) unless a message was sent while it stopped. The header reads
+"Up next · paused after Stop" with **Resume** and Clear. Rows dim and offer **Remove only**: no
+Edit, no reorder, no Steer Now, and tapping a row does nothing. iPhone and iPad rows leave the
+pause to the header; Mac rows keep a "Paused" label. Resume is a Send with an empty field, by one
+rule (`UpNext.resume`) whether or not the stopped turn has ended: once nothing holds the chat and
+the gateway is reachable, it sends the first message, also one marked Not sent, Maybe sent or
+cleared by Stop, and skips the one being edited. Tapped while the turn still stops, it does so
+when the turn ends. When nothing can go then, it only lifts the pause and Up Next drains as
+usual. The next turn that starts also resumes it. Hermes Agent has no paused queue of its own (no
+`queue_held`), so this is the app's own queue only.
+
 ## 5. Accessibility
 
 - The mode chip reads "Send mode, Steer, button". The menu options read their title and detail,
   and the current one is selected.
-- The queue tray is a container labelled "Up next". Each item reads "2. the message" (with quotes,
-  "2. Quote from Hermes: the passage, and 1 more. the message"; ", with
-  attachments" when it has them, ", not sent" or ", maybe sent" when it waits for a Send, then the
-  line that says why it's there), with the hint "Edits the message" and the actions "Move up",
-  "Move down", "Steer Now" (while a turn runs) and "Remove". The drag handle, number badge and
-  paperclip are hidden from VoiceOver. A held gateway item has the hint "Waiting on <gateway>; it
-  can't be changed here".
+- The queue tray is a container labelled "Up next"; its header reads "Up next, paused after Stop"
+  while paused, and Resume has the hint "Sends the first message". Each item reads "2. the
+  message" (with quotes, "2. Quote from Hermes: the passage, and 1 more. the message"; ", 1 file"
+  when it has attachments, ", not sent" or ", maybe sent" when it waits for a Send, ", editing"
+  or ", paused", then the line that says why it's there), with the hint "Edits the message." and
+  the actions Edit, Remove, Move up, Move down and Steer Now (while a turn runs). A paused row has
+  no hint and Remove only; the row being edited has none. Edit and Remove are also buttons of
+  their own, "Edit message 2" and "Remove message 2". The drag handle, number badge and paperclip
+  are hidden from VoiceOver. A held gateway item has the hint "Waiting on <gateway>; it can't be
+  changed here".
+- Remove announces "Message 2 removed" and moves VoiceOver to Undo, which reads "Undo, puts message
+  2 back". The editing strip's ✕ reads "Cancel editing". With Reduce Motion rows fade without
+  sliding, and a dragged or moved row takes its place without a spring.
 - Bubble captions are read before the message ("Steer, read after Listed snapshots: Skip the
   snapshots from this week").
 
@@ -243,7 +297,11 @@ Next while a turn runs, or sends normally otherwise. With no turn running, ⌥Re
 - With three queued messages, they send one per turn, in tray order, after reordering.
 - A steer the turn can't take goes first in Up Next, its row saying why; one whose answer was lost
   and never read ends as `steerMissed`. Never silently lost, never sent twice.
-- Stop leaves the queue intact, gives back what the gateway held (Not sent), and Send then sends the first item.
+- Stop leaves the queue intact and paused, gives back what the gateway held (Not sent), and Resume
+  or Send then sends the first item. While paused, rows offer Remove only.
+- Editing a queued message keeps its place and number; it never sends while in the field. Send
+  saves it, ✕ or Escape leave it as it was, and the draft set aside comes back either way.
+- Remove shows "Message 2 removed" with Undo for 5 s; Undo puts it back in its place.
 - Up Next never says "sends when this reply is done" with no reply running or above messages that only go with a Send.
 - A steer Hermes carries into the next turn shows as that turn's message, once, even when the turn
   says nothing for seconds (a steer with "quietly" in it, `docs/development.md`): never missed,

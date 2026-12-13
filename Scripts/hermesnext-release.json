@@ -1,6 +1,6 @@
 {
-  "version": "1.0.34",
-  "build": 34,
-  "upstream_sha": "44533cf",
-  "notes": "Sync upstream vburojevic/hermes through 44533cf (Hermes 1.0 GUI chat classification, Bot Chat session.mutate compaction, voice working sound & end-call by voice, Skills on/off toggle), add Chinese voice end-call phrase support, translate all 26 newly added/remaining upstream UI strings into Simplified Chinese, and document disabled upstream CI workflow conventions."
+  "version": "1.0.35",
+  "build": 35,
+  "upstream_sha": "0a1ccde",
+  "notes": "Sync upstream vburojevic/hermes @ 0a1ccde (Up Next row Edit & Remove with Undo and Resume fixes), fix TalkEars Chinese voice barge-in & stop-phrase detection (CJK filler bug + Chinese stop/backchannel words), translate all 13 new Up Next UI strings, and validate all zh-Hans-*.json overlay catalogs in CI."
 }

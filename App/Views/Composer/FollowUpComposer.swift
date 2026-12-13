@@ -138,29 +138,53 @@ private struct MenuRowStyle: ButtonStyle {
 
 // MARK: - Queue tray
 
-/// Messages waiting for the reply to finish (`queueTray`), in send order. Drag to reorder, tap
-/// to edit, long-press (right-click) for more. What the gateway holds itself is listed first,
-/// read-only.
+/// Messages waiting for the reply to finish (`queueTray`), in send order. Each row the app can
+/// change has Edit and Remove on it (§4b); drag to reorder, tap to edit, long-press (right-click)
+/// for more. What the gateway holds itself is listed first, read-only. Stop pauses it (§4c).
 struct QueueTray: View {
     let conversation: ConversationModel
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showsAll = false
+    /// The row the keyboard is on (Mac): Tab and the arrow keys move it.
+    @FocusState private var focusedRow: QueuedFollowUp.ID?
 
     private static let visibleCount = 3
+    /// The most the rows take at the accessibility sizes before they scroll: one whole row,
+    /// so the field and the chat above stay on screen.
+    private static let accessibilityRowsHeight: CGFloat = 200
+
+    /// At the accessibility sizes on iPhone and iPad the rows scroll inside a capped height and
+    /// the header's buttons move to a line of their own, as a row's do.
+    private var usesAccessibilityLayout: Bool {
+        #if os(macOS)
+        false
+        #else
+        dynamicTypeSize.isAccessibilitySize
+        #endif
+    }
 
     private var held: [String] { conversation.gatewayQueued }
     private var items: [QueuedFollowUp] { conversation.queue }
-    private var total: Int { held.count + items.count }
+    private var removal: UpNextRemoval<QueuedFollowUp>? { conversation.removedQueued }
     private var isEditing: Bool { conversation.editingQueued != nil }
+    private var isPaused: Bool { conversation.upNextWait == .paused }
+
+    /// The app's rows in order, with the place of a message just removed while it offers Undo.
+    private var entries: [Entry] {
+        var entries = items.enumerated().map { Entry.item($1, index: $0) }
+        if let removal { entries.insert(.removed(removal), at: min(removal.index, entries.count)) }
+        return entries
+    }
 
     /// Rows shown: the gateway's first, then the app's, up to three unless opened.
-    private var shownItems: [QueuedFollowUp] {
+    private var shownEntries: [Entry] {
         let room = showsAll ? Int.max : max(0, Self.visibleCount - held.count)
-        return Array(items.prefix(room))
+        return Array(entries.prefix(room))
     }
 
     private var hiddenCount: Int {
-        showsAll ? 0 : max(0, total - Self.visibleCount)
+        showsAll ? 0 : max(0, held.count + entries.count - Self.visibleCount)
     }
 
     /// What the queue waits for (`UpNextWait`): never "when this reply is done" with no reply
@@ -169,6 +193,8 @@ struct QueueTray: View {
         switch conversation.upNextWait {
         case .editing:
             return nil
+        case .paused:
+            return String(localized: "paused after Stop")
         case .chat:
             // Another Hermes process holds the chat (a Bot answering another Bot, a routine).
             switch conversation.chatHolder {
@@ -226,21 +252,46 @@ struct QueueTray: View {
                     .padding(.horizontal, 4)
                     .transition(.opacity)
             }
+            if usesAccessibilityLayout {
+                ScrollView {
+                    rows
+                }
+                .frame(maxHeight: Self.accessibilityRowsHeight)
+                .fixedSize(horizontal: false, vertical: true)
+                .scrollBounceBehavior(.basedOnSize)
+            } else {
+                rows
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Up next")
+    }
+
+    /// The gateway's rows, the app's and "+n more".
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(held.prefix(showsAll ? held.count : Self.visibleCount).enumerated()), id: \.offset) { index, text in
                 HeldRow(order: index + 1, text: text, gateway: conversation.gatewayName)
             }
-            ForEach(shownItems) { item in
-                let index = items.firstIndex(of: item) ?? 0
-                // The message being edited keeps its number; the others keep theirs.
-                let skipsEdited = conversation.editingQueued.map { index >= $0.index } ?? false
-                QueueRow(
-                    order: held.count + index + 1 + (skipsEdited ? 1 : 0),
-                    item: item,
-                    isFirst: index == 0,
-                    isLast: index == items.count - 1,
-                    conversation: conversation
-                )
-                .transition(ComposerView.rowAppears)
+            ForEach(shownEntries) { entry in
+                switch entry {
+                case .item(let item, let index):
+                    QueueRow(
+                        order: UpNext.number(at: index, gatewayHeld: held.count, removedAt: removal?.index),
+                        item: item,
+                        isFirst: index == 0,
+                        isLast: index == items.count - 1,
+                        conversation: conversation,
+                        focusedRow: $focusedRow,
+                        moveFocus: { moveFocus(from: item.id, by: $0) }
+                    )
+                    .transition(ComposerView.rowAppears)
+                case .removed(let removal):
+                    RemovedRow(order: conversation.removedNumber(removal)) {
+                        conversation.undoRemoveQueued()
+                    }
+                    .transition(ComposerView.rowAppears)
+                }
             }
             if hiddenCount > 0 {
                 Button {
@@ -256,12 +307,34 @@ struct QueueTray: View {
                 .buttonStyle(.plain)
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Up next")
     }
 
+    /// The title and its buttons on one line; at the accessibility sizes the title takes the
+    /// width, whole, and Resume and Clear sit on a line below it, so neither is cut or broken.
     private var header: some View {
-        HStack(spacing: 6) {
+        Group {
+            if usesAccessibilityLayout {
+                VStack(alignment: .leading, spacing: 2) {
+                    title
+                    if hasHeaderButtons {
+                        HStack(spacing: 20) {
+                            Spacer(minLength: 0)
+                            headerButtons
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 12) {
+                    title
+                    headerButtons
+                }
+            }
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private var title: some View {
+        HStack(alignment: usesAccessibilityLayout ? .firstTextBaseline : .center, spacing: 6) {
             Image(systemName: "clock")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Theme.secondaryText)
@@ -274,33 +347,119 @@ struct QueueTray: View {
             }
             .font(.footnote.weight(.semibold))
             .foregroundStyle(Theme.secondaryText)
-            .lineLimit(1)
+            .lineLimit(usesAccessibilityLayout ? nil : 1)
+            .fixedSize(horizontal: false, vertical: usesAccessibilityLayout)
             .frame(maxWidth: .infinity, alignment: .leading)
-            if !items.isEmpty, !isEditing {
-                Button("Clear") {
-                    conversation.clearQueue()
-                }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(Theme.secondaryText)
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear the queue")
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spokenHeader)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var showsResume: Bool { isPaused && !items.isEmpty }
+    private var showsClear: Bool { !items.isEmpty && !isEditing }
+    private var hasHeaderButtons: Bool { showsResume || showsClear }
+
+    /// Each keeps its word whole on one line.
+    @ViewBuilder private var headerButtons: some View {
+        if showsResume {
+            Button {
+                conversation.resumeQueue()
+            } label: {
+                headerButtonLabel("Resume")
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Theme.ink)
+            .buttonStyle(.plain)
+            .accessibilityHint("Sends the first message")
+        }
+        if showsClear {
+            Button {
+                conversation.clearQueue()
+            } label: {
+                headerButtonLabel("Clear")
+            }
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(Theme.secondaryText)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Clear the queue")
+        }
+    }
+
+    private func headerButtonLabel(_ word: LocalizedStringKey) -> some View {
+        Text(word)
+            .lineLimit(1)
+            .fixedSize()
+            .frame(minHeight: usesAccessibilityLayout ? 44 : nil)
+            .contentShape(Rectangle())
+    }
+
+    /// The header as VoiceOver reads it: its own sentence, never the shown line split at "·".
+    private var spokenHeader: String {
+        switch conversation.upNextWait {
+        case .paused: String(localized: "Up next, paused after Stop")
+        default: subtitle.map { String(localized: "Up next, \($0)") } ?? String(localized: "Up next")
+        }
+    }
+
+    /// Up and Down move the keyboard between the rows (Mac).
+    private func moveFocus(from id: QueuedFollowUp.ID, by offset: Int) {
+        guard let index = items.firstIndex(where: { $0.id == id }), items.indices.contains(index + offset) else { return }
+        focusedRow = items[index + offset].id
+    }
+
+    private enum Entry: Identifiable {
+        case item(QueuedFollowUp, index: Int)
+        case removed(UpNextRemoval<QueuedFollowUp>)
+
+        var id: String {
+            switch self {
+            case .item(let item, _): item.id.uuidString
+            case .removed(let removal): "removed-" + removal.item.id.uuidString
             }
         }
-        .padding(.horizontal, 4)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
     }
 }
 
-/// One queued message (`queueItem`): its place, one line, a paperclip with attachments, a handle.
+/// One queued message (`queueItem`, `queueItemTouch`, `queueItemMac`): its place, up to four
+/// lines, a paperclip with attachments, Edit and Remove, a handle. Edit and Remove are always
+/// shown on iPhone and iPad, and on hover or keyboard focus on Mac, where their space is kept so
+/// the text never moves. The row being edited says Editing instead (`queueItemEditing`); a row
+/// paused after Stop offers Remove only (§4c).
 private struct QueueRow: View {
     let order: Int
     let item: QueuedFollowUp
     let isFirst: Bool
     let isLast: Bool
     let conversation: ConversationModel
+    var focusedRow: FocusState<QueuedFollowUp.ID?>.Binding
+    let moveFocus: (Int) -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isTargeted = false
+    @State private var isHovering = false
+
+    private var actions: UpNextRowActions { conversation.rowActions(for: item) }
+    private var isEditing: Bool { conversation.isBeingEdited(item) }
+    private var isPaused: Bool { conversation.queuePaused && !isEditing }
+    private var isFocused: Bool { focusedRow.wrappedValue == item.id }
+
+    #if os(macOS)
+    private static let isMac = true
+    private static let buttonSide: CGFloat = 24
+    private static let glyphSize: CGFloat = 13
+    #else
+    private static let isMac = false
+    private static let buttonSide: CGFloat = 44
+    private static let glyphSize: CGFloat = 17
+    #endif
+
+    /// Mac shows Edit and Remove on hover or keyboard focus; touch always does.
+    private var showsButtons: Bool { !Self.isMac || isHovering || isFocused }
+    /// At the accessibility sizes the message takes the row's width and the controls move to a
+    /// line of their own below it, still 44 pt targets. Mac keeps one line.
+    private var stacksControls: Bool { !Self.isMac && dynamicTypeSize.isAccessibilitySize }
 
     private var note: String? { item.note?.line(gateway: conversation.gatewayName) }
     private var heldLabel: String {
@@ -320,10 +479,86 @@ private struct QueueRow: View {
         return spoken.last.map { ".!?…".contains($0) } == true ? spoken + " " : spoken + ". "
     }
 
+    /// "1. Then check the NAS too", what it carries and its state, then why it's here (§5).
+    private var spokenRow: String {
+        var parts = ["\(order). \(spokenQuotes)\(item.line)"]
+        let attached = item.images.count + item.files.count
+        if attached > 0 { parts.append(String(AttributedString(localized: "^[\(attached) file](inflect: true)").characters)) }
+        if item.isHeld { parts.append(heldLabel.lowercased()) }
+        if isEditing { parts.append(String(localized: "editing")) } else if isPaused { parts.append(String(localized: "paused")) }
+        return parts.joined(separator: ", ") + (note.map { ". " + $0 } ?? "")
+    }
+
     var body: some View {
+        Group {
+            if stacksControls {
+                VStack(alignment: .leading, spacing: 4) {
+                    message
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        controls
+                    }
+                }
+            } else {
+                HStack(spacing: 10) {
+                    message
+                    controls
+                }
+            }
+        }
+        .padding(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: Self.isMac ? 10 : 4))
+        .frame(minHeight: 44)
+        .background(isHovering && Self.isMac && !isEditing ? Theme.surfaceRaised : Theme.surface,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            if isEditing {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Theme.ink, lineWidth: 1.5)
+            }
+        }
+        .overlay {
+            if isFocused {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(Palette.focusRing, lineWidth: 3)
+                    .padding(-3)
+            }
+        }
+        .overlay(alignment: .top) {
+            // Where a dragged message lands.
+            if isTargeted {
+                Capsule().fill(Theme.primaryText.opacity(0.5)).frame(height: 2).offset(y: -4)
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onHover { isHovering = $0 }
+        .onTapGesture { conversation.editQueued(item) }
+        .contextMenu { menu }
+        .modifier(Reorder(item: item, enabled: actions.reorder, conversation: conversation, isTargeted: $isTargeted))
+        #if os(macOS)
+        .focusable(actions.edit || actions.remove)
+        .focused(focusedRow, equals: item.id)
+        .focusEffectDisabled()
+        .onKeyPress(.return) {
+            guard actions.edit else { return .ignored }
+            conversation.editQueued(item)
+            return .handled
+        }
+        .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+            guard actions.remove else { return .ignored }
+            conversation.removeQueued(item)
+            return .handled
+        }
+        .onKeyPress(.upArrow) { moveFocus(-1); return .handled }
+        .onKeyPress(.downArrow) { moveFocus(1); return .handled }
+        #endif
+    }
+
+    /// The number, the quotes, the message and why it's here: one element for VoiceOver, with
+    /// the row's actions.
+    private var message: some View {
         let quotes = quotes
-        HStack(spacing: 10) {
-            OrderBadge(order: order)
+        return HStack(spacing: 10) {
+            OrderBadge(order: order, style: isEditing ? .editing : isHovering && Self.isMac ? .hovered : .resting)
             VStack(alignment: .leading, spacing: 2) {
                 if let first = quotes.first {
                     // Its quotes, the first one's author and words and how many more
@@ -346,8 +581,11 @@ private struct QueueRow: View {
                 }
                 Text(item.line)
                     .font(.subheadline)
-                    .foregroundStyle(Theme.primaryText)
-                    .lineLimit(1)
+                    // Dimmed while it's in the field, or paused after Stop.
+                    .foregroundStyle(isEditing || isPaused ? Theme.secondaryText : Theme.primaryText)
+                    // Two lines at the accessibility sizes; Edit shows the whole message.
+                    .lineLimit(stacksControls ? 2 : 4)
+                    .fixedSize(horizontal: false, vertical: true)
                 // Why it's here when it wasn't sent here (`queueItemSendsNext`, `queueItemCleared`,
                 // `queueItemMaybeSent`).
                 if let note {
@@ -358,90 +596,209 @@ private struct QueueRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .padding(.vertical, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
             if item.isHeld {
                 // Not sent (Stop cleared it, Hermes refused it) or maybe sent (kept from before a
                 // relaunch): it goes only with a Send.
-                Label(heldLabel, systemImage: "clock")
-                    .labelStyle(.titleAndIcon)
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
-                    .fixedSize()
+                stateLabel(heldLabel, symbol: "clock")
+            } else if isPaused, Self.isMac {
+                // iPhone and iPad leave it to the header; Mac rows keep it (§4c).
+                stateLabel(String(localized: "Paused"), symbol: "pause")
             }
             if item.hasAttachments {
                 Image(systemName: "paperclip")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Theme.tertiaryText)
-                    .accessibilityHidden(true)
-            }
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Theme.placeholderText)
-                .accessibilityHidden(true)
-        }
-        .padding(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 10))
-        .frame(minHeight: 40)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(alignment: .top) {
-            // Where a dragged message lands.
-            if isTargeted {
-                Capsule().fill(Theme.primaryText.opacity(0.5)).frame(height: 2).offset(y: -4)
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onTapGesture { conversation.editQueued(item) }
-        .contextMenu { menu }
-        .draggable(item.id.uuidString) {
-            Text(item.line)
-                .font(.subheadline)
-                .lineLimit(1)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-        .dropDestination(for: String.self) { ids, _ in
-            guard let id = ids.first.flatMap(UUID.init(uuidString:)),
-                  let from = conversation.queue.firstIndex(where: { $0.id == id }),
-                  let to = conversation.queue.firstIndex(where: { $0.id == item.id }), from != to
-            else { return false }
-            withAnimation(Theme.spring) {
-                conversation.moveQueued(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
-            }
-            return true
-        } isTargeted: { isTargeted = $0 }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("\(order). \(spokenQuotes)\(item.line)\(item.hasAttachments ? String(localized: ", with attachments") : "")\(item.isHeld ? ", " + heldLabel.lowercased() : "")\(note.map { ". " + $0 } ?? "")"))
-        .accessibilityHint("Edits the message")
-        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(spokenRow)
+        .accessibilityHint(actions.edit ? String(localized: "Edits the message.") : "")
+        .accessibilityAddTraits(actions.edit ? .isButton : [])
         .accessibilityAction(.default) { conversation.editQueued(item) }
         .accessibilityActions {
-            if !isFirst {
+            if actions.edit {
+                Button("Edit") { conversation.editQueued(item) }
+            }
+            if actions.remove {
+                Button("Remove") { conversation.removeQueued(item) }
+            }
+            if actions.reorder, !isFirst {
                 Button("Move up") { conversation.moveQueued(item, by: -1) }
             }
-            if !isLast {
+            if actions.reorder, !isLast {
                 Button("Move down") { conversation.moveQueued(item, by: 1) }
             }
-            if conversation.isWorking {
+            if actions.sendNow, conversation.isWorking {
                 Button("Steer Now") { conversation.steerNow(item) }
             }
-            Button("Remove") { conversation.removeQueued(item) }
         }
     }
 
-    /// `queueItemMenu`.
+    private func stateLabel(_ text: String, symbol: String) -> some View {
+        Label(text, systemImage: symbol)
+            .labelStyle(.titleAndIcon)
+            .font(.caption)
+            .foregroundStyle(Theme.secondaryText)
+            .fixedSize()
+    }
+
+    /// Edit, Remove and the handle; "Editing" in their place while the message is in the field.
+    @ViewBuilder
+    private var controls: some View {
+        if isEditing {
+            Label("Editing", systemImage: "pencil")
+                .labelStyle(.titleAndIcon)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize()
+                .padding(.horizontal, 6)
+                .frame(minHeight: Self.buttonSide)
+                .accessibilityHidden(true)
+        } else {
+            HStack(spacing: 0) {
+                if actions.edit {
+                    rowButton("Edit", symbol: "pencil", spoken: String(localized: "Edit message \(order)")) {
+                        conversation.editQueued(item)
+                    }
+                }
+                if actions.remove {
+                    rowButton("Remove", symbol: "trash", spoken: String(localized: "Remove message \(order)")) {
+                        conversation.removeQueued(item)
+                    }
+                }
+            }
+            // Mac keeps their space while they're hidden, so the text never moves.
+            .opacity(showsButtons ? 1 : 0)
+            .allowsHitTesting(showsButtons)
+            if actions.reorder {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.placeholderText)
+                    .frame(width: Self.isMac ? 16 : 28, height: Self.buttonSide)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func rowButton(_ title: LocalizedStringKey, symbol: String, spoken: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: Self.glyphSize, weight: .regular))
+                .foregroundStyle(Theme.secondaryText)
+                .frame(width: Self.buttonSide, height: Self.buttonSide)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(Text(title))
+        .accessibilityLabel(spoken)
+    }
+
+    /// `queueItemMenu`: Remove only while paused, nothing while the message is in the field.
     @ViewBuilder
     private var menu: some View {
-        Button("Edit", systemImage: "pencil") { conversation.editQueued(item) }
-        if conversation.isWorking {
-            Button("Steer Now", systemImage: "arrow.turn.up.right") { conversation.steerNow(item) }
+        if actions.edit {
+            Button("Edit", systemImage: "pencil") { conversation.editQueued(item) }
+        }
+        if actions.sendNow {
+            if conversation.isWorking {
+                Button("Steer Now", systemImage: "arrow.turn.up.right") { conversation.steerNow(item) }
+            } else {
+                Button("Send Now", systemImage: "arrow.up") { conversation.sendQueued(item) }
+            }
+        }
+        if actions.reorder, !isFirst {
+            Button("Move to Top", systemImage: "arrow.up.to.line") { withAnimation(reduceMotion ? nil : Theme.spring) { conversation.moveQueuedToTop(item) } }
+        }
+        if actions.remove {
+            if actions.edit { Divider() }
+            Button("Remove", systemImage: "trash", role: .destructive) { conversation.removeQueued(item) }
+        }
+    }
+}
+
+/// Drag to reorder, where the row can move.
+private struct Reorder: ViewModifier {
+    let item: QueuedFollowUp
+    let enabled: Bool
+    let conversation: ConversationModel
+    @Binding var isTargeted: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .draggable(item.id.uuidString) {
+                    Text(item.line)
+                        .font(.subheadline)
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .dropDestination(for: String.self) { ids, _ in
+                    guard let id = ids.first.flatMap(UUID.init(uuidString:)),
+                          let from = conversation.queue.firstIndex(where: { $0.id == id }),
+                          let to = conversation.queue.firstIndex(where: { $0.id == item.id }), from != to
+                    else { return false }
+                    withAnimation(reduceMotion ? nil : Theme.spring) {
+                        conversation.moveQueued(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+                    }
+                    return true
+                } isTargeted: { isTargeted = $0 }
         } else {
-            Button("Send Now", systemImage: "arrow.up") { conversation.sendQueued(item) }
+            content
         }
-        if !isFirst {
-            Button("Move to Top", systemImage: "arrow.up.to.line") { withAnimation(Theme.spring) { conversation.moveQueuedToTop(item) } }
+    }
+}
+
+/// The place of a message just removed (`queueItemRemoved`, `queueItemMacRemoved`): "Message 2
+/// removed" and Undo, until the window ends or the queue changes; then it folds away.
+private struct RemovedRow: View {
+    let order: Int
+    let onUndo: () -> Void
+
+    @AccessibilityFocusState private var undoFocused: Bool
+
+    #if os(macOS)
+    private static let undoHeight: CGFloat = 24
+    #else
+    private static let undoHeight: CGFloat = 44
+    #endif
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("Message \(order) removed")
+                .font(.subheadline)
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: onUndo) {
+                Text("Undo")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.ink)
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: Self.undoHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            #if os(macOS)
+            .keyboardShortcut("z", modifiers: .command)
+            #endif
+            .accessibilityHint("Puts message \(order) back")
+            .accessibilityFocused($undoFocused)
         }
-        Divider()
-        Button("Remove", systemImage: "trash", role: .destructive) { conversation.removeQueued(item) }
+        .padding(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 6))
+        .frame(minHeight: 44)
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Theme.separator, lineWidth: 1)
+        }
+        .onAppear {
+            AccessibilityNotification.Announcement(String(localized: "Message \(order) removed")).post()
+            undoFocused = true
+        }
     }
 }
 
@@ -473,16 +830,29 @@ private struct HeldRow: View {
 }
 
 private struct OrderBadge: View {
+    /// Resting on the row, on a hovered row (Mac), whose fill is raised, or on the row being
+    /// edited, in ink.
+    enum Style { case resting, hovered, editing }
+
     let order: Int
+    var style: Style = .resting
 
     var body: some View {
         Text("\(order)")
             .font(.caption.weight(.semibold))
-            .foregroundStyle(Theme.secondaryText)
+            .foregroundStyle(style == .editing ? Theme.inkForeground : Theme.secondaryText)
             .monospacedDigit()
             .frame(width: 20, height: 20)
-            .background(Theme.surfaceRaised, in: Circle())
+            .background(fill, in: Circle())
             .accessibilityHidden(true)
+    }
+
+    private var fill: Color {
+        switch style {
+        case .resting: Theme.surfaceRaised
+        case .hovered: Theme.surface
+        case .editing: Theme.ink
+        }
     }
 }
 
@@ -493,6 +863,8 @@ private struct OrderBadge: View {
 struct ComposerStrip: View {
     let symbol: String
     let text: String
+    /// What VoiceOver reads when the shown line joins its parts with " · ".
+    var spoken: String?
     var closeLabel: LocalizedStringKey = ""
     /// No ✕ where the strip only says where Send goes (`composerNotAnswer`): it leaves when the
     /// draft or the request changes.
@@ -514,6 +886,7 @@ struct ComposerStrip: View {
                 // squeezed back to one truncated line.
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityLabel(spoken ?? text)
             if let onClose {
                 Button(action: onClose) {
                     Image(systemName: "xmark.circle.fill")
