@@ -25,6 +25,9 @@ export const ALERT_TITLES = new Set([
   "Hermes tidied its skills",
 ]);
 export const ALERT_BODIES = new Set(["Open Hermes to see it.", "Open Hermes to answer."]);
+// A Live Activity that a push starts (Board work, docs/notifications.md §4.3) names its alert by
+// `loc-key`, which the app's string catalog has: these titles only.
+export const START_TITLES = new Set(["A Bot picked up a card"]);
 export const CATEGORIES = new Set(["APPROVAL", "QUESTION", "REPLY", "MESSAGE", "TASK", "OPEN", "MEMORY", "CARD", "BOARD"]);
 export const LEVELS = new Set(["passive", "active", "time-sensitive"]);
 export const PHASES = new Set(["working", "needsYou", "done"]);
@@ -113,9 +116,10 @@ function checkPayload(type: PushType, payload: Record<string, unknown>, priority
   }
   // Live Activity: only the phase is in the clear; the widget opens `sealed`.
   if (!onlyKeys(payload, ["aps"])) return "Live Activity payload may only hold aps";
+  if (aps.event === "start") return checkStart(aps);
   if (!onlyKeys(aps, ["timestamp", "event", "content-state", "stale-date", "relevance-score", "alert", "sound", "dismissal-date"]))
     return "aps holds a field the relay doesn't forward";
-  if (aps.event !== "update" && aps.event !== "end") return "event must be update or end";
+  if (aps.event !== "update" && aps.event !== "end") return "event must be start, update or end";
   if (typeof aps.timestamp !== "number") return "timestamp is required";
   const state = aps["content-state"];
   if (!isObject(state) || !onlyKeys(state, ["phase", "sealed"]) || !PHASES.has(String(state.phase)) || !isEnvelope(state.sealed))
@@ -125,6 +129,35 @@ function checkPayload(type: PushType, payload: Record<string, unknown>, priority
     if (problem) return problem;
   }
   if (aps.sound !== undefined && aps.sound !== "default") return "sound must be default";
+  return null;
+}
+
+const UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
+const CARD_ID = /^[A-Za-z0-9._:-]{1,80}$/;
+
+/** A push-to-start Live Activity: ids in the attributes and nothing readable, its alert by `loc-key`. */
+function checkStart(aps: Record<string, unknown>): string | null {
+  if (!onlyKeys(aps, ["timestamp", "event", "content-state", "stale-date", "relevance-score", "alert", "attributes-type", "attributes"]))
+    return "aps holds a field the relay doesn't forward";
+  if (typeof aps.timestamp !== "number") return "timestamp is required";
+  const state = aps["content-state"];
+  if (!isObject(state) || !onlyKeys(state, ["phase", "sealed"]) || !PHASES.has(String(state.phase)) || !isEnvelope(state.sealed))
+    return "content-state must be {phase, sealed}";
+  if (aps["attributes-type"] !== "TurnActivityAttributes") return "attributes-type must be TurnActivityAttributes";
+  const attributes = aps.attributes;
+  if (!isObject(attributes) || !onlyKeys(attributes, ["gatewayID", "gatewayName", "sessionID", "chatTitle", "kind", "cardID", "projectID"]))
+    return "attributes hold a field the relay doesn't forward";
+  if (!UUID.test(String(attributes.gatewayID))) return "attributes.gatewayID must be the app's id";
+  if (attributes.gatewayName !== "" || attributes.sessionID !== "" || attributes.chatTitle !== "")
+    return "attributes carry ids only";
+  if (attributes.kind !== "board" || !CARD_ID.test(String(attributes.cardID))) return "attributes must name a card";
+  if (attributes.projectID !== undefined && !CARD_ID.test(String(attributes.projectID))) return "attributes.projectID must be an id";
+  const alert = aps.alert;
+  if (!isObject(alert) || !onlyKeys(alert, ["title", "body"]) || !isObject(alert.title) || !isObject(alert.body)
+    || !onlyKeys(alert.title, ["loc-key"]) || !onlyKeys(alert.body, ["loc-key"]))
+    return "a started Live Activity's alert must be {title: {loc-key}, body: {loc-key}}";
+  if (!START_TITLES.has(String(alert.title["loc-key"]))) return "aps.alert.title must be a kind-only title";
+  if (!ALERT_BODIES.has(String(alert.body["loc-key"]))) return "aps.alert.body must be a kind-only line";
   return null;
 }
 

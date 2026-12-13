@@ -43,17 +43,22 @@ import uuid
 HERE = pathlib.Path(__file__).resolve().parent
 PLUGIN = HERE.parent / "hermes-app-push"
 # The version of the plugin it plays, as the plugin answers it: the app reads features from it.
+# `--push-version` plays an older one (Board work's Live Activity needs 1.5.0, docs/notifications.md §4.3).
 VERSION = (re.search(r'^VERSION = "([^"]+)"', (PLUGIN / "core.py").read_text(), re.M) or [None, "mock"])[1]
 PRESENCE_TTL = 75
 DEFAULT_PREFERENCES = {"approvals": True, "passwords": True, "replies": True, "reply_after": 30, "tasks": "all",
                        "bots": "mentions", "background": True, "live_activity": True, "show_details": "always",
-                       "mention_names": []}
+                       "mention_names": [], "board_work": True}
 
 B: dict = {}          # backend.py's globals
 G = None              # server.py (the API server mock), when it runs too
 STATE = {"devices": {}, "presence": {}, "requests": {}, "resolved": [], "activities": {}, "turns": {}, "held": {},
          "sync": {}, "reads": {"chats": {}, "rooms": {}}, "delivered": {}, "cleared": {}, "badges": {},
-         "read_pushes": {}}
+         "read_pushes": {}, "start_tokens": {}, "card_activities": {}, "card_starts": set(), "card_state": {},
+         "activity_state": {}, "helpers": {}, "held_end": {}}
+HEX = re.compile(r"^[0-9a-fA-F]{32,400}$")  # the plugin's checks (core.py `_TOKEN`, `_UUID`, `_CARD`)
+UUID = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
+CARD = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
 SYNC_MIN_INTERVAL = 60  # the plugin's: iOS rations background pushes
 ROOM_MESSAGE_SETTLE = 5.0  # the plugin's: a Bot's streamed message notifies after this quiet time
 # The plugin's reading rules: reads listed in notices for six hours (the newest 12 of each), at most one read
@@ -336,14 +341,47 @@ def _id_sets(value):
 
 
 def cmd_activity(args):
+    """A chat's Live Activity (``token``), a card's that a push started (``card_id``), or the device's
+    push-to-start token for Board work (``start_token`` with ``app_id``), as the plugin takes them (1.5.0)."""
+    device_id = args["device_id"]
+    if "start_token" in args and VERSION_TUPLE() >= (1, 5, 0):
+        start = str(args.get("start_token") or "")
+        if start and not HEX.match(start):
+            raise ValueError("start_token must be hex")
+        if start and not UUID.match(str(args.get("app_id") or "")):
+            raise ValueError("app_id is missing or malformed")
+        with LOCK:
+            if start:
+                STATE["start_tokens"][device_id] = {"token": start.lower(), "app_id": str(args["app_id"]).upper()}
+            else:
+                STATE["start_tokens"].pop(device_id, None)
+        log(f"push-to-start token {'set' if start else 'cleared'} for {device_id[:8]}")
+        return {"ok": True, "version": VERSION}
+    token = args.get("token")
+    if token and not HEX.match(str(token)):
+        raise ValueError("token must be hex")
     with LOCK:
-        if args.get("token"):
-            STATE["activities"][args["device_id"]] = {"token": args["token"], "session": args.get("session_id", ""),
-                                                      "activity_id": args.get("activity_id", "")}
+        if args.get("card_id") is not None and VERSION_TUPLE() >= (1, 5, 0):
+            card_id = str(args.get("card_id") or "")
+            if not CARD.match(card_id):
+                raise ValueError("card_id is missing or malformed")
+            cards = STATE["card_activities"].setdefault(device_id, {})
+            if token:
+                cards[card_id] = {"token": str(token).lower(), "activity_id": args.get("activity_id", "")}
+            else:
+                cards.pop(card_id, None)
+        elif token:
+            STATE["activities"][device_id] = {"token": token, "session": args.get("session_id", ""),
+                                              "activity_id": args.get("activity_id", "")}
             log(f"Live Activity token for {args.get('session_id')}")
         else:
-            STATE["activities"].pop(args["device_id"], None)
-    return {"ok": True}
+            # What an older plugin does with any call that has no token, a start token's included.
+            STATE["activities"].pop(device_id, None)
+    return {"ok": True, "version": VERSION}
+
+
+def VERSION_TUPLE():
+    return tuple(int(part) if part.isdigit() else 0 for part in (VERSION.split(".") + ["0", "0"])[:3])
 
 
 def cmd_status(args):
@@ -620,7 +658,13 @@ def open_request(request_id, info, alive=None):
 
 
 def card_notice(kind, card, payload):
-    """The mock board's events as the plugin's card notices (docs/board.md §5)."""
+    """The mock board's events as the plugin's card notices (docs/board.md §5), and its Board work
+    Live Activities (docs/notifications.md §4.3)."""
+    if kind == "claimed":
+        return start_board_work(card, payload)
+    if kind == "heartbeat":
+        return card_activity(card["id"], lambda state: {**state, "step": B["MOCK_KANBAN"].LOGS.get(card["id"], [""])[-1][:80]
+                                                        or state.get("step")})
     if kind == "blocked" and (payload.get("kind") or "needs_input") in ("needs_input", "capability"):
         notice_kind, text = "card_needs_you", payload.get("reason") or ""
     elif kind == "review_requested":
@@ -637,6 +681,88 @@ def card_notice(kind, card, payload):
     who = "Hermes" if profile in ("", "default") else B["bot_title"](profile)
     deliver(notices.card(notice_kind, card_id=card["id"], board=board, title=card.get("title", ""), who=who,
                          profile=profile, project_id=project, gateway_name=GATEWAY["name"], text=text))
+    card_outcome(notice_kind, card, text)
+
+
+def board_state(card):
+    """A card's Live Activity state as a Bot picks it up: like the plugin's `_board_state`."""
+    board = card.get("_board") or "default"
+    profile = card.get("assignee") or ""
+    board_name = (B["MOCK_KANBAN"].BOARDS.get(board) or {}).get("name") or board
+    return {"phase": "working", "kind": "board", "card_id": card["id"], "title": card.get("title") or "A card",
+            "board": board, "board_name": board_name, "bot": "Hermes" if profile in ("", "default") else B["bot_title"](profile),
+            "bot_face": "" if profile == "default" else profile, "step": "Starting",
+            "started_at": card.get("started_at") or time.time(), "gateway": GATEWAY["name"]}
+
+
+def start_board_work(card, payload):
+    """Push-to-starts the card's Live Activity on every device that has Board work on and none for it yet,
+    once a run (the plugin's `kanban_task_claimed`)."""
+    if VERSION_TUPLE() < (1, 5, 0):
+        return
+    project = (B["MOCK_KANBAN"].BOARDS.get(card.get("_board") or "default") or {}).get("project_id") or ""
+    with LOCK:
+        key = f"{card['id']}:{card.get('current_run_id') or ''}"
+        if key in STATE["card_starts"]:
+            return
+        STATE["card_starts"].add(key)
+        state = board_state(card)
+        STATE["card_state"][card["id"]] = state
+        starts = [(STATE["devices"][d], start) for d, start in STATE["start_tokens"].items()
+                  if d in STATE["devices"] and card["id"] not in STATE["card_activities"].get(d, {})
+                  and STATE["devices"][d]["preferences"].get("live_activity")
+                  and STATE["devices"][d]["preferences"].get("board_work", True)]
+    for device, start in starts:
+        request = notices.activity_start_request(device, start, state, card_id=card["id"], project_id=project)
+        log(f"push-to-start Board work for {card['id']} on {device.get('name') or 'a device'}")
+        threading.Thread(target=relay, args=(device, request), daemon=True).start()
+
+
+def card_activity(card_id, change, *, event="update"):
+    """Updates the card's Live Activity on every device showing one (the plugin's `_card_activity`)."""
+    with LOCK:
+        shown = [(STATE["devices"].get(d), cards[card_id]) for d, cards in STATE["card_activities"].items() if card_id in cards]
+        if not shown:
+            return
+        state = change(STATE["card_state"].get(card_id) or {"phase": "working", "kind": "board", "card_id": card_id})
+        STATE["card_state"][card_id] = state
+        if event == "end":
+            STATE["card_state"].pop(card_id, None)
+            for cards in STATE["card_activities"].values():
+                cards.pop(card_id, None)
+    for device, record in shown:
+        if device is not None:
+            request = notices.activity_request(device, record, state, event=event)
+            threading.Thread(target=relay, args=(device, request), daemon=True).start()
+
+
+def card_outcome(kind, card, text):
+    """Ends the card's Live Activity with what became of it, or holds it on Needs you (`_card_outcome`)."""
+    def change(state):
+        state = {key: value for key, value in state.items() if key not in ("step", "progress", "question")}
+        if kind == "card_needs_you":
+            return {**state, "phase": "needsYou", "question": notices.first_lines(text, 1, 160) or "Open the card to answer"}
+        result = {"card_done": "moved to Done", "card_review": "moved to In review"}.get(kind)
+        return {**state, "phase": "done", "result": result or notices.first_lines(text, 1, 120) or "Stopped.",
+                "ok": kind != "card_stopped", "ended_at": time.time()}
+    card_activity(card["id"], change, event="update" if kind == "card_needs_you" else "end")
+
+
+def helper_changed(stored, helper_id, started):
+    """A helper of a chat started or stopped (Hermes's subagent_start and subagent_stop): the chat's Live
+    Activity counts them, and a turn that ended while they ran ends when the last one stops."""
+    if VERSION_TUPLE() < (1, 5, 0):
+        return
+    with LOCK:
+        running = STATE["helpers"].setdefault(stored, set())
+        (running.add if started else running.discard)(helper_id)
+        count = len(running)
+        held = STATE["held_end"].pop(stored, None) if not count else None
+        latest = STATE["activity_state"].get(stored)
+    if held:
+        activity(stored, {**held, "helpers": 0}, event="end")
+    elif latest and latest.get("phase") != "done":
+        activity(stored, {**latest, "helpers": count})
 
 
 def tidied_notice(profile, merged, archived, stale=0):
@@ -763,6 +889,11 @@ def send_sync(device_id, sessions, profile=None):
 
 def activity(session, state, *, event="update", alert=False):
     with LOCK:
+        if event == "end":
+            STATE["activity_state"].pop(session, None)
+        else:
+            state = {"helpers": len(STATE["helpers"].get(session) or ()), **state}
+            STATE["activity_state"][session] = state
         targets = [(STATE["devices"].get(d), a) for d, a in STATE["activities"].items() if a["session"] == session]
     for device, record in targets:
         if device is None:
@@ -873,6 +1004,7 @@ def install(backend_globals, gateway_module=None, relay_mode="simctl", gateway_n
     if kanban is not None:
         kanban.HOOKS.append(card_notice)
     backend_globals["MOCK_LEARNED_TIDIED"] = tidied_notice
+    backend_globals["MOCK_PUSH_HELPER"] = helper_changed
     backend_globals["MOCK_RESET_PRIORITY"] = reset_priority
     if gateway_module is not None:
         gateway_module.SESSION_GONE.append(session_gone)
@@ -1140,9 +1272,18 @@ def install(backend_globals, gateway_module=None, relay_mode="simctl", gateway_n
         if turn:
             seconds = time.time() - turn["start"]
             ok = status == "complete"
-            activity(stored, {"phase": "done", "result": notices.first_lines(text, 1, 120) if ok else "Didn't finish.",
-                              "title": chat_title(stored), "started_at": turn["start"], "ended_at": time.time(),
-                              "ok": ok}, event="end")
+            done = {"phase": "done", "result": notices.first_lines(text, 1, 120) if ok else "Didn't finish.",
+                    "title": chat_title(stored), "started_at": turn["start"], "ended_at": time.time(), "ok": ok}
+            with LOCK:
+                helpers = len(STATE["helpers"].get(stored) or ())
+                if helpers:
+                    STATE["held_end"][stored] = done
+            if helpers:
+                # Helpers still run for this chat: its Live Activity keeps working until the last one stops.
+                working = {k: v for k, v in (STATE["activity_state"].get(stored) or {}).items() if k != "step"}
+                activity(stored, {**working, "phase": "working", "title": chat_title(stored), "started_at": turn["start"]})
+            else:
+                activity(stored, done, event="end")
             if ok and text.strip():
                 notice = notices.reply(session_id=stored, turn_id=sid, chat=chat_title(stored), gateway_name=GATEWAY["name"],
                                        text=text, seconds=seconds)

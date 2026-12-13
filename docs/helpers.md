@@ -161,9 +161,11 @@ the chat's latest team.
 
 ## 5. Elsewhere
 
-- Not built yet: the Live Activity step line "4 helpers · 1 running" (`docs/notifications.md`).
-  Because delegation runs in the background (§1.1), the dispatching turn's Live Activity ends
-  before the helpers do; showing it needs a change on the gateway side.
+- Live Activity: a turn's activity, and a Board card's, count the helpers still running ("3
+  helpers" beside the step; in Needs you, "2 helpers running" under the title). Delegation runs
+  in the background (§1.1), so the push plugin (1.5.0) hears each helper start and stop
+  (`subagent_start`, `subagent_stop`) and keeps the activity working until the last one stops
+  ([notifications.md](notifications.md) §4.1).
 - Notifications: helpers send none of their own. The turn that brings their results back is a
   normal reply.
 

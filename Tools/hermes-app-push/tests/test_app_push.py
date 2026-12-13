@@ -142,6 +142,15 @@ def relay_allowlists() -> tuple[set[str], set[str]]:
     return set(re.findall(r'"([^"]+)"', titles)), set(re.findall(r'"([^"]+)"', categories))
 
 
+def relay_start_titles() -> set[str]:
+    """The loc-key titles the relay lets a push-to-start Live Activity show."""
+    path = PLUGIN_DIR.parents[1] / "Relay" / "convex" / "validate.ts"
+    if not path.is_file():
+        pytest.skip(f"the relay's allowlists aren't checked out beside the plugin ({path})")
+    titles = re.search(r"START_TITLES = new Set\(\[(.*?)\]\)", path.read_text(), re.S).group(1)
+    return set(re.findall(r'"([^"]+)"', titles))
+
+
 def test_every_notice_kind_is_one_the_relay_forwards(hermes):
     module = sys.modules[_core_module().__name__.rsplit(".", 1)[0] + ".notices"]
     titles, categories = relay_allowlists()
@@ -215,7 +224,7 @@ def test_register_status_and_bad_input(hermes):
     status = json.loads(handler('status {"device_id": "dev-status"}'))
     assert status["registered"] and status["relay_registered"] and status["gateway"]["name"] == "Test Mac"
     manifest = re.search(r"^version: (\S+)$", (PLUGIN_DIR / "plugin.yaml").read_text(), re.M).group(1)
-    assert status["version"] == manifest == "1.4.11"  # VERSION in core.py and plugin.yaml move together
+    assert status["version"] == manifest == "1.5.0"  # VERSION in core.py and plugin.yaml move together
     assert status["preferences"]["tasks"] == "all" and status["preferences"]["bots"] == "mentions"
     bad = json.loads(handler('register {"device_id": "x", "token": "zz"}'))
     assert bad["ok"] is False and "malformed" in bad["error"]
@@ -503,6 +512,140 @@ def test_live_activity_updates(hermes):
     assert end["payload"]["aps"]["content-state"]["phase"] == "done" and "dismissal-date" in end["payload"]["aps"]
 
 
+def _push(handler):
+    """The copy Hermes's plugin manager loaded (configured with the relay): the one behind /app-push."""
+    return sys.modules[handler.__module__]._instance()
+
+
+def test_activity_takes_a_start_token_and_a_cards_activity(hermes):
+    _, handler = hermes
+    make_device(handler, "starter")
+    push = _push(handler)
+    start = os.urandom(40).hex()
+    app_id = "6f1c2a4e-1b2c-4d5e-8f90-0a1b2c3d4e5f"
+    answer = json.loads(handler("activity " + json.dumps({"device_id": "dev-starter", "start_token": start,
+                                                          "app_id": app_id})))
+    assert answer == {"ok": True, "version": "1.5.0"}
+    assert push.store.read()["start_tokens"]["dev-starter"]["app_id"] == app_id.upper()
+    for bad in ({"start_token": "not hex", "app_id": app_id}, {"start_token": start, "app_id": "home"},
+                {"start_token": start}):
+        assert not json.loads(handler("activity " + json.dumps({"device_id": "dev-starter", **bad})))["ok"]
+    # An empty token turns Board work off on this device.
+    assert json.loads(handler("activity " + json.dumps({"device_id": "dev-starter", "start_token": ""})))["ok"]
+    assert "dev-starter" not in push.store.read()["start_tokens"]
+    # A card's activity, which a push started: kept by the card's id, beside the chat's own.
+    token = os.urandom(40).hex()
+    handler("activity " + json.dumps({"device_id": "dev-starter", "token": token, "card_id": "t_card1",
+                                      "activity_id": "act-card"}))
+    assert push.store.read()["card_activities"]["dev-starter"]["t_card1"]["token"] == token
+    assert not json.loads(handler("activity " + json.dumps({"device_id": "dev-starter", "token": token,
+                                                            "card_id": "a card with words"})))["ok"]
+    handler("activity " + json.dumps({"device_id": "dev-starter", "card_id": "t_card1"}))
+    assert "dev-starter" not in push.store.read()["card_activities"]
+    handler("unregister " + json.dumps({"device_id": "dev-starter"}))
+
+
+def test_board_work_starts_a_live_activity_and_ends_with_the_card(hermes, monkeypatch):
+    plugins, handler = hermes
+    push = _push(handler)
+    key, _ = make_device(handler, "board-work")
+    make_device(handler, "board-off", board_work=False)
+    starts = {name: os.urandom(40).hex() for name in ("board-work", "board-off")}
+    app_id = "6F1C2A4E-1B2C-4D5E-8F90-0A1B2C3D4E5F"
+    for name, start in starts.items():
+        assert json.loads(handler("activity " + json.dumps({"device_id": f"dev-{name}", "start_token": start,
+                                                            "app_id": app_id})))["ok"]
+    from hermes_cli import kanban_db
+    from hermes_cli.kanban_db_boards import create_board
+    from hermes_cli.kanban_db_connect import connect_closing
+    create_board("launch", name="Launch board")
+    with connect_closing(board="launch") as conn:
+        tid = kanban_db.create_task(conn, title="Rotate the staging keys", assignee="ada", board="launch")
+    plugins.invoke_hook("kanban_task_claimed", task_id=tid, board="launch", assignee="ada", run_id=1,
+                        profile_name="default")
+    started = wait_for(lambda: next(iter(pushes_for(starts["board-work"], "liveactivity")), None))
+    aps = started["payload"]["aps"]
+    assert started["topic"] == "co.caffeinatedcode.hermes.dev.push-type.liveactivity" and started["priority"] == 10
+    assert aps["event"] == "start" and aps["attributes-type"] == "TurnActivityAttributes"
+    assert aps["attributes"] == {"gatewayID": app_id, "gatewayName": "", "sessionID": "", "chatTitle": "",
+                                 "kind": "board", "cardID": tid}
+    assert aps["alert"] == {"title": {"loc-key": "A Bot picked up a card"}, "body": {"loc-key": "Open Hermes to see it."}}
+    state = opened(key, started)
+    assert state["kind"] == "board" and state["card_id"] == tid and state["title"] == "Rotate the staging keys"
+    assert state["board"] == "launch" and state["board_name"] == "Launch board" and state["bot"] == "Ada"
+    assert state["bot_face"] == "ada" and state["step"] == "Starting" and state["gateway"] == "Test Mac"
+    # The same claim heard twice (a gateway serving several profiles) starts one; Board work off starts none.
+    plugins.invoke_hook("kanban_task_claimed", task_id=tid, board="launch", assignee="ada", run_id=1)
+    time.sleep(0.5)
+    assert len(pushes_for(starts["board-work"], "liveactivity")) == 1
+    assert not pushes_for(starts["board-off"])
+    # The app hands over the started activity's token; the card's worker updates it as it works.
+    token = os.urandom(40).hex()
+    handler("activity " + json.dumps({"device_id": "dev-board-work", "token": token, "card_id": tid,
+                                      "activity_id": "act-board"}))
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "launch")
+    plugins.invoke_hook("pre_tool_call", tool_name="terminal", args={"command": "ls"}, session_id="worker-1")
+    working = opened(key, wait_for(lambda: next(iter(pushes_for(token, "liveactivity")), None)))
+    assert working["kind"] == "board" and working["card_id"] == tid and working["step"]
+    plugins.invoke_hook("subagent_start", parent_session_id="worker-1", child_session_id="worker-1-h1")
+    helped = opened(key, wait_for(lambda: len(pushes_for(token)) >= 2 and pushes_for(token)[-1]))
+    assert helped["helpers"] == 1
+    plugins.invoke_hook("subagent_stop", parent_session_id="worker-1", child_session_id="worker-1-h1")
+    wait_for(lambda: len(pushes_for(token)) >= 3)
+    # Waiting on the person: the activity says so and stays; nothing else alerts from it.
+    push.card_notice("card_needs_you", tid, "launch", "ada", "Which region first?")
+    asked = wait_for(lambda: len(pushes_for(token)) >= 4 and pushes_for(token)[-1])
+    assert asked["payload"]["aps"]["content-state"]["phase"] == "needsYou" and "alert" not in asked["payload"]["aps"]
+    assert opened(key, asked)["question"] == "Which region first?"
+    # Done: the card's outcome ends it, and the device forgets it.
+    plugins.invoke_hook("kanban_task_completed", task_id=tid, board="launch", assignee="ada", summary="Rotated.")
+    end = wait_for(lambda: next((p for p in pushes_for(token) if p["payload"]["aps"]["event"] == "end"), None))
+    done = opened(key, end)
+    assert done["phase"] == "done" and done["result"] == "moved to Done" and done["ok"] is True
+    assert "question" not in done and "step" not in done
+    assert tid not in (push.store.read()["card_activities"].get("dev-board-work") or {})
+    for name in starts:
+        handler("unregister " + json.dumps({"device_id": f"dev-{name}"}))
+
+
+def test_helpers_count_and_keep_the_chats_activity_alive(hermes):
+    plugins, handler = hermes
+    key, _ = make_device(handler, "helpers")
+    session = "20261213_helpers"
+    token = os.urandom(40).hex()
+    handler("activity " + json.dumps({"device_id": "dev-helpers", "token": token, "session_id": session,
+                                      "activity_id": "act-helpers"}))
+
+    def latest():
+        return opened(key, pushes_for(token)[-1])
+
+    plugins.invoke_hook("pre_llm_call", session_id=session, turn_id="help-1")
+    wait_for(lambda: pushes_for(token))
+    assert latest()["helpers"] == 0
+    plugins.invoke_hook("subagent_start", parent_session_id=session, child_session_id="help-a")
+    wait_for(lambda: latest().get("helpers") == 1)
+    # A helper's own helper counts for the chat it works for.
+    plugins.invoke_hook("subagent_start", parent_session_id="help-a", child_session_id="help-b")
+    wait_for(lambda: latest().get("helpers") == 2)
+    plugins.invoke_hook("post_llm_call", session_id=session, turn_id="help-1", assistant_response="Checked both servers.")
+    plugins.invoke_hook("on_session_end", session_id=session, turn_id="help-1", completed=True)
+    # The turn ended while helpers run: the activity keeps working, with no step of its own.
+    held = wait_for(lambda: len(pushes_for(token)) >= 4 and pushes_for(token)[-1])
+    assert held["payload"]["aps"]["event"] == "update"
+    assert opened(key, held)["phase"] == "working" and opened(key, held)["helpers"] == 2
+    assert "step" not in opened(key, held)
+    plugins.invoke_hook("subagent_stop", parent_session_id="help-a", child_session_id="help-b")
+    wait_for(lambda: latest().get("helpers") == 1)
+    assert not [p for p in pushes_for(token) if p["payload"]["aps"]["event"] == "end"]
+    # The last one stops: the activity ends with the turn's result.
+    plugins.invoke_hook("subagent_stop", parent_session_id=session, child_session_id="help-a")
+    end = wait_for(lambda: next((p for p in pushes_for(token) if p["payload"]["aps"]["event"] == "end"), None))
+    done = opened(key, end)
+    assert done["phase"] == "done" and done["result"] == "Checked both servers." and done["helpers"] == 0
+    handler("unregister " + json.dumps({"device_id": "dev-helpers"}))
+
+
 def test_cron_delivery_and_dead_tokens(hermes):
     _, handler = hermes
     key, token = make_device(handler, "cron", tasks="failures")
@@ -532,13 +675,18 @@ def test_relay_never_sees_content():
     blob = "\n".join(FakeRelay.raw)
     assert FakeRelay.raw, "no pushes were sent"
     for needle in (SECRET, "curl", "rm -rf", "apt-get", "Which branch", "Freed 12 GB", "Nightly backup", "disk full",
-                   "Test Mac", "Vegetarian"):
+                   "Test Mac", "Vegetarian", "Rotate the staging keys", "Launch board", "Which region first",
+                   "Checked both servers"):
         assert needle not in blob, f"{needle!r} reached the relay"
     allowed_titles, allowed_categories = relay_allowlists()
     for push in FakeRelay.pushes:
         aps = push["payload"].get("aps", {})
         alert = aps.get("alert")
-        if alert:
+        if alert and aps.get("event") == "start":
+            # Push-to-start names its alert by loc-key, which the relay checks on a list of its own.
+            assert alert["title"]["loc-key"] in relay_start_titles(), f"the relay refuses {alert['title']!r}"
+            assert "category" not in aps
+        elif alert:
             assert alert["title"] in allowed_titles, f"the relay refuses the title {alert['title']!r}"
             if push["push_type"] == "liveactivity":
                 assert "category" not in aps, "the relay refuses a category on a Live Activity"

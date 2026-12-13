@@ -1572,6 +1572,14 @@ Run the mock backend with a relay to try notifications end to end:
 runs the service extension, and `none` plays a gateway without the plugin. In a Bot Chat,
 "approve", "ask", "sudo" and "long" (a Live Activity turn; "long … approve" asks mid-way) send
 notices. Use the iOS 26.5 simulator: iOS 27.0 never shows the notification permission prompt.
+A Board card a Bot picks up push-starts its Live Activity, and "helpers" counts helpers on the
+chat's (both need a relay to reach the simulator). `--push-version 1.4.11` plays a plugin too old
+for either: Settings → Notifications reads "Push on" while the app pins an older plugin, and "Board
+work needs a plugin update." with Update… once it pins 1.5.0. A simulator
+can't take Live Activity pushes, so `-HERMES_ACTIVITY_DEMO
+helpers1|helpers3|helpersNeedsYou|board|boardNeedsYou|boardDone` starts one in that state 2 s after
+launch, with no push, for the Lock Screen and the Island ([notifications.md](notifications.md)
+§4.1, §4.3).
 
 ### The app's plugins
 

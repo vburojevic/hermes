@@ -10,6 +10,11 @@ import UIKit
 /// turn passes 15 s, or as the person leaves — not after it's gone. Its push token goes to the
 /// gateway's plugin, which sends the updates; the app ends it with the result, dismissed after
 /// 4 minutes.
+///
+/// Board work (§4.3) starts the other way: the app hands each gateway whose plugin can do it a
+/// push-to-start token while Settings → Notifications → Board work is on, the plugin starts the
+/// activity when a Bot picks up a card, and the app passes that activity's own token back so the
+/// plugin can update and end it.
 @MainActor
 final class TurnActivityController {
     struct Running {
@@ -26,9 +31,18 @@ final class TurnActivityController {
     private var routes: [UUID: PushNotice.Answer] = [:]
     private var pendingStart: Task<Void, Never>?
     private var isBackground = false
+    /// The push-to-start token iOS gave this app, hex, and what each gateway was last told:
+    /// the token, or "" for "start nothing here".
+    private var startToken: String?
+    private var sentStartTokens: [UUID: String] = [:]
+    private var boardTasks: [Task<Void, Never>] = []
 
     init(center: PushCenter) {
         self.center = center
+        observeBoardWork()
+        #if DEBUG
+        startDemoIfAsked()
+        #endif
     }
 
     private var enabled: Bool {
@@ -44,7 +58,7 @@ final class TurnActivityController {
 
     func turnFinished(in conversation: ConversationModel, ok: Bool, result: String?) {
         guard running.removeValue(forKey: ObjectIdentifier(conversation)) != nil, let session = conversation.sessionID else { return }
-        for activity in Activity<TurnActivityAttributes>.activities where activity.attributes.sessionID == session {
+        for activity in Activity<TurnActivityAttributes>.activities where !activity.attributes.isBoard && activity.attributes.sessionID == session {
             let current = activity.content.state.state(keys: center.shared.keys(for: activity.attributes.gatewayID), token: center.shared.activityToken(creating: false))
             var state = TurnActivityState(phase: .done, startedAt: current.startedAt, title: current.title, result: result, ok: ok)
             state.endedAt = .now
@@ -75,7 +89,7 @@ final class TurnActivityController {
     }
 
     func answerRoute(gatewayID: UUID) -> PushNotice.Answer? {
-        let state = Activity<TurnActivityAttributes>.activities.first { $0.attributes.gatewayID == gatewayID }?
+        let state = Activity<TurnActivityAttributes>.activities.first { !$0.attributes.isBoard && $0.attributes.gatewayID == gatewayID }?
             .content.state.state(keys: center.shared.keys(for: gatewayID), token: center.shared.activityToken(creating: false))
         return state?.answer ?? routes[gatewayID]
     }
@@ -122,7 +136,8 @@ final class TurnActivityController {
                 continue
             }
             guard let conversation = turn.conversation, let session = conversation.sessionID else { continue }
-            let existing = Activity<TurnActivityAttributes>.activities.filter { $0.attributes.gatewayID == gatewayID }
+            // Board work has its own activities, one per card: a turn never ends them.
+            let existing = Activity<TurnActivityAttributes>.activities.filter { !$0.attributes.isBoard && $0.attributes.gatewayID == gatewayID }
             if existing.contains(where: { $0.attributes.sessionID == session && $0.activityState == .active }) { continue }
             for old in existing {
                 let id = old.id
@@ -204,6 +219,95 @@ final class TurnActivityController {
         }
     }
 
+    // MARK: Board work
+
+    /// Follows iOS's push-to-start token and the activities pushes start.
+    private func observeBoardWork() {
+        boardTasks.append(Task { [weak self] in
+            for await data in Activity<TurnActivityAttributes>.pushToStartTokenUpdates {
+                guard let self else { return }
+                self.startToken = Self.hex(data)
+                self.syncStartTokens()
+            }
+        })
+        boardTasks.append(Task { [weak self] in
+            for await activity in Activity<TurnActivityAttributes>.activityUpdates {
+                guard let self else { return }
+                if activity.attributes.isBoard { self.observeCardToken(of: activity) }
+            }
+        })
+        for activity in Activity<TurnActivityAttributes>.activities where activity.attributes.isBoard {
+            observeCardToken(of: activity)
+        }
+    }
+
+    /// Whether this device wants Board work's Live Activities at all.
+    private var wantsBoardWork: Bool {
+        center.preferences.liveActivity && center.preferences.boardWork
+            && ActivityAuthorizationInfo().areActivitiesEnabled && center.deviceToken != nil
+    }
+
+    /// Tells each gateway with push on, whose plugin starts Board work, the token to start it
+    /// with, or "" to stop. Runs when the token, the preferences or a gateway's check change;
+    /// a gateway already told the same thing isn't asked again, unless it just registered again. An older plugin is never sent
+    /// one: it would read the call as "the turn's activity ended" (`AppPushClient.startsBoardWork`).
+    func syncStartTokens(resending resent: UUID? = nil) {
+        if let resent { sentStartTokens[resent] = nil }
+        guard let model = center.model else { return }
+        let token = wantsBoardWork ? (startToken ?? "") : ""
+        let deviceID = center.shared.deviceID
+        for workspace in model.workspaces.values {
+            let id = workspace.id
+            guard center.gatewayStates[id]?.isOn == true, center.startsBoardWork(id) else { continue }
+            guard sentStartTokens[id] != token else { continue }
+            sentStartTokens[id] = token
+            Task { [weak self, weak workspace] in
+                guard let workspace else { return }
+                do {
+                    let params = try AppPushClient.dispatch("activity", AppPushClient.startTokenArguments(
+                        deviceID: deviceID, token: token.isEmpty ? nil : token, appID: id))
+                    let result = try await PushResponder.withSocket(workspace) { request in
+                        try await request("command.dispatch", params)
+                    }
+                    _ = try AppPushClient.answer(result)
+                } catch {
+                    // Asked again at the gateway's next check.
+                    if self?.sentStartTokens[id] == token { self?.sentStartTokens[id] = nil }
+                    PushCenter.logQuiet("Live Activity start token", error)
+                }
+            }
+        }
+    }
+
+    /// A push started this card's activity: its own token goes to the gateway, which updates and
+    /// ends it from there.
+    private func observeCardToken(of activity: Activity<TurnActivityAttributes>) {
+        guard tokenTasks[activity.id] == nil, let card = activity.attributes.cardID else { return }
+        let deviceID = center.shared.deviceID
+        let activityID = activity.id
+        let gatewayID = activity.attributes.gatewayID
+        tokenTasks[activityID] = Task { [weak self] in
+            for await data in activity.pushTokenUpdates {
+                guard let workspace = self?.center.model?.workspaces[gatewayID] else { return }
+                do {
+                    let params = try AppPushClient.dispatch("activity", AppPushClient.activityArguments(
+                        deviceID: deviceID, token: Self.hex(data), sessionID: nil, activityID: activityID, cardID: card))
+                    let result = try await PushResponder.withSocket(workspace) { request in
+                        try await request("command.dispatch", params)
+                    }
+                    _ = try AppPushClient.answer(result)
+                } catch {
+                    // The card's activity keeps what it shows; it ends on its own when stale.
+                    PushCenter.logQuiet("Live Activity card token", error)
+                }
+            }
+        }
+    }
+
+    nonisolated private static func hex(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
+    }
+
     private func forget(_ activity: Activity<TurnActivityAttributes>) {
         tokenTasks.removeValue(forKey: activity.id)?.cancel()
         guard let workspace = center.model?.workspaces[activity.attributes.gatewayID] else { return }
@@ -243,4 +347,72 @@ final class TurnActivityController {
         (try? String(data: JSONEncoder().encode(values), encoding: .utf8)) ?? "{}"
     }
 }
+
+#if DEBUG
+extension TurnActivityController {
+    /// `-HERMES_ACTIVITY_DEMO helpers1|helpers3|helpersNeedsYou|board|boardNeedsYou|boardDone`
+    /// starts a Live Activity in that state 2 s after launch, with no push, so a simulator can show
+    /// the Lock Screen and the Island states a gateway would push (`docs/notifications.md` §4.1,
+    /// §4.3). It replaces any activity already showing.
+    fileprivate func startDemoIfAsked() {
+        guard let name = UserDefaults.standard.string(forKey: "HERMES_ACTIVITY_DEMO") else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            for activity in Activity<TurnActivityAttributes>.activities {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
+            guard let self, let (attributes, state) = Self.demo(name, gatewayID: self.center.model?.workspaces.keys.first ?? UUID()) else { return }
+            do {
+                _ = try Activity.request(attributes: attributes, content: .init(state: .init(state, token: Self.token), staleDate: nil), pushType: nil)
+            } catch {
+                PushCenter.logQuiet("Live Activity demo", error)
+            }
+        }
+    }
+
+    private static func demo(_ name: String, gatewayID: UUID) -> (TurnActivityAttributes, TurnActivityState)? {
+        let started = Date.now.addingTimeInterval(-252)
+        let chat = TurnActivityAttributes(gatewayID: gatewayID, gatewayName: "Home", sessionID: "demo", chatTitle: "Release checklist")
+        let card = TurnActivityAttributes(gatewayID: gatewayID, gatewayName: "", sessionID: "", chatTitle: "", kind: .board, cardID: "t_demo", projectID: "p_1")
+        func board(_ phase: TurnActivityState.Phase) -> TurnActivityState {
+            TurnActivityState(
+                phase: phase, step: "Running a command: npm test", startedAt: started, title: "Fix the flaky upload test",
+                helpers: 2, kind: .board, cardID: "t_demo", boardName: "Launch", bot: "Ada", botFace: "ada"
+            )
+        }
+        switch name {
+        case "helpers1", "helpers3":
+            let state = TurnActivityState(
+                phase: .working, step: "Searching the web", startedAt: started, title: "Release checklist",
+                progress: .init(done: 2, total: 5), gateway: "Home", helpers: name == "helpers1" ? 1 : 3
+            )
+            return (chat, state)
+        case "helpersNeedsYou":
+            let state = TurnActivityState(
+                phase: .needsYou, startedAt: started, title: "Release checklist", command: "npm publish",
+                requestID: "demo", gateway: "Home", helpers: 2
+            )
+            return (chat, state)
+        case "board":
+            return (card, board(.working))
+        case "boardNeedsYou":
+            var state = board(.needsYou)
+            state.step = nil
+            state.question = "Ship it behind the beta flag, or to everyone?"
+            state.helpers = nil
+            return (card, state)
+        case "boardDone":
+            var state = board(.done)
+            state.step = nil
+            state.helpers = nil
+            state.result = "moved to Done"
+            state.ok = true
+            state.endedAt = .now
+            return (card, state)
+        default:
+            return nil
+        }
+    }
+}
+#endif
 #endif

@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import re
 import socket
 import sys
@@ -22,7 +23,7 @@ from .relay import DEAD_TOKEN_REASONS, Delivery, Relay
 from .store import WAITING_KINDS, Store, recent_reads
 
 logger = logging.getLogger("hermes_app_push")
-VERSION = "1.4.11"
+VERSION = "1.5.0"
 
 DEFAULT_PREFERENCES = {
     "approvals": True,          # approvals and questions
@@ -33,6 +34,7 @@ DEFAULT_PREFERENCES = {
     "bots": "mentions",         # all | mentions | off
     "background": True,         # unused: helpers no longer notify on their own; older apps still send it
     "live_activity": True,
+    "board_work": True,         # a Live Activity starts when a Bot picks up a Board card (needs live_activity)
     "show_details": "always",  # always | unlocked | never (the app applies it; synced for completeness)
     "mention_names": [],        # how the person is @mentioned in group chats
 }
@@ -41,6 +43,8 @@ CHOICE_OPTIONS = {"tasks": {"all", "failures", "off"}, "bots": {"all", "mentions
 _TOKEN = re.compile(r"^[0-9a-fA-F]{32,400}$")
 _TOPIC = re.compile(r"^[A-Za-z0-9.-]{3,200}$")
 _DEVICE = re.compile(r"^[A-Za-z0-9._:-]{4,80}$")
+_UUID = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
+_CARD = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
 ACTIVITY_MIN_INTERVAL = 12.0   # seconds between "working" Live Activity updates
 CARD_POLL_SECONDS = 5.0        # how often the gateway looks for cards ready for review or stopped, while busy
 CARD_IDLE_POLL_SECONDS = 30.0  # the slowest it looks once no card is running and the boards are quiet
@@ -85,6 +89,10 @@ class Push:
         self._clarify: dict[str, list[dict]] = {}   # session -> questions from the latest clarify call
         self._activity_sent: dict[str, float] = {}  # activity id -> last working update
         self._activity_state: dict[str, dict] = {}  # session -> latest Live Activity state
+        self._helpers: dict[str, set[str]] = {}     # chat session -> its running helpers' sessions
+        self._helper_of: dict[str, str] = {}        # helper session -> the chat it helps (nested ones too)
+        self._held_end: dict[str, dict] = {}        # chat session -> its done state, held while helpers run
+        self._card_state: dict[str, dict] = {}      # card id -> its latest Board work state (in its worker)
         self._room_buffers: dict[tuple, dict] = {}
         self._titles: dict[str, tuple[float, str]] = {}
 
@@ -241,18 +249,34 @@ class Push:
             self.relay.enqueue(Delivery(device_id, request, on_done=self._done(device_id)))
 
     def activity(self, args: dict) -> dict:
-        """The app started (``token``) or ended (no token) a Live Activity for a chat."""
+        """The app started (``token``) or ended (no token) a Live Activity for a chat, or for a card whose
+        activity a push started (``card_id``), or it set or cleared its push-to-start token for Board work
+        (``start_token``, with ``app_id``, the app's id for this gateway that the widget opens it with)."""
         device_id = _require(args, "device_id", _DEVICE)
+        if "start_token" in args:
+            start = str(args.get("start_token") or "")
+            if start:
+                if not _TOKEN.match(start):
+                    raise PushError("start_token must be hex")
+                app_id = _require(args, "app_id", _UUID)
+                self.store.set_start_token(device_id, {"token": start.lower(), "app_id": app_id.upper()})
+            else:
+                self.store.set_start_token(device_id, None)
+            return {"ok": True, "version": VERSION}
         token = args.get("token")
-        if token:
-            if not _TOKEN.match(str(token)):
-                raise PushError("token must be hex")
+        if token and not _TOKEN.match(str(token)):
+            raise PushError("token must be hex")
+        if args.get("card_id") is not None:
+            card_id = _require(args, "card_id", _CARD)
+            record = {"token": str(token).lower(), "activity_id": str(args.get("activity_id") or "")[:80]}
+            self.store.set_card_activity(device_id, card_id, record if token else None)
+        elif token:
             session = str(args.get("session_id") or "")
             self.store.set_activity(device_id, {"token": str(token).lower(), "session": session,
                                                 "activity_id": str(args.get("activity_id") or "")[:80]})
         else:
             self.store.set_activity(device_id, None)
-        return {"ok": True}
+        return {"ok": True, "version": VERSION}
 
     def status(self, args: dict) -> dict:
         state = self.store.read()
@@ -467,19 +491,108 @@ class Push:
         for device_id, activity in stored["activities"].items():
             if activity.get("session") != session_key:
                 continue
-            device = stored["devices"].get(device_id)
-            if not device or not {**DEFAULT_PREFERENCES, **device.get("preferences", {})}["live_activity"]:
-                continue
-            key = activity.get("activity_id") or device_id
-            now = time.time()
-            if not force and now - self._activity_sent.get(key, 0) < ACTIVITY_MIN_INTERVAL:
-                continue
-            self._activity_sent[key] = now
-            request = notices.activity_request(device, activity, {**state, "gateway": self.gateway_name()},
-                                               event=event, alert=alert)
-            self.relay.enqueue(Delivery(device_id, request))
-            if event == "end":
+            if self._push_activity(stored, device_id, activity, activity.get("activity_id") or device_id, state,
+                                   event=event, alert=alert, force=force) and event == "end":
                 self.store.set_activity(device_id, None)
+
+    def _push_activity(self, stored: dict, device_id: str, activity: dict, key: str, state: dict, *, event: str,
+                       alert: bool, force: bool) -> bool:
+        """Sends one Live Activity its new state, unless its device turned them off or a working update
+        came too soon after the last; whether it went."""
+        device = stored["devices"].get(device_id)
+        if not device or not {**DEFAULT_PREFERENCES, **device.get("preferences", {})}["live_activity"]:
+            return False
+        now = time.time()
+        if not force and now - self._activity_sent.get(key, 0) < ACTIVITY_MIN_INTERVAL:
+            return False
+        self._activity_sent[key] = now
+        request = notices.activity_request(device, activity, {**state, "gateway": self.gateway_name()},
+                                           event=event, alert=alert)
+        self.relay.enqueue(Delivery(device_id, request))
+        return True
+
+    # -- Board work (docs/notifications.md §4.3) ---------------------------------------------------------
+    # The gateway's dispatcher claims a card and fires ``kanban_task_claimed``; the plugin push-starts a
+    # Live Activity on every device that gave it a start token. The app then sends the activity's own
+    # token with the card's id, and the card's worker process updates it as it works and ends it with
+    # the card's outcome. The store is the Hermes root's, so the dispatcher and the worker share it.
+
+    def _card_activity(self, card_id: str, change: Callable[[dict], dict], *, event: str = "update",
+                       force: bool = False, card: dict | None = None) -> None:
+        """Updates the card's Live Activity on every device showing one. ``change`` turns the card's
+        latest state into the new one; it runs only when some device shows the card."""
+        stored = self.store.read()
+        shown = [(device_id, cards[card_id]) for device_id, cards in (stored.get("card_activities") or {}).items()
+                 if isinstance(cards, dict) and card_id in cards]
+        if not shown:
+            return
+        state = change(self._card_state.get(card_id) or self._board_state(card_id, card=card))
+        self._card_state[card_id] = state
+        for device_id, activity in shown:
+            if self._push_activity(stored, device_id, activity, activity.get("activity_id") or f"{device_id}:{card_id}",
+                                   state, event=event, alert=False, force=force) and event == "end":
+                self.store.set_card_activity(device_id, card_id, None)
+        if event == "end":
+            self._card_state.pop(card_id, None)
+
+    def _board_state(self, card_id: str, board: str = "", assignee: str = "", card: dict | None = None) -> dict:
+        """A card's Live Activity state as a Bot starts it: its title, board, Bot and when it started."""
+        board = board or _worker_board()
+        card = card if card is not None else (_kanban_card(card_id, board) or {})
+        board = board or card.get("board") or ""
+        profile = assignee or card.get("assignee") or ""
+        title = notices.first_lines(notices.redact(card.get("title") or ""), 1, 120)
+        return {"phase": "working", "kind": "board", "card_id": card_id, "title": title or "A card",
+                "board": board, "board_name": _board_name(board), "bot": _profile_title(profile),
+                "bot_face": profile, "step": "Starting", "started_at": card.get("started_at") or time.time()}
+
+    def _start_board_work(self, task_id: str, board: str, assignee: str, run_id: Any) -> None:
+        try:
+            stored = self.store.read()
+            starts = {device_id: start for device_id, start in (stored.get("start_tokens") or {}).items()
+                      if _wants_board_work(stored["devices"].get(device_id))
+                      and task_id not in ((stored.get("card_activities") or {}).get(device_id) or {})}
+            if not starts or not self.store.claim_card_start(f"{task_id}:{run_id or ''}"):
+                return
+            card = _kanban_card(task_id, board) or {}
+            state = {**self._board_state(task_id, board, assignee, card), "gateway": self.gateway_name()}
+            for device_id, start in starts.items():
+                request = notices.activity_start_request(stored["devices"][device_id], start, state, card_id=task_id,
+                                                         project_id=card.get("project_id") or "")
+                self.relay.enqueue(Delivery(device_id, request))
+        except Exception:
+            logger.warning("app push: couldn't start Board work's Live Activity", exc_info=True)
+
+    def _card_outcome(self, kind: str, task_id: str, card: dict, text: str) -> None:
+        """Ends (or, waiting on the person, holds) the card's Live Activity with what became of it."""
+        def change(state: dict) -> dict:
+            state = {**state}
+            for key in ("step", "progress", "question"):
+                state.pop(key, None)
+            if kind == "card_needs_you":
+                return {**state, "phase": "needsYou",
+                        "question": notices.first_lines(notices.redact(text), 1, 160) or "Open the card to answer"}
+            result = {"card_done": "moved to Done", "card_review": "moved to In review"}.get(kind)
+            if result is None:
+                result = notices.first_lines(notices.redact(text), 1, 120) or "Stopped."
+            return {**state, "phase": "done", "result": result, "ok": kind != "card_stopped",
+                    "ended_at": time.time()}
+        ends = kind != "card_needs_you"
+        self._card_activity(task_id, change, event="end" if ends else "update", force=True, card=card)
+
+    # -- helpers (docs/helpers.md §5) ------------------------------------------------------------------------
+    # A chat's helpers run in its process. The count rides on the chat's Live Activity (and a card's, in its
+    # worker), and a turn that ends while helpers still run keeps the activity working until the last stops.
+
+    def _helpers_changed(self, root: str, count: int) -> None:
+        if root in self._activity_state:
+            state = {**self._activity_state[root], "helpers": count}
+            if root in self._held_end and not self._active_sessions.get(root):
+                state.pop("step", None)
+            self._activity(root, state, force=True)
+        card = _worker_card()
+        if card:
+            self._card_activity(card, lambda state: {**state, "helpers": count}, force=True)
 
     # -- hooks ---------------------------------------------------------------------------------------
 
@@ -496,8 +609,11 @@ class Push:
                                     "watching": watching, "profile": _profile(), "origin": _origin(user_message)}
             self._active_sessions[session_id] = self._active_sessions.get(session_id, 0) + 1
         if reports:
+            with self._lock:
+                self._held_end.pop(session_id, None)  # a new turn: the last one's end no longer waits on helpers
+                helpers = len(self._helpers.get(session_id) or ())
             self._activity(session_id, {"phase": "working", "step": "Thinking", "started_at": time.time(),
-                                        "title": self.chat_title(session_id)})
+                                        "title": self.chat_title(session_id), "helpers": helpers})
 
     def on_post_llm_call(self, turn_id: str = "", assistant_response: Any = "", **_: Any) -> None:
         with self._lock:
@@ -531,8 +647,19 @@ class Push:
         else:
             result = notices.first_lines(turn["text"], 1, 120) if completed else ("Stopped." if interrupted else
                                                                                   "Didn't finish.")
-        self._activity(session, {"phase": "done", "result": result, "title": chat, "started_at": turn["start"],
-                                 "ended_at": time.time(), "ok": bool(completed)}, event="end", force=True)
+        done = {"phase": "done", "result": result, "title": chat, "started_at": turn["start"], "ok": bool(completed)}
+        with self._lock:
+            helpers = 0 if self._active_sessions.get(session) else len(self._helpers.get(session) or ())
+            if helpers:
+                self._held_end[session] = done
+        if helpers:
+            # Helpers still run for this chat: its Live Activity keeps working until the last one stops.
+            working = {**(self._activity_state.get(session) or {}), "phase": "working", "helpers": helpers}
+            for key in ("step", "progress", "command", "question", "request_id", "answer"):
+                working.pop(key, None)
+            self._activity(session, working, force=True)
+        else:
+            self._activity(session, {**done, "ended_at": time.time()}, event="end", force=True)
         requests = notices.widget_requests(turn["text"]) if completed and not silent else []
         if requests:
             # A reply that asks something with a widget notifies like an approval, whatever its length.
@@ -648,6 +775,16 @@ class Push:
         if progress:
             state["progress"] = progress
         self._activity(session_id, state)
+        card = _worker_card()
+        if card and session_id not in self._helper_of:
+            # A card's worker: its Live Activity, if a push started one, shows the same step.
+            def step(card_state: dict) -> dict:
+                updated = {**card_state, "phase": "working", "step": state["step"]}
+                updated.pop("question", None)
+                if progress:
+                    updated["progress"] = progress
+                return updated
+            self._card_activity(card, step)
 
     def on_pre_approval_request(self, session_key: str = "", command: str = "", description: str = "",
                                 pattern_keys: Any = None, surface: str = "", coalesced: bool = False,
@@ -750,6 +887,36 @@ class Push:
             state.pop("question", None)
             self._activity(session, state, force=True)
 
+    def on_subagent_start(self, parent_session_id: str = "", child_session_id: str = "", **_: Any) -> None:
+        if not parent_session_id or not child_session_id:
+            return
+        with self._lock:
+            root = self._helper_of.get(parent_session_id, parent_session_id)
+            self._helper_of[child_session_id] = root
+            helpers = self._helpers.setdefault(root, set())
+            helpers.add(child_session_id)
+            count = len(helpers)
+        self._helpers_changed(root, count)
+
+    def on_subagent_stop(self, child_session_id: str = "", **_: Any) -> None:
+        if not child_session_id:
+            return
+        with self._lock:
+            root = self._helper_of.pop(child_session_id, None)
+            if root is None:
+                return
+            helpers = self._helpers.get(root) or set()
+            helpers.discard(child_session_id)
+            count = len(helpers)
+            if not count:
+                self._helpers.pop(root, None)
+            held = self._held_end.pop(root, None) if not count and not self._active_sessions.get(root) else None
+        if held:
+            # The turn ended while helpers ran; the last one stopped, so the chat's Live Activity ends now.
+            self._activity(root, {**held, "helpers": 0, "ended_at": time.time()}, event="end", force=True)
+        else:
+            self._helpers_changed(root, count)
+
     def on_room_member_activity(self, room_id: str = "", member_id: str = "", turn_id: str = "", kind: str = "",
                                 payload: Any = None, **_: Any) -> None:
         if kind != "message.delta" or not room_id:
@@ -790,6 +957,15 @@ class Push:
     # Hermes fires hooks for a blocked card and a finished one; "ready for review" and "stopped" have
     # none, so the gateway's process watches the boards' events for those (``watch_cards``).
 
+    def on_kanban_task_claimed(self, task_id: str = "", board: str = "", assignee: str = "", run_id: Any = None,
+                               **_: Any) -> None:
+        """A Bot picked up a card. This runs in the dispatcher under the board's lock, so the Live Activity
+        starts from a thread of its own."""
+        _wake()
+        if task_id:
+            threading.Thread(target=self._start_board_work, args=(task_id, board, assignee or "", run_id),
+                             name="app-push-board-work", daemon=True).start()
+
     def on_kanban_task_completed(self, task_id: str = "", board: str = "", assignee: str = "",
                                  summary: str = "", **_: Any) -> None:
         _wake()  # the boards are busy: the watcher looks often again
@@ -814,6 +990,11 @@ class Push:
         self.deliver(notices.card(kind, card_id=task_id, board=board or card.get("board") or "", title=card.get("title", ""),
                                   who=_profile_title(profile), profile=profile, project_id=card.get("project_id", ""),
                                   gateway_name=self.gateway_name(), text=text or ""))
+        try:
+            self._card_outcome(kind, task_id, {**card, "board": board or card.get("board") or "",
+                                               "assignee": profile}, text or "")
+        except Exception:
+            logger.warning("app push: couldn't update the card's Live Activity", exc_info=True)
 
     def watch_cards(self, key: str | None = None) -> None:
         """Joins the process's one board watcher, starting it if no copy has yet (the gateway process;
@@ -1202,7 +1383,8 @@ def _kanban_card(task_id: str, board: str) -> dict | None:
                     project = (kanban_db.read_board_metadata(board) or {}).get("project_id") if board else None
             return {"title": str(task.title or ""), "status": task.status, "block_kind": task.block_kind,
                     "assignee": task.assignee or "", "project_id": project or "", "board": board or "",
-                    "summary": kanban_db.latest_summary(conn, task_id) or "", "error": task.last_failure_error or ""}
+                    "summary": kanban_db.latest_summary(conn, task_id) or "", "error": task.last_failure_error or "",
+                    "started_at": getattr(task, "started_at", None)}
     return None
 
 
@@ -1212,6 +1394,34 @@ def _cards_running(conn) -> bool:
         return bool(conn.execute("SELECT EXISTS(SELECT 1 FROM tasks WHERE status = 'running')").fetchone()[0])
     except Exception:
         return True  # can't tell: keep looking often
+
+
+def _board_name(board: str) -> str:
+    """The board's name as the Board shows it, or "" when it can't be read."""
+    if not board:
+        return ""
+    with contextlib.suppress(Exception):
+        from hermes_cli import kanban_db
+        name = (kanban_db.read_board_metadata(board) or {}).get("name")
+        if name:
+            return str(name)
+    return ""
+
+
+def _worker_card() -> str:
+    """The card this process works on, when it's a Kanban worker (Hermes sets ``HERMES_KANBAN_TASK``)."""
+    return os.environ.get("HERMES_KANBAN_TASK", "").strip()
+
+
+def _worker_board() -> str:
+    return os.environ.get("HERMES_KANBAN_BOARD", "").strip()
+
+
+def _wants_board_work(device: dict | None) -> bool:
+    if not device:
+        return False
+    preferences = {**DEFAULT_PREFERENCES, **(device.get("preferences") or {})}
+    return bool(preferences["live_activity"]) and bool(preferences["board_work"])
 
 
 # -- the board watcher (one per process) ------------------------------------------------------------------

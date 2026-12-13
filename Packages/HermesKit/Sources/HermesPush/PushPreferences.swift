@@ -27,6 +27,9 @@ public struct PushPreferences: Codable, Sendable, Hashable {
     public var bots = Bots.mentions
     public var background = true
     public var liveActivity = true
+    /// Settings → Notifications → Board work: a Live Activity starts when a Bot picks up a card,
+    /// even while the app is closed (push-to-start, §4.3). Only with `liveActivity` on.
+    public var boardWork = true
     /// `never` keeps every notification to its kind ("Reply ready on Home Server"). `always` and
     /// `unlocked` (older builds' default) both carry the text; the Lock Screen hides it until
     /// unlock when iPhone's Show Previews says When Unlocked.
@@ -45,6 +48,7 @@ public struct PushPreferences: Codable, Sendable, Hashable {
         case approvals, passwords, replies, tasks, bots, background
         case replyAfter = "reply_after"
         case liveActivity = "live_activity"
+        case boardWork = "board_work"
         case showDetails = "show_details"
         case mentionNames = "mention_names"
     }
@@ -60,6 +64,7 @@ public struct PushPreferences: Codable, Sendable, Hashable {
         bots = (try? c.decodeIfPresent(Bots.self, forKey: .bots)) ?? defaults.bots
         background = try c.decodeIfPresent(Bool.self, forKey: .background) ?? defaults.background
         liveActivity = try c.decodeIfPresent(Bool.self, forKey: .liveActivity) ?? defaults.liveActivity
+        boardWork = try c.decodeIfPresent(Bool.self, forKey: .boardWork) ?? defaults.boardWork
         showDetails = (try? c.decodeIfPresent(ShowDetails.self, forKey: .showDetails)) ?? defaults.showDetails
         mentionNames = try c.decodeIfPresent([String].self, forKey: .mentionNames) ?? []
     }

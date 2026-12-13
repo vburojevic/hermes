@@ -4541,6 +4541,9 @@ def main():
     parser.add_argument("--push-relay", default="simctl",
                         help="where push notices go (push.py): simctl (the simulator that registered), a relay URL, "
                              "or none (no plugin)")
+    parser.add_argument("--push-version", metavar="VERSION",
+                        help="the push plugin version push.py plays (default: Tools/hermes-app-push's); 1.4.11 has no "
+                             "Board work Live Activity or helper count (docs/notifications.md §4.3)")
     parser.add_argument("--app-plugins", choices=["current", "missing", "partial", "old", "widened", "off", "failing", "unreadable", "gone"],
                         help="the app's own plugins per profile (app_plugins.py): current (the default), missing (the "
                              "default with --push-relay none), partial (Ada and Scout lack them), old (the previous "
@@ -4756,6 +4759,8 @@ def main():
     _spec = _util.spec_from_file_location("mock_push", _pathlib.Path(__file__).resolve().parent / "push.py")
     _push = _util.module_from_spec(_spec)
     _spec.loader.exec_module(_push)
+    if args.push_version:
+        _push.VERSION = args.push_version
     if args.push_relay != "none":  # `none`: a gateway without the plugin (Set Up Push)
         _push.install(globals(), gateway if args.gateway_port else None, relay_mode=args.push_relay,
                       chats_module=chats if args.gateway_port else None)

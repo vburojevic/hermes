@@ -96,7 +96,7 @@ chat, and an older Hermes gets the command without a session, as before. `/app-w
 | `preferences` | `device_id`, `preferences` | the stored preferences |
 | `presence` | `device_id`, `state` (`foreground` with `session_id`, `running`, `away`), `live`, `sync` (with `away`: the chats to keep current, at most 20), `unread` and `muted` (with `away`: `{chats, rooms}`, the chats the app icon badge counts, one session id each, and the muted ones, when it counts unread chats) with `listed` (every chat its list shows, the only ones the plugin may add; 1.4.2), `unmarked` (the listed chats Hermes never marked, which it adds only once a `read` names them; 1.4.7), `badge_others` (what the person's other gateways add to the badge; plugin 1.4.0) and `badge` (what the icon shows as the app leaves; 1.4.5) | `open` (open requests), `read` (the last six hours' reads, as notices list them; 1.4.6) |
 | `read` | `device_id` (the device that read), `chats` (session ids: each chat's id and its lineage root, a Bot Chat's stored id), `rooms` (group room ids). Plugin 1.4.0 | `ok`, `open` |
-| `activity` | `device_id`, `token` (none to end), `session_id`, `activity_id` | `ok` |
+| `activity` | `device_id`, `token` (none to end), `session_id`, `activity_id`; from plugin 1.5.0 `card_id` (the activity a push started for a card, §4.3), or `start_token` (Board work's push-to-start token, hex, empty to stop) with `app_id` (the app's id for this gateway) | `ok`, `version` |
 | `status` | `device_id` | `version`, `gateway`, `relay_error`, `devices`, `registered`, `preferences`, `open`, `read` (1.4.6) |
 | `test` | `device_id` | sends a test notice now |
 | `host` | none | `host {os, machine_id, jobs}`: Hermes's launchd jobs on the gateway's Mac and how launchd runs them, for Settings → Setup → Priority ([setup.md](setup.md) §4.17; plugin 1.3.0) |
@@ -143,6 +143,10 @@ chat, and an older Hermes gets the command without a session, as before. `/app-w
   the outage or the launch; a read of a chat the list doesn't show yet waits for it, up to six hours
   (as long as the plugin remembers reads). A gateway without the plugin, or an older plugin that
   answers `read` with an error, drops them.
+- `start_token` goes only to a plugin at 1.5.0 or later (`AppPushClient.startsBoardWork`, from the
+  version `register` and `status` answer). An older plugin reads an `activity` call without `token`
+  as "the chat's activity ended", so it is never sent one; Settings offers the plugin update
+  once the app has one to install (§5).
 
 ### 1.3 Encryption
 
@@ -618,8 +622,8 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
   is ignored.
 - States (`TurnActivityState`):
   - **Working:** the step from the latest tool ("Running a command: npm test", "Searching the web"),
-    progress from the plan (steps done of total), elapsed time. The plugin sends at most one working
-    update every 12 s.
+    progress from the plan (steps done of total), elapsed time, and the helpers still running
+    (§4.1). The plugin sends at most one working update every 12 s.
   - **Needs you:** the command (or the question). Deny and Allow Once (`AnswerFromActivityIntent`, a
     `LiveActivityIntent` that needs Face ID or the passcode) show only beside a command on one line
     of at most 50 characters; anything longer opens the app. The app never puts a flagged command's
@@ -650,6 +654,57 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
   comes out beside it.
 - Toggle: Settings → Notifications → Live Activity.
 
+### 4.1 Helpers
+
+- The state carries `helpers`, how many of the turn's helpers still run ([helpers.md](helpers.md)
+  §5); nil or 0 shows none. The plugin counts them from Hermes's `subagent_start` and
+  `subagent_stop` (1.5.0) and updates the activity as the count changes.
+- Working, the count rides at the end of the step row as a chip (`helpersChip`: `person.2.fill`
+  and "3 helpers", footnote medium, never truncated). Needs you, it moves to the subtitle beside
+  the orange Waiting cue ("Ada · 2 helpers running"), so the step row holds only what the person
+  answers.
+- The Island's compact view shows the count beside the timer only while the timer reads under
+  10:00, and never during Needs you; the minimal view shows only the face or the wing.
+- A turn that ends while helpers still run keeps its activity working, without a step, until the
+  last helper stops; then it ends with the turn's result. Delegation runs in the background
+  ([helpers.md](helpers.md) §1.1), so without this the activity would end before the work did.
+
+### 4.2 Larger text
+
+- The Lock Screen view and the expanded Island cap Dynamic Type at the first accessibility size.
+  From there Deny and Allow Once stack (an `AnyLayout`), the step wraps to its line limit and the
+  timer keeps its width (72 on the Lock Screen, 52 in the compact Island).
+
+### 4.3 Board work
+
+- **Settings → Notifications → Board work** (on by default, dimmed while Live Activity is off):
+  a Live Activity starts when a Bot picks up a Board card, even while Hermes is closed.
+- ActivityKit can't start an activity for an app that isn't in front, so this one starts by push
+  (push-to-start). The app follows `pushToStartTokenUpdates` and sends the token to each gateway
+  with push on whose plugin is 1.5.0 or later (`/app-push activity` with `start_token` and
+  `app_id`, §1.2). Turning Board work or Live Activity off sends an empty token, and the plugin
+  starts nothing on this device.
+- When a Bot claims a card (Hermes's `kanban_task_claimed`), the plugin sends an `event: start`
+  push through the relay, once per run of the card, to every device with a start token and no
+  activity for that card yet. Its attributes carry ids only (the app's id for the gateway, the
+  card, its project, `kind: board`); the card's title, board name, the Bot and its face go sealed
+  in `content-state` like any update. The alert is kind-only (`loc-key` "A Bot picked up a card",
+  "Open Hermes to see it."), and the relay checks both (`Relay/convex/validate.ts`).
+- The app sees the new activity (`activityUpdates`) and sends its push token back with `card_id`;
+  the plugin updates and ends it from there. A turn never ends a Board activity, and a Board
+  activity never replaces the gateway's turn activity.
+- States: **Working** shows the card's title, the Bot and the board, the latest line of the card's
+  log as the step, the elapsed time and the helpers (§4.1). **Needs you** (the card is blocked on
+  the person) shows the question with the orange Waiting cue and "Open the card to answer"; the
+  card's own notification alerts, so this update doesn't. **Done** says what became of the card
+  ("moved to Done", "moved to In review", or why it stopped) and ends.
+- Designs: `liveActivityBoard`, `liveActivityBoardNeedsYou`, `liveActivityBoardDone`
+  (`screens/iphone/live-activity-board.elyx`).
+- **Tapping it** opens the card: `<scheme>://board/<project id>?card=<id>&gateway=<id>`
+  (`CardLink`, the Board's Copy Link). A card whose board has no project names the board instead
+  (`board/?card=<id>&board=<slug>`), and the app opens it only when that board is one of the
+  gateway's own. Like the chat link it only shows the card.
+
 ## 5. Asking for permission and settings
 
 - **When to ask.** Never at first launch or during setup after pairing. The app asks with
@@ -666,7 +721,8 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
   - Needs you: Approvals and questions (on), Passwords and sign-ins (on).
   - While you're away: Replies (on, turns over 30 s), Scheduled tasks (All / Failures Only / Off;
     default All), Bots and group chats (All / Mentions / Off; default Mentions).
-  - Lock Screen (iPhone and iPad): Show Message Text (on) and Live Activity (on). The footer
+  - Lock Screen (iPhone and iPad): Show Message Text (on), Live Activity (on) and Board work (on,
+    dimmed while Live Activity is off, §4.3). The footer
     explains Show Previews' When Unlocked and ends in the Notification Settings link (ink), which
     opens Hermes's page in iOS Settings. "When Unlocked" is left to iOS's Show Previews. The words
     fit the device (`LockScreenWording`): iPad says iPad and leaves out the Dynamic Island, and the
@@ -682,6 +738,13 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
     on". On the Mac, a gateway without the plugin says the Mac is notified while Hermes is open and
     the plugin reaches iPhone and iPad (§1.6). A gateway with push on opens its detail page: status,
     the relay's gateway id, Send a Test Notification, and Stop Notifications from it.
+  - A gateway with push on whose plugin is older than 1.5.0, while Live Activity and Board work
+    are on and the app's pinned plugin (`AppPlugin.push`) is 1.5.0 or later, reads "Push on.
+    Board work needs a plugin update." with Update…, which opens the plugin's review as Set Up…
+    does (`AppPushClient.offersBoardWorkUpdate`). The row still opens its detail page; Update…
+    is its own button. While the pin is older there is nothing to install, so the row reads
+    "Push on" as usual. Everything else push does keeps working meanwhile; only Board work's Live
+    Activity waits for the update.
   - Check Again on an Offline row asks that gateway's Bot Mode connection to reconnect now,
     skipping its backoff, then checks once the connection is back or 8 s have passed
     (`PushShared.CheckAgain`). Meanwhile the row says Checking… and a spinner takes the button's

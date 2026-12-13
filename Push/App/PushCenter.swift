@@ -83,6 +83,11 @@ final class PushCenter {
             guard preferences != oldValue else { return }
             shared.preferences = preferences
             schedulePreferenceSync()
+            #if os(iOS)
+            if preferences.liveActivity != oldValue.liveActivity || preferences.boardWork != oldValue.boardWork {
+                (activities as? TurnActivityController)?.syncStartTokens()
+            }
+            #endif
         }
     }
     /// Settings → Notifications → App Icon Badge: what the badge counts (`docs/inbox.md` §5).
@@ -581,6 +586,7 @@ final class PushCenter {
                 notePluginVersion(registration.version, of: workspace)
                 registerCategories()
                 gatewayStates[id] = .on(relay: registration.relay)
+                (activities as? TurnActivityController)?.syncStartTokens(resending: id)
                 renderFaces(for: workspace)
             } else {
                 let status = try await client.status(deviceID: shared.deviceID)
@@ -593,6 +599,7 @@ final class PushCenter {
                 // register: that isn't "Push on" (`docs/setup.md` §4.13).
                 if status.registered, canNotify {
                     gatewayStates[id] = .on(relay: status.relay)
+                    (activities as? TurnActivityController)?.syncStartTokens()
                 } else {
                     gatewayStates[id] = .notRegistered(notRegisteredReason)
                 }
@@ -643,6 +650,17 @@ final class PushCenter {
     /// doesn't count them (`AppPushClient.namesUnmarked`): only when its plugin doesn't count them either.
     func namesUnmarked(_ id: UUID) -> Bool {
         AppPushClient.namesUnmarked(pluginVersion: pluginVersions[id])
+    }
+
+    /// Whether this gateway's plugin starts Board work's Live Activity by push (§4.3).
+    func startsBoardWork(_ id: UUID) -> Bool {
+        AppPushClient.startsBoardWork(pluginVersion: pluginVersions[id])
+    }
+
+    /// Whether Settings offers this gateway's plugin update for Board work: its plugin is older
+    /// and the app has a newer one to install (§5).
+    func offersBoardWorkUpdate(_ id: UUID) -> Bool {
+        AppPushClient.offersBoardWorkUpdate(installed: pluginVersions[id])
     }
 
     /// A newer or older plugin than last time: what the extension counts follows it.
