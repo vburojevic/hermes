@@ -1,6 +1,6 @@
 {
-  "version": "1.0.37",
-  "build": 37,
+  "version": "1.0.38",
+  "build": 38,
   "upstream_sha": "0a1ccde",
-  "notes": "Wait for in-flight photo/file loads before sending to prevent split text/image messages (#57), preserve draft attachments and skills when editing queued messages (#58), scope local Live Activity finish matching by gatewayID (#59), respect chat mute status in local completion notifications (#60), persist queuePaused across app restarts (#61), and isolate normal-chat queue/outbox storage by gateway UUID."
+  "notes": "Add safe legacy migration for gateway-scoped queues/outboxes (#63), make attachment deferred send bounded and draft-bound (#64), prevent FollowUpQueueStore from pruning old blobs on write failure (#65), guard local needs-you monitor cleanup with generation counter (#66), scope local notification dedup/identifiers by gatewayID+sessionID (#67), migrate Bark endpoint storage to device-only Keychain (#68), and keep previous model state when Gateway Default options are not yet loaded (#69)."
 }

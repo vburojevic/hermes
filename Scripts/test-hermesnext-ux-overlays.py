@@ -104,6 +104,22 @@ class UXOverlayTests(unittest.TestCase):
             self.assertIn("hermesnext.queuePaused.", conv)
             self.assertIn("hermesnext.queuePaused.gw-", ws)
 
+    def test_queue_store_safe_write_and_atomic_rollback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _copy_files(root, ["App/Model/FollowUps.swift"])
+
+            self.assertTrue(MOD.apply_queue_store_safe_write(root))
+            patched = (root / "App/Model/FollowUps.swift").read_text()
+            self.assertIn("try image.jpegData.write(to: url, options: .atomic)", patched)
+            self.assertIn("try file.data.write(to: url, options: .atomic)", patched)
+            self.assertIn("only pruned after blobs and queue.json commit cleanly", patched)
+
+            target = root / "App/Model/FollowUps.swift"
+            target.write_text("enum FollowUpQueueStore {}\n")
+            self.assertFalse(MOD.apply_queue_store_safe_write(root))
+            self.assertEqual(target.read_text(), "enum FollowUpQueueStore {}\n")
+
     def test_all_ux_overlays_apply_together(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -113,10 +129,15 @@ class UXOverlayTests(unittest.TestCase):
                 "App/Model/ConversationModel.swift",
                 "App/Views/Composer/ComposerView.swift",
                 "App/Model/BotWorkspace.swift",
+                "App/Model/FollowUps.swift",
             ])
             result = MOD.apply(root)
-            self.assertEqual(len(result), 6)
+            self.assertEqual(len(result), 7)
             self.assertTrue(all(result.values()), f"Expected all UX overlays to pass: {result}")
+            conv = (root / "App/Model/ConversationModel.swift").read_text()
+            self.assertIn("cancelDeferredSend()", conv)
+            self.assertIn("let draftSnapshot = draft", conv)
+            self.assertIn("let legacyQueue = FollowUpQueueStore.load(key: key)", conv)
 
 
 if __name__ == "__main__":

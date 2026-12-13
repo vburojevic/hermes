@@ -174,6 +174,11 @@ def apply_composer_attachment_send_race(root):
             "    func endAttachmentLoad(count: Int = 1) {\n"
             "        guard count > 0 else { return }\n"
             "        pendingAttachmentLoads = max(0, pendingAttachmentLoads - count)\n"
+            "    }\n"
+            "\n"
+            "    private func cancelDeferredSend() {\n"
+            "        deferredSendTask?.cancel()\n"
+            "        deferredSendTask = nil\n"
             "    }",
         ),
         (
@@ -183,6 +188,8 @@ def apply_composer_attachment_send_race(root):
             "        if pendingAttachmentLoads > 0 {\n"
             "            if deferredSendTask == nil {\n"
             "                let problemsBefore = attachProblems.count\n"
+            "                let draftSnapshot = draft\n"
+            "                let editingID = editingQueued?.original.id\n"
             "                deferredSendTask = Task { @MainActor [weak self] in\n"
             "                    let deadline = ContinuousClock.now + .seconds(5)\n"
             "                    while let self, !Task.isCancelled, self.pendingAttachmentLoads > 0, ContinuousClock.now < deadline {\n"
@@ -190,7 +197,12 @@ def apply_composer_attachment_send_race(root):
             "                    }\n"
             "                    guard let self, !Task.isCancelled else { return }\n"
             "                    self.deferredSendTask = nil\n"
+            "                    guard self.draft == draftSnapshot, self.editingQueued?.original.id == editingID else { return }\n"
             "                    guard self.attachProblems.count == problemsBefore else { return }\n"
+            "                    guard self.pendingAttachmentLoads == 0 else {\n"
+            '                        self.addReceipt(String(localized: "Not sent · attachments are still loading. Try sending again."), symbol: "info.circle")\n'
+            "                        return\n"
+            "                    }\n"
             "                    self.send()\n"
             "                }\n"
             "            }\n"
@@ -205,6 +217,8 @@ def apply_composer_attachment_send_race(root):
             "        if pendingAttachmentLoads > 0 {\n"
             "            if deferredSendTask == nil {\n"
             "                let problemsBefore = attachProblems.count\n"
+            "                let draftSnapshot = draft\n"
+            "                let editingID = editingQueued?.original.id\n"
             "                deferredSendTask = Task { @MainActor [weak self] in\n"
             "                    let deadline = ContinuousClock.now + .seconds(5)\n"
             "                    while let self, !Task.isCancelled, self.pendingAttachmentLoads > 0, ContinuousClock.now < deadline {\n"
@@ -212,13 +226,39 @@ def apply_composer_attachment_send_race(root):
             "                    }\n"
             "                    guard let self, !Task.isCancelled else { return }\n"
             "                    self.deferredSendTask = nil\n"
+            "                    guard self.draft == draftSnapshot, self.editingQueued?.original.id == editingID else { return }\n"
             "                    guard self.attachProblems.count == problemsBefore else { return }\n"
+            "                    guard self.pendingAttachmentLoads == 0 else {\n"
+            '                        self.addReceipt(String(localized: "Not sent · attachments are still loading. Try sending again."), symbol: "info.circle")\n'
+            "                        return\n"
+            "                    }\n"
             "                    self.sendFollowUp(mode)\n"
             "                }\n"
             "            }\n"
             "            return\n"
             "        }\n"
             "        guard editingQueued != nil || canSendFollowUp else { return }",
+        ),
+        (
+            "    func editQueued(_ item: QueuedFollowUp) {\n"
+            "        guard rowActions(for: item).edit else { return }",
+            "    func editQueued(_ item: QueuedFollowUp) {\n"
+            "        guard rowActions(for: item).edit else { return }\n"
+            "        cancelDeferredSend()",
+        ),
+        (
+            "    func cancelEditingQueued() {\n"
+            "        guard editingQueued != nil else { return }",
+            "    func cancelEditingQueued() {\n"
+            "        cancelDeferredSend()\n"
+            "        guard editingQueued != nil else { return }",
+        ),
+        (
+            "    func cancelAll() {\n"
+            "        deliveryWatch?.cancel()",
+            "    func cancelAll() {\n"
+            "        cancelDeferredSend()\n"
+            "        deliveryWatch?.cancel()",
         ),
     ]
 
@@ -461,8 +501,39 @@ def apply_gateway_scoped_queue_key(root):
             "        if let key = session?.stableID {\n"
             '            goal = UserDefaults.standard.string(forKey: "goal.\\(key)")\n'
             "            let scoped = Self.scopedQueueKey(gatewayID: workspace.id, stableKey: key)\n"
-            "            queue = FollowUpQueueStore.load(key: scoped)\n"
-            "            keptFromBefore = FollowUpQueueStore.loadOutbox(key: scoped)\n"
+            "            var loadedQueue = FollowUpQueueStore.load(key: scoped)\n"
+            "            var loadedOutbox = FollowUpQueueStore.loadOutbox(key: scoped)\n"
+            "            if loadedQueue.isEmpty && loadedOutbox.isEmpty {\n"
+            "                let legacyQueue = FollowUpQueueStore.load(key: key)\n"
+            "                let legacyOutbox = FollowUpQueueStore.loadOutbox(key: key)\n"
+            "                if !legacyQueue.isEmpty {\n"
+            "                    let migrated = legacyQueue.map { item -> QueuedFollowUp in\n"
+            "                        var copy = item\n"
+            "                        copy.isHeld = true\n"
+            "                        return copy\n"
+            "                    }\n"
+            "                    FollowUpQueueStore.save(migrated, key: scoped)\n"
+            "                    let verified = FollowUpQueueStore.load(key: scoped)\n"
+            "                    if !verified.isEmpty {\n"
+            "                        loadedQueue = verified\n"
+            "                        FollowUpQueueStore.save([], key: key)\n"
+            "                    } else {\n"
+            "                        loadedQueue = migrated\n"
+            "                    }\n"
+            "                }\n"
+            "                if !legacyOutbox.isEmpty {\n"
+            "                    FollowUpQueueStore.saveOutbox(legacyOutbox, key: scoped)\n"
+            "                    let verifiedOutbox = FollowUpQueueStore.loadOutbox(key: scoped)\n"
+            "                    if !verifiedOutbox.isEmpty {\n"
+            "                        loadedOutbox = verifiedOutbox\n"
+            "                        FollowUpQueueStore.saveOutbox([], key: key)\n"
+            "                    } else {\n"
+            "                        loadedOutbox = legacyOutbox\n"
+            "                    }\n"
+            "                }\n"
+            "            }\n"
+            "            queue = loadedQueue\n"
+            "            keptFromBefore = loadedOutbox\n"
             "        }",
         ),
         (
@@ -528,17 +599,28 @@ def apply_gateway_scoped_queue_key(root):
             "                    FollowUpQueueStore.save([], key: chat.outboxKey)\n"
             "                }",
             "            case .send:\n"
-            "                let storedKey = chat.sessionID.map { ConversationModel.scopedQueueKey(gatewayID: id, stableKey: $0) } ?? chat.key\n"
-            "                guard let message = FollowUpQueueStore.loadOutbox(key: storedKey).first?.message else { continue }\n"
-            "                let queue = FollowUpQueueStore.load(key: storedKey)\n"
+            "                let scopedKey = chat.sessionID.map { ConversationModel.scopedQueueKey(gatewayID: id, stableKey: $0) } ?? chat.key\n"
+            "                let legacyKey = chat.outboxKey\n"
+            "                let activeKey: String\n"
+            "                let message: QueuedFollowUp\n"
+            "                if let scopedMsg = FollowUpQueueStore.loadOutbox(key: scopedKey).first?.message {\n"
+            "                    activeKey = scopedKey\n"
+            "                    message = scopedMsg\n"
+            "                } else if legacyKey != scopedKey, let legacyMsg = FollowUpQueueStore.loadOutbox(key: legacyKey).first?.message {\n"
+            "                    activeKey = legacyKey\n"
+            "                    message = legacyMsg\n"
+            "                } else {\n"
+            "                    continue\n"
+            "                }\n"
+            "                let queue = FollowUpQueueStore.load(key: activeKey)\n"
             "                let resent = chat.resent\n"
-            "                if storedKey != resent.key {\n"
+            "                if activeKey != resent.key {\n"
             "                    // Kept under its own key again: the chat Hermes made over the socket was never\n"
             "                    // stored, and one made over the API server is asked for under the same id.\n"
             "                    FollowUpQueueStore.saveOutbox([OutboxItem(message: message, sentAt: chat.sentAt)], key: resent.key)\n"
             "                    FollowUpQueueStore.save(queue, key: resent.key)\n"
-            "                    FollowUpQueueStore.saveOutbox([], key: storedKey)\n"
-            "                    FollowUpQueueStore.save([], key: storedKey)\n"
+            "                    FollowUpQueueStore.saveOutbox([], key: activeKey)\n"
+            "                    FollowUpQueueStore.save([], key: activeKey)\n"
             "                }",
         ),
         (
@@ -649,6 +731,90 @@ def apply_persist_queue_paused(root):
     )
 
 
+def apply_queue_store_safe_write(root):
+    """Ensure FollowUpQueueStore.write commits all blobs and queue.json atomically before pruning old blobs (#65)."""
+    target = root / "App/Model/FollowUps.swift"
+    patches = [
+        (
+            "        try? manager.createDirectory(at: folder, withIntermediateDirectories: true)\n"
+            '        var keep: Set<String> = ["queue.json"]\n'
+            "        let isOutbox = root == outboxes\n"
+            "        let entries = items.map { outboxItem in\n"
+            "            let item = outboxItem.message\n"
+            "            let images = item.images.map { image -> String in\n"
+            '                let name = "\\(image.id.uuidString).jpg"\n'
+            "                keep.insert(name)\n"
+            "                let url = folder.appending(path: name)\n"
+            "                if !manager.fileExists(atPath: url.path) { try? image.jpegData.write(to: url) }\n"
+            "                return name\n"
+            "            }\n"
+            "            let files = item.files.map { file -> StoredFile in\n"
+            '                let blob = "\\(file.id.uuidString).blob"\n'
+            "                keep.insert(blob)\n"
+            "                let url = folder.appending(path: blob)\n"
+            "                if !manager.fileExists(atPath: url.path) { try? file.data.write(to: url) }\n"
+            "                return StoredFile(name: file.name, blob: blob)\n"
+            "            }\n"
+            "            return Entry(id: item.id, text: item.text, parts: item.parts, skills: item.skills, images: images, files: files,\n"
+            "                         sentAt: isOutbox ? outboxItem.sentAt : nil, knownNewestID: isOutbox ? outboxItem.knownNewestID : nil,\n"
+            "                         held: item.isHeld ? true : nil, note: item.note?.storedKey)\n"
+            "        }\n"
+            "        if let data = try? JSONEncoder().encode(entries) {\n"
+            '            try? data.write(to: folder.appending(path: "queue.json"), options: .atomic)\n'
+            "        }\n"
+            "        // Attachments of items that left.\n"
+            "        for name in (try? manager.contentsOfDirectory(atPath: folder.path)) ?? [] where !keep.contains(name) {\n"
+            "            try? manager.removeItem(at: folder.appending(path: name))\n"
+            "        }",
+            "        do {\n"
+            "            try manager.createDirectory(at: folder, withIntermediateDirectories: true)\n"
+            "        } catch {\n"
+            "            return\n"
+            "        }\n"
+            '        var keep: Set<String> = ["queue.json"]\n'
+            "        let isOutbox = root == outboxes\n"
+            "        var entries: [Entry] = []\n"
+            "        do {\n"
+            "            for outboxItem in items {\n"
+            "                let item = outboxItem.message\n"
+            "                var images: [String] = []\n"
+            "                for image in item.images {\n"
+            '                    let name = "\\(image.id.uuidString).jpg"\n'
+            "                    keep.insert(name)\n"
+            "                    let url = folder.appending(path: name)\n"
+            "                    if !manager.fileExists(atPath: url.path) {\n"
+            "                        try image.jpegData.write(to: url, options: .atomic)\n"
+            "                    }\n"
+            "                    images.append(name)\n"
+            "                }\n"
+            "                var files: [StoredFile] = []\n"
+            "                for file in item.files {\n"
+            '                    let blob = "\\(file.id.uuidString).blob"\n'
+            "                    keep.insert(blob)\n"
+            "                    let url = folder.appending(path: blob)\n"
+            "                    if !manager.fileExists(atPath: url.path) {\n"
+            "                        try file.data.write(to: url, options: .atomic)\n"
+            "                    }\n"
+            "                    files.append(StoredFile(name: file.name, blob: blob))\n"
+            "                }\n"
+            "                entries.append(Entry(id: item.id, text: item.text, parts: item.parts, skills: item.skills, images: images, files: files,\n"
+            "                                     sentAt: isOutbox ? outboxItem.sentAt : nil, knownNewestID: isOutbox ? outboxItem.knownNewestID : nil,\n"
+            "                                     held: item.isHeld ? true : nil, note: item.note?.storedKey))\n"
+            "            }\n"
+            "            let data = try JSONEncoder().encode(entries)\n"
+            '            try data.write(to: folder.appending(path: "queue.json"), options: .atomic)\n'
+            "        } catch {\n"
+            "            return\n"
+            "        }\n"
+            "        // Attachments of items that left (only pruned after blobs and queue.json commit cleanly).\n"
+            "        for name in (try? manager.contentsOfDirectory(atPath: folder.path)) ?? [] where !keep.contains(name) {\n"
+            "            try? manager.removeItem(at: folder.appending(path: name))\n"
+            "        }",
+        ),
+    ]
+    return _apply_atomic_patches([(target, patches)], "queue store safe write")
+
+
 def apply(root):
     return {
         "apps_and_tools_cancel_fix": apply_apps_and_tools_cancel_fix(root),
@@ -657,6 +823,7 @@ def apply(root):
         "edit_queued_draft_restore": apply_edit_queued_draft_restore(root),
         "gateway_scoped_queue_key": apply_gateway_scoped_queue_key(root),
         "persist_queue_paused": apply_persist_queue_paused(root),
+        "queue_store_safe_write": apply_queue_store_safe_write(root),
     }
 
 

@@ -340,11 +340,54 @@ struct HermesNextLocalLiveActivityView: View {
 }
 #endif
 
-/// Bark push deep-link helper: stores local Bark endpoint, lists each gateway's local UUID,
+/// Stores the user's Bark push endpoint (which contains the device key) in the device-only Keychain,
+/// migrating any legacy UserDefaults entry only after Keychain write + read-back verification succeeds.
+private enum HermesNextBarkEndpointStore {
+    private static let legacyKey = "hermesnext.barkEndpoint"
+    private static let account = "endpoint"
+
+    private static var keychain: KeychainStore {
+        KeychainStore(service: "\(Bundle.main.bundleIdentifier ?? "co.caffeinatedcode.hermes").bark-endpoint")
+    }
+
+    static func load() -> String {
+        if let saved = try? keychain.string(for: account), !saved.isEmpty {
+            return saved
+        }
+        if let legacy = UserDefaults.standard.string(forKey: legacyKey), !legacy.isEmpty {
+            if (try? keychain.setString(legacy, for: account)) != nil,
+               (try? keychain.string(for: account)) == legacy {
+                UserDefaults.standard.removeObject(forKey: legacyKey)
+            }
+            return legacy
+        }
+        return ""
+    }
+
+    @discardableResult
+    static func save(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            try? keychain.removeValue(for: account)
+            UserDefaults.standard.removeObject(forKey: legacyKey)
+            return true
+        }
+        do {
+            try keychain.setString(value, for: account)
+            guard (try? keychain.string(for: account)) == value else { return false }
+            UserDefaults.standard.removeObject(forKey: legacyKey)
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
+/// Bark push deep-link helper: stores local Bark endpoint in device-only Keychain, lists each gateway's local UUID,
 /// sends a live test push with `hermesnext://chat?...`, and copies a ready-to-paste prompt for Hermes.
 struct HermesNextBarkHelperView: View {
     @Environment(AppModel.self) private var app
-    @AppStorage("hermesnext.barkEndpoint") private var barkEndpoint = ""
+    @State private var barkEndpoint = HermesNextBarkEndpointStore.load()
     @State private var sendingBotID: UUID?
     @State private var copiedBotID: UUID?
     @State private var statusMessage: String?
@@ -364,6 +407,12 @@ struct HermesNextBarkHelperView: View {
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
                     #endif
+                    .onChange(of: barkEndpoint) { _, newValue in
+                        if !HermesNextBarkEndpointStore.save(newValue) {
+                            statusIsError = true
+                            statusMessage = String(localized: "Couldn't save Bark endpoint to Keychain.")
+                        }
+                    }
                 Toggle("Include Bark URL (with key) in copied text", isOn: $includeBarkURLInPrompt)
             } header: {
                 Text("Bark Push Endpoint")

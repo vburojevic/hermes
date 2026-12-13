@@ -152,7 +152,8 @@ enum HermesNextLocalNotification {
         isMuted: Bool = false
     ) {
         guard HermesNextLocalLiveActivitySettings.shared.localCompletionNotificationEnabled else { return }
-        let identifier = "hermesnext.local.done.\(sessionID).\(Int(Date.now.timeIntervalSince1970))"
+        let threadID = "\(gatewayID.uuidString).\(sessionID)"
+        let identifier = "hermesnext.local.done.\(gatewayID.uuidString).\(sessionID).\(Int(Date.now.timeIntervalSince1970))"
         let notifTitle = ok
             ? String(localized: "\(title) · Done")
             : String(localized: "\(title) · Didn't finish")
@@ -167,7 +168,7 @@ enum HermesNextLocalNotification {
             id: identifier,
             title: notifTitle,
             body: notifBody,
-            thread: sessionID,
+            thread: threadID,
             sessionID: sessionID,
             gateway: .init(id: gatewayID.uuidString, name: gatewayName),
             failed: !ok
@@ -177,7 +178,7 @@ enum HermesNextLocalNotification {
         content.body = notifBody
         content.sound = isMuted ? nil : .default
         content.interruptionLevel = isMuted ? .passive : .active
-        content.threadIdentifier = sessionID
+        content.threadIdentifier = threadID
         content.userInfo = PushUserInfo.values(for: notice).merging([PushUserInfo.localGateway: gatewayID.uuidString]) { $1 }
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
@@ -194,8 +195,9 @@ enum HermesNextLocalNotification {
         requestID: String? = nil
     ) {
         guard HermesNextLocalLiveActivitySettings.shared.localCompletionNotificationEnabled else { return }
-        let identifier = requestID.map { "hermesnext.local.needsyou.\(sessionID).\($0)" }
-            ?? "hermesnext.local.needsyou.\(sessionID).\(Int(Date.now.timeIntervalSince1970))"
+        let threadID = "\(gatewayID.uuidString).\(sessionID)"
+        let identifier = requestID.map { "hermesnext.local.needsyou.\(gatewayID.uuidString).\(sessionID).\($0)" }
+            ?? "hermesnext.local.needsyou.\(gatewayID.uuidString).\(sessionID).\(Int(Date.now.timeIntervalSince1970))"
         let notifTitle = isApproval
             ? String(localized: "\(title) · Approval needed")
             : String(localized: "\(title) · Needs your reply")
@@ -210,7 +212,7 @@ enum HermesNextLocalNotification {
             id: identifier,
             title: notifTitle,
             body: notifBody,
-            thread: sessionID,
+            thread: threadID,
             sessionID: sessionID,
             requestID: requestID,
             gateway: .init(id: gatewayID.uuidString, name: gatewayName)
@@ -220,7 +222,7 @@ enum HermesNextLocalNotification {
         content.body = notifBody
         content.sound = .default
         content.interruptionLevel = .timeSensitive
-        content.threadIdentifier = sessionID
+        content.threadIdentifier = threadID
         content.userInfo = PushUserInfo.values(for: notice).merging([PushUserInfo.localGateway: gatewayID.uuidString]) { $1 }
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)

@@ -947,6 +947,7 @@ def apply_local_live_activity(root):
             "    private var pendingStart: Task<Void, Never>?\n"
             "    private var localSyncTasks: [String: Task<Void, Never>] = [:]\n"
             "    private var localNeedsYouTask: Task<Void, Never>?\n"
+            "    private var localNeedsYouGeneration: UInt64 = 0\n"
             "    private var isBackground = false",
         ),
         (
@@ -1199,16 +1200,18 @@ def apply_local_live_activity(root):
             "    }\n\n"
             "    private func startLocalNeedsYouMonitor() {\n"
             "        guard usesLocalBackgroundAlerts else { return }\n"
+            "        localNeedsYouGeneration &+= 1\n"
+            "        let generation = localNeedsYouGeneration\n"
             "        localNeedsYouTask?.cancel()\n"
             "        let initiallyPending = Set(running.values.compactMap { turn -> String? in\n"
-            "            guard let conversation = turn.conversation, conversation.isWorking else { return nil }\n"
-            "            return Self.pendingNeedsYouID(in: conversation)\n"
+            "            guard let conversation = turn.conversation, conversation.isWorking, let session = conversation.sessionID, let reqID = Self.pendingNeedsYouID(in: conversation) else { return nil }\n"
+            "            return \"\\(turn.gatewayID.uuidString)::\\(session)::\\(reqID)\"\n"
             "        })\n"
             "        localNeedsYouTask = Task { [weak self] in\n"
             "            var notified = initiallyPending\n"
-            "            while let self, !Task.isCancelled, self.isBackground {\n"
+            "            while let self, !Task.isCancelled, self.isBackground, self.localNeedsYouGeneration == generation {\n"
             "                try? await Task.sleep(for: .seconds(2))\n"
-            "                guard !Task.isCancelled, self.isBackground else { break }\n"
+            "                guard !Task.isCancelled, self.isBackground, self.localNeedsYouGeneration == generation else { break }\n"
             "                var activeRequestIDs = Set<String>()\n"
             "                var hasWorkingTurn = false\n"
             "                for (_, turn) in self.running {\n"
@@ -1216,11 +1219,12 @@ def apply_local_live_activity(root):
             "                    hasWorkingTurn = true\n"
             "                    let question = Self.pendingQuestion(in: conversation)\n"
             "                    let command = conversation.pendingApproval?.command\n"
-            "                    if let reqID = Self.pendingNeedsYouID(in: conversation), (conversation.pendingApproval != nil || question != nil) {\n"
-            "                        activeRequestIDs.insert(reqID)\n"
-            "                        if !notified.contains(reqID), let session = conversation.sessionID,\n"
+            "                    if let reqID = Self.pendingNeedsYouID(in: conversation), let session = conversation.sessionID, (conversation.pendingApproval != nil || question != nil) {\n"
+            "                        let scopedKey = \"\\(turn.gatewayID.uuidString)::\\(session)::\\(reqID)\"\n"
+            "                        activeRequestIDs.insert(scopedKey)\n"
+            "                        if !notified.contains(scopedKey),\n"
             "                           let ws = self.center.model?.workspaces[turn.gatewayID] {\n"
-            "                            notified.insert(reqID)\n"
+            "                            notified.insert(scopedKey)\n"
             "                            let chatTitle = self.center.chatTitle(of: conversation, in: ws)\n"
             "                            HermesNextLocalNotification.postNeedsYou(title: chatTitle, body: command ?? question, isApproval: command != nil, sessionID: session, gatewayID: turn.gatewayID, gatewayName: ws.bot.name, requestID: reqID)\n"
             "                        }\n"
@@ -1232,10 +1236,11 @@ def apply_local_live_activity(root):
             "                    break\n"
             "                }\n"
             "            }\n"
-            "            self?.localNeedsYouTask = nil\n"
+            "            if self?.localNeedsYouGeneration == generation { self?.localNeedsYouTask = nil }\n"
             "        }\n"
             "    }\n\n"
             "    private func stopLocalNeedsYouMonitor() {\n"
+            "        localNeedsYouGeneration &+= 1\n"
             "        localNeedsYouTask?.cancel()\n"
             "        localNeedsYouTask = nil\n"
             "    }\n\n"
@@ -1475,6 +1480,7 @@ def write_build_manifest(root, result):
         ("edit_queued_draft_restore", "Edit Queued Draft Attachment & Skill Restore", "App/Model/ConversationModel.swift", bool(ux.get("edit_queued_draft_restore"))),
         ("gateway_scoped_queue_key", "Gateway-Scoped Queue & Outbox Isolation", "ConversationModel · BotWorkspace", bool(ux.get("gateway_scoped_queue_key"))),
         ("persist_queue_paused", "Persist Queue Paused State Across Relaunch", "ConversationModel · BotWorkspace", bool(ux.get("persist_queue_paused"))),
+        ("queue_store_safe_write", "Safe Transactional Queue Store Write", "App/Model/FollowUps.swift", bool(ux.get("queue_store_safe_write"))),
         ("helper_team_dedup", "Helper Team Deduplication", "ConversationModel · SessionState", bool(stability.get("helper_team_dedup"))),
         ("resting_and_local_items_fix", "Resting & Local Items Stability Fix", "ConversationModel · TurnExtras", bool(stability.get("resting_and_local_items_fix"))),
         ("inspector_team_tab_fix", "Inspector Team Tab Resilience", "InspectorView · TeamViews", bool(stability.get("inspector_team_tab_fix"))),

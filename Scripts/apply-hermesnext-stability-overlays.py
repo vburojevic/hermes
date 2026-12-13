@@ -1071,6 +1071,10 @@ def apply_model_settings_fix(root):
             return defaultProvider.isEmpty ? nil : ModelSelection(provider: defaultProvider, model: defaultModel)
         }
         let wireModel: ModelSelection? = model ?? (previous?.model != nil ? defaultSelection : nil)
+        if model == nil && previous?.model != nil && wireModel == nil {
+            // Gateway default model/provider is not yet loaded: keep previous applied model so the next turn retries.
+            applied.model = previous?.model
+        }
         if let wireModel, model != previous?.model, wireModel != previous?.model {
             var result: JSONValue?
             do {

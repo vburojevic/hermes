@@ -3,9 +3,9 @@
 HermesNext 坚持**上游源码零差异**原则：Git 仓库中所有上游受保护路径（`App/`、`Packages/`、`Push/`、`UITests/`、`project.yml`、`Hermes.xcodeproj`）均与上游 [`vburojevic/hermes`](https://github.com/vburojevic/hermes) 保持完全一致。所有定制修改仅在构建阶段由 `Scripts/prepare-hermesnext.py`、`Scripts/apply-hermesnext-stability-overlays.py`、`Scripts/apply-hermesnext-voice-overlays.py`、`Scripts/apply-hermesnext-ux-overlays.py` 与 `Scripts/apply-hermesnext-customizations.py` 注入到临时工作区。
 
 - **当前已验证上游基线**：`vburojevic/hermes@0a1ccde`
-- **当前对应发布版本**：`1.0.37 (Build 37)`
+- **当前对应发布版本**：`1.0.38 (Build 38)`
 
-## 定制功能总表（31 项，与 `HermesNextBuildManifest` 一一对应）
+## 定制功能总表（32 项，与 `HermesNextBuildManifest` 一一对应）
 
 | 功能 ID | 注入脚本 / 函数 | 功能说明 | 接入位置（上游文件） | 外部依赖 | 兼容状态 | 失效 / 降级行为 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -34,7 +34,8 @@ HermesNext 坚持**上游源码零差异**原则：Git 仓库中所有上游受�
 | `edit_queued_draft_restore` | `apply-hermesnext-ux-overlays.py` (`apply_edit_queued_draft_restore`) | 扩展 `ConversationModel.stashedDraft`，在编辑排队消息时一并暂存原草稿的图片、文件与技能（含纯附件草稿），并在保存、取消或切换编辑行时完整恢复 | `App/Model/ConversationModel.swift` | 无 | ✅ `0a1ccde` 已验证 | 3 处锚点原子回退：任一锚点失配时不修改文件并打 `::warning::`，保留上游暂存逻辑 |
 | `gateway_scoped_queue_key` | `apply-hermesnext-ux-overlays.py` (`apply_gateway_scoped_queue_key`) | 为普通聊天的 `FollowUpQueueStore` 队列与发件箱存储键增加网关 UUID 前缀（`gw-<uuid>-<stableID>`），覆盖保存、恢复、新建转正与删除清理，隔离多网关同会话 ID 场景 | `App/Model/ConversationModel.swift`、`App/Model/BotWorkspace.swift` | 无 | ✅ `0a1ccde` 已验证 | 跨文件多锚点原子回退：任一锚点失配时不修改任何文件并打 `::warning::`，保留上游存储键 |
 | `persist_queue_paused` | `apply-hermesnext-ux-overlays.py` (`apply_persist_queue_paused`) | 持久化用户点击「停止」产生的 `queuePaused` 状态并在冷启动打开非空排队聊天时恢复，避免重启后自动发出已暂停队列；清空队列、恢复发送或删除聊天时自动清理标记 | `App/Model/ConversationModel.swift`、`App/Model/BotWorkspace.swift` | 无 | ✅ `0a1ccde` 已验证 | 跨文件多锚点原子回退：任一锚点失配时不修改任何文件并打 `::warning::`，保留上游内存态暂停 |
-| `about_customizations` | `apply_about_customizations` + `write_build_manifest` | 在「设置 → 关于」增加 `HermesNext 定制` 入口，集中提供 UI 开关（卡片列表、网关排序）、Bark 通知跳转助手（默认不附带设备 Key，支持显式开关）、本地灵动岛与定位保活（含权限状态、保活上限、停留时长与后台本地通知开关）、稳定性与模型设置修复汇总、31 项构建期补丁体检表与 Releases 链接 | `App/Views/Settings/SettingsView.swift` | `Customizations/Components/HermesNextAboutView.swift` | ✅ `0a1ccde` 已验证 | 单锚点失配时删除已复制组件并打 `::warning::`，保留上游「关于」页 |
+| `queue_store_safe_write` | `apply-hermesnext-ux-overlays.py` (`apply_queue_store_safe_write`) | 仅在所有新附件 blob 与 `queue.json` 原子写入全部成功后才清理旧附件，避免磁盘满或 I/O 失败时误删最后一份有效附件 | `App/Model/FollowUps.swift` | 无 | ✅ `0a1ccde` 已验证 | 单锚点原子回退：锚点失配时不修改文件并打 `::warning::`，保留上游写入逻辑 |
+| `about_customizations` | `apply_about_customizations` + `write_build_manifest` | 在「设置 → 关于」增加 `HermesNext 定制` 入口，集中提供 UI 开关（卡片列表、网关排序）、Bark 通知跳转助手（默认不附带设备 Key，支持显式开关）、本地灵动岛与定位保活（含权限状态、保活上限、停留时长与后台本地通知开关）、稳定性与模型设置修复汇总、32 项构建期补丁体检表与 Releases 链接 | `App/Views/Settings/SettingsView.swift` | `Customizations/Components/HermesNextAboutView.swift` | ✅ `0a1ccde` 已验证 | 单锚点失配时删除已复制组件并打 `::warning::`，保留上游「关于」页 |
 | `helper_team_dedup` | `apply-hermesnext-stability-overlays.py` (`apply_helper_team_dedup`) | 修复 `spawn_requested` 缺少 `delegation_id` 时重复生成「Waiting for free slot」子代理团队卡片的问题 | `Packages/HermesKit/Sources/HermesKit/Helpers/HelperTracker.swift` | 无 | ✅ `0a1ccde` 已验证 | 锚点失配时打 `::warning::` 并跳过，保留上游 `HelperTracker` 逻辑 |
 | `resting_and_local_items_fix` | `apply-hermesnext-stability-overlays.py` (`apply_resting_and_local_items_fix`) | 将休眠提示改为状态驱动（唤醒或发送消息自动清除），并防止孤立 `localItems` 掉落在更新回复之后 | `App/Model/ConversationModel.swift`<br>`App/Views/Chat/TranscriptView.swift` | 无 | ✅ `0a1ccde` 已验证 | **跨双文件原子回退**：任一锚点失配时不修改文件并打 `::warning::` |
 | `inspector_team_tab_fix` | `apply-hermesnext-stability-overlays.py` (`apply_inspector_team_tab_fix`) | 对 Inspector 团队标签页去重、清理失效孤立团队键、修复无限骨架屏加载，并在缺失子代理时展示本地化回退文案 | `App/Model/Inspector/InspectorModel.swift`<br>`App/Views/Helpers/TeamViews.swift` | 无 | ✅ `0a1ccde` 已验证 | **跨双文件原子回退**：任一锚点失配时不修改文件并打 `::warning::` |

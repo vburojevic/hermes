@@ -232,6 +232,7 @@ class CustomizationsTests(unittest.TestCase):
                 "edit_queued_draft_restore": True,
                 "gateway_scoped_queue_key": True,
                 "persist_queue_paused": True,
+                "queue_store_safe_write": True,
             }))
             manifest_rel = overlay.write_build_manifest(root, {"catalog": "App/Resources/Localizable.xcstrings", "widgets_catalog": "Push/Widgets/Localizable.xcstrings", "url_scheme": True, "local_live_activity": True, "about_customizations": True})
             manifest_text = (root / manifest_rel).read_text()
@@ -249,6 +250,7 @@ class CustomizationsTests(unittest.TestCase):
             self.assertIn('id: "edit_queued_draft_restore", title: "Edit Queued Draft Attachment & Skill Restore", target: "App/Model/ConversationModel.swift", applied: true', manifest_text)
             self.assertIn('id: "gateway_scoped_queue_key", title: "Gateway-Scoped Queue & Outbox Isolation", target: "ConversationModel · BotWorkspace", applied: true', manifest_text)
             self.assertIn('id: "persist_queue_paused", title: "Persist Queue Paused State Across Relaunch", target: "ConversationModel · BotWorkspace", applied: true', manifest_text)
+            self.assertIn('id: "queue_store_safe_write", title: "Safe Transactional Queue Store Write", target: "App/Model/FollowUps.swift", applied: true', manifest_text)
             self.assertIn("applied: true", manifest_text)
 
     def test_upstream_catalog_precedence_and_missing_translations(self):
@@ -336,7 +338,7 @@ class CustomizationsTests(unittest.TestCase):
         import re
         patch_ids = re.findall(r'\("([a-z0-9_]+)",\s*"', manifest_body)
         readme_ids = re.findall(r"^\|\s*`([a-z0-9_]+)`\s*\|", readme, re.MULTILINE)
-        self.assertEqual(len(patch_ids), 31)
+        self.assertEqual(len(patch_ids), 32)
         self.assertEqual(set(patch_ids), set(readme_ids), "Build manifest and Customizations/README.md must match bidirectionally")
 
     def test_local_alerts_decoupled_and_needs_you_preseeded(self):
