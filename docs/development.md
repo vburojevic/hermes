@@ -1082,6 +1082,7 @@ opened with `-HERMES_OPEN_SESSION` opens at its New Messages line when it has ne
 The list starts with this app's chats; the seeded Telegram, Slack, Discord and CLI chats and the
 scheduled run "Morning briefing · …" (`cron`) show under the filter's Show (`docs/inbox.md` §5).
 `-HERMES_INBOX_SHOW all|otherPlatforms|scheduled` starts the list there.
+`-HERMES_BOTS_FILTER unread|needsYou|running` starts the Bots list filtered (`docs/inbox.md` §5a).
 `VoiceOverFocusUITests` turns VoiceOver on inside the simulator, puts it on a row or a message, and only then
 starts a "slow marathon" turn: in the open chat, or in a chat listed below the row, which moves above it. Each
 test checks the reply landed while it listened and that VoiceOver stayed put (about 3 minutes each).
@@ -1586,6 +1587,14 @@ Run the mock backend with a relay to try notifications end to end:
 runs the service extension, and `none` plays a gateway without the plugin. In a Bot Chat,
 "approve", "ask", "sudo" and "long" (a Live Activity turn; "long … approve" asks mid-way) send
 notices. Use the iOS 26.5 simulator: iOS 27.0 never shows the notification permission prompt.
+A Board card a Bot picks up push-starts its Live Activity, and "helpers" counts helpers on the
+chat's (both need a relay to reach the simulator). `--push-version 1.4.11` plays a plugin too old
+for either: Settings → Notifications reads "Push on" while the app pins an older plugin, and "Board
+work needs a plugin update." with Update… once it pins 1.5.0. A simulator
+can't take Live Activity pushes, so `-HERMES_ACTIVITY_DEMO
+helpers1|helpers3|helpersNeedsYou|board|boardNeedsYou|boardDone` starts one in that state 2 s after
+launch, with no push, for the Lock Screen and the Island ([notifications.md](notifications.md)
+§4.1, §4.3).
 
 ### The app's plugins
 

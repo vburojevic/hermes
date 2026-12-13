@@ -231,6 +231,10 @@ struct SidebarView: View {
                     .modifier(SidebarRowInsets())
             }
         }
+        if botRoster != nil || !isSearching {
+            // The filter that's on, above the rows it narrows (`docs/inbox.md` §5a).
+            InboxFilterSummary(workspace: workspace)
+        }
         if let botRoster {
             BotRosterSections(roster: botRoster, workspace: workspace)
         } else if isSearching {
@@ -264,20 +268,18 @@ struct SidebarView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Settings", systemImage: "gearshape") { router?.sheet = .settings }
             }
-            if botRoster == nil {
-                ToolbarItem(placement: .bottomBar) { InboxFilterButton(workspace: workspace) }
-            }
+            // Both tabs filter: Chats by Show and Only, Bots by Only (`docs/inbox.md` §5a).
+            ToolbarItem(placement: .bottomBar) { InboxFilterButton(workspace: workspace) }
             DefaultToolbarItem(kind: .search, placement: .bottomBar)
             ToolbarItem(placement: .bottomBar) { compose }
-        } else if botRoster == nil {
+        } else {
             ToolbarItem(placement: .topBarTrailing) { InboxFilterButton(workspace: workspace) }
         }
         #else
         // In a narrow window the filter sits in the top row of the sidebar over the chat; in the
-        // toolbar it would only wait in the » overflow while the sidebar is put away. Bots mode
-        // hides the item rather than removing it, so a switch doesn't build the toolbar again.
+        // toolbar it would only wait in the » overflow while the sidebar is put away.
         ToolbarItem(placement: .automatic) { InboxFilterButton(workspace: workspace) }
-            .hidden(botRoster != nil || windowIsNarrow)
+            .hidden(windowIsNarrow)
         #endif
     }
 
@@ -355,7 +357,8 @@ struct SidebarView: View {
     /// The rows above the list's own (the mode switcher, navigation rows and the Projects
     /// section), so states centre in the space below them.
     private var navigationHeight: CGFloat {
-        let switcher: CGFloat = isCompact && workspace.roster != nil ? 46 : 0
+        // The filter's heading card (`InboxFilterSummary`) sits above the list's own rows too.
+        let switcher: CGFloat = (isCompact && workspace.roster != nil ? 46 : 0) + (workspace.sidebarFilter != .all ? 60 : 0)
         guard botRoster == nil else { return switcher + CGFloat(isCompact ? 3 : 4) * SidebarMetrics.rowHeight }
         guard workspace.showsProjects else { return switcher + 2 * SidebarMetrics.rowHeight }
         let projects = workspace.projects!
@@ -617,7 +620,9 @@ struct SidebarView: View {
                 ) {
                     roster.isCreatingBot = true
                 }
-            } else if isSearching, !roster.profiles.contains(where: { BotRosterSections.matches($0, query) }) {
+            } else if isSearching, workspace.botInboxFilter == .all,
+                      !roster.profiles.contains(where: { $0.matchesInboxQuery(query) }) {
+                // Under a filter the list says what it missed itself (`bots.filter.empty`).
                 SidebarState(symbol: "magnifyingglass", title: String(localized: "No Bots match “\(query)”"))
             }
         }
@@ -682,10 +687,21 @@ private struct SessionRow: View {
             rowBelowIsLit: showsSelection && below.map { workspace.selection == .session($0) } == true,
             isLast: below == nil
         )
-        SidebarRow(isSelected: isSelected, height: InboxMetrics.rowHeight) {
-            workspace.pick(item)
-        } label: {
-            ChatInboxRow(session: session, workspace: workspace)
+        Group {
+            if workspace.inboxFilter == .needsYou {
+                // Under Needs You a row opens what Hermes is asking (`docs/inbox.md` §5a).
+                InboxRequestRow(key: session.stableID, conversation: workspace.loadedConversation(forKey: session.stableID),
+                                workspace: workspace, asker: String(localized: "Hermes"), isSelected: isSelected,
+                                height: InboxMetrics.rowHeight, openChat: { workspace.pick(item) }) {
+                    ChatInboxRow(session: session, workspace: workspace)
+                }
+            } else {
+                SidebarRow(isSelected: isSelected, height: InboxMetrics.rowHeight) {
+                    workspace.pick(item)
+                } label: {
+                    ChatInboxRow(session: session, workspace: workspace)
+                }
+            }
         }
         // On the row's content, which the list insets to the text on both sides (`chatRow.rule`).
         .overlay(alignment: .bottom) {

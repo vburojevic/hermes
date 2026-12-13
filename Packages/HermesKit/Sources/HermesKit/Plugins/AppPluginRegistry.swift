@@ -45,7 +45,10 @@ extension AppPlugin {
         public init() {}
     }
 
-    /// Push notifications (`Tools/hermes-app-push`, `docs/notifications.md`). 1.4.11 says whether an
+    /// Push notifications (`Tools/hermes-app-push`, `docs/notifications.md`). 1.5.0 push-starts a Live
+    /// Activity when a Bot picks up a Board card (`start_token`), counts a chat's helpers on its Live
+    /// Activity and keeps it working while they run (more access: the consent card); the app turns
+    /// Board work on only with 1.5.0 or newer installed (`AppPushClient.startsBoardWork`). 1.4.11 says whether an
     /// approval's preview is the whole command (`command_is_exact`) and opens the app for one that
     /// isn't, same access. 1.4.10 reads a chat's
     /// title through Hermes's storage interface on Hermes 0.23.4 and newer, whose old session store
@@ -77,7 +80,7 @@ extension AppPlugin {
                        "1.4.3": pushAccess, "1.4.4": pushAccess, "1.4.5": pushAccess, "1.4.6": pushAccess,
                        "1.4.7": pushCapabilities(since147: true), "1.4.8": pushCapabilities(since147: true),
                        "1.4.9": pushCapabilities(since147: true), "1.4.10": pushCapabilities(since147: true),
-                       "1.4.11": pushCapabilities(since147: true)],
+                       "1.4.11": pushCapabilities(since147: true), "1.5.0": pushCapabilities(since147: true, since150: true)],
         moments: [.ask, .notificationsPrime],
         words: pushWords
     )
@@ -115,12 +118,15 @@ extension AppPlugin {
 
     private static let pushAccess = pushCapabilities(since147: false)
 
-    /// 1.4.7 added `on_session_delete`, so a chat deleted or archived elsewhere leaves the badge.
-    private static func pushCapabilities(since147: Bool) -> PluginCapabilities {
+    /// 1.4.7 added `on_session_delete`, so a chat deleted or archived elsewhere leaves the badge. 1.5.0
+    /// added `kanban_task_claimed`, `subagent_start` and `subagent_stop`, for Board work's Live
+    /// Activity and the helper count.
+    private static func pushCapabilities(since147: Bool, since150: Bool = false) -> PluginCapabilities {
         PluginCapabilities(
             hooks: ["pre_llm_call", "post_llm_call", "on_session_end", "pre_tool_call", "pre_approval_request",
                     "post_approval_response", "on_human_input_request", "on_human_input_resolved", "on_room_member_activity",
-                    "kanban_task_completed", "kanban_task_blocked"] + (since147 ? ["on_session_delete"] : []),
+                    "kanban_task_completed", "kanban_task_blocked"] + (since147 ? ["on_session_delete"] : [])
+                + (since150 ? ["kanban_task_claimed", "subagent_start", "subagent_stop"] : []),
             commands: ["app-push"], platforms: ["apppush"], networkHosts: ["push.hermesapp.dev"]
         )
     }
