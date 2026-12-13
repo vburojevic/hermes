@@ -1059,9 +1059,11 @@ answer with an inline block. `POST /api/mock/widget-answer {id?, action, device?
 the newest widget from another device; `--no-widgets` leaves the plugin out. `/app-widgets client`
 (which app sent a turn, [widgets.md](widgets.md) §11) answers as plugin 1.6.0 does, refusals
 included; `--widgets-version 1.5.0` (either server) plays the plugin before it, where `client` is
-an unknown command and `status` says 1.5.0. On a simulator, enrol Face ID with `xcrun simctl spawn
-<udid> notifyutil -s com.apple.BiometricKit.enrollmentChanged 1` (then `-p` the same name) and pass
-a check with `notifyutil -p com.apple.BiometricKit_Sim.pearl.match`.
+an unknown command and `status` says 1.5.0, and `--widgets-version 1.7.0` the next one, which takes
+the rich-media render names (the backend also lists it as installed at 1.7.0). On a simulator,
+enrol Face ID with `xcrun simctl spawn <udid> notifyutil -s com.apple.BiometricKit.enrollmentChanged
+1` (then `-p` the same name) and pass a check with `notifyutil -p
+com.apple.BiometricKit_Sim.pearl.match`.
 
 UI tests (`HermesUITests`, `UITests/`) run against the mock: start it first, then
 

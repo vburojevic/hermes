@@ -166,14 +166,18 @@ commands that change state are refused from messaging platforms.
 
 Just before it sends a turn, the app runs `client` with the SHA-256 of the turn's text (its UTF-8
 bytes, nothing trimmed) and what it is: its version and build, `os` (`iOS`, `iPadOS`, `macOS`),
-`os_version`, `device` (`iphone`, `ipad`, `mac`) and `renders` (any of `widgets`,
-`gateway-file-images`, `markdown`, `code`, `tables`). Every field is checked against a short list or
-pattern and anything else is refused: no device name, no identifier, nothing a person typed. The
-plugin keeps up to 8 markers per chat id for 10 minutes, oldest dropped first.
+`os_version`, `device` (`iphone`, `ipad`, `mac`) and `renders`: what the app draws in a reply, any
+of `widgets`, `gateway-file-images`, `markdown`, `code`, `tables`, `gateway-file-videos`,
+`gateway-files`, `documents`, `math`, `mermaid`, `svg`, `preview` and `link-cards`. Every field is
+checked against a short list or pattern and anything else is refused: no device name, no identifier,
+nothing a person typed. `renders` holds at most 32 distinct short names, and a name this version
+doesn't know is dropped rather than refused, so a newer app still files its marker. 1.6.x knew only
+the first five and refused the command for any other; the app sends those five to it. The plugin
+keeps up to 8 markers per chat id for 10 minutes, oldest dropped first.
 
 `pre_llm_call` hashes the turn's clean `user_message` and uses up the oldest live marker with that
 hash in the chat, or in a session Hermes compacted it from. When that client differs from the one
-the chat's model was last told about, the turn gets one line (at most 300 characters), joined with
+the chat's model was last told about, the turn gets one line (at most 500 characters), joined with
 the widget reminder when both apply:
 
 ```

@@ -360,7 +360,8 @@ final class WidgetStore {
 
     /// How long a send waits for the plugin to file its turn marker before it goes anyway.
     static let announceLimit = 2.0
-    /// Profiles whose plugin is older than 1.6.0 or missing: not asked again every turn.
+    /// Profiles whose plugin is older than 1.6.0 or missing, not asked again every turn, and those
+    /// told without the rich-media render names (older than 1.7.0).
     @ObservationIgnored private var announcements = ClientAnnouncements()
 
     /// What this device draws in a chat of `profile`: widgets where the plugin reaches it.
@@ -376,13 +377,15 @@ final class WidgetStore {
                         transport: @escaping AppWidgetsClient.Transport) async {
         guard reaches(profile: profile), announcements.shouldAnnounce(profile: profile) else { return }
         let client = AppWidgetsClient(profile: profile, transport: transport)
-        let identity = ClientApp.thisDevice(renders: renders(profile: profile))
+        let installed = workspace?.plugins.survey?.version(of: .widgets, in: profile ?? "default")
+        let identity = announcements.client(ClientApp.thisDevice(renders: renders(profile: profile)),
+                                            profile: profile, pluginVersion: installed)
         let hash = ClientApp.textHash(text)
         do {
-            _ = try await AppModel.withDeadline(seconds: Self.announceLimit) {
-                try await client.announceClient(runtimeID: runtime, storedID: storedID, client: identity, textHash: hash)
+            let fellBack = try await AppModel.withDeadline(seconds: Self.announceLimit) {
+                try await client.announceClientFallingBack(runtimeID: runtime, storedID: storedID, client: identity, textHash: hash)
             }
-            announcements.record(.announced, profile: profile)
+            announcements.record(fellBack ? .announcedWithoutRichMedia : .announced, profile: profile)
         } catch {
             let outcome = ClientAnnouncements.outcome(of: error)
             announcements.record(outcome, profile: profile)

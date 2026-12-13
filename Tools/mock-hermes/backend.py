@@ -4586,8 +4586,9 @@ def main():
                              "a 199-event room (chats.py)")
     parser.add_argument("--no-widgets", action="store_true",
                         help="a gateway without the hermes-app-widgets plugin (widgets.py)")
-    parser.add_argument("--widgets-version", choices=["1.6.1", "1.6.0", "1.5.0"], default="1.6.1",
-                        help="the widgets plugin's version: 1.5.0 has no `/app-widgets client` (widgets.py)")
+    parser.add_argument("--widgets-version", choices=["1.7.0", "1.6.1", "1.6.0", "1.5.0"], default="1.6.1",
+                        help="the widgets plugin's version: 1.5.0 has no `/app-widgets client`, "
+                             "1.7.0 takes rich-media render names (widgets.py)")
     args = parser.parse_args()
     CONFIG["password"] = args.password
     if args.webapp_gateway and not args.password:
@@ -4687,8 +4688,11 @@ def main():
         spec = importlib.util.spec_from_file_location("mock_app_plugins", here / "app_plugins.py")
         app_plugins = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(app_plugins)
+        # A newer widgets plugin is listed as installed too; older ones keep the pinned list, so the app
+        # doesn't offer an update in their scenarios.
         app_plugins.install(globals(), mode=args.app_plugins or ("missing" if args.push_relay == "none" else "current"),
-                            gateway_module=gateway)
+                            gateway_module=gateway,
+                            widgets_version="1.7.0" if args.widgets_version == "1.7.0" else None)
         # Hermes's catalog, its feed and the hub's installed states (docs/plugins.md §4): wraps both.
         spec = importlib.util.spec_from_file_location("mock_plugin_hub", here / "plugin_hub.py")
         plugin_hub = importlib.util.module_from_spec(spec)

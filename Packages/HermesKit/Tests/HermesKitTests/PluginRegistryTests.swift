@@ -126,6 +126,15 @@ struct PluginRegistryTests {
         #expect(newer == older)
     }
 
+    /// Widgets 1.7.0 takes the rich-media render names in `client` with 1.6.1's access, so its pin
+    /// can move quietly once it's published.
+    @Test func widgets170KeepsTheSameAccess() throws {
+        let widgets = AppPlugin.widgets
+        let older = try #require(widgets.capabilities["1.6.1"]), newer = try #require(widgets.capabilities["1.7.0"])
+        #expect(!newer.widens(older))
+        #expect(newer == older)
+    }
+
     /// `docs/plugins.md` §12: every hook in a manifest is on the review.
     @Test func everyHookIsOnTheReview() {
         for plugin in AppPlugin.all {
