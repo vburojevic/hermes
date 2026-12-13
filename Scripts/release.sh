@@ -50,14 +50,16 @@ TEAM_ID="29ZNGBT83H"
 BUNDLE_ID="co.caffeinatedcode.hermes"
 ASC_APP_ID="6822000332"
 APP_GROUP="group.co.caffeinatedcode.hermes"
-# App Store profiles on Distribution P6CMUV82AA, by bundle id: the app and its push extensions
-# (docs/notifications.md). The iOS archive signs with them by hand (project.yml, Release). The app's
-# carries the iCloud key-value entitlement (hidden plugins sync, docs/plugins.md §9.3).
+# App Store profiles on Distribution P6CMUV82AA, by bundle id: the app, its push extensions
+# (docs/notifications.md) and the share extension (docs/composer.md §8). The iOS archive signs
+# with them by hand (project.yml, Release). The app's carries the iCloud key-value entitlement
+# (hidden plugins sync, docs/plugins.md §9.3).
 IOS_PROFILES=(
   "$BUNDLE_ID|Hermes App Store iCloud"
   "$BUNDLE_ID.NotificationService|Hermes Notifications App Store"
   "$BUNDLE_ID.NotificationContent|Hermes Requests App Store"
   "$BUNDLE_ID.Widgets|Hermes Widgets App Store"
+  "$BUNDLE_ID.Share|Hermes Share App Store"
 )
 # The Mac app's Developer ID profile, for the same iCloud key-value entitlement (project.yml, Release).
 MAC_PROFILE="Hermes Developer ID"
@@ -449,8 +451,8 @@ EOF
     expect "$bundle" com.apple.security.application-groups:0 "$APP_GROUP"
     expect "$bundle" keychain-access-groups:0 "$TEAM_ID.$BUNDLE_ID.push"
   done
-  [ "$(ls -d "$PAYLOAD"/PlugIns/*.appex | wc -l | tr -d ' ')" = 3 ] || { echo "expected 3 extensions"; exit 1; }
-  echo "push entitlements ok (app + 3 extensions)"
+  [ "$(ls -d "$PAYLOAD"/PlugIns/*.appex | wc -l | tr -d ' ')" = 4 ] || { echo "expected 4 extensions"; exit 1; }
+  echo "push entitlements ok (app + 4 extensions)"
   # Pairing codes are universal links on hermesapp.dev (docs/connecting-and-voice.md §2): without
   # this the Camera opens them in Safari instead of Hermes.
   expect "$PAYLOAD" com.apple.developer.associated-domains:0 applinks:hermesapp.dev

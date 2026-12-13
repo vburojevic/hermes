@@ -238,7 +238,7 @@ struct RootView: View {
             Text(app.currentWorkspace?.unread.refusal?.message ?? "")
         }
         .onOpenURL { url in
-            if !openChatLink(url), !openBoardLink(url) { router.open(url) }
+            if !openShareLink(url), !openChatLink(url), !openBoardLink(url) { router.open(url) }
         }
         #if os(iOS) && HERMES_PUSH
         .task(id: quickActionScene.request) { await openBotShortcut(quickActionScene.request) }
@@ -354,6 +354,23 @@ struct RootView: View {
                     #endif
             }
         }
+    }
+
+    /// `hermesapp://share?id=<uuid>` (the Share Extension, `docs/composer.md` §8.4): stages a share
+    /// the person opened in Hermes from the share sheet in the chosen chat's composer, unsent.
+    /// Carries only the staged share's UUID; an unknown id does nothing. `hermesapp://setup` is the
+    /// sheet's Open Hermes when nothing is connected (§8.1): Settings, or the app's own pairing
+    /// when it has no gateway yet.
+    private func openShareLink(_ url: URL) -> Bool {
+        if ShareSetupLink.matches(url, acceptedSchemes: PairingLink.acceptedSchemes) {
+            #if os(iOS)
+            if !app.workspaces.isEmpty { router.sheet = .settings }
+            #endif
+            return true
+        }
+        guard let link = ShareLink(url: url, acceptedSchemes: PairingLink.acceptedSchemes) else { return false }
+        ShareInbox.shared.deliver(id: link.id, in: app, window: router.windowID)
+        return true
     }
 
     /// `hermesapp://chat?gateway=<id>&session=<id>` (a Live Activity's tap, `docs/notifications.md`

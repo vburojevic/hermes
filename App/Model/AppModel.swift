@@ -679,6 +679,8 @@ final class AppModel {
             workspace.roster?.resume()
         }
         for workspace in shown { workspace.didBecomeActive() }
+        ShareInbox.shared.syncCatalog(from: self)
+        ShareInbox.shared.drainPending(in: self)
         frontMoved()
         guard returning else { return }
         Task {
