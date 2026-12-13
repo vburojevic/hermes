@@ -69,5 +69,7 @@
 	<string>$(HERMES_APP_GROUP)</string>
 	<key>HermesKeychainGroup</key>
 	<string>$(HERMES_KEYCHAIN_PREFIX)$(HERMES_KEYCHAIN_GROUP)</string>
+	<key>HermesShareAppGroup</key>
+	<string>$(HERMES_SHARE_APP_GROUP)</string>
 </dict>
 </plist>

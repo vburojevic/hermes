@@ -1,6 +1,10 @@
 import HermesPush
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// Compose sheet for the iOS Share Extension (`docs/composer.md` §8): lets the person pick a Bot
 /// or compatible recent chat, review the shared link/text/photos/files, add a note, and confirm
@@ -12,6 +16,7 @@ struct ShareSheetView: View {
     let initialDestination: ShareDestination?
     let onCancel: () -> Void
     let onSend: (ShareDestination, String) -> Void
+    var sendFailed = false
 
     @State private var selectedDestination: ShareDestination?
     @State private var note = ""
@@ -36,47 +41,7 @@ struct ShareSheetView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if isLoading {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text("Preparing shared items…")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if catalog.isEmpty {
-                    ContentUnavailableView(
-                        "Connect a Gateway First",
-                        systemImage: "paperplane",
-                        description: Text("Open Hermes and connect to a gateway so your Bots and chats appear here.")
-                    )
-                } else if eligibleBots.isEmpty && eligibleChats.isEmpty {
-                    ContentUnavailableView(
-                        "No Compatible Chat",
-                        systemImage: "doc.badge.ellipsis",
-                        description: Text("None of your connected chats can accept this attachment type.")
-                    )
-                } else {
-                    composeBody
-                }
-            }
-            .navigationTitle("Send to Hermes")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: onCancel)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Send") {
-                        guard let destination = selectedDestination else { return }
-                        onSend(destination, note)
-                    }
-                    .fontWeight(.semibold)
-                    .disabled(!canSend)
-                }
-            }
+        platformSheet
             .sheet(isPresented: $showingPicker) {
                 DestinationPickerSheet(
                     bots: eligibleBots,
@@ -100,7 +65,82 @@ struct ShareSheetView: View {
                         ?? eligibleChats.first
                 }
             }
+    }
+
+    @ViewBuilder private var platformSheet: some View {
+        #if os(macOS)
+        VStack(spacing: 0) {
+            Text("Send to Hermes")
+                .font(.headline)
+                .padding(12)
+            Divider()
+            sheetContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            HStack {
+                if sendFailed {
+                    Text("The share couldn’t be saved.")
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Cancel", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                sendButton
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(12)
         }
+        .frame(width: 420, height: 400)
+        #else
+        NavigationStack {
+            sheetContent
+            .navigationTitle("Send to Hermes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: onCancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    sendButton
+                }
+            }
+        }
+        #endif
+    }
+
+    @ViewBuilder private var sheetContent: some View {
+        if isLoading {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("Preparing shared items…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if catalog.isEmpty {
+            ContentUnavailableView(
+                "Connect a Gateway First",
+                systemImage: "paperplane",
+                description: Text("Open Hermes and connect to a gateway so your Bots and chats appear here.")
+            )
+        } else if eligibleBots.isEmpty && eligibleChats.isEmpty {
+            ContentUnavailableView(
+                "No Compatible Chat",
+                systemImage: "doc.badge.ellipsis",
+                description: Text("None of your connected chats can accept this attachment type.")
+            )
+        } else {
+            composeBody
+        }
+    }
+
+    private var sendButton: some View {
+        Button("Send") {
+            guard let destination = selectedDestination else { return }
+            onSend(destination, note)
+        }
+        .fontWeight(.semibold)
+        .disabled(!canSend)
     }
 
     private var composeBody: some View {
@@ -132,12 +172,12 @@ struct ShareSheetView: View {
                 )
                 .lineLimit(3...8)
                 .padding(12)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(ShareSheetPalette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .accessibilityLabel("Note")
             }
             .padding(16)
         }
-        .background(Color(.systemGroupedBackground))
+        .background(ShareSheetPalette.background)
     }
 
     private func destinationRow(_ destination: ShareDestination) -> some View {
@@ -162,7 +202,7 @@ struct ShareSheetView: View {
                     .foregroundStyle(.secondary)
             }
             .padding(12)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(ShareSheetPalette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("To \(destination.title)")
@@ -200,7 +240,7 @@ struct ShareSheetView: View {
                         Spacer(minLength: 0)
                     }
                     .padding(10)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(ShareSheetPalette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
         }
@@ -211,8 +251,8 @@ struct ShareSheetView: View {
                 HStack(spacing: 8) {
                     ForEach(images) { item in
                         if let url = ShareStore.current.attachmentURL(for: item, shareID: draft.shareID),
-                           let uiImage = UIImage(contentsOfFile: url.path) {
-                            Image(uiImage: uiImage)
+                           let image = sharePreviewImage(at: url) {
+                            image
                                 .resizable()
                                 .scaledToFill()
                                 .frame(width: 72, height: 72)
@@ -243,7 +283,7 @@ struct ShareSheetView: View {
                         Spacer(minLength: 0)
                     }
                     .padding(10)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(ShareSheetPalette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
         }
@@ -255,7 +295,7 @@ struct ShareSheetView: View {
                 .lineLimit(5)
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(ShareSheetPalette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 }
@@ -267,29 +307,40 @@ private struct DestinationPickerSheet: View {
     @Binding var selected: ShareDestination?
     @Environment(\.dismiss) private var dismiss
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        #if os(macOS)
+        VStack(spacing: 0) {
+            Text("Send To").font(.headline).padding(12)
+            destinations
+            Button("Done") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+                .padding(12)
+        }
+        .frame(width: 380, height: 320)
+        #else
         NavigationStack {
-            List {
-                if !bots.isEmpty {
-                    Section("Bots") {
-                        ForEach(bots) { destination in
-                            row(destination)
-                        }
-                    }
-                }
-                if !chats.isEmpty {
-                    Section("Recent Chats") {
-                        ForEach(chats) { destination in
-                            row(destination)
-                        }
-                    }
-                }
-            }
+            destinations
             .navigationTitle("Send To")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
+                }
+            }
+        }
+        #endif
+    }
+
+    private var destinations: some View {
+        List {
+            if !bots.isEmpty {
+                Section("Bots") {
+                    ForEach(bots, content: row)
+                }
+            }
+            if !chats.isEmpty {
+                Section("Recent Chats") {
+                    ForEach(chats, content: row)
                 }
             }
         }
@@ -330,8 +381,8 @@ private struct DestinationAvatar: View {
     var body: some View {
         if let handle = destination.botHandle,
            let url = PushShared.current.faceURL(gateway: destination.gatewayID, bot: handle),
-           let image = UIImage(contentsOfFile: url.path) {
-            Image(uiImage: image)
+           let image = sharePreviewImage(at: url) {
+            image
                 .resizable()
                 .scaledToFill()
                 .frame(width: 34, height: 34)
@@ -341,7 +392,27 @@ private struct DestinationAvatar: View {
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(.secondary)
                 .frame(width: 34, height: 34)
-                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(ShareSheetPalette.avatar, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
+}
+
+private func sharePreviewImage(at url: URL) -> Image? {
+    #if os(macOS)
+    NSImage(contentsOf: url).map { Image(nsImage: $0) }
+    #else
+    UIImage(contentsOfFile: url.path).map { Image(uiImage: $0) }
+    #endif
+}
+
+private enum ShareSheetPalette {
+    #if os(macOS)
+    static let background = Color(nsColor: .windowBackgroundColor)
+    static let card = Color(nsColor: .controlBackgroundColor)
+    static let avatar = Color.secondary.opacity(0.12)
+    #else
+    static let background = Color(uiColor: .systemGroupedBackground)
+    static let card = Color(uiColor: .secondarySystemGroupedBackground)
+    static let avatar = Color(uiColor: .tertiarySystemFill)
+    #endif
 }

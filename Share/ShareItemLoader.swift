@@ -1,7 +1,11 @@
 import Foundation
 import HermesPush
 import ImageIO
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import UniformTypeIdentifiers
 
 /// Everything extracted from the host app's share items, already staged in the App Group directory
@@ -205,7 +209,11 @@ enum ShareItemLoader {
                 box.provider.loadItem(forTypeIdentifier: UTType.image.identifier, options: nil) { item, _ in
                     let data: Data? = switch item {
                     case let url as URL: try? Data(contentsOf: url)
+                    #if os(macOS)
+                    case let image as NSImage: image.tiffRepresentation
+                    #else
                     case let image as UIImage: image.jpegData(compressionQuality: 0.82)
+                    #endif
                     case let raw as Data: raw
                     default: nil
                     }
@@ -230,6 +238,27 @@ enum ShareItemLoader {
         guard let directory else { return .failed(provider.suggestedName ?? "File") }
         let box = ProviderBox(provider: provider)
         let fallbackName = box.provider.suggestedName ?? "File"
+
+        #if os(macOS)
+        if typeIdentifier == UTType.fileURL.identifier {
+            let file: FileStageResult? = await withCheckedContinuation { continuation in
+                box.provider.loadItem(forTypeIdentifier: typeIdentifier, options: nil) { item, _ in
+                    let url = (item as? URL)
+                        ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                    guard let url, url.isFileURL else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    continuation.resume(returning: copyStagedFile(
+                        from: url, fallbackName: fallbackName, defaultExtension: defaultExtension, toDirectory: directory
+                    ))
+                }
+            }
+            if let file { return file }
+        }
+        #endif
 
         return await withCheckedContinuation { continuation in
             box.provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in

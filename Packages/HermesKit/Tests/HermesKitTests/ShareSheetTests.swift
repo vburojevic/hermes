@@ -1,5 +1,5 @@
 import Foundation
-import HermesPush
+@testable import HermesPush
 import Testing
 
 @Suite("Share sheet")
@@ -156,6 +156,24 @@ struct ShareSheetTests {
     }
 
     // MARK: - ShareStore
+
+    @Test func folderBackedCatalogAndInboxAreSharedBetweenStoreInstances() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "hermes-mac-share-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = ShareStore(directory: directory)
+        let extensionStore = ShareStore(directory: directory)
+        let catalog = sampleCatalog()
+        app.saveCatalog(catalog)
+        let destination = try #require(extensionStore.catalog().defaultDestination())
+        #expect(destination == catalog.defaultDestination())
+
+        let share = StagedShare(destination: destination, sharedText: "Shared from another Mac app")
+        #expect(extensionStore.stage(share))
+        #expect(app.pendingShares().map(\.id) == [share.id])
+        #expect(app.load(id: share.id)?.composedText == share.composedText)
+        app.remove(id: share.id)
+        #expect(extensionStore.pendingShares().isEmpty)
+    }
 
     @Test func storePersistsCatalogStagesSharesAndRejectsPathTraversal() throws {
         let tempDir = FileManager.default.temporaryDirectory.appending(path: "hermes-share-test-\(UUID().uuidString)")

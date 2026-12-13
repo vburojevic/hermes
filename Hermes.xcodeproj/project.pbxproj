@@ -61,6 +61,7 @@
 		2844DE478DC20C304214FB36 /* GetHermesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4253B4FEA70130FBFFE796F8 /* GetHermesView.swift */; };
 		292A5E41A3A521FDEFF8973D /* BotQuickActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CF51177233223410B2D54AE /* BotQuickActions.swift */; };
 		298957203B1DDD4665C6731E /* MarkdownCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A3335030C10A5603C9C2486 /* MarkdownCache.swift */; };
+		29B3A521BECFE4B4B7E18A63 /* HermesMacShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 7F185B2376E1AD461610138F /* HermesMacShare.appex */; platformFilters = (macos, ); settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		2AAA4D62BA1EE61C263E5FED /* BoardSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24EAFC5D6AD081C17F3CD302 /* BoardSheets.swift */; };
 		2AEDECE2D48FEF145B68E092 /* BoardParts.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF4CB0F5734C690D94D5C94A /* BoardParts.swift */; };
 		2BC8D4A47D5F4B9E5C861875 /* WidgetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 372077C3F7916FBB006563EB /* WidgetView.swift */; };
@@ -148,6 +149,7 @@
 		605B1FFEDF9CE52558D6B4BD /* BoardCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF20C6204B0EFEB101AF72A8 /* BoardCopy.swift */; };
 		613C62242A0D32337C865507 /* ChatSounds.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9727E790D47ACA0539514958 /* ChatSounds.swift */; };
 		61BDACF766FD6DBA00880FC3 /* SettingsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AF11EF50AF78C029BE86579 /* SettingsPage.swift */; };
+		6216149B7F85BA97B2188CE0 /* ShareSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADA8CC6DBD90BCC7095CF604 /* ShareSheetView.swift */; };
 		62CB8A117202C05FF5342482 /* PairingScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6503D50FE251017B2F3A4A76 /* PairingScanner.swift */; };
 		63FE8E809D2365A8AF19E9CC /* Palette.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6A1CBED0AAD3FDE87A4E72B /* Palette.swift */; };
 		64643004D312EC1013CB8903 /* WidgetStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = C96731735B7A4F027C2B939A /* WidgetStyle.swift */; };
@@ -174,6 +176,7 @@
 		6D660DB8CB0BDC3ED1D584EC /* DictationController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A08A478CF569E541F077B3CA /* DictationController.swift */; };
 		6E4BC7F483F0439F749C448C /* ChatScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0363790D1D1BBE404C2C5C0F /* ChatScreen.swift */; };
 		703E21C663C783747A82B647 /* ProviderKeySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = C25E996C39753BB7C70B93C9 /* ProviderKeySheet.swift */; };
+		7175E8C5AC7E669A2B31FCC6 /* MacShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E575EC4FDB4286740138558 /* MacShareViewController.swift */; };
 		71C3DCE960F5E71B6F0C36FD /* PushCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 641683BC38CC6ED1D64A4640 /* PushCenter.swift */; };
 		7224ACE33314487B2831477B /* LoopLayers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10EE018186AC74AE7A93A382 /* LoopLayers.swift */; };
 		7293A9CB4712AE652C30A7B3 /* ProblemBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAE7DD07DAF4DCA21BD0A01D /* ProblemBanner.swift */; };
@@ -215,6 +218,7 @@
 		8D237ADC3014D97F32E0DC5F /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9F767ABBADB39D58165E593 /* Theme.swift */; };
 		8DEB1664C6DA466AEC5F8A48 /* RequestDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3C395A2EC5C6B0FD9C9E883 /* RequestDock.swift */; };
 		8DEEB1D311891CB511C56820 /* TalkEntryIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B17E9BA456EBC36E0184A968 /* TalkEntryIntents.swift */; };
+		8DFC1492D4511FBAC78C4F7F /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = CEED5D20099B31E4A4649950 /* PrivacyInfo.xcprivacy */; };
 		8E14A3B436212CA8B86D08EA /* ProjectHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0176B29092F663CCCE8DFBE /* ProjectHomeView.swift */; };
 		8E240DD6A2C1A481E9CF2A73 /* ReferencePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = C21491D9441894E88EAB545C /* ReferencePreview.swift */; };
 		8E30CC8324EBFED6EBB181DC /* ReferencePills.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2138E85D33D435EB2392F28D /* ReferencePills.swift */; };
@@ -257,6 +261,7 @@
 		A275110BA20BAC934B08D438 /* ProblemRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C72B3839CC392C397BBB4BD /* ProblemRow.swift */; };
 		A37442CB11F0646DFDE70BE0 /* ModelPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DC4B53D1793821CF9E229CD /* ModelPicker.swift */; };
 		A56E932D8818CAC807BFD085 /* SlashMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EBCBF43CB09E699F6C87358 /* SlashMenu.swift */; };
+		A6EC4EFAEB0D91E7667A6B2F /* HermesPush in Frameworks */ = {isa = PBXBuildFile; productRef = E629BF17447269E02F4E055C /* HermesPush */; };
 		A73E538263500EF1E0A053FD /* WelcomeTour.swift in Sources */ = {isa = PBXBuildFile; fileRef = 887C3587481BBCDBC04DA526 /* WelcomeTour.swift */; };
 		A741901D1D7D544ACD776563 /* DeviceCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3646EE3FA2716B5C0E604769 /* DeviceCamera.swift */; };
 		A75B2E6D3D22A4454BE9DC9C /* AssistantTurnView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9F5D3D1C902546563CD5B47 /* AssistantTurnView.swift */; };
@@ -340,6 +345,7 @@
 		DA5E96BF599013B2D1B8F4E8 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 0EF800A31CAF7FB36EEDB794 /* WebRTC */; };
 		DB6E02E7451788797E0723A6 /* BotRoster.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D7C3D8889E2F335D5966AF1 /* BotRoster.swift */; };
 		DC0B1F8A94EEAD121D450574 /* HermesMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 330FBC1003F4899C51BE0895 /* HermesMark.swift */; };
+		DCC37E32A78AC9F711C9199F /* ShareItemLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C53BAEAB364AC0821A5DC9C1 /* ShareItemLoader.swift */; };
 		DD1A55FBE6CCB5FEA721E7C4 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3147A0598D3E1B2EFE059C6B /* Components.swift */; };
 		DDFA020CF03FA21E789573F5 /* Palette.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6A1CBED0AAD3FDE87A4E72B /* Palette.swift */; };
 		DE76618EF5A8B9D62DDC86F1 /* ProblemHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08A1596A5907094E0CBEC8DB /* ProblemHost.swift */; };
@@ -396,6 +402,13 @@
 			remoteGlobalIDString = 6323EBC93973267DFF276769;
 			remoteInfo = Hermes;
 		};
+		5A74F2F9BC9BDB16C2CFAAB0 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0E2B07F5EEECECBDF16167EB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C0FFD2C354C13DD61AF8150F;
+			remoteInfo = HermesMacShare;
+		};
 		675AC9E20ABD11F575D51300 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 0E2B07F5EEECECBDF16167EB /* Project object */;
@@ -437,6 +450,7 @@
 				32DC69F32D2EB37200FA2D8B /* HermesNotificationContent.appex in Embed Foundation Extensions */,
 				4B642EABD4E3AE98EAD85B5E /* HermesWidgets.appex in Embed Foundation Extensions */,
 				3A91675BAC4260C5DB2FF87D /* HermesShare.appex in Embed Foundation Extensions */,
+				29B3A521BECFE4B4B7E18A63 /* HermesMacShare.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -558,6 +572,7 @@
 		4C0236D483FE387F98D69F83 /* QuoteMemory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuoteMemory.swift; sourceTree = "<group>"; };
 		4CBFB5247AC1A974A5ADD87C /* ConversationModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationModel.swift; sourceTree = "<group>"; };
 		4CCDE0CA82E44A8D8A1F88AB /* PluginsHubViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginsHubViews.swift; sourceTree = "<group>"; };
+		4E575EC4FDB4286740138558 /* MacShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacShareViewController.swift; sourceTree = "<group>"; };
 		4E7CD891FDBE3C7248CBECFA /* PluginComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginComponents.swift; sourceTree = "<group>"; };
 		50BD332B5E6974D145FD6A19 /* VoiceUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceUITests.swift; sourceTree = "<group>"; };
 		52DB9C9178484F460FCC7459 /* ListenViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListenViews.swift; sourceTree = "<group>"; };
@@ -618,6 +633,7 @@
 		7D2E4901BA523546D7FBC451 /* LearnedModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LearnedModel.swift; sourceTree = "<group>"; };
 		7D7E80DB8957C3B24D843B94 /* PasswordSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasswordSheets.swift; sourceTree = "<group>"; };
 		7E0BDA8AE672244126A2D971 /* GatewaySwitcherUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GatewaySwitcherUITests.swift; sourceTree = "<group>"; };
+		7F185B2376E1AD461610138F /* HermesMacShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = HermesMacShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		7F281FE5600EDDA0A9346D0D /* ProcessesUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessesUITests.swift; sourceTree = "<group>"; };
 		800A1DDDF79BE426877E7DB1 /* FileModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileModels.swift; sourceTree = "<group>"; };
 		824EEF0292B194C418188B32 /* GroupChats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupChats.swift; sourceTree = "<group>"; };
@@ -853,6 +869,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B97E985894F9066C6023231B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A6EC4EFAEB0D91E7667A6B2F /* HermesPush in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		CF9BBC33478963415E7E9614 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -1012,6 +1036,7 @@
 			isa = PBXGroup;
 			children = (
 				6CDAD721460ADCBB56CBF826 /* Hermes.app */,
+				7F185B2376E1AD461610138F /* HermesMacShare.appex */,
 				79980A0B9CF4CE8153EC2AA6 /* HermesNotificationContent.appex */,
 				6F35C3E95146A39E4F0969E3 /* HermesNotificationService.appex */,
 				4300189AAADA8A4B67B90D58 /* HermesShare.appex */,
@@ -1115,6 +1140,14 @@
 				E47BA9AF3C026D6EEF719EF1 /* WidgetKit.framework */,
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		302A31986B118368109F888B /* Mac */ = {
+			isa = PBXGroup;
+			children = (
+				4E575EC4FDB4286740138558 /* MacShareViewController.swift */,
+			);
+			path = Mac;
 			sourceTree = "<group>";
 		};
 		31461CAA9C693303CB1F1DB6 /* Parts */ = {
@@ -1417,6 +1450,7 @@
 		927212F32A0F1B8D320E0F94 /* Share */ = {
 			isa = PBXGroup;
 			children = (
+				302A31986B118368109F888B /* Mac */,
 				CEED5D20099B31E4A4649950 /* PrivacyInfo.xcprivacy */,
 				C53BAEAB364AC0821A5DC9C1 /* ShareItemLoader.swift */,
 				ADA8CC6DBD90BCC7095CF604 /* ShareSheetView.swift */,
@@ -1728,6 +1762,7 @@
 				65C37BF7A5DC2265E6E03C5D /* PBXTargetDependency */,
 				2E908C61DFC7D72E84EBEBFD /* PBXTargetDependency */,
 				28EB207856BBE01A0094A655 /* PBXTargetDependency */,
+				5D3CA04C769D32531A55E0F9 /* PBXTargetDependency */,
 			);
 			name = Hermes;
 			packageProductDependencies = (
@@ -1781,6 +1816,26 @@
 			productReference = 79980A0B9CF4CE8153EC2AA6 /* HermesNotificationContent.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		C0FFD2C354C13DD61AF8150F /* HermesMacShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = EB0F791EE9672E3CA2994C87 /* Build configuration list for PBXNativeTarget "HermesMacShare" */;
+			buildPhases = (
+				E178572A31EE4C7B3BEDEC3B /* Sources */,
+				3CEB94240976D9B9FC94B590 /* Resources */,
+				B97E985894F9066C6023231B /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = HermesMacShare;
+			packageProductDependencies = (
+				E629BF17447269E02F4E055C /* HermesPush */,
+			);
+			productName = HermesMacShare;
+			productReference = 7F185B2376E1AD461610138F /* HermesMacShare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		D26483BB6D447E9C08C8C971 /* HermesShare */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = EB7B48601165A2162578F71C /* Build configuration list for PBXNativeTarget "HermesShare" */;
@@ -1831,6 +1886,9 @@
 						DevelopmentTeam = 29ZNGBT83H;
 						ProvisioningStyle = Automatic;
 					};
+					C0FFD2C354C13DD61AF8150F = {
+						DevelopmentTeam = 29ZNGBT83H;
+					};
 					D26483BB6D447E9C08C8C971 = {
 						DevelopmentTeam = 29ZNGBT83H;
 						ProvisioningStyle = Automatic;
@@ -1861,12 +1919,21 @@
 				A62FE2CF86ED436E4C03A3BF /* HermesNotificationContent */,
 				738DF1BB7AEE88C845B52F5C /* HermesWidgets */,
 				D26483BB6D447E9C08C8C971 /* HermesShare */,
+				C0FFD2C354C13DD61AF8150F /* HermesMacShare */,
 				3F9987188BD38AA6AF43E02F /* HermesUITests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		3CEB94240976D9B9FC94B590 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8DFC1492D4511FBAC78C4F7F /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		51DDB6F81E913A46644FE479 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -2306,6 +2373,16 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E178572A31EE4C7B3BEDEC3B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7175E8C5AC7E669A2B31FCC6 /* MacShareViewController.swift in Sources */,
+				DCC37E32A78AC9F711C9199F /* ShareItemLoader.swift in Sources */,
+				6216149B7F85BA97B2188CE0 /* ShareSheetView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -2332,6 +2409,14 @@
 			);
 			target = 5AD945BB0D8860501922E040 /* HermesNotificationService */;
 			targetProxy = 6C8EE0EDE6A0F933E9478D17 /* PBXContainerItemProxy */;
+		};
+		5D3CA04C769D32531A55E0F9 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			platformFilters = (
+				macos,
+			);
+			target = C0FFD2C354C13DD61AF8150F /* HermesMacShare */;
+			targetProxy = 5A74F2F9BC9BDB16C2CFAAB0 /* PBXContainerItemProxy */;
 		};
 		65C37BF7A5DC2265E6E03C5D /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -2498,6 +2583,8 @@
 				HERMES_APS_ENVIRONMENT = production;
 				HERMES_KEYCHAIN_GROUP = co.caffeinatedcode.hermes.push;
 				HERMES_KEYCHAIN_PREFIX = 29ZNGBT83H.;
+				HERMES_SHARE_APP_GROUP = "";
+				"HERMES_SHARE_APP_GROUP[sdk=macosx*]" = "$(HERMES_KEYCHAIN_PREFIX)$(HERMES_APP_BUNDLE_ID)";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
@@ -2539,6 +2626,54 @@
 			};
 			name = Release;
 		};
+		598A0CD098E936A86A6CCAA8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Share/Mac/Share.entitlements;
+				CODE_SIGN_IDENTITY = "Developer ID Application";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				HERMES_URL_SCHEME = hermesapp;
+				INFOPLIST_FILE = Share/Mac/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Hermes;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(HERMES_APP_BUNDLE_ID).Share";
+				PRODUCT_NAME = HermesMacShare;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		6B1B2C680F30991746202B8F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Share/Mac/Share.entitlements;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				HERMES_URL_SCHEME = "hermesapp-dev";
+				INFOPLIST_FILE = Share/Mac/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Hermes Dev";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(HERMES_APP_BUNDLE_ID).Share";
+				PRODUCT_NAME = HermesMacShare;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
 		6E0048C153AD84EDADA2C282 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -2546,6 +2681,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = "Push/App/Hermes-iOS.entitlements";
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "Push/App/Hermes-macOS-Debug.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -2803,6 +2939,8 @@
 				HERMES_APS_ENVIRONMENT = development;
 				HERMES_KEYCHAIN_GROUP = co.caffeinatedcode.hermes.dev.push;
 				HERMES_KEYCHAIN_PREFIX = 29ZNGBT83H.;
+				HERMES_SHARE_APP_GROUP = "";
+				"HERMES_SHARE_APP_GROUP[sdk=macosx*]" = "$(HERMES_KEYCHAIN_PREFIX)$(HERMES_APP_BUNDLE_ID)";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
@@ -2899,6 +3037,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
 		};
+		EB0F791EE9672E3CA2994C87 /* Build configuration list for PBXNativeTarget "HermesMacShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6B1B2C680F30991746202B8F /* Debug */,
+				598A0CD098E936A86A6CCAA8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		EB7B48601165A2162578F71C /* Build configuration list for PBXNativeTarget "HermesShare" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -2967,6 +3114,10 @@
 			productName = HermesPush;
 		};
 		CD0709194343517D219D7201 /* HermesPush */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = HermesPush;
+		};
+		E629BF17447269E02F4E055C /* HermesPush */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = HermesPush;
 		};

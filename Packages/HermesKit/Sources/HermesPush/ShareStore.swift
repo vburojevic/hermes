@@ -59,7 +59,16 @@ public struct StagedShare: Codable, Sendable, Equatable, Identifiable {
 
 /// Persists `ShareCatalog` and staged shares in the App Group shared with the Share Extension.
 public final class ShareStore: @unchecked Sendable {
+    #if os(macOS)
+    public static let current: ShareStore = {
+        let group = (Bundle.main.object(forInfoDictionaryKey: "HermesShareAppGroup") as? String)
+            .flatMap { $0.isEmpty ? nil : $0 }
+        let container = group.flatMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) }
+        return ShareStore(directory: container?.appending(path: sharesFolder, directoryHint: .isDirectory))
+    }()
+    #else
     public static let current = ShareStore(shared: .current)
+    #endif
 
     /// Shares left unclaimed longer than this are cleaned up automatically.
     public static let maxShareAge: TimeInterval = 7 * 86_400
@@ -68,7 +77,7 @@ public final class ShareStore: @unchecked Sendable {
     private static let sharesFolder = "Shares"
     private static let manifestFilename = "share.json"
 
-    private let defaults: UserDefaults
+    private let defaults: UserDefaults?
     private let baseDirectory: URL?
     private let fileManager: FileManager
 
@@ -85,10 +94,21 @@ public final class ShareStore: @unchecked Sendable {
         self.fileManager = fileManager
     }
 
+    init(directory: URL?, fileManager: FileManager = .default) {
+        self.defaults = nil
+        self.baseDirectory = directory
+        self.fileManager = fileManager
+    }
+
     // MARK: Catalog
 
     public func catalog() -> ShareCatalog {
-        guard let data = defaults.data(forKey: Self.catalogKey),
+        let data = if let defaults {
+            defaults.data(forKey: Self.catalogKey)
+        } else {
+            catalogURL.flatMap { try? Data(contentsOf: $0) }
+        }
+        guard let data,
               let decoded = try? JSONDecoder().decode(ShareCatalog.self, from: data)
         else { return ShareCatalog() }
         return decoded
@@ -96,7 +116,20 @@ public final class ShareStore: @unchecked Sendable {
 
     public func saveCatalog(_ catalog: ShareCatalog) {
         guard let data = try? JSONEncoder().encode(catalog) else { return }
-        defaults.set(data, forKey: Self.catalogKey)
+        if let defaults {
+            defaults.set(data, forKey: Self.catalogKey)
+        } else if let baseDirectory, let catalogURL {
+            do {
+                try fileManager.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+                try data.write(to: catalogURL, options: .atomic)
+            } catch {
+                return
+            }
+        }
+    }
+
+    private var catalogURL: URL? {
+        baseDirectory?.appending(path: "catalog.json")
     }
 
     // MARK: Staged shares

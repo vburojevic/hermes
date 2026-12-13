@@ -781,6 +781,11 @@ final class AppModel {
     /// Behind other apps the gateways on screen are checked every 2 minutes, not every 30 s
     /// (`BotWorkspace.nextCheck`); back in front, a check that's due goes now.
     private func watchActivation() {
+        NotificationCenter.default.addObserver(forName: NSApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if let self { ShareInbox.shared.syncCatalog(from: self) }
+            }
+        }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.retryUnreadBots()
