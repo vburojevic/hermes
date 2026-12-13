@@ -540,6 +540,26 @@ def seed():
     STORED[worker]["last_active"] = time.time()
 
     add_profile("scout", description="", meta={"hidden": True, "created": (NOW - 40 * DAY) * 1000})
+    if CONFIG.get("roster_sections"):
+        file_into_sections()
+
+
+# Roster sections as Hermes Desktop files them (`apps/desktop/src/plugins/hermes-bots/user-sections.ts`):
+# membership lives on the Bot, `sectionId` (`sec-<time>-<random>`) with `sectionName` stamped beside
+# it. Scout shows and has no section, so it lands in the Other Bots (docs/bots-groups-skills.md §1.2a).
+ROSTER_SECTIONS = {"default": ("sec-mf3k2a-h7q2c", "Home"), "writer": ("sec-mf3k4d-w2n8x", "Work"),
+                   "ops": ("sec-mf3k4d-w2n8x", "Work"), "researcher": ("sec-mf3k5j-r9t4m", "Research")}
+
+
+def file_into_sections():
+    for name, (section_id, section_name) in ROSTER_SECTIONS.items():
+        profile = PROFILES[name]
+        meta = profile["ui_meta"].setdefault("hermes-bots", {})
+        meta.update({"sectionId": section_id, "sectionName": section_name})
+        profile["revision"] += 1
+    scout = PROFILES["scout"]
+    scout["ui_meta"]["hermes-bots"].pop("hidden")
+    scout["revision"] += 1
 
 
 # ── Projections ──────────────────────────────────────────────────────────────
@@ -4472,6 +4492,9 @@ def main():
                              "(events with --session-authority); \"older\" in a message asks the older way that turn")
     parser.add_argument("--quiet-world", action="store_true", help="no background activity")
     parser.add_argument("--long-bot-chats", action="store_true", help="give Ops a long Bot Chat (180 messages)")
+    parser.add_argument("--roster-sections", action="store_true",
+                        help="file the Bots into Desktop's roster sections: Hermes in Home, Ada and Ops in Work, "
+                             "Research Buddy in Research, Scout shown with none")
     parser.add_argument("--seed-bot-chat", metavar="JSON", help="load Ops's Bot Chat from a local export of message rows")
     parser.add_argument("--gateway-port", type=int,
                         help="also serve the API-server mock (server.py) on this port, sharing its sessions with "
@@ -4604,6 +4627,7 @@ def main():
     CONFIG["slow_status"] = args.slow_status
     CONFIG["plain_edits"] = args.plain_edits
     CONFIG["long_bot_chats"] = args.long_bot_chats
+    CONFIG["roster_sections"] = args.roster_sections
     CONFIG["seed_bot_chat"] = args.seed_bot_chat
     CONFIG["group_counts"] = args.group_counts
     if args.token:

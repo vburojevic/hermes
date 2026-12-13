@@ -990,6 +990,12 @@ answer only with `--session-relay`; without it they're -32601 "unknown method" a
 - `-HERMES_GROUP_SHEET activity|settings|members` (with `-HERMES_OPEN group:<id>`) opens the
   room's Activity, Group Settings, or Manage Members over Group Settings, once per launch.
 
+Roster sections ([bots-groups-skills.md](bots-groups-skills.md) §1.2a):
+`backend.py --roster-sections` files the Bots into sections as Hermes Desktop does (`sectionId` and
+`sectionName` in their `ui_meta`): Home, Research and Work with two Bots, in the order the Bots
+come in `profiles.list`, with Scout shown and in no section, so the sidebar shows Group chats, the three sections and Other Bots. Without it no Bot
+has a section and the sidebar is one "Your Bots" list.
+
 Bot Mode's numbers ([inbox.md](inbox.md) §5, [bots-groups-skills.md](bots-groups-skills.md) §2):
 `backend.py --group-counts` adds two group chats to Launch crew. Ada and Ops are in all three.
 "Design review" has four members: Ada, Ops, Scout (hidden in the mock's roster) and Intern, a

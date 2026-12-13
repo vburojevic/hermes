@@ -1,8 +1,9 @@
 import HermesKit
 import SwiftUI
 
-/// The Bots half of the sidebar: "Your Bots", pinned first, then by recency; hidden Bots fold
-/// away under their own row (Elyx `Sidebar.sidebarBots`).
+/// The Bots half of the sidebar: "Your Bots", pinned first, then by recency, or the sections the
+/// Bots are in; hidden Bots fold away under their own row (Elyx `Sidebar.sidebarBots`,
+/// `sidebarBotsSections`; `docs/bots-groups-skills.md` §1.2a).
 struct BotRosterSections: View {
     let roster: BotRoster
     @Bindable var workspace: BotWorkspace
@@ -20,22 +21,17 @@ struct BotRosterSections: View {
         let filter = workspace.botInboxFilter
         let visible = workspace.inboxBots.filter { $0.matchesInboxQuery(query) }
         let hidden = filter == .all ? roster.hiddenBots.filter { $0.matchesInboxQuery(query) } : []
+        let rooms = workspace.inboxGroups.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+        // Sections or one flat list is decided on the whole roster, so headings don't come and go
+        // while a search or filter narrows it (`docs/bots-groups-skills.md` §1.2a).
+        let groups = roster.sections.groups(rooms: rooms, bots: visible, meta: \.meta)
         Group {
             // Bots already listed stay; one quiet line above them says why they may be old.
             if let problem = roster.staleProblem {
                 BotRefreshLine(roster: roster, problem: problem)
             }
-            let rooms = workspace.inboxGroups.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
-            if !visible.isEmpty || !rooms.isEmpty {
-                if filter == .all {
-                    SidebarSectionTitle(title: String(localized: "Your Bots"))
-                }
-                ForEach(rooms) { room in
-                    groupRow(room)
-                }
-                ForEach(visible) { bot in
-                    botRow(bot)
-                }
+            ForEach(groups, id: \.section.foldKey) { group in
+                section(group, filter: filter)
             }
             if filter != .all, visible.isEmpty, rooms.isEmpty, roster.state.isOnline {
                 filteredEmpty(filter)
@@ -54,6 +50,50 @@ struct BotRosterSections: View {
         } message: { error in
             Text(error.errorDescription ?? "")
         }
+    }
+
+    // MARK: Sections
+
+    /// "Your Bots" over the flat list, or a section's heading that folds it (`rosterSectionHeader`).
+    @ViewBuilder
+    private func section(_ group: RosterGroup<BotProfile, GroupRoom>, filter: InboxFilter) -> some View {
+        let folded = roster.folds.isFolded(group.section, query: query, filter: filter)
+        if group.section.folds {
+            RosterSectionHeading(
+                section: group.section,
+                count: group.count,
+                folded: folded,
+                rollup: folded ? rollup(group) : RosterRollup([])
+            ) { fold in
+                withAnimation(Theme.spring) { roster.setFolded(group.section, fold) }
+            }
+        } else if filter == .all {
+            SidebarSectionTitle(title: String(localized: "Your Bots"))
+        }
+        if !folded {
+            ForEach(group.rooms) { room in
+                groupRow(room)
+            }
+            ForEach(group.bots) { bot in
+                botRow(bot)
+            }
+        }
+    }
+
+    /// What a folded section hides, read the way its rows show it (`BotInboxRow`, `GroupInboxRow`).
+    private func rollup(_ group: RosterGroup<BotProfile, GroupRoom>) -> RosterRollup {
+        let unread = workspace.unread
+        // The chat being read, as the rows count it: one left open while Hermes is away counts.
+        let open = unread.readingKey
+        func row(_ key: String, needsYou: Bool) -> RosterRollup.Row {
+            RosterRollup.Row(needsYou: needsYou, badge: BadgeScope.rowBadge(unread.badge(for: key), key: key, open: open), muted: unread.isMuted(key))
+        }
+        let rooms = group.rooms.map { row(UnreadStore.groupKey($0.id), needsYou: roster.groupRooms.summary(for: $0.id).needsYou) }
+        let bots = group.bots.map { bot in
+            let key = UnreadStore.botKey(bot.name)
+            return row(key, needsYou: workspace.activity.line(for: key)?.needsYou ?? false)
+        }
+        return RosterRollup(rooms + bots)
     }
 
     // MARK: Rows
@@ -292,5 +332,156 @@ struct BotRefreshLine: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+    }
+}
+
+/// A section's heading in the sidebar roster: its name and "· N", what it hides when folded,
+/// and the chevron that folds it (`rosterSectionHeader`, `docs/bots-groups-skills.md` §1.2a).
+/// It never shimmers: what a Bot is doing shows on its row.
+struct RosterSectionHeading: View {
+    let section: RosterSection
+    let count: Int
+    let folded: Bool
+    let rollup: RosterRollup
+    let setFolded: (Bool) -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    #if !os(macOS)
+    @ScaledMetric(relativeTo: .footnote) private var scaledHand: CGFloat = 20
+    @ScaledMetric(relativeTo: .footnote) private var scaledGlyph: CGFloat = 12
+    @ScaledMetric(relativeTo: .footnote) private var scaledChevron: CGFloat = 11
+    /// The footnote's line, so the marks sit beside the first line when the name wraps.
+    @ScaledMetric(relativeTo: .footnote) private var firstLineHeight: CGFloat = 18
+    #endif
+
+    var body: some View {
+        Button {
+            setFolded(!folded)
+        } label: {
+            label
+                .font(SidebarMetrics.sectionFont)
+                .foregroundStyle(Theme.tertiaryText)
+                .padding(.top, Self.topPadding)
+                .padding(.bottom, Self.bottomPadding)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .modifier(SidebarRowInsets())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(section.title), \(Self.spokenCount(section, count))"))
+        .accessibilityValue(Text(verbatim: spokenValue))
+        .accessibilityAddTraits([.isHeader, .isButton])
+        #if os(macOS)
+        .onKeyPress(.leftArrow) {
+            guard !folded else { return .ignored }
+            setFolded(true)
+            return .handled
+        }
+        .onKeyPress(.rightArrow) {
+            guard folded else { return .ignored }
+            setFolded(false)
+            return .handled
+        }
+        #endif
+    }
+
+    /// One line; from AX1 up the name and count wrap under each other's width, and the marks
+    /// and chevron keep to the first line.
+    @ViewBuilder
+    private var label: some View {
+        if typeSize.isAccessibilitySize {
+            HStack(alignment: .top, spacing: 4) {
+                Text(verbatim: "\(section.title) · \(count)")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                marks.frame(minHeight: firstLineHeight)
+            }
+        } else {
+            HStack(spacing: 4) {
+                Text(section.title)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(verbatim: "· \(count)")
+                    .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(1)
+                Spacer(minLength: 4)
+                marks
+            }
+        }
+    }
+
+    /// The hand, then the number, each only when there is something to show, then the chevron.
+    private var marks: some View {
+        HStack(spacing: 4) {
+            if folded, rollup.needsYou {
+                Image(systemName: "hand.raised.fill")
+                    .font(.system(size: glyphSize, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: handSize, height: handSize)
+                    .background(Theme.warning, in: Circle())
+            }
+            if folded, rollup.unread > 0 {
+                Text(UnreadCounter.label(rollup.unread))
+                    .font(badgeFont)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+                    .foregroundStyle(Theme.inkForeground)
+                    .padding(.horizontal, handSize * 0.3)
+                    .frame(minWidth: handSize, minHeight: handSize)
+                    .background(Theme.ink, in: Capsule())
+            }
+            Image(systemName: "chevron.right")
+                .font(.system(size: chevronSize, weight: .semibold))
+                .rotationEffect(.degrees(folded ? 0 : 90))
+        }
+        .fixedSize()
+    }
+
+    private var spokenValue: String {
+        let state = folded ? String(localized: "Collapsed") : String(localized: "Expanded")
+        guard folded else { return state }
+        var parts: [String] = []
+        if rollup.needsYou { parts.append(String(localized: "Needs you")) }
+        if rollup.unread > 0 { parts.append(String(localized: "\(rollup.unread) unread")) }
+        parts.append(state)
+        return parts.joined(separator: ", ")
+    }
+
+    static func spokenCount(_ section: RosterSection, _ count: Int) -> String {
+        if section == .groupChats {
+            return String(AttributedString(localized: "^[\(count) chat](inflect: true)").characters)
+        }
+        return String(AttributedString(localized: "^[\(count) Bot](inflect: true)").characters)
+    }
+
+    #if os(macOS)
+    private static let topPadding: CGFloat = 12
+    private static let bottomPadding: CGFloat = 4
+    private var handSize: CGFloat { 16 }
+    private var glyphSize: CGFloat { 9 }
+    private var chevronSize: CGFloat { 9 }
+    private var badgeFont: Font { .system(size: 10, weight: .semibold) }
+    private var firstLineHeight: CGFloat { 14 }
+    #else
+    private static let topPadding: CGFloat = 14
+    private static let bottomPadding: CGFloat = 6
+    private var handSize: CGFloat { min(scaledHand, 40) }
+    private var glyphSize: CGFloat { min(scaledGlyph, 22) }
+    private var chevronSize: CGFloat { min(scaledChevron, 22) }
+    private var badgeFont: Font { InboxMetrics.badgeFont }
+    #endif
+}
+
+extension RosterSection {
+    /// The heading's words (`docs/bots-groups-skills.md` §1.2a).
+    var title: String {
+        switch self {
+        case .yourBots: String(localized: "Your Bots")
+        case .groupChats: String(localized: "Group chats")
+        case .named(_, let name): name
+        case .other: String(localized: "Other Bots")
+        }
     }
 }
