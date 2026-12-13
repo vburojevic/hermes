@@ -10,8 +10,8 @@
 
 Subjects read "Area: what changed for the person" (AGENTS.md), so they are the notes. Areas
 that don't change the app for the person using it (docs, tests, mocks, release tooling) are left
-out, and so are commits that only change the repository's agent setup (agent skills and
-instructions), whatever their subject. The rest are grouped by area.
+out, and so are commits that change no files or only the repository's agent setup (agent skills
+and instructions), whatever their subject. The rest are grouped by area, each line listed once.
 """
 
 import datetime
@@ -35,20 +35,36 @@ AGENT_SETUP = (".claude/", ".agents/", "skills-lock.json", ".worktreeinclude", "
 SUBJECT = re.compile(r"([^:]{1,40}):\s*(.+)")
 # A subject that reached main in the wrong words, corrected here instead of rewriting public
 # history: one "<commit> <subject>" per line, the commit as a full or short hash. A commit on
-# several lines gets a note for each, for one that landed several changes under one subject.
+# several lines gets a note for each, for one that landed several changes under one subject, and
+# "<commit> -" gives a commit no note at all. A correction stands whatever files the commit changed.
 CORRECTIONS = "Scripts/release-note-corrections.txt"
+NO_NOTE = "-"
 
 
 def corrections():
+    """(commit prefix, subject) per line, in file order; the subject is None for a commit with no note."""
     try:
         with open(CORRECTIONS, encoding="utf-8") as file:
             lines = [line.strip() for line in file]
     except FileNotFoundError:
-        return {}
-    fixed = {}
-    for sha, subject in (line.split(maxsplit=1) for line in lines if line and not line.startswith("#")):
-        fixed.setdefault(sha, []).append(subject)
+        return []
+    fixed = []
+    for line in lines:
+        if not line or line.startswith("#"):
+            continue
+        sha, _, subject = line.partition(" ")
+        subject = subject.strip()
+        if not subject:
+            raise SystemExit(f"{CORRECTIONS}: '{line}' needs a subject, or {NO_NOTE} for no note")
+        fixed.append((sha, None if subject == NO_NOTE else subject))
     return fixed
+
+
+def corrected(sha, fixed):
+    """The corrected subjects for a commit, from every line whose hash it starts with (short or full);
+    None when no line names it."""
+    lines = [subject for prefix, subject in fixed if sha.startswith(prefix)]
+    return [subject for subject in lines if subject is not None] if lines else None
 
 
 def agent_setup_only(files):
@@ -68,16 +84,21 @@ def changes(previous_tag):
     rows = []
     for entry in log.split("\x1e")[1:]:
         line, *files = [text for text in entry.splitlines() if text]
-        if agent_setup_only(files):
-            continue
         sha, _, subject = line.partition(" ")
-        subjects = next((texts for prefix, texts in fixed.items() if sha.startswith(prefix)), [subject])
+        subjects = corrected(sha, fixed)
+        if subjects is None:
+            # An empty commit names work kept elsewhere (the design project) or repeats the subject
+            # of the commit below it; agent setup isn't the app, whatever the subject says.
+            if not files or agent_setup_only(files):
+                continue
+            subjects = [subject]
         for subject in subjects:
             match = SUBJECT.match(subject)
             if not match:
                 continue  # the first public commit ("Hermes 1.0 beta") and anything without an area
             area, text = match.groups()
-            if area not in SKIP_AREAS:
+            # A change landed twice (its own commit and a repeat on top) is one line.
+            if area not in SKIP_AREAS and (area, text) not in rows:
                 rows.append((area, text))
     return rows
 
