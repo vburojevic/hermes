@@ -16,6 +16,10 @@ enum InboxMetrics {
     static let badgeHeight: CGFloat = 17
     static let glyphSize: CGFloat = 10
     static let lineSpacing: CGFloat = 2
+    /// The running rail's place in the leading padding, from the row's edge (`chatRowLive`).
+    static let railInset: CGFloat = 2
+    /// How far the rail stops short of the two lines, top and bottom.
+    static let railTrim: CGFloat = 0
     #else
     static let rowHeight: CGFloat = 62
     static let botRowHeight: CGFloat = 66
@@ -28,7 +32,10 @@ enum InboxMetrics {
     static let badgeHeight: CGFloat = 20
     static let glyphSize: CGFloat = 12
     static let lineSpacing: CGFloat = 3
+    static let railInset: CGFloat = 4
+    static let railTrim: CGFloat = 3
     #endif
+    static let railWidth: CGFloat = 3
 }
 
 // MARK: - Badges
@@ -129,16 +136,29 @@ struct RowTrailingMarks: View {
 
 // MARK: - Live
 
-/// A turn is running (`chatRow.live`): a still ink dot in a soft halo. It marks the row; only the
-/// activity line below moves (`docs/chat.md` §4a).
-struct LiveDot: View {
+/// A turn is running (`chatRow.live`, `chatRowLive`): a still ink rail down the row's leading
+/// padding, as tall as its text, so the title never moves. It marks the row; only the activity
+/// line beside it moves, and with Reduce Motion nothing does (`docs/inbox.md` §2, §3). Never a
+/// spinner, dots or orange: orange is only for Needs You.
+struct LiveRail: View {
     var body: some View {
-        Circle()
+        Capsule()
             .fill(Theme.ink)
-            .frame(width: 8, height: 8)
-            .padding(3)
-            .background(Theme.controlFill, in: Circle())
-            .padding(-3)
+            .frame(width: InboxMetrics.railWidth)
+            .frame(maxHeight: .infinity)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The hairline under a chat row (`chatRow.rule`): the separator colour, which Increase Contrast
+/// draws darker, 0.5 pt snapped to whole pixels so it stays crisp (`docs/inbox.md` §2).
+struct RowSeparator: View {
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        Rectangle()
+            .fill(Theme.separator)
+            .frame(height: max(1, (0.5 * displayScale).rounded(.down)) / displayScale)
             .accessibilityHidden(true)
     }
 }
@@ -292,7 +312,7 @@ struct InboxTimeText: View {
     static func spoken(_ date: Date) -> String {
         switch InboxTime(date) {
         case .now: String(localized: "now")
-        case .minutes(let minutes): String(localized: "\(minutes) minutes ago")
+        case .minutes(let minutes): String(localized: "\(SpokenTime.minutes(minutes)) ago")
         default: words(InboxTime(date))
         }
     }

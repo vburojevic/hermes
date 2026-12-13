@@ -301,6 +301,86 @@ struct GatewayTurnDecoderTests {
         #expect(decode("message.complete", #"{"text":"","status":"error","error":"quota"}"#) == [.finalText(""), .failed("quota")])
     }
 
+    // MARK: Failure reasons (docs/errors.md §8.2)
+
+    /// The reason a failed `message.complete` ends with.
+    private func reason(_ payload: String) -> String?? {
+        guard case .failed(let message)? = decode("message.complete", payload).last else { return .none }
+        return .some(message)
+    }
+
+    /// A provider's safety block, as #250 saw it: the words in the reply's place, `failure_reason`
+    /// "unknown", and a surface that says another try fails the same way.
+    private let safetyBlock = #"""
+    {"status": "error", "failure_reason": "unknown",
+     "text": "Your request was blocked by the provider's safety system.",
+     "error_surface": {"layer": "provider", "code": "unknown", "retryable": false, "provider": "anthropic", "provider_label": "Anthropic"}}
+    """#
+
+    @Test func aSafetyBlockSaysTheProvidersWordsNeverUnknown() {
+        let events = decode("message.complete", safetyBlock)
+        #expect(events == [
+            .finalText("Your request was blocked by the provider's safety system."),
+            .providerFailure(ProviderFailure(layer: "provider", code: nil, retryable: false, provider: "anthropic", providerLabel: "Anthropic")),
+            .failed("Your request was blocked by the provider's safety system."),
+        ])
+        var live = LiveTurn(id: "t", sessionID: "s")
+        for event in events { live.apply(SequencedTurnEvent(seq: nil, event: event)) }
+        #expect(live.turn.providerFailure?.retryHelps == false)
+        #expect(live.turn.providerProblem == nil)
+    }
+
+    @Test func hermesErrorStillComesFirst() {
+        let payload = #"{"status": "error", "error": "Error code: 400 - prompt blocked", "failure_reason": "unknown", "text": "The model provider returned an error. Your message was not answered."}"#
+        #expect(reason(payload) == "Error code: 400 - prompt blocked")
+        // An `error` that is itself the placeholder falls through to the text.
+        #expect(reason(#"{"status": "error", "error": "unknown", "text": "Blocked."}"#) == "Blocked.")
+    }
+
+    @Test func aSurfaceWithoutTextSaysItsTitleAndProvider() {
+        #expect(reason(#"{"status": "error", "text": "", "failure_reason": "unknown", "error_surface": {"layer": "provider", "code": "content_policy_blocked", "retryable": false, "provider": "anthropic", "provider_label": "Anthropic"}}"#)
+            == "The model provider refused this request (content policy) (Anthropic)")
+        // An unclassified code says its layer; no label says the slug.
+        #expect(reason(#"{"status": "error", "error_surface": {"layer": "streaming", "code": "unknown", "provider": "openrouter"}}"#)
+            == "The connection to the model provider dropped mid-reply (openrouter)")
+        // Neither code nor layer known: Hermes's default, never "unknown".
+        #expect(reason(#"{"status": "error", "error_surface": {"layer": "unknown", "code": "unknown"}}"#) == "The request failed")
+        // The surface's own words beat the title.
+        #expect(reason(#"{"status": "error", "error_surface": {"layer": "billing", "code": "billing", "message": "Usage limit reached until 14:00."}}"#)
+            == "Usage limit reached until 14:00.")
+    }
+
+    @Test func retainedAnswerTextIsNeverTheReason() {
+        // `partial`: the text is what the reply had got to, not error copy.
+        let payload = #"{"status": "error", "partial": true, "text": "Here are the first three steps", "error_surface": {"layer": "streaming", "code": "timeout"}}"#
+        #expect(reason(payload) == "The model provider did not answer in time")
+        #expect(decode("message.complete", payload).first == .finalText("Here are the first three steps"))
+    }
+
+    @Test func aBareFailureReasonIsSaidInWordsOrNotAtAll() {
+        #expect(reason(#"{"status": "error", "text": "", "failure_reason": "unknown"}"#) == .some(nil))
+        #expect(reason(#"{"status": "error", "text": "", "failure_reason": "billing"}"#) == "The model provider reports no credit left")
+        #expect(reason(#"{"status": "error", "text": "", "failure_reason": "something_new"}"#) == .some(nil))
+    }
+
+    @Test func authFailuresKeepTheirProblem() {
+        let oauth = decode("message.complete", #"{"status": "error", "text": "", "failure_reason": "unknown", "error_surface": {"layer": "auth", "code": "auth", "retryable": false, "provider": "openai-codex", "provider_label": "OpenAI Codex", "auth_kind": "oauth"}}"#)
+        #expect(oauth == [
+            .finalText(""),
+            .providerFailure(ProviderFailure(layer: "auth", code: "auth", retryable: false, provider: "openai-codex", providerLabel: "OpenAI Codex")),
+            .providerProblem(ProviderProblem(kind: .signIn, provider: "openai-codex", providerLabel: "OpenAI Codex")),
+            .failed("The model provider rejected the API key (OpenAI Codex)"),
+        ])
+    }
+
+    @Test func aFailureThatWontChangeOffersNoTryAgain() {
+        #expect(Problem.runFailed("Blocked.", canRetry: true, retryHelps: false).actions.isEmpty)
+        #expect(Problem.runFailed("Blocked.", canRetry: true).actions == [.tryAgain])
+        // A run that may still be going offers Reload either way.
+        #expect(Problem.runFailed("Blocked.", canRetry: false, retryHelps: false).actions == [.reload])
+        #expect(ProviderFailure(retryable: nil).retryHelps)
+    }
+
     @Test func sessionSignals() {
         #expect(decode("session.info", #"{"running":false}"#) == [.settled])
         #expect(decode("session.info", #"{"running":true}"#).isEmpty)
@@ -663,42 +743,87 @@ struct BotModeWarningTests {
         #expect(BotModeWarning.check(.unreachable("Timed out."), address: "studio.local:9119") == nil)
     }
 
-    @Test func setupSaysWhyBotModeStoppedTrying() throws {
-        let refused = try #require(BotModeWarning.stopped(.refused(address: "studio.local:9119")))
-        #expect(refused.title == "The backend refused Bot Mode's sign-in")
-        #expect(refused.body.contains("Bot Mode stopped trying until you do. Chats still work."))
+    static let backend = Problem.Context(URL(string: "http://studio.local:9119")!, place: .backend, name: "Studio Mac", device: .iphone)
+
+    private func facts(_ problem: Problem) -> GatewaySetupFacts {
+        GatewaySetupFacts(gatewayName: "Studio Mac", gatewayOnline: true, botMode: .stopped(problem))
+    }
+
+    @Test func setupListsTheStoppedStateWithItsProblem() {
+        let problem = Problem.botRefused(in: Self.backend)
+        let refused = GatewaySetup.botMode(facts(problem))
+        #expect(refused.state == .notSetUp)
+        #expect(refused.detail?.hasPrefix(problem.headline) == true)
+        #expect(refused.detail?.contains("Bot Mode stopped trying until you do.") == true)
+        #expect(refused.fallback == problem.fallback)
         #expect(refused.fix?.title == "Edit Sign-In…")
         #expect(refused.fix?.action == .signIn)
 
-        let gateway = try #require(BotModeWarning.stopped(.wrongServer(address: "studio.local")))
-        #expect(gateway.title == "Bot Mode's address is the gateway, not its backend")
-        #expect(gateway.body == "studio.local answered as Hermes's API server, so the sign-in could never work. Bot Mode stopped trying. Chats still work.")
-        #expect(gateway.fix?.title == "Edit Backend…")
-        #expect(gateway.fix?.action == .linkBotMode)
-
-        #expect(BotModeWarning.stopped(.online) == nil)
-        #expect(BotModeWarning.stopped(.signInNeeded) == nil)
-    }
-
-    @Test func setupListsTheStoppedState() {
-        let refused = GatewaySetup.botMode(GatewaySetupFacts(gatewayName: "Studio Mac", gatewayOnline: true, botMode: .refused(address: "studio.local:9119")))
-        #expect(refused.state == .notSetUp)
-        #expect(refused.detail == "Sign-in refused, so Bot Mode stopped trying.")
-        #expect(refused.fix?.title == "Edit Sign-In…")
-
-        let wrong = GatewaySetup.botMode(GatewaySetupFacts(gatewayName: "Studio Mac", gatewayOnline: true, botMode: .wrongServer(address: "studio.local")))
+        let wrong = GatewaySetup.botMode(facts(Problem.botWrongServer(address: "studio.local", in: Self.backend)))
         #expect(wrong.state == .notSetUp)
-        #expect(wrong.detail == "The address is the gateway, not its backend.")
+        #expect(wrong.detail?.hasPrefix("Bot Mode's address is the gateway, not its backend") == true)
+        #expect(wrong.fix?.title == "Edit Backend…")
         #expect(wrong.fix?.action == .linkBotMode)
 
-        // Features that need Bot Mode read as the nearest state they already have; Bot Mode's
-        // own row says why it stopped.
-        let board = GatewaySetup.board(GatewaySetupFacts(gatewayName: "Studio Mac", gatewayOnline: true, botMode: .refused(address: "studio.local:9119")))
+        // A cause the app retries by itself is Can't check, with no fix to open.
+        let timedOut = Problem.of(HermesError.unreachable(host: "studio.local", reason: .timedOut), in: Self.backend)
+        let away = GatewaySetup.botMode(facts(timedOut))
+        #expect(away.state == .unknown)
+        #expect(away.fix == nil)
+    }
+
+    @Test func featuresThatNeedBotModeSayItsShortCause() {
+        let board = GatewaySetup.board(facts(Problem.botRefused(in: Self.backend)))
         #expect(board.state == .notSetUp)
-        #expect(board.detail == "Needs Bot Mode, which needs you to sign in again.")
+        #expect(board.detail == "Needs Bot Mode: Sign-in needed")
         #expect(board.fix?.action == .signIn)
-        let boardOnGateway = GatewaySetup.board(GatewaySetupFacts(gatewayName: "Studio Mac", gatewayOnline: true, botMode: .wrongServer(address: "studio.local")))
-        #expect(boardOnGateway == GatewaySetup.board(GatewaySetupFacts(gatewayName: "Studio Mac", gatewayOnline: true, botMode: .unreachable("Timed out."))))
+
+        let wrong = GatewaySetup.memory(facts(Problem.botWrongServer(address: "studio.local", in: Self.backend)))
+        #expect(wrong.detail == "Needs Bot Mode: Wrong address")
+        #expect(wrong.fix?.action == .linkBotMode)
+    }
+
+    @Test func setupFixFollowsTheProblemsPrimaryAction() {
+        #expect(SetupFix(Problem.botSignInMissing(in: Self.backend))?.action == .signIn)
+        #expect(SetupFix(Problem.botSignInMissing(in: Self.backend))?.title == "Sign In…")
+        let timedOut = Problem.of(HermesError.unreachable(host: "studio.local", reason: .timedOut), in: Self.backend)
+        #expect(SetupFix(timedOut) == nil)
+    }
+}
+
+@Suite("Status words")
+struct StatusWordsTests {
+    static let gateway = Problem.Context(URL(string: "http://studio.local:8642")!, name: "Studio Mac", device: .iphone)
+
+    @Test func aRetriedCauseCountsDown() {
+        let refused = Problem.of(HermesError.unreachable(host: "studio.local", reason: .cannotConnect), in: Self.gateway)
+        let words = StatusWords.gateway(refused, retrying: true, seconds: 8)
+        #expect(words.tone == .retrying)
+        #expect(words.line == "Can't reach · trying again in 8 s")
+        #expect(words.title == "Can't reach")
+        #expect(StatusWords.gateway(refused, retrying: true).line == "Can't reach · trying again")
+        #expect(StatusWords.gateway(refused, retrying: false).line == "Can't reach")
+    }
+
+    @Test func aCauseOnlyThePersonFixesSaysNeedsYou() {
+        let key = Problem.of(HermesError.unauthorized, in: Self.gateway)
+        let words = StatusWords.gateway(key, retrying: true, seconds: 8)
+        #expect(words.tone == .needsYou)
+        #expect(words.line == "Needs you · Key rejected")
+        #expect(words.detail == "Key rejected")
+    }
+
+    @Test func offlineSaysOffline() {
+        let offline = Problem.of(HermesError.unreachable(host: "studio.local", reason: .offline), in: Self.gateway)
+        #expect(StatusWords.gateway(offline, retrying: false).tone == .offline)
+        #expect(StatusWords.gateway(offline, retrying: false).line == "Offline")
+    }
+
+    @Test func botModeKeepsChatsInView() {
+        let backend = Problem.Context(URL(string: "http://studio.local:9119")!, place: .backend, name: "Studio Mac", device: .iphone)
+        #expect(StatusWords.botMode(Problem.botSignInMissing(in: backend)).line == "Needs you · Sign-in needed")
+        let timedOut = Problem.of(HermesError.unreachable(host: "studio.local", reason: .timedOut), in: backend)
+        #expect(StatusWords.botMode(timedOut).line == "Bots offline · chats still work")
     }
 }
 

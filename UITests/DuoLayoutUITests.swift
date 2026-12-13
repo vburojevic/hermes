@@ -2,8 +2,10 @@ import XCTest
 
 /// Layouts that follow the window turning (`docs/voice.md` §4.5, `docs/inspector.md` §1): a
 /// phone-sized window in landscape puts Talk's call beside the face, a wide window shows Talk as
-/// the panel beside the chat, and the Inspector's column keeps + in its bar. Each test turns the
-/// device and skips on windows its layout isn't for, so it runs on any simulator.
+/// the panel beside the chat, and the Inspector's column keeps + in its bar unless it is narrow.
+/// Each test turns the device, except an iPhone Duo, which is folded and turned from the shell
+/// before the run (`docs/iphone-duo-design.md` §7), and skips on windows its layout isn't for, so
+/// it runs on any simulator.
 /// Start the mock first:
 /// `python3 -I Tools/mock-hermes/backend.py --port 19119 --gateway-port 18642`.
 final class DuoLayoutUITests: XCTestCase {
@@ -16,9 +18,7 @@ final class DuoLayoutUITests: XCTestCase {
     /// right of the window's middle rather than on it.
     @MainActor
     func testTalkSitsBesideTheFaceInLandscape() throws {
-        XCUIDevice.shared.orientation = .landscapeLeft
-        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
-        let app = launch(["-HERMES_TALK_TO", "hermes"])
+        let app = launchTurned(["-HERMES_TALK_TO", "hermes"])
         let window = app.windows.firstMatch.frame
         try XCTSkipIf(window.height >= 500, "a window this tall keeps the call under the face")
 
@@ -37,29 +37,30 @@ final class DuoLayoutUITests: XCTestCase {
     /// turned): the call is the panel beside the chat, not a full-screen cover.
     @MainActor
     func testTalkIsThePanelInAWideWindow() throws {
-        XCUIDevice.shared.orientation = .landscapeLeft
-        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
-        let app = launch(["-HERMES_TALK_TO", "hermes"])
+        let app = launchTurned(["-HERMES_TALK_TO", "hermes"])
         let window = app.windows.firstMatch.frame
         // A phone turned sideways is wide but compact: its call stays full screen, beside the face.
         try XCTSkipIf(window.width < 700 || window.height < 500, "a phone-sized window shows the call full screen")
 
         let panel = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Talking with'")).firstMatch
         XCTAssertTrue(panel.waitForExistence(timeout: 60), "no Talk panel")
-        settle(panel)
+        // The panel itself is a container whose middle is the face, so the wait is on a control
+        // a person taps, as in the other Talk tests.
+        let end = app.buttons["End call"]
+        XCTAssertTrue(end.waitForExistence(timeout: 10), "no End call")
+        settle(end)
         attach("talk-panel-landscape")
         XCTAssertLessThan(panel.frame.width, window.width * 0.7, "the call covers the window")
-        let end = app.buttons["End call"]
-        if end.exists { end.tap() }
+        end.tap()
     }
 
-    /// The Inspector beside the chat in a wide window keeps + (Open in Inspector) in its bar; it
-    /// folds into the … menu only on a column narrower than 585 pt (`WindowLayout`).
+    /// The Inspector is a column beside the chat in a wide window, the sidebar's included (the
+    /// window decides, not the chat). It keeps + (Open in Inspector) in its bar, and folds it into
+    /// the … menu as New Tab only on a column narrower than 585 pt, as on the iPhone Duo's inner
+    /// display (`WindowLayout.inspectorFoldsNewTab`, `docs/iphone-duo-design.md` §3).
     @MainActor
     func testTheInspectorColumnKeepsNewTabInItsBar() throws {
-        XCUIDevice.shared.orientation = .landscapeLeft
-        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
-        let app = launch([])
+        let app = launchTurned([])
         let window = app.windows.firstMatch.frame
         // A phone turned sideways is wide but compact: its Inspector is a sheet.
         try XCTSkipIf(window.width < 700 || window.height < 500, "a phone-sized window shows the Inspector as a sheet")
@@ -72,9 +73,20 @@ final class DuoLayoutUITests: XCTestCase {
         XCTAssertTrue(strip.waitForExistence(timeout: 10), "no Inspector tab strip")
         settle(strip)
         attach("inspector-column-landscape")
+        // A sheet's tab row has no … menu: this is the column.
+        let more = strip.buttons["More"]
+        XCTAssertTrue(more.exists, "no … menu in the bar: the Inspector isn't the column")
+        // The tab row sits 8 pt in from each side of the column.
+        let column = strip.frame.width + 16
         let add = strip.buttons["Open in Inspector"]
-        XCTAssertTrue(add.exists && add.isHittable, "+ isn't in the column's bar")
-        XCTAssertTrue(strip.buttons["More"].exists, "no … menu in the column's bar")
+        guard column < 585 else {
+            XCTAssertTrue(add.exists && add.isHittable, "+ isn't in the \(Int(column)) pt column's bar")
+            return
+        }
+        XCTAssertFalse(add.exists, "+ stays in the \(Int(column)) pt column's bar")
+        more.tap()
+        XCTAssertTrue(app.buttons["New Tab"].waitForExistence(timeout: 5), "no New Tab in the … menu")
+        attach("inspector-column-new-tab")
     }
 
     // MARK: Helpers
@@ -109,6 +121,34 @@ final class DuoLayoutUITests: XCTestCase {
             }
         }, object: nil)
         XCTAssertEqual(XCTWaiter().wait(for: [still], timeout: timeout), .completed, "the layout didn't settle")
+    }
+
+    /// Launches the app with the device turned to landscape. An iPhone Duo's window is left as the
+    /// shell posed it: setting the orientation there doesn't turn the outer display, and the
+    /// inner display already stands wide when it is open or in the book.
+    @MainActor
+    private func launchTurned(_ arguments: [String]) -> XCUIApplication {
+        let app = launch(arguments)
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 30), "no window")
+        guard !isDuoWindow(window.frame.size) else { return app }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let turned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated { window.frame.width > window.frame.height }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [turned], timeout: 10), .completed, "the window didn't turn")
+        return app
+    }
+
+    /// The iPhone Duo's displays (`docs/iphone-duo-design.md` §1): outer 466 × 678 pt, inner
+    /// 669 × 951, and a Split View half (`isDuoSplitHalf`).
+    private func isDuoWindow(_ size: CGSize) -> Bool {
+        let long = max(size.width, size.height)
+        let short = min(size.width, size.height)
+        return (abs(long - 951) <= 6 && abs(short - 669) <= 6)
+            || (abs(long - 678) <= 4 && abs(short - 466) <= 4)
+            || isDuoSplitHalf(size)
     }
 
     @MainActor

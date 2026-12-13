@@ -125,6 +125,9 @@ struct InspectorPresentation: ViewModifier {
                     inspector.close("team:\(old)")
                 }
             }
+            #if DEBUG
+            .task { await DebugInspectorFile.open(in: inspector) }
+            #endif
     }
 
     private func syncPlacement() {
@@ -132,6 +135,23 @@ struct InspectorPresentation: ViewModifier {
         router?.inspectorIsOpen = usesPanel && inspector.isPresented
     }
 }
+
+#if DEBUG
+/// `-HERMES_INSPECTOR_FILE <path>` opens that file (relative to the chat's folder) in the first
+/// chat's Inspector, `-HERMES_INSPECTOR_FILE_AFTER <s>` later, so a file's card can be seen on a
+/// Mac with no click (`docs/development.md`).
+private enum DebugInspectorFile {
+    private static var done = false
+
+    static func open(in inspector: InspectorModel) async {
+        guard !done, let path = UserDefaults.standard.string(forKey: "HERMES_INSPECTOR_FILE"), !path.isEmpty else { return }
+        done = true
+        let after = UserDefaults.standard.double(forKey: "HERMES_INSPECTOR_FILE_AFTER")
+        if after > 0 { try? await Task.sleep(for: .seconds(after)) }
+        inspector.openFile(path)
+    }
+}
+#endif
 
 extension EnvironmentValues {
     /// The window's width, measured around the split view's columns (`MainView`); 0 where unknown.

@@ -17,7 +17,8 @@ final class BoardModel {
         case needsBotMode
         /// The kanban plugin is turned off, or this Hermes has none (`docs/setup.md` §4.8).
         case notSetUp(SetupStatus)
-        case failed(String)
+        /// The cards didn't load: why, and where it happened (`docs/errors.md` §14.5 `board.load`).
+        case failed(Problem, Problem.Context)
     }
 
     /// What New Card starts from: a column (+ on a column header) or the board's default.
@@ -335,7 +336,10 @@ final class BoardModel {
             phase = .notSetUp(GatewaySetup.board(facts))
         } catch is CancellationError {
         } catch {
-            if phase != .ready { phase = .failed(BoardCopy.message(for: error)) }
+            if phase != .ready, let workspace {
+                let context = workspace.problemContext(for: error)
+                phase = .failed(Problem.boardLoad(error, in: context), context)
+            }
         }
     }
 
@@ -411,7 +415,11 @@ final class BoardModel {
             await withTaskGroup(of: (String, Result<BoardCardDetail, any Error>).self) { group in
                 for id in ids {
                     group.addTask {
-                        do { return (id, .success(try await client.boardCard(id, board: slug))) } catch { return (id, .failure(error)) }
+                        // Built first and returned once: at -O, Swift 6.4 drops the first element of a
+                        // tuple returned both in a `do` that awaits and in its `catch` (swiftlang/swift#92698).
+                        let result: Result<BoardCardDetail, any Error>
+                        do { result = .success(try await client.boardCard(id, board: slug)) } catch { result = .failure(error) }
+                        return (id, result)
                     }
                 }
                 for await (id, result) in group {

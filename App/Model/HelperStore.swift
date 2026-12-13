@@ -24,8 +24,8 @@ final class HelperStore {
     /// Saved runs of this chat, by label (the delegation id).
     private(set) var savedTrees: [String: SpawnTreeEntry] = [:]
     private(set) var loadingTree: String?
-    /// "It had already finished" after a Stop that found nothing to stop.
-    var message: String?
+    /// A Stop that didn't go, or found nothing to stop (`docs/errors.md` §8.5 helper.stopAlert).
+    var stopProblem: Problem?
 
     /// The teams by id and delegation call, changing only when a team comes or goes: the
     /// transcript reads this, not `tracker`, so a busy team doesn't redraw every row.
@@ -64,6 +64,17 @@ final class HelperStore {
             case read
             /// Rejected, or it finished before reading it.
             case missed
+            /// The note never reached Hermes (`docs/errors.md` §8.5 helper.steerMissed): the
+            /// cause in short, never "it finished".
+            case notSent(Problem)
+        }
+
+        /// Missed or not sent: nothing more happens to it unless the person acts.
+        var isSettled: Bool {
+            switch state {
+            case .missed, .notSent: true
+            case .waiting, .read: false
+            }
         }
 
         let id = UUID()
@@ -163,7 +174,7 @@ final class HelperStore {
     /// Hermes also names a note that never landed in the summary ("[steer did not land — …]"), which
     /// catches one taken for read because a tool ran after it was sent.
     private func updateNotes(helperID: String, type: String) {
-        guard var list = notes[helperID], list.contains(where: { $0.state != .missed }) else { return }
+        guard var list = notes[helperID], list.contains(where: { !$0.isSettled }) else { return }
         switch type {
         case "subagent.tool", "subagent.thinking", "subagent.progress":
             for index in list.indices where list[index].state == .waiting && Date.now.timeIntervalSince(list[index].sentAt) > 0.3 {
@@ -172,7 +183,7 @@ final class HelperStore {
         case "subagent.complete":
             let summary = staged.helper(helperID)?.summary ?? ""
             let landed = !summary.contains("[steer did not land")
-            for index in list.indices where list[index].state != .missed {
+            for index in list.indices where !list[index].isSettled {
                 let named = !landed && summary.contains(String(list[index].text.prefix(60)))
                 if list[index].state == .waiting || named { list[index].state = .missed }
             }
@@ -206,13 +217,18 @@ final class HelperStore {
 
     /// Stops one helper (`subagent.interrupt`); a waiting one is cancelled the same way.
     func stop(_ helper: Helper) {
-        guard let client, let sessionID else { return }
+        let number = team(containing: helper.id)?.number(of: helper) ?? "1"
+        guard let client, let sessionID else {
+            let gateway = conversation?.gatewayName ?? String(localized: "The gateway")
+            stopProblem = .helperStopFailed(number: number, cause: .answerNotSent(gateway: gateway))
+            return
+        }
         Task {
             do {
                 let found = try await client.interrupt(sessionID: sessionID, helperID: helper.id)
-                if !found { message = String(localized: "It had already finished.") }
+                if !found { stopProblem = .helperStopFailed(number: number, cause: nil) }
             } catch {
-                message = error.localizedDescription
+                stopProblem = .helperStopFailed(number: number, cause: cause(of: error))
             }
         }
     }
@@ -222,21 +238,44 @@ final class HelperStore {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         var note = HelperNote(text: trimmed, state: .waiting)
-        guard let client, let sessionID, helper.status.isLive, helper.acceptingSteer else {
+        let number = team(containing: helper.id)?.number(of: helper) ?? "1"
+        guard helper.status.isLive, helper.acceptingSteer else {
             note.state = .missed
+            notes[helper.id, default: []].append(note)
+            return
+        }
+        guard let client, let sessionID else {
+            let gateway = conversation?.gatewayName ?? String(localized: "The gateway")
+            note.state = .notSent(.helperNoteFailed(number: number, cause: .answerNotSent(gateway: gateway)))
             notes[helper.id, default: []].append(note)
             return
         }
         notes[helper.id, default: []].append(note)
         let id = note.id
         Task {
-            let result = (try? await client.steer(sessionID: sessionID, helperID: helper.id, text: trimmed)) ?? .rejected
-            if result == .rejected {
-                staged.steerRejected(helperID: helper.id)
-                publishNow()
-                setNote(id, of: helper.id, to: .missed)
+            do {
+                // Rejected means Hermes no longer takes notes for it: it finished or is finishing.
+                if try await client.steer(sessionID: sessionID, helperID: helper.id, text: trimmed) == .rejected {
+                    staged.steerRejected(helperID: helper.id)
+                    publishNow()
+                    setNote(id, of: helper.id, to: .missed)
+                }
+            } catch {
+                setNote(id, of: helper.id, to: .notSent(.helperNoteFailed(number: number, cause: cause(of: error))))
             }
         }
+    }
+
+    /// Why a call failed, named for the chat's gateway; "the gateway" once the chat has gone.
+    private func cause(of error: any Error) -> Problem {
+        conversation?.problem(error) ?? Problem.of(error)
+    }
+
+    /// Try Again on a note that never reached Hermes: the same words, sent as a new note.
+    func retryNote(_ note: HelperNote, of helperID: String) {
+        discardNote(note, of: helperID)
+        guard let helper = helper(helperID) else { return }
+        steer(helper, text: note.text)
     }
 
     private func setNote(_ id: UUID, of helperID: String, to state: HelperNote.State) {

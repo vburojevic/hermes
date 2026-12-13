@@ -327,7 +327,8 @@ struct ArtifactTabView: View {
                 saveNote = String(localized: "Saved to \(path)")
                 inspector.fileSaved(path)
             } catch {
-                saveNote = FileEditorModel.describe(error)
+                let problem = Problem.fileSave(error, in: inspector.problemContext)
+                saveNote = [problem.message, problem.cause].compactMap { $0 }.joined(separator: " ")
             }
         }
     }

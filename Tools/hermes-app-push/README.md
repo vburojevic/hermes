@@ -82,6 +82,13 @@ Scheduled tasks: `deliver: apppush`, and `failure_deliver: apppush:fail` to hear
 Live Activities: `pre_llm_call`, `pre_tool_call`, approvals and questions, and `on_session_end` update the
 activity a device registered for that chat.
 
+Approval previews: an approval seals `command_is_exact: true` only when the command it shows is the
+command Hermes asked about. When redaction, whitespace folding, the 600-character clip or an empty
+redactor result changes it, the notice seals `command_is_exact: false`, ends a non-empty preview in
+"…" and goes as `OPEN`, so the app opens the chat's card instead of offering Allow or Save, and the
+Live Activity carries no request id. A command cut to fit the 4096-byte payload for one device
+becomes `command_is_exact: false` and `OPEN` in that device's push as well.
+
 Rules: one notice per request (`apns-collapse-id` = request id), `apns-expiration` = the request's
 deadline, no push to a device showing that chat, none to a Mac whose app is running (it posts its own),
 and per-device preferences decide the rest.

@@ -196,7 +196,7 @@ private struct MacSetupPane: View {
     private var checkAgain: TryAgainAction? {
         guard let setup = app.currentWorkspace?.setup else { return nil }
         return TryAgainAction(title: String(localized: "Check Again"), isEnabled: setup.checkPhase.canCheck) {
-            Task { await setup.check() }
+            Task { await setup.checkAgain() }
         }
     }
 }

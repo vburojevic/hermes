@@ -27,8 +27,8 @@ final class AppPluginsModel {
     struct Run: Equatable {
         /// The plugins it installed or turned on, by name.
         let plugins: [String]
-        /// Profiles where a step didn't go through, in Hermes's words.
-        let failures: [String: String]
+        /// Profiles where a step didn't go through, and why (`docs/errors.md` §11.1).
+        let failures: [String: PluginFailure]
         /// What Hermes said it activated, from the root's result.
         let results: [String: PluginActionResult]
     }
@@ -39,17 +39,26 @@ final class AppPluginsModel {
     /// The plugins an install under way is for: their rows keep a spinner.
     private(set) var installing: Set<String> = []
     private(set) var lastRun: Run?
-    /// Installs that didn't go through, by profile, in Hermes's words.
-    private(set) var failures: [String: String] = [:]
+    /// Steps that didn't go through, by profile: Hermes's refusal or a lost connection.
+    private(set) var failures: [String: PluginFailure] = [:]
     /// The root got a plugin: the gateway starts its delivery and its watcher only when it starts.
     /// Kept per gateway, with the gateway's process id then, until a check sees a new process.
     private(set) var needsRestart: Bool
-    private(set) var restartError: String?
+    private(set) var restartError: Problem?
     /// The ask (`pluginsAsk`) is up for this gateway.
     var isAsking = false
 
     @ObservationIgnored weak var workspace: BotWorkspace?
     @ObservationIgnored private var work: Task<Void, Never>?
+    /// Gives up on "Checking…" after `checkPatience` (`docs/errors.md` §11 plugin.status).
+    @ObservationIgnored private var checkWatch: Task<Void, Never>?
+    /// The first check hasn't answered within `checkPatience`.
+    private(set) var checkTimedOut = false
+    static let checkPatience = PluginConnectionWait.checkPatience
+    /// While a step runs and Bot Mode's connection is down: "Waiting for Bot Mode…" after 10 s,
+    /// with its cause from 30 s (`docs/errors.md` §11 plugin.socketWait).
+    private(set) var installWait: String?
+    @ObservationIgnored private var installWatch: Task<Void, Never>?
     /// When Bot Mode's connection last led to a check and its follow-up (the ask, or keeping current).
     @ObservationIgnored private var followedUpAt: Date?
     private let gatewayID: UUID
@@ -143,13 +152,24 @@ final class AppPluginsModel {
     func check() async {
         guard let roster, roster.isConnected, phase == .idle else { return }
         phase = .checking
-        defer { phase = .idle }
+        checkWatch?.cancel()
+        checkWatch = Task { [weak self] in
+            try? await Task.sleep(for: Self.checkPatience)
+            guard !Task.isCancelled, let self, self.phase == .checking, self.survey == nil else { return }
+            self.checkTimedOut = true
+        }
+        defer { phase = .idle; checkWatch?.cancel() }
         let profiles = Self.profiles(roster.profiles.map(\.name))
         let transport = Self.transport(roster)
         let before = survey?.entries.filter { $0.plugin == .widgets }
-        survey = await AppPluginsSurvey.read(profiles: profiles) { profile in
+        let read = await AppPluginsSurvey.read(profiles: profiles, gateway: gatewayName) { profile in
             try await ConnectionsClient(profile: profile, transport: transport).plugins()
         }
+        // A check stopped partway (its page went away) learned nothing: keep what was known, so
+        // the next look checks again instead of showing a stopped read as a failure.
+        guard !Task.isCancelled else { return }
+        survey = read
+        checkTimedOut = false
         if survey?.entries.filter({ $0.plugin == .widgets }) != before {
             // A widgets plugin installed, updated or turned on may now take the turn's client
             // (`docs/widgets.md` §11).
@@ -218,7 +238,8 @@ final class AppPluginsModel {
         guard let roster, roster.isConnected, phase == .idle else { return }
         failures = [:]
         installing = Set(steps.map(\.plugin.name))
-        defer { installing = [] }
+        watchConnection()
+        defer { installing = []; stopWatchingConnection() }
         let transport = Self.transport(roster)
         var rootChanged = false
         var results: [String: PluginActionResult] = [:]
@@ -228,8 +249,8 @@ final class AppPluginsModel {
             phase = .installing(profile: title(of: step.profile), done: profiles.firstIndex(of: step.profile) ?? 0, total: profiles.count)
             do {
                 let result = try await ConnectionsClient(profile: step.profile, transport: transport).apply(step)
-                if !result.ok {
-                    failures[step.profile] = result.error ?? String(localized: "Hermes didn't install it.")
+                if let failure = result.failure {
+                    failures[step.profile] = failure.doing(Self.verb(of: step))
                 } else {
                     if step.profile == "default" { results[step.plugin.name] = result }
                     if result.restartRequired || (step.profile == "default" && step.plugin.words.restartReason != nil) {
@@ -237,7 +258,7 @@ final class AppPluginsModel {
                     }
                 }
             } catch {
-                failures[step.profile] = error.localizedDescription
+                failures[step.profile] = PluginFailure.of(error, gateway: gatewayName).doing(Self.verb(of: step))
             }
         }
         if rootChanged { markRestartNeeded(pid: await gatewayPID()) }
@@ -253,35 +274,59 @@ final class AppPluginsModel {
         #endif
     }
 
+    /// Counts how long Bot Mode's connection has been down while steps run, so a step waiting on
+    /// it says so long before its 180 s timeout.
+    private func watchConnection() {
+        installWatch?.cancel()
+        installWatch = Task { [weak self] in
+            var wait = PluginConnectionWait()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { return }
+                wait.tick(online: self.isOnline)
+                let line = wait.line(gateway: self.gatewayName,
+                                     cause: self.roster?.state.problem.map(Problem.shortCause(of:)))
+                if self.installWait != line { self.installWait = line }
+            }
+        }
+    }
+
+    private func stopWatchingConnection() {
+        installWatch?.cancel()
+        installWatch = nil
+        installWait = nil
+    }
+
     /// Turn Off in Hermes and All Bots: the plugin stays installed, off everywhere, and keeping
     /// current leaves it (nothing is on and the person's yes is withdrawn).
     func turnOff(_ plugin: AppPlugin) async {
         consented[plugin.name] = nil
         let profiles = survey?.entries(for: plugin).filter(\.isOn).map(\.profile) ?? []
-        await each(profiles, of: plugin) { client in try await client.togglePlugin(plugin.name, enable: false) }
+        await each(profiles, of: plugin, verb: .turnOff) { client in try await client.togglePlugin(plugin.name, enable: false) }
     }
 
     /// Remove from <gateway>: out of every profile. It goes back to Suggested.
     func remove(_ plugin: AppPlugin) async {
         consented[plugin.name] = nil
         let profiles = survey?.entries(for: plugin).filter { $0.state != .missing }.map(\.profile) ?? []
-        await each(profiles, of: plugin) { client in try await client.removePlugin(plugin.name) }
+        await each(profiles, of: plugin, verb: .remove) { client in try await client.removePlugin(plugin.name) }
     }
 
-    private func each(_ profiles: [String], of plugin: AppPlugin,
+    private func each(_ profiles: [String], of plugin: AppPlugin, verb: Problem.PluginVerb,
                       _ action: @escaping (ConnectionsClient) async throws -> PluginActionResult) async {
         guard let roster, roster.isConnected, !isBusy, !profiles.isEmpty else { return }
         failures = [:]
         installing = [plugin.name]
-        defer { installing = [] }
+        watchConnection()
+        defer { installing = []; stopWatchingConnection() }
         let transport = Self.transport(roster)
         for (index, profile) in profiles.enumerated() {
             phase = .installing(profile: title(of: profile), done: index, total: profiles.count)
             do {
                 let result = try await action(ConnectionsClient(profile: profile, transport: transport))
-                if !result.ok { failures[profile] = result.error ?? String(localized: "Hermes didn't change it.") }
+                if let failure = result.failure { failures[profile] = failure.doing(verb) }
             } catch {
-                failures[profile] = error.localizedDescription
+                failures[profile] = PluginFailure.of(error, gateway: gatewayName).doing(verb)
             }
         }
         phase = .idle
@@ -291,7 +336,8 @@ final class AppPluginsModel {
         #endif
     }
 
-    /// `hermes gateway restart`, through the backend. Running replies finish first.
+    /// `hermes gateway restart`, through the backend. Running replies get a short time to finish,
+    /// then stop; the views ask first while any run (`SetupCenter.confirmingRestart`).
     func restartGateway() async {
         guard let roster, !isBusy else { return }
         phase = .restarting
@@ -303,7 +349,7 @@ final class AppPluginsModel {
             // (`docs/setup.md` §4.17).
             workspace?.setup.followRestart()
         } catch {
-            restartError = error.localizedDescription
+            restartError = .pluginRestart(error, gateway: gatewayName)
         }
         phase = .idle
     }
@@ -323,6 +369,8 @@ final class AppPluginsModel {
 
     func tearDown() {
         work?.cancel()
+        checkWatch?.cancel()
+        installWatch?.cancel()
         work = nil
     }
 
@@ -343,8 +391,44 @@ final class AppPluginsModel {
     /// Where one plugin stands on this gateway (Settings → Setup reads it, `docs/setup.md`).
     func status(for plugin: AppPlugin) -> AppPluginStatus {
         if needsBotMode { return .needsBotMode }
-        guard let survey else { return isOnline ? .checking : .offline }
-        return .of(plugin, in: survey, restartPending: needsRestart && plugin.words.restartReason != nil, installFailures: failures)
+        guard let survey else {
+            guard isOnline else { return .offline }
+            return checkTimedOut ? .failed(slowCheckLine) : .checking
+        }
+        return .of(plugin, in: survey, restartPending: needsRestart && plugin.words.restartReason != nil,
+                   installFailures: failures, title: title(of:))
+    }
+
+    /// The first check didn't answer in time: what didn't happen and Bot Mode's cause, when it
+    /// has one.
+    private var slowCheckLine: String {
+        PluginConnectionWait.slowCheckLine(gateway: gatewayName, cause: roster?.state.problem.map(Problem.shortCause(of:)))
+    }
+
+    /// What a step was doing, for the words when it didn't go through.
+    static func verb(of step: AppPluginsSurvey.Step) -> Problem.PluginVerb {
+        switch step.action {
+        case .install: .install
+        case .replace: .update
+        case .turnOn: .turnOn
+        }
+    }
+
+    /// A step in `profile` that didn't go through, as the error views show it (`docs/errors.md`
+    /// §11.1, §11.3): Hermes's refusal, an answer that didn't say, or a lost connection.
+    func problem(for failure: PluginFailure, in profile: String) -> Problem {
+        .pluginStep(failure, plugin: String(localized: "it in \(title(of: profile))"), gateway: gatewayName, inProfile: true)
+    }
+
+    /// Steps that didn't go through and profiles that couldn't be read, by profile: what the
+    /// rows can't show. A step's failure wins over the read before it.
+    var failureProblems: [(profile: String, problem: Problem)] {
+        var byProfile: [String: Problem] = [:]
+        for (profile, failure) in survey?.failures ?? [:] {
+            byProfile[profile] = .pluginCheck(failure, profile: title(of: profile))
+        }
+        for (profile, failure) in failures { byProfile[profile] = problem(for: failure, in: profile) }
+        return byProfile.sorted { $0.key < $1.key }.map { (profile: $0.key, problem: $0.value) }
     }
 
     static func line(for status: AppPluginStatus, title: (String) -> String) -> String {

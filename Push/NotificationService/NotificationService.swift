@@ -38,28 +38,44 @@ nonisolated final class NotificationService: UNNotificationServiceExtension, @un
     }
 
     override func serviceExtensionTimeWillExpire() {
-        deliver(nil)
+        if deliver(nil) {
+            Self.log.error("a notice wasn't opened before iOS ended the extension")
+            PushShared.current.noteUnreadable(.timedOut, version: 0)
+        }
     }
 
     /// Hands over the filled content once: whichever of the fill and the deadline comes first.
-    private func deliver(_ content: Box<UNNotificationContent>?) {
+    /// True when this call handed it over.
+    @discardableResult
+    private func deliver(_ content: Box<UNNotificationContent>?) -> Bool {
         let (handler, fallback) = lock.withLock { () -> (((UNNotificationContent) -> Void)?, UNNotificationContent?) in
             defer { self.handler = nil }
             return (self.handler, self.fallback)
         }
-        guard let handler, let fallback else { return }
+        guard let handler, let fallback else { return false }
         handler(content?.value ?? fallback)
+        return true
     }
 
     static func fill(_ original: UNNotificationContent, identifier: String) async -> UNNotificationContent {
         let shared = PushShared.current
-        guard let content = original.mutableCopy() as? UNMutableNotificationContent,
-              let envelope = PushEnvelope(payload: original.userInfo[PushUserInfo.envelope])
-        else { return original }
+        guard let content = original.mutableCopy() as? UNMutableNotificationContent else { return original }
+        let payload = original.userInfo[PushUserInfo.envelope]
+        guard let envelope = PushEnvelope(payload: payload) else {
+            // A notice with no sealed part at all is the relay's own; one whose sealed part isn't an
+            // envelope is counted, so Notifications settings can say so (`docs/errors.md` §13.2).
+            if payload != nil {
+                log.error("a notice whose sealed part isn't an envelope")
+                shared.noteUnreadable(.malformed, version: 0)
+            }
+            return original
+        }
         // Opened only with the key of the gateway it's from, which it can't then claim to be another
         // (`PushShared.open`). Anything else keeps the relay's kind-only alert.
         guard let opened = shared.open(envelope) else {
-            log.error("a notice no known gateway's key opens")
+            let reason: PushShared.UnreadableNotices.Reason = envelope.v > 1 ? .newerVersion : .noKey
+            log.error("a notice this device couldn't open: \(reason.rawValue, privacy: .public), envelope v\(envelope.v, privacy: .public)")
+            shared.noteUnreadable(reason, version: envelope.v)
             return original
         }
         var notice = opened.notice
@@ -98,7 +114,14 @@ nonisolated final class NotificationService: UNNotificationServiceExtension, @un
         guard notice.kind == .message || (notice.kind == .reply && notice.bot != nil), !presentation.hidesDetails else {
             return content
         }
-        return (try? await communicate(notice, content: content, gateway: gateway, shared: shared)) ?? content
+        do {
+            return try await communicate(notice, content: content, gateway: gateway, shared: shared)
+        } catch {
+            // The notice still shows, as a plain one without the Bot's face.
+            let failure = error as NSError
+            log.error("a Bot's notice couldn't become a message: \(failure.domain, privacy: .public) \(failure.code, privacy: .public)")
+            return content
+        }
     }
 
     /// Removes delivered news (replies, messages) for chats read since it was sent.
@@ -139,6 +162,7 @@ nonisolated final class NotificationService: UNNotificationServiceExtension, @un
         let handle = notice.memberID ?? notice.profile ?? name
         var image: INImage?
         if let gateway, let url = shared.faceURL(gateway: gateway.appID, bot: handle), let data = try? Data(contentsOf: url) {
+            // No face file yet (the app draws them) leaves the system's initials: nothing to report.
             image = INImage(imageData: data)
         }
         let sender = INPerson(
@@ -161,7 +185,13 @@ nonisolated final class NotificationService: UNNotificationServiceExtension, @un
         )
         let interaction = INInteraction(intent: intent, response: nil)
         interaction.direction = .incoming
-        try? await interaction.donate()
+        do {
+            try await interaction.donate()
+        } catch {
+            // Siri suggestions miss this one; the notification itself still shows the Bot.
+            let failure = error as NSError
+            log.notice("a Bot's message wasn't donated: \(failure.domain, privacy: .public) \(failure.code, privacy: .public)")
+        }
         return try content.updating(from: intent)
     }
 }

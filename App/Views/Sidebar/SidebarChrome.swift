@@ -150,7 +150,8 @@ struct SidebarSectionTitle: View {
 }
 
 /// The bottom of the sidebar (iPad, Mac): how the gateway (or Bot Mode) is doing, and Settings.
-/// On iPhone the list's subtitle and its gear say the same.
+/// On iPhone the list's subtitle and its gear say the same. From AX1 up on iPad and iPhone Duo it
+/// is the list's last row instead of pinned (`SidebarFooterPlacement`).
 struct SidebarFooter: View {
     let workspace: BotWorkspace
     #if os(macOS) && DEBUG

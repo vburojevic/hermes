@@ -574,7 +574,7 @@ struct BackendIntegrationTests {
         _ = try await client.rest("api/mock/app-plugins", method: "POST", body: .object(["state": .string("partial")]))
         let profiles = try await socket.request("profiles.list")["profiles"].items.compactMap { $0["name"]?.stringValue }
         let transport: ConnectionsClient.Transport = { try await socket.request($0, $1) }
-        let survey = await AppPluginsSurvey.read(profiles: profiles) { try await ConnectionsClient(profile: $0, transport: transport).plugins() }
+        let survey = await AppPluginsSurvey.read(profiles: profiles, gateway: "Studio") { try await ConnectionsClient(profile: $0, transport: transport).plugins() }
         #expect(Set(survey.plan().map(\.profile)) == ["writer", "scout"])
         #expect(survey.failures.isEmpty)
 
@@ -582,7 +582,7 @@ struct BackendIntegrationTests {
             let result = try await ConnectionsClient(profile: step.profile, transport: transport).install(step.plugin, replacing: step.replaces)
             #expect(result.ok && result.plugin?.pinnedSHA == step.plugin.ref)
         }
-        let after = await AppPluginsSurvey.read(profiles: profiles) { try await ConnectionsClient(profile: $0, transport: transport).plugins() }
+        let after = await AppPluginsSurvey.read(profiles: profiles, gateway: "Studio") { try await ConnectionsClient(profile: $0, transport: transport).plugins() }
         #expect(after.isCurrent)
 
         let writer = ConnectionsClient(profile: "writer", transport: transport)
@@ -596,7 +596,7 @@ struct BackendIntegrationTests {
         // Turned off in the root: no /app-push until the person's Turn On toggles it back on.
         _ = try await client.rest("api/mock/app-plugins", method: "POST", body: .object(["state": .string("off")]))
         await #expect(throws: AppPushClient.Failure.notInstalled) { _ = try await push.status(deviceID: "dev-test") }
-        let off = await AppPluginsSurvey.read(profiles: profiles) { try await ConnectionsClient(profile: $0, transport: transport).plugins() }
+        let off = await AppPluginsSurvey.read(profiles: profiles, gateway: "Studio") { try await ConnectionsClient(profile: $0, transport: transport).plugins() }
         #expect(off.plan().isEmpty)
         let turnOn = try #require(off.fixes.first)
         #expect(turnOn.action == .turnOn && turnOn.profile == "default" && turnOn.plugin == .push)
@@ -771,6 +771,38 @@ struct BackendRotationIntegrationTests {
         }
         #expect(await client.isRefused)
         try await rotate(["refuse": false])
+    }
+
+    @Test func aSocketOpensWithTheRestartedBackendsNewToken() async throws {
+        let client = try await signedIn(rereads: true)
+        let before = await client.credential
+        try await rotate([:])
+
+        let socket = try await client.connectGatewaySocket()
+        await socket.close()
+        #expect(await client.isRefused == false)
+        #expect(await client.credential != before)
+    }
+
+    /// A refused socket stops sockets and requests alike, and Check Again opens one once the
+    /// backend takes the token again.
+    @Test func aRefusedSocketStopsUntilCheckAgain() async throws {
+        let client = try await signedIn(rereads: true)
+        try await rotate(["refuse": true])
+
+        await #expect(throws: BackendClient.Failure.signInRequired) {
+            _ = try await client.connectGatewaySocket()
+        }
+        #expect(await client.isRefused)
+        try await rotate(["refuse": false])
+        await #expect(throws: BackendClient.Failure.signInRequired) {
+            _ = try await client.connectGatewaySocket()
+        }
+
+        await client.allowRequests()
+        let socket = try await client.connectGatewaySocket()
+        await socket.close()
+        #expect(await client.isRefused == false)
     }
 
     /// A pasted token isn't the page's to change: a new one on the backend is a refusal.

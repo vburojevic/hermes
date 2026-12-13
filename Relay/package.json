@@ -11,7 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "convex": "^1.46.0"
+    "convex": "^1.51.2"
   },
   "devDependencies": {
     "@edge-runtime/vm": "^5.0.0",

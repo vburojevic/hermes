@@ -39,6 +39,8 @@ public struct SettledQuestion: Identifiable, Hashable, Sendable {
     public enum NotSentReason: Hashable, Sendable {
         case stoppedWaiting
         case answeredElsewhere
+        /// The send failed; the cause in short (`docs/errors.md` §8.4 `approve.settledQuestion`).
+        case failed(String)
     }
 
     /// How the wait ended.
@@ -259,8 +261,10 @@ public struct SettledQuestion: Identifiable, Hashable, Sendable {
             return String(localized: "\(asker) stopped waiting before your answer got there")
         case .notSent(.answeredElsewhere):
             return String(localized: "Already answered on another device")
+        case .notSent(.failed(let cause)):
+            return String(localized: "Not sent · \(cause)")
         case .unanswered:
-            return String(localized: "Not answered")
+            return String(localized: "Not answered · \(asker) stopped waiting")
         }
     }
 
@@ -337,8 +341,10 @@ public struct SettledQuestion: Identifiable, Hashable, Sendable {
             return String(localized: "\(asker) stopped waiting before your answer got there.")
         case .notSent(.answeredElsewhere):
             return String(localized: "Already answered on another device.")
+        case .notSent(.failed(let cause)):
+            return Self.sentence(String(localized: "Not sent, \(cause)"))
         case .unanswered:
-            return String(localized: "Not answered.")
+            return String(localized: "Not answered, \(asker) stopped waiting.")
         }
     }
 

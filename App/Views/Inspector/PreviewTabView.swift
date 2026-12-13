@@ -31,10 +31,18 @@ struct PreviewTabView: View {
                                  message: String(localized: "Hermes wants to open \(host), which is on this device's network. Pages there (a router, a NAS) open here only when you say so."),
                                  actionTitle: String(localized: "Open \(host)"), action: controller.allowLocalPage)
                         .background(Theme.canvas)
-                } else if case .failed(let message) = controller.reach {
-                    StateMessage(symbol: "exclamationmark.triangle", title: String(localized: "This page didn't load"), message: message,
-                                 actionTitle: String(localized: "Try Again"), action: controller.reload)
-                        .background(Theme.canvas)
+                } else if case .failed(let problem) = controller.reach {
+                    // Why the page didn't load, in the shared card (`docs/errors.md` §10.3).
+                    ScrollView {
+                        HeldProblemCard(problem: problem, context: inspector.problemContext, size: .screen) { action in
+                            if action == .tryAgain { controller.reload() }
+                        }
+                        .frame(maxWidth: 520)
+                        .padding(16)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .background(Theme.canvas)
+                    .accessibilityIdentifier("inspector.previewProblem")
                 }
                 if isDriving || (inspector.personInControl && inspector.hermesTabs.contains(tab.id)) {
                     DrivingBar(inspector: inspector, conversation: inspector.conversation)
@@ -295,6 +303,12 @@ private struct ReachNote: View {
             .controlSize(.large)
             .disabled(asked)
             .padding(.top, 6)
+            if let problem = controller.restartProblem {
+                HeldProblemCard(problem: problem, context: inspector.problemContext) { action in
+                    if action == .tryAgain { controller.reload() }
+                }
+                .accessibilityIdentifier("inspector.previewRestartProblem")
+            }
             Button {
                 inspector.askForScreenshot(controller)
             } label: {

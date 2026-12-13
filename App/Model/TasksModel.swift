@@ -25,9 +25,12 @@ final class TasksModel {
     private var madeIDs: [String: String] = [:]
     private(set) var isLoading = false
     @ObservationIgnored private let jobsRead = LatestRead<[CronJob]>()
-    private(set) var loadError: HermesError?
+    /// Why the last read failed, as it came: the card words it (`docs/errors.md` §14.4 `task.load`).
+    private(set) var loadFailure: (any Error)?
     /// What the gateway refused, said once.
     var refusal: RefusedChange?
+    /// Who an error came from, so a refusal names the gateway (`docs/errors.md` §14.4 `task.change`).
+    @ObservationIgnored var problemContext: (any Error) -> Problem.Context = { _ in Problem.Context() }
     /// A new task the gateway refused, kept so New Task can open with it again.
     var refusedDraft: TaskPrefill?
 
@@ -60,9 +63,9 @@ final class TasksModel {
         switch result {
         case .success(let jobs):
             gatewayJobs = jobs
-            loadError = nil
+            loadFailure = nil
         case .failure(let error):
-            loadError = error as? HermesError ?? .invalidResponse(error.localizedDescription)
+            loadFailure = error
         }
         settleAskedRuns()
     }
@@ -85,7 +88,7 @@ final class TasksModel {
             madeIDs[id] = created.id
         } catch {
             refusedDraft = TaskPrefill(name: draft.name, schedule: draft.schedule, prompt: draft.prompt)
-            refusal = RefusedChange(String(localized: "Couldn't add “\(draft.name)”"), message: Self.reason(error)
+            refusal = RefusedChange(String(localized: "Couldn't add “\(draft.name)”"), message: Problem.changeCause(error, in: problemContext(error))
                 + " " + String(localized: "Edit it and try again."))
         }
         pending.settle(token, for: id)
@@ -99,7 +102,7 @@ final class TasksModel {
             take(updated)
         } catch {
             if pending.isNewest(token, for: job.id) {
-                refusal = RefusedChange(paused ? String(localized: "Couldn't pause “\(job.name)”") : String(localized: "Couldn't resume “\(job.name)”"), error: error)
+                refusal = RefusedChange(paused ? String(localized: "Couldn't pause “\(job.name)”") : String(localized: "Couldn't resume “\(job.name)”"), error: error, in: problemContext(error))
             }
         }
         pending.settle(token, for: job.id)
@@ -126,7 +129,7 @@ final class TasksModel {
             await load(client: client)
         } catch {
             starting.remove(job.id)
-            refusal = RefusedChange(String(localized: "Couldn't run “\(job.name)”"), error: error, undone: false)
+            refusal = RefusedChange(String(localized: "Couldn't run “\(job.name)”"), error: error, in: problemContext(error), undone: false)
         }
     }
 
@@ -152,7 +155,7 @@ final class TasksModel {
             gatewayJobs.removeAll { $0.id == job.id }
         } catch {
             if pending.isNewest(token, for: job.id) {
-                refusal = RefusedChange(String(localized: "Couldn't delete “\(job.name)”"), error: error)
+                refusal = RefusedChange(String(localized: "Couldn't delete “\(job.name)”"), error: error, in: problemContext(error))
             }
         }
         pending.settle(token, for: job.id)
@@ -165,10 +168,6 @@ final class TasksModel {
     }
 
     private static let newPrefix = "new-task-"
-
-    private static func reason(_ error: any Error) -> String {
-        (error as? HermesError)?.errorDescription ?? error.localizedDescription
-    }
 
     private static func order(_ lhs: CronJob, _ rhs: CronJob) -> Bool {
         switch (lhs.isPaused, rhs.isPaused) {

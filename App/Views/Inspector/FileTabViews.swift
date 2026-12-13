@@ -14,11 +14,8 @@ struct FilesTabView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 1) {
-                if let error = tree.errors[tree.root] {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.danger)
-                        .padding(10)
+                if let problem = tree.problems[tree.root] {
+                    problemCard(problem)
                 }
                 ForEach(tree.rows, id: \.entry.path) { row in
                     FileTreeRow(entry: row.entry, depth: row.depth, isExpanded: tree.expanded.contains(row.entry.path),
@@ -30,6 +27,10 @@ struct FilesTabView: View {
                             inspector.openFile(row.entry.path)
                         }
                     }
+                    if row.entry.isDirectory, tree.expanded.contains(row.entry.path), let problem = tree.problems[row.entry.path] {
+                        problemCard(problem)
+                            .padding(.leading, CGFloat(row.depth + 1) * 14)
+                    }
                 }
                 if tree.loading.contains(tree.root), tree.rows.isEmpty {
                     SkeletonRows(count: 4, twoLines: false)
@@ -40,6 +41,14 @@ struct FilesTabView: View {
         }
         .refreshable { await tree.refresh() }
         .task { await tree.loadIfNeeded() }
+    }
+
+    /// A folder that couldn't be listed says why, in place of its rows (`docs/errors.md` §10.3).
+    private func problemCard(_ problem: Problem) -> some View {
+        HeldProblemCard(problem: problem, context: inspector.problemContext) { action in
+            if action == .tryAgain { Task { await tree.refresh() } }
+        }
+        .padding(6)
     }
 }
 
@@ -158,14 +167,9 @@ private struct FileEditorView: View {
             if let conflict = editor.conflict, case .changedOnGateway = conflict {
                 conflictNote
             }
-            if let error = editor.saveError {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.danger)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Theme.dangerWash)
+            if let problem = editor.saveProblem {
+                HeldProblemCard(problem: problem, context: inspector.problemContext)
+                    .padding(12)
             }
             content
             if editor.hasLoaded {
@@ -216,9 +220,16 @@ private struct FileEditorView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let error = editor.loadError {
-            StateMessage(symbol: "doc.badge.ellipsis", title: String(localized: "Couldn't open this file"), message: error,
-                         actionTitle: String(localized: "Try Again")) { Task { await editor.load() } }
+        if let problem = editor.loadProblem {
+            ScrollView {
+                HeldProblemCard(problem: problem, context: inspector.problemContext, size: .screen) { action in
+                    if action == .tryAgain { Task { await editor.load() } }
+                }
+                .frame(maxWidth: 520)
+                .padding(16)
+                .frame(maxWidth: .infinity)
+            }
+            .accessibilityIdentifier("inspector.fileProblem")
         } else if !editor.hasLoaded {
             Spinner(size: .regular).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if editor.isBinary {

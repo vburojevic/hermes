@@ -919,9 +919,13 @@ def plugins_manage(params):
                 warnings, known = ["Not from the Hermes catalog, so it wasn't scanned."], []
             STATE["plugins"].append(plugin)
             missing = [f["env"] for f in plugin["schema"] if f["type"] == "secret" and not STATE["env"].get(f["env"])]
+            # A link whose name ends in "-needs-restart" installs as when no gateway answered the reload
+            # (tools_mcp_plugins.py: `restart_required` only then), so the notes offer Restart Gateway.
+            reloaded = not plugin["key"].endswith("-needs-restart")
             return {"ok": True, "name": plugin["key"], "plugin_name": plugin["name"], "plugin": plugin_row(plugin), "enabled": True,
                     "warnings": warnings, "missing_env": missing, "known_issues": known, "python_dependencies": [],
-                    "restart_required": False, "gateway_reloaded": True, "activation": activation(plugin)}
+                    "restart_required": not reloaded, "gateway_reloaded": reloaded,
+                    "activation": activation(plugin) if reloaded else None}
         if action == "update":
             plugin = find_plugin(params.get("name") or "")
             if not plugin["update_available"]:
@@ -960,9 +964,11 @@ def plugins_manage(params):
 
 
 def skills_manage(params):
-    """`list` only: skills by category; a plugin's skills are qualified `<plugin>:<skill>`."""
-    if (params.get("action") or "list") != "list":
-        raise rpc_error(4000, "mock: only list")
+    """`list` only: skills by category; a plugin's skills are qualified `<plugin>:<skill>`. Another
+    action answers as Hermes answers one it doesn't know (methods_tools.py `_run_action`)."""
+    action = params.get("action") or "list"
+    if action != "list":
+        raise rpc_error(4017, f"unknown skills action: {action}")
     with LOCK:
         skills = {"general": ["swift-concurrency", "release-notes", "ios-simulator"]}
         for plugin in STATE["plugins"]:

@@ -1,0 +1,35 @@
+# PR Screenshots: a pull request that changes what the app looks like shows it in its description
+# (CONTRIBUTING.md). It reads the description and the changed files only: no secrets, read-only
+# access, and never `pull_request_target`, so a fork's pull request runs it the same way.
+name: PR Check
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  screenshots:
+    name: PR Screenshots
+    # Internal fleet landing PRs from this repository verify screenshots in gate review
+    # before opening the PR; forks and contributor branches still run this check.
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'admiral/')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The merge commit and its first parent (main), so the diff is exactly this pull request.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Screenshots for UI changes
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: git diff --name-only HEAD^1 HEAD | python3 -I .github/scripts/check-pr-screenshots.py

@@ -45,7 +45,14 @@ extension AppPlugin {
         public init() {}
     }
 
-    /// Push notifications (`Tools/hermes-app-push`, `docs/notifications.md`). 1.4.9 runs on a Windows
+    /// Push notifications (`Tools/hermes-app-push`, `docs/notifications.md`). 1.5.0 push-starts a Live
+    /// Activity when a Bot picks up a Board card (`start_token`), counts a chat's helpers on its Live
+    /// Activity and keeps it working while they run (more access: the consent card); the app turns
+    /// Board work on only with 1.5.0 or newer installed (`AppPushClient.startsBoardWork`). 1.4.11 says whether an
+    /// approval's preview is the whole command (`command_is_exact`) and opens the app for one that
+    /// isn't, same access. 1.4.10 reads a chat's
+    /// title through Hermes's storage interface on Hermes 0.23.4 and newer, whose old session store
+    /// warns and has no titles, same access. 1.4.9 runs on a Windows
     /// gateway host (its lock, state file and process checks), same access. 1.4.8 counts only requests
     /// the person can still answer (none whose process a restart ended, past its deadline or, without
     /// one, six hours old) and closes a question or approval when its turn ends, same access. 1.4.7 counts a chat Hermes
@@ -67,17 +74,20 @@ extension AppPlugin {
     /// Settings → Setup → Priority); 1.2.1 sent no notice for a turn that ends in "[SILENT]".
     public static let push = AppPlugin(
         name: "hermes-app-push", repo: "vburojevic/hermes-app-push",
-        ref: "d92185448edd9939de2d1421d3280d393244630c", version: "1.4.9", minimumVersion: "1.4.9",
+        ref: "b53aacf061b8bdfbf51fc0954b0f45b324a01564", version: "1.4.11", minimumVersion: "1.4.11",
         capabilities: ["1.0.0": pushAccess, "1.1.0": pushAccess, "1.2.0": pushAccess, "1.2.1": pushAccess, "1.3.0": pushAccess,
                        "1.3.1": pushAccess, "1.3.2": pushAccess, "1.4.0": pushAccess, "1.4.1": pushAccess, "1.4.2": pushAccess,
                        "1.4.3": pushAccess, "1.4.4": pushAccess, "1.4.5": pushAccess, "1.4.6": pushAccess,
                        "1.4.7": pushCapabilities(since147: true), "1.4.8": pushCapabilities(since147: true),
-                       "1.4.9": pushCapabilities(since147: true)],
+                       "1.4.9": pushCapabilities(since147: true), "1.4.10": pushCapabilities(since147: true),
+                       "1.4.11": pushCapabilities(since147: true), "1.5.0": pushCapabilities(since147: true, since150: true)],
         moments: [.ask, .notificationsPrime],
         words: pushWords
     )
 
-    /// Widgets agents send to the app (`Tools/hermes-app-widgets`, `docs/widgets.md`). 1.6.0 adds the
+    /// Widgets agents send to the app (`Tools/hermes-app-widgets`, `docs/widgets.md`). 1.6.1 reads a
+    /// compacted chat's sessions through Hermes's storage interface on Hermes 0.23.4 and newer, which
+    /// warns about the old session store, with the same access. 1.6.0 adds the
     /// `client` command, so a chat's model learns which app and device sent each turn and what it can
     /// draw, with the same access, so the app moves every profile to it quietly. 1.5.0 teaches and
     /// checks the source and slider glyphs, `unit_one` and `from_now`, with the same access, so the app
@@ -95,24 +105,28 @@ extension AppPlugin {
     /// brought marking many chats in one `session` call and unprompted widgets.
     public static let widgets = AppPlugin(
         name: "hermes-app-widgets", repo: "vburojevic/hermes-app-widgets",
-        ref: "929b6f60affee11a1fef017c73d97052f984011e", version: "1.6.0", minimumVersion: "1.6.0",
+        ref: "79a6f96acc473680f83605b473cb2291535d05b3", version: "1.6.1", minimumVersion: "1.6.1",
         capabilities: ["1.0.0": widgetsAccess(since111: false), "1.1.0": widgetsAccess(since111: false),
                        "1.1.1": widgetsAccess(since111: true), "1.2.0": widgetsAccess(since111: true),
                        "1.2.1": widgetsAccess(since111: true), "1.2.2": widgetsAccess(since111: true),
                        "1.3.0": widgetsAccess(since111: true), "1.4.0": widgetsAccess(since111: true),
-                       "1.5.0": widgetsAccess(since111: true), "1.6.0": widgetsAccess(since111: true)],
+                       "1.5.0": widgetsAccess(since111: true), "1.6.0": widgetsAccess(since111: true),
+                       "1.6.1": widgetsAccess(since111: true)],
         moments: [.ask, .whatsNew, .checklist],
         words: widgetsWords
     )
 
     private static let pushAccess = pushCapabilities(since147: false)
 
-    /// 1.4.7 added `on_session_delete`, so a chat deleted or archived elsewhere leaves the badge.
-    private static func pushCapabilities(since147: Bool) -> PluginCapabilities {
+    /// 1.4.7 added `on_session_delete`, so a chat deleted or archived elsewhere leaves the badge. 1.5.0
+    /// added `kanban_task_claimed`, `subagent_start` and `subagent_stop`, for Board work's Live
+    /// Activity and the helper count.
+    private static func pushCapabilities(since147: Bool, since150: Bool = false) -> PluginCapabilities {
         PluginCapabilities(
             hooks: ["pre_llm_call", "post_llm_call", "on_session_end", "pre_tool_call", "pre_approval_request",
                     "post_approval_response", "on_human_input_request", "on_human_input_resolved", "on_room_member_activity",
-                    "kanban_task_completed", "kanban_task_blocked"] + (since147 ? ["on_session_delete"] : []),
+                    "kanban_task_completed", "kanban_task_blocked"] + (since147 ? ["on_session_delete"] : [])
+                + (since150 ? ["kanban_task_claimed", "subagent_start", "subagent_stop"] : []),
             commands: ["app-push"], platforms: ["apppush"], networkHosts: ["push.hermesapp.dev"]
         )
     }
@@ -181,7 +195,7 @@ extension AppPlugin {
                   body: String(localized: "Hermes App Push is installed on \(gateway) but turned off, so this \(deviceName) gets no notifications."))
         }
         words.missingEffect = String(localized: "Their chats, routines and Bot Chats can’t send notifications until it’s there.")
-        words.restartReason = String(localized: "Scheduled tasks and Board cards notify once it restarts. Running replies finish first.")
+        words.restartReason = String(localized: "Scheduled tasks and Board cards notify once it restarts. Running replies get a short time to finish, then stop.")
         return words
     }
 

@@ -49,6 +49,9 @@ PRESENCE_TTL = 75
 # list is forgotten after a day.
 SYNC_TTL = 86_400
 SYNC_MIN_INTERVAL = 60
+# A Board card's Live Activity a worker never ended (it crashed) is forgotten after half a day; iOS
+# ends the activity itself well before that.
+CARD_ACTIVITY_TTL = 12 * 3600
 # Reading (docs/notifications.md §2, Reading). Each read is kept six hours, and every notice lists the
 # newest NOTICE_READS of each kind. A device away from the app is told what was read since it was last in
 # front (at most CLEARED_MAX of each), at most every READ_MIN_INTERVAL, and only for what it was sent: the
@@ -95,7 +98,8 @@ def data_dir() -> Path:
 def _empty() -> dict:
     return {"version": 1, "devices": {}, "requests": {}, "resolved": [], "presence": {}, "activities": {},
             "installation": {}, "sync": {}, "reads": {"chats": {}, "rooms": {}}, "delivered": {}, "cleared": {},
-            "badges": {}, "read_pushes": {}}
+            "badges": {}, "read_pushes": {}, "start_tokens": {}, "card_activities": {},
+            "card_starts": {}}
 
 
 class StoreBusy(TimeoutError):
@@ -347,6 +351,42 @@ class Store:
     def activities(self) -> dict[str, dict]:
         return self.read()["activities"]
 
+    def set_start_token(self, device_id: str, record: dict | None) -> None:
+        """The device's push-to-start token for Board work (``{token, app_id}``), or None: it starts none."""
+        def change(state: dict) -> None:
+            if record is None:
+                state["start_tokens"].pop(device_id, None)
+            else:
+                state["start_tokens"][device_id] = {**record, "at": time.time()}
+        self.update(change)
+
+    def set_card_activity(self, device_id: str, card_id: str, record: dict | None) -> None:
+        """A Board card's Live Activity on the device (``{token, activity_id}``), or None when it ended.
+        One left behind by a worker that never ended it goes after ``CARD_ACTIVITY_TTL``."""
+        def change(state: dict) -> None:
+            now = time.time()
+            cards = {cid: entry for cid, entry in (state["card_activities"].get(device_id) or {}).items()
+                     if now - entry.get("at", 0) < CARD_ACTIVITY_TTL and cid != card_id}
+            if record is not None:
+                cards[card_id] = {**record, "at": now}
+            if cards:
+                state["card_activities"][device_id] = cards
+            else:
+                state["card_activities"].pop(device_id, None)
+        self.update(change)
+
+    def claim_card_start(self, key: str) -> bool:
+        """Whether this process is the first to start Board work's Live Activity for ``key`` (a card's
+        run): a gateway serving several profiles may hear the same claim more than once."""
+        def change(state: dict) -> bool:
+            now = time.time()
+            starts = {k: at for k, at in (state["card_starts"] or {}).items() if now - at < CARD_ACTIVITY_TTL}
+            first = key not in starts
+            starts[key] = starts.get(key, now)
+            state["card_starts"] = starts
+            return first
+        return bool(self.update(change))
+
     # -- reading (docs/notifications.md §2, Reading and Badge) --------------------------------------------
 
     def reset_reading(self, device_id: str) -> None:
@@ -550,7 +590,8 @@ def _record_read(state: dict, reader: str, chats: list[str], rooms: list[str]) -
 
 
 def _forget(state: dict, device_id: str) -> bool:
-    for key in ("presence", "activities", "sync", "delivered", "cleared", "badges", "read_pushes"):
+    for key in ("presence", "activities", "sync", "delivered", "cleared", "badges", "read_pushes", "start_tokens",
+                "card_activities"):
         state[key].pop(device_id, None)
     return state["devices"].pop(device_id, None) is not None
 

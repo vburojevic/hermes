@@ -155,16 +155,32 @@ struct ModelPickerView: View {
                         }
                     }
                     if !needingKeys.isEmpty {
+                        // The iPhone list's header and footer, so the Mac says why too
+                        // (`docs/errors.md` §8.6 model.needsKey).
                         Divider().padding(.vertical, 4)
+                        Text("Needs a key")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.secondaryText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 2)
+                            .accessibilityAddTraits(.isHeader)
                         ForEach(needingKeys) { provider in
                             needsKeyRow(provider)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
                         }
+                        Text("Hermes on \(workspace.bot.name) has no key for these. Or add one there with `hermes model`.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
                     }
                     if workspace.modelOptions == nil, let error = workspace.modelOptionsError {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(error).font(.caption).foregroundStyle(Theme.secondaryText)
+                            Text(optionsProblem(error)).font(.caption).foregroundStyle(Theme.secondaryText)
                             Button("Try Again") { Task { await workspace.loadModelOptions(refresh: true) } }
                                 .controlSize(.small)
                         }
@@ -302,7 +318,7 @@ struct ModelPickerView: View {
                 }
                 if workspace.modelOptions == nil, let error = workspace.modelOptionsError {
                     Section {
-                        Text(error).foregroundStyle(Theme.secondaryText)
+                        Text(optionsProblem(error)).foregroundStyle(Theme.secondaryText)
                         Button("Try Again") { Task { await workspace.loadModelOptions(refresh: true) } }
                     }
                 } else if workspace.modelOptions == nil {
@@ -382,6 +398,11 @@ struct ModelPickerView: View {
         if pricing.free == true { return String(localized: "Free") }
         guard let input = pricing.input, let output = pricing.output else { return nil }
         return String(localized: "\(input) in · \(output) out per 1M")
+    }
+
+    /// "Couldn't load the models. <the cause in short>" (`docs/errors.md` §8.6 model.options, §7.2).
+    private func optionsProblem(_ error: any Error) -> String {
+        ProblemRow.text(.modelOptionsFailed(cause: conversation.problem(error)))
     }
 
     private func select(_ selection: ModelSelection?) {

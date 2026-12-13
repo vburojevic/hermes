@@ -75,6 +75,39 @@ describe("validatePush", () => {
     expect(validatePush({ ...alert, environment: "staging" }).ok).toBe(false);
   });
 
+  test("accepts a push-to-start Live Activity that carries ids only", () => {
+    const start = () => ({
+      token, environment: "production", topic: "co.caffeinatedcode.hermes.push-type.liveactivity",
+      push_type: "liveactivity", priority: 10, payload: { aps: {
+        timestamp: 1, event: "start", "content-state": { phase: "working", sealed: envelope },
+        "attributes-type": "TurnActivityAttributes",
+        attributes: { gatewayID: "6F1C2A4E-1B2C-4D5E-8F90-0A1B2C3D4E5F", gatewayName: "", sessionID: "", chatTitle: "",
+                      kind: "board", cardID: "t_1a2b", projectID: "p_9" },
+        alert: { title: { "loc-key": "A Bot picked up a card" }, body: { "loc-key": "Open Hermes to see it." } },
+        "stale-date": 900, "relevance-score": 50 } } }) as any;
+    expect(validatePush(start()).ok).toBe(true);
+    const refused: ((push: any) => void)[] = [
+      (p) => { p.payload.aps.attributes.chatTitle = "Rotate the keys"; },
+      (p) => { p.payload.aps.attributes.gatewayName = "Home Server"; },
+      (p) => { p.payload.aps.attributes.title = "Rotate the keys"; },
+      (p) => { p.payload.aps.attributes.gatewayID = "home"; },
+      (p) => { p.payload.aps.attributes.kind = "turn"; },
+      (p) => { p.payload.aps.attributes.cardID = "a card with words"; },
+      (p) => { p.payload.aps["attributes-type"] = "OtherAttributes"; },
+      (p) => { p.payload.aps.alert = { title: "A Bot picked up a card", body: "Open Hermes to see it." }; },
+      (p) => { p.payload.aps.alert.title["loc-key"] = "Ada picked up Rotate the keys"; },
+      (p) => { p.payload.aps.alert.title["loc-args"] = ["Ada"]; },
+      (p) => { delete p.payload.aps.alert; },
+      (p) => { p.payload.aps["content-state"].step = "Running rm -rf"; },
+      (p) => { p.payload.aps.event = "begin"; },
+    ];
+    for (const change of refused) {
+      const push = start();
+      change(push);
+      expect(validatePush(push).ok).toBe(false);
+    }
+  });
+
   test("accepts a badge-only alert and nothing more", () => {
     const badge = { token, environment: "production", topic: "co.caffeinatedcode.hermes", push_type: "alert",
       priority: 5, collapse_id: "badge", expiration: 1_800_000_000, payload: { aps: { badge: 3 } } };

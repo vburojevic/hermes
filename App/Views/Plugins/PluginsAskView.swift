@@ -86,7 +86,7 @@ struct PluginsAskSheet: View {
             InstallBar(
                 title: String(localized: "Install on \(gateway)"),
                 busy: busyText,
-                caption: isInstalling ? String(localized: "You can close this. It keeps going on \(gateway).")
+                caption: isInstalling ? (model.installWait ?? String(localized: "You can close this. It keeps going on \(gateway)."))
                     : String(localized: "Not Now keeps them in Settings → Apps and Tools → Plugins."),
                 isEnabled: !chosen.isEmpty && model.isOnline && !model.isBusy,
                 link: isInstalling ? nil : String(localized: "Not Now"), onLink: close,
@@ -315,6 +315,7 @@ private struct PluginsAskDone: View {
     let run: AppPluginsModel.Run
     let retry: () -> Void
     let close: () -> Void
+    @State private var pendingRestart: PendingRestart?
 
     private var model: AppPluginsModel { workspace.plugins }
     private var gateway: String { workspace.bot.name }
@@ -345,10 +346,12 @@ private struct PluginsAskDone: View {
                 }
                 .frame(maxWidth: .infinity)
                 .accessibilityElement(children: .combine)
-                if let failure = run.failures.sorted(by: { $0.key < $1.key }).first {
-                    FailureCard(title: nothingChanged ? String(localized: "Couldn’t install on \(gateway)")
-                                                      : String(localized: "Couldn’t install in \(model.title(of: failure.key))"),
-                                failure: PluginInstallFailure(message: failure.value), gateway: gateway)
+                // One card per profile that didn't get them; the bar below is Try Again.
+                ForEach(run.failures.sorted(by: { $0.key < $1.key }), id: \.key) { profile, failure in
+                    PluginProblemCard(problem: model.problem(for: failure, in: profile).without(.tryAgain), gateway: gateway,
+                                      workspace: workspace) { action in
+                        if action == .checkAgain { Task { await model.check() } }
+                    }
                 }
                 if !nothingChanged {
                     PluginCard {
@@ -365,7 +368,7 @@ private struct PluginsAskDone: View {
                         }
                     }
                 } else if model.needsRestart, let reason = plugins.compactMap(\.words.restartReason).first {
-                    RestartNote(reason: reason, error: model.restartError)
+                    RestartNote(reason: reason, error: model.restartError, gateway: gateway)
                 }
             }
             .padding(.horizontal, 16)
@@ -438,10 +441,13 @@ private struct PluginsAskDone: View {
                        caption: String(localized: "Later leaves “Restart the gateway to finish” in Settings."),
                        isEnabled: !model.isBusy, link: String(localized: "Later"), onLink: close) {
                 Task {
-                    await model.restartGateway()
-                    if model.restartError == nil { close() }
+                    pendingRestart = await workspace.setup.confirmingRestart {
+                        await model.restartGateway()
+                        if model.restartError == nil { close() }
+                    }
                 }
             }
+            .restartWarning($pendingRestart)
         } else {
             InstallBar(title: String(localized: "Done"), caption: "", action: close)
         }

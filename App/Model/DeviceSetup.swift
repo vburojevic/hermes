@@ -2,6 +2,7 @@ import AVFoundation
 import HermesKit
 import LocalAuthentication
 import Observation
+import SwiftUI
 #if os(iOS)
 import Photos
 import UIKit
@@ -98,13 +99,10 @@ final class DeviceSetup {
         let title = String(localized: "Camera")
         switch camera {
         case .denied, .restricted:
-            return SetupStatus(
-                id: ID.camera, state: .notSetUp, title: title,
-                detail: String(localized: "You can't scan pairing codes or take photos for a chat."),
-                fallback: String(localized: "You can still pick photos from your library."),
-                fix: camera == .denied ? .openSettings : nil,
-                steps: [SetupStep(Self.settingsPath(for: .camera))]
-            )
+            return Self.off(
+                id: ID.camera, title: title, restricted: camera == .restricted, pane: .camera,
+                cant: String(localized: "You can't scan pairing codes or take photos for a chat."),
+                fallback: String(localized: "You can still pick photos from your library."))
         case .authorized:
             return SetupStatus(id: ID.camera, state: .ready, title: title, detail: String(localized: "Allowed"))
         default:
@@ -118,13 +116,10 @@ final class DeviceSetup {
         let title = String(localized: "Photos")
         switch photos {
         case .denied, .restricted:
-            return SetupStatus(
-                id: ID.photos, state: .notSetUp, title: title,
-                detail: String(localized: "You can't save pictures from a chat to Photos."),
-                fallback: String(localized: "You can still share them."),
-                fix: photos == .denied ? .openSettings : nil,
-                steps: [SetupStep(Self.settingsPath(for: .photos))]
-            )
+            return Self.off(
+                id: ID.photos, title: title, restricted: photos == .restricted, pane: .photos,
+                cant: String(localized: "You can't save pictures from a chat to Photos."),
+                fallback: String(localized: "You can still share them."))
         case .authorized, .limited:
             return SetupStatus(id: ID.photos, state: .ready, title: title, detail: String(localized: "Allowed to add"))
         default:
@@ -133,6 +128,35 @@ final class DeviceSetup {
         }
     }
     #endif
+
+    /// A permission that's off (`docs/errors.md` §12 `perm.camera`, `perm.photos`): denied, with
+    /// the path and Open Settings, or restricted by Screen Time or a profile, which says so and
+    /// offers no Open Settings, since Settings can't turn it on.
+    private static func off(
+        id: String, title: String, restricted: Bool, pane: Pane, cant: String, fallback: String
+    ) -> SetupStatus {
+        let words = Problem.permission(title, restricted: restricted, path: settingsPath(for: pane), device: VoiceSetup.deviceKind)
+        return SetupStatus(
+            id: id, state: .notSetUp, title: title,
+            detail: restricted ? String(localized: "\(words.headline). \(cant)") : cant,
+            fallback: fallback,
+            fix: words.opensSettings ? .openSettings : nil,
+            steps: words.path.map { [SetupStep($0)] } ?? []
+        )
+    }
+
+    /// A permission that's off, in the words Setup uses, for the alert a feature shows when it
+    /// needs it (`docs/errors.md` §12): restricted says who can allow it and offers no Open Settings.
+    static func offWords(_ pane: Pane, restricted: Bool = false) -> Problem.PermissionWords {
+        let title = switch pane {
+        case .microphone: String(localized: "Microphone")
+        case .camera: String(localized: "Camera")
+        case .photos: String(localized: "Photos")
+        case .localNetwork: String(localized: "Local Network")
+        case .app: String(localized: "Face ID")
+        }
+        return Problem.permission(title, restricted: restricted, path: settingsPath(for: pane), device: VoiceSetup.deviceKind)
+    }
 
     /// Face ID, Touch ID or the passcode: what confirms a widget's approval is you.
     var deviceOwnerStatus: SetupStatus {
@@ -183,7 +207,7 @@ final class DeviceSetup {
         case .microphone: String(localized: "In System Settings → Privacy & Security → Microphone, turn on Hermes.")
         case .camera: String(localized: "In System Settings → Privacy & Security → Camera, turn on Hermes.")
         case .photos: String(localized: "In System Settings → Privacy & Security → Photos, turn on Hermes.")
-        case .app: String(localized: "In System Settings → Touch ID & Password, check Touch ID is set up.")
+        case .app: String(localized: "In System Settings → Touch ID & Password, set up Touch ID.")
         case .localNetwork: String(localized: "In System Settings → Privacy & Security → Local Network, turn on Hermes.")
         }
         #endif
@@ -219,7 +243,31 @@ final class DeviceSetup {
         case ID.camera: { Self.openSettings(.camera) }
         case ID.photos: { Self.openSettings(.photos) }
         case ID.deviceOwner: { Self.openSettings(.app) }
+        case ID.hiddenSuggestions: { Self.openSettings(.app) }
         default: nil
+        }
+    }
+}
+
+/// The alert a feature shows when the permission it needs is off (`docs/errors.md` §12): the
+/// common headline, the way to turn it on (or who can, when it's restricted), what still works,
+/// and Open Settings only where Settings can turn it on.
+struct PermissionOffAlert: ViewModifier {
+    let pane: DeviceSetup.Pane
+    var restricted = false
+    @Binding var isPresented: Bool
+    /// What still works meanwhile.
+    let fallback: String
+
+    func body(content: Content) -> some View {
+        let words = DeviceSetup.offWords(pane, restricted: restricted)
+        content.alert(words.headline, isPresented: $isPresented) {
+            if words.opensSettings {
+                Button("Open Settings") { DeviceSetup.openSettings(pane) }
+            }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text([words.path, fallback].compactMap(\.self).joined(separator: " "))
         }
     }
 }

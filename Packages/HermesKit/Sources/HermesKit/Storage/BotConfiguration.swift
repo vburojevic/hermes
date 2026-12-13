@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Synchronization
 
 /// A Hermes Agent gateway the app can talk to.
@@ -281,15 +282,6 @@ public enum BotModeStop: Hashable, Sendable {
     /// page. Bot Mode needs the token pasted in Edit Gateway.
     case tokenWithheld
 
-    /// What the person does about `tokenWithheld`, under "Sign in to see your Bots".
-    public static var tokenWithheldSteps: String {
-        String(localized: "Hermes doesn't share its session token with apps. On the computer running Hermes, copy it from webapp/session-token in its Hermes folder (usually ~/.hermes), then sign in to Bot Mode with Session token.")
-    }
-
-    /// The code on the error a sign-in check throws for `tokenWithheld`, so the editor can tell
-    /// it from a backend that isn't running.
-    public static let tokenWithheldCode = "token_withheld"
-
     /// What a failed connect means once the address was checked. `signInRefused` when the
     /// backend answered 401 to Bot Mode's credential; `tokenNotFound` when Bot Mode signs in by
     /// itself and the backend's page carried no session token. An address that didn't answer,
@@ -342,6 +334,9 @@ public struct BotStore: Sendable {
     /// The addresses each Bot was last confirmed for, against its pin read or written then. Shared
     /// by every copy of this store.
     private let verified = Verified()
+    /// The secrets whose last read the Keychain refused, by account, with the status it gave:
+    /// "none saved" is only said of a secret the Keychain answered for (`foundNone`).
+    private let refused = Refused()
 
     public init(fileURL: URL, keychain: KeychainStore, identities: ClientIdentityStore = .keychain) {
         self.fileURL = fileURL
@@ -438,7 +433,7 @@ public struct BotStore: Sendable {
 
         public var errorDescription: String? {
             switch self {
-            case .unverified: HermesError.keychainUnavailable.errorDescription
+            case .unverified: HermesError.keychainUnavailable().errorDescription
             case .putBack: nil // the app goes on with the saved addresses
             }
         }
@@ -464,9 +459,47 @@ public struct BotStore: Sendable {
         verified.destinations(for: bot.id) == Destinations(bot)
     }
 
-    /// Why a read gave no key for `bot`: none is saved, or its addresses can't be checked yet.
+    /// Why a read gave no key for `bot`: none is saved, or the Keychain couldn't be read (its
+    /// addresses can't be checked yet, or the key's own read was refused), with the status it
+    /// refused with.
     public func missingKey(for bot: BotConfiguration) -> HermesError {
-        isVerified(bot) ? .missingAPIKey : .keychainUnavailable
+        foundNone(.apiKey, for: bot) ? .missingAPIKey : .keychainUnavailable(status: refusedStatus(.apiKey, for: bot))
+    }
+
+    /// The `OSStatus` the Keychain last refused `secret`'s read with, or its pin's while the pin is
+    /// what couldn't be read: on a locked device that refusal comes first, and the secret itself
+    /// isn't read. Nil when nothing was refused.
+    public func refusedStatus(_ secret: Secret, for bot: BotConfiguration) -> OSStatus? {
+        isVerified(bot)
+            ? refused.status(for: secret.account(for: bot.id))
+            : refused.status(for: Self.pinAccount(for: bot.id))
+    }
+
+    /// The secrets the app tells apart "none saved" from "couldn't be read" for.
+    public enum Secret: Sendable {
+        case apiKey, backendCredential
+
+        func account(for bot: BotConfiguration.ID) -> String {
+            switch self {
+            case .apiKey: bot.uuidString
+            case .backendCredential: "\(bot.uuidString).backend"
+            }
+        }
+    }
+
+    /// Whether the last read of `bot`'s `secret` gave nothing because nothing is saved: its
+    /// addresses checked out and the Keychain answered. A read the Keychain refused (a locked
+    /// device for an item that needs it unlocked, or any other error) says nothing about what is
+    /// saved, so it's never taken for a missing secret.
+    public func foundNone(_ secret: Secret, for bot: BotConfiguration) -> Bool {
+        isVerified(bot) && refused.status(for: secret.account(for: bot.id)) == nil
+    }
+
+    /// Whether a read for `bot` couldn't be made since the last one that could: its addresses
+    /// couldn't be checked, or the Keychain refused one of its secrets. Reading again later can
+    /// give what this one didn't.
+    public func needsAnotherRead(_ bot: BotConfiguration) -> Bool {
+        !isVerified(bot) || refused.any(for: bot.id)
     }
 
     private enum Outcome {
@@ -486,9 +519,11 @@ public struct BotStore: Sendable {
             }
         } catch {
             verified.set(nil, for: bot.id)
+            refused.set(Self.status(of: error), for: Self.pinAccount(for: bot.id))
             return .unverified
         }
         verified.set(pinned, for: bot.id)
+        refused.set(nil, for: Self.pinAccount(for: bot.id))
         guard pinned != Destinations(bot) else { return .verified }
         var restored = bot
         restored.baseURL = pinned.gateway
@@ -507,19 +542,42 @@ public struct BotStore: Sendable {
 
     /// Nil when none were pinned; throws when the Keychain can't be read.
     func destinations(for bot: BotConfiguration.ID) throws -> Destinations? {
-        guard let text = try keychain.string(for: "\(bot.uuidString).destinations") else { return nil }
+        guard let text = try keychain.string(for: Self.pinAccount(for: bot)) else { return nil }
         return try? JSONDecoder().decode(Destinations.self, from: Data(text.utf8))
     }
 
     private func pin(_ bot: BotConfiguration) throws {
         let data = try JSONEncoder().encode(Destinations(bot))
-        try keychain.setString(String(decoding: data, as: UTF8.self), for: "\(bot.id.uuidString).destinations")
+        try keychain.setString(String(decoding: data, as: UTF8.self), for: Self.pinAccount(for: bot.id))
+    }
+
+    /// Where a Bot's pinned addresses are kept.
+    private static func pinAccount(for bot: BotConfiguration.ID) -> String {
+        "\(bot.uuidString).destinations"
+    }
+
+    /// A failed Keychain call's status; anything else counts as the Keychain's own failure.
+    private static func status(of error: any Error) -> OSStatus {
+        if case KeychainStore.Failure.unexpectedStatus(let code) = error { return code }
+        return errSecInternalError
     }
 
     /// The key, read only for the addresses it was saved for (`check`).
     public func apiKey(for bot: BotConfiguration) throws -> String? {
         try check(bot)
-        return try keychain.string(for: bot.id.uuidString)
+        return try secret(Secret.apiKey.account(for: bot.id))
+    }
+
+    /// A secret's read, noting whether the Keychain refused it (`foundNone`).
+    private func secret(_ account: String) throws -> String? {
+        do {
+            let value = try keychain.string(for: account)
+            refused.set(nil, for: account)
+            return value
+        } catch {
+            refused.set(Self.status(of: error), for: account)
+            throw error
+        }
     }
 
     public func setAPIKey(_ key: String, for bot: BotConfiguration.ID) throws {
@@ -529,17 +587,18 @@ public struct BotStore: Sendable {
     /// Forgets the key, the access gateway's secret and session, and where they could go.
     public func removeAPIKey(for bot: BotConfiguration.ID) throws {
         verified.set(nil, for: bot)
+        refused.forget(bot)
         try keychain.removeValue(for: bot.uuidString)
         try? keychain.removeValue(for: "\(bot.uuidString).access")
         try? keychain.removeValue(for: "\(bot.uuidString).access-session")
-        try? keychain.removeValue(for: "\(bot.uuidString).destinations")
+        try? keychain.removeValue(for: Self.pinAccount(for: bot))
     }
 
     /// The service token's secret for the access gateway in front of `bot`, read only for the
     /// addresses it was saved for (`check`), like the key.
     public func accessSecret(for bot: BotConfiguration) throws -> String? {
         try check(bot)
-        return try keychain.string(for: "\(bot.id.uuidString).access")
+        return try secret("\(bot.id.uuidString).access")
     }
 
     /// Saves the secret, or removes it when nil or empty.
@@ -556,7 +615,7 @@ public struct BotStore: Sendable {
     /// a password until they run out.
     public func accessSession(for bot: BotConfiguration) throws -> AccessSession? {
         try check(bot)
-        guard let text = try keychain.string(for: "\(bot.id.uuidString).access-session") else { return nil }
+        guard let text = try secret("\(bot.id.uuidString).access-session") else { return nil }
         return try? JSONDecoder().decode(AccessSession.self, from: Data(text.utf8))
     }
 
@@ -599,7 +658,7 @@ public struct BotStore: Sendable {
     /// addresses it was saved for (`check`).
     public func backendCredential(for bot: BotConfiguration) throws -> BackendCredential? {
         try check(bot)
-        guard let text = try keychain.string(for: "\(bot.id.uuidString).backend") else { return nil }
+        guard let text = try secret(Secret.backendCredential.account(for: bot.id)) else { return nil }
         return try? JSONDecoder().decode(BackendCredential.self, from: Data(text.utf8))
     }
 
@@ -621,6 +680,27 @@ public struct BotStore: Sendable {
 
         func set(_ destinations: Destinations?, for bot: BotConfiguration.ID) {
             state.withLock { $0[bot] = destinations }
+        }
+    }
+
+    private final class Refused: Sendable {
+        private let state = Mutex<[String: OSStatus]>([:])
+
+        func status(for account: String) -> OSStatus? {
+            state.withLock { $0[account] }
+        }
+
+        func set(_ status: OSStatus?, for account: String) {
+            state.withLock { $0[account] = status }
+        }
+
+        /// Every account of a Bot's secrets starts with its id.
+        func any(for bot: BotConfiguration.ID) -> Bool {
+            state.withLock { $0.keys.contains { $0.hasPrefix(bot.uuidString) } }
+        }
+
+        func forget(_ bot: BotConfiguration.ID) {
+            state.withLock { $0 = $0.filter { !$0.key.hasPrefix(bot.uuidString) } }
         }
     }
 }

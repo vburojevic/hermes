@@ -262,4 +262,16 @@ struct AudioCoordinatorTests {
         #expect(wake.options.contains(.mixWithOthers) && !wake.options.contains(.allowBluetoothHFP))
         #expect(AudioRole.wake < .playback && AudioRole.wake.whenPreempted(by: .listen) == .pause)
     }
+
+    @Test func spokenClipsTakeASessionThatNeverAsksForTheMicrophone() {
+        // Debug's simulated microphone: playback only, with the options playback accepts.
+        let talk = AudioSessionProfile.for(.talk).playbackOnly
+        #expect(talk.category == .playback && talk.mode == .default && talk.voiceProcessing)
+        #expect(talk.options == [.duckOthers])
+        #expect(AudioSessionProfile.for(.wake).playbackOnly.options == [.mixWithOthers])
+        let atTheEar = AudioSessionProfile.for(.playback, options: .init(receiver: true)).playbackOnly
+        #expect(atTheEar.category == .playback && atTheEar.mode == .spokenAudio)
+        // A session that only plays stays as it is.
+        #expect(AudioSessionProfile.for(.listen).playbackOnly == AudioSessionProfile.for(.listen))
+    }
 }

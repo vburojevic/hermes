@@ -11,7 +11,8 @@ import SwiftUI
 final class RoutinesModel {
     enum Phase: Equatable {
         case loading, loaded
-        case failed(String)
+        /// The list didn't load: `routine.load` (`docs/errors.md` §14.4), with where it failed.
+        case failed(Problem, Problem.Context)
     }
 
     let roster: BotRoster
@@ -31,6 +32,11 @@ final class RoutinesModel {
     init(roster: BotRoster, botName: String) {
         self.roster = roster
         self.botName = botName
+    }
+
+    /// Routines live on Bot Mode's backend, so its failures are worded for it (§7.2).
+    var problemContext: Problem.Context {
+        Problem.Context(roster.link.url, place: .backend, device: VoiceSetup.deviceKind)
     }
 
     /// The routines with every change still on its way: active first by next run, paused last.
@@ -55,7 +61,8 @@ final class RoutinesModel {
             }
             phase = .loaded
         } catch {
-            phase = .failed(BotRoster.describe(error))
+            let context = problemContext
+            phase = .failed(Problem.routinesLoad(error, in: context), context)
         }
     }
 

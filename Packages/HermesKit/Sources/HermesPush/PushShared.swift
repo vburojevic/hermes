@@ -704,6 +704,54 @@ public final class PushShared: @unchecked Sendable {
         }
     }
 
+    // MARK: Notices this device couldn't read
+
+    /// Notices the service extension couldn't open, kept for the app's Notifications settings
+    /// (`docs/errors.md` §13.2 `push.undecryptable`). Only the kind, the envelope's version, a
+    /// count and the time: never anything from the notice.
+    public struct UnreadableNotices: Codable, Equatable, Sendable {
+        public enum Reason: String, Codable, Sendable {
+            /// The `hermes` value was there but wasn't an envelope.
+            case malformed
+            /// No key this device has opens it (a reinstall or restore, or another device's notice).
+            case noKey
+            /// Sealed with an envelope version this build doesn't know.
+            case newerVersion
+            /// iOS ended the extension before the notice was opened.
+            case timedOut
+        }
+
+        public var reason: Reason
+        public var version: Int
+        public var count: Int
+        public var at: Date
+
+        public init(reason: Reason, version: Int, count: Int = 1, at: Date = .now) {
+            self.reason = reason
+            self.version = version
+            self.count = count
+            self.at = at
+        }
+    }
+
+    private static let unreadableKey = "push.unreadable"
+
+    public var unreadableNotices: UnreadableNotices? { decode(UnreadableNotices.self, Self.unreadableKey) }
+
+    /// Counts one more notice that showed only the relay's alert; the newest reason wins.
+    public func noteUnreadable(_ reason: UnreadableNotices.Reason, version: Int, at date: Date = .now) {
+        var notices = unreadableNotices ?? UnreadableNotices(reason: reason, version: version, count: 0, at: date)
+        notices.reason = reason
+        notices.version = version
+        notices.count += 1
+        notices.at = date
+        encode(notices, Self.unreadableKey)
+    }
+
+    public func clearUnreadable() {
+        defaults.removeObject(forKey: Self.unreadableKey)
+    }
+
     // MARK: Storage
 
     private func decode<Value: Decodable>(_ type: Value.Type, _ key: String) -> Value? {

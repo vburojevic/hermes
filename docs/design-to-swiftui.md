@@ -137,8 +137,8 @@ Three levels, plus icon buttons.
   `role: .cancel`, the system draws the ✓ and ✕.
 - Mac alerts and Mac Settings use the native macOS button look; don't restyle them.
 - Minimum touch target 44 × 44 pt on iPhone and iPad even where the drawn shape is smaller (the 34
-  pt and 36 pt controls); give the label a larger frame and `contentShape`, as `ErrorBanner`'s ✕
-  does. Not met everywhere yet: `IconButtonStyle` defaults to 36 pt, and the Inspector's bars use
+  pt and 36 pt controls); give the label a larger frame and `contentShape`, as a chat problem's
+  Dismiss ✕ does. Not met everywhere yet: `IconButtonStyle` defaults to 36 pt, and the Inspector's bars use
   28–30 pt.
 
 ## 4. Inputs
@@ -220,7 +220,11 @@ code field. The Mac reads the pasteboard when asked.
   (`screens/ipad/navigation-ax5.elyx`). Below AX1 nothing changes, so the Mac's footer looks as
   before. A shorter line at those sizes lost: it dropped the version or the reason
   where reading is hardest and needed a second place for the rest.
-- Not built yet: the toolbar shrinking while scrolling (frame `chatReplyMinimized`).
+- Not built yet: the toolbar shrinking while scrolling (frame `chatReplyMinimized`). Until it
+  is, the chat's top bar opts out of the system's own shrinking (`keepsTopBarShown`). iOS 27
+  shrinks a navigation bar on scroll by itself, and counted a chat opening at its newest message
+  as a scroll down: now and then the bar and its title were gone at launch and came back only
+  when the person scrolled up.
 - One `NavigationSplitView` (`MainView` in `RootView`; balanced, sidebar 240–380 pt, ideally 290)
   on every platform. The sidebar floats as inset glass by default on the current SDK. A window
   taller than wide or under 700 pt (an iPad, or the iPhone Duo's inner display, in portrait)
@@ -298,7 +302,7 @@ column says where each item lives in the code now.
 | Gateway name, switcher, Add Gateway, Pair a Device, Edit Gateways | The root's large title names the gateway; a `server.rack` menu leads the root's top bar, and the collapsed title opens the same menu | The sidebar header | The source list header; ⌃⌘1-9 | `navChats` header | `GatewayToolbarMenu`, `CompactListChrome` and `GatewayMenuContent` (`SidebarView`); `BotSwitcher` |
 | Connection status | The subtitle under the large title; from AX1 up the root's first row, above the Chats / Bots switch | The sidebar footer | The source list footer | `navChats`; `navStatusRow`, `navChatsAx` | `CompactListChrome`, `SidebarView.rowContent` (`ConnectionStatusLabel`, `ConnectionStatusPlacement`); `SidebarFooter` |
 | Settings | Gear trailing in the root's top bar | Gear in the sidebar footer | The app menu, ⌘,; the gear in the source list footer | `rootHeader` | `SidebarView.toolbar`; `SidebarFooter` |
-| Default list | This app's recent chats (`api_server`, `desktop`, `hermes_app`, no source) | The same | The same | `navChats`, `macNavWindow` | `BotWorkspace.inboxShow` (This App), `SessionOrigin`; `BotWorkspace.inboxSessions` |
+| Default list | This app's recent chats (`api_server`, `desktop`, `hermes_app`, `gui`, no source) | The same | The same | `navChats`, `macNavWindow` | `BotWorkspace.inboxShow` (This App), `SessionOrigin`; `BotWorkspace.inboxSessions` |
 | Other platforms, scheduled chats | The filter: All Chats, Other Platforms, Scheduled Tasks | The sidebar's filter button | The titlebar filter, View ▸ Filter | `inboxFilterMenu`, `macNavMenuView` submenu | The Show section of `InboxFilterMenuContent`; `CaughtUpState(show:)` for an empty one (`caughtUpThisApp`, `caughtUpOtherPlatforms`, `caughtUpScheduled`) |
 | Unread, Needs You, Running filters | In the filter menu, with counts; a filtered list tints the button | The filter menu | The filter menu and View ▸ Filter | `inboxFilterMenu`, `rootBottomBarFiltered` | `InboxFilterMenuContent`, `InboxFilterButton`; `HermesCommands` |
 | Mark All as Read | Last item of the filter menu, and at the end of the Unread list | The same | The same, and View ▸ Filter | `inboxFilterMenu` | `InboxFilterMenuContent`; `SidebarView.sessionSections` |
@@ -369,7 +373,7 @@ state and banner components.
   setup state with the setup views (§12), not an error.
 - Connection problems: the banner under the toolbar (`ConnectionBanner`, `BotModeBanner`) with its
   one action (Retry, Edit Gateway), the sidebar's "Can't reach" state, and the composer's offline
-  state. Errors from a turn show as a glass `ErrorBanner` above the composer.
+  state. Errors from a turn show as a glass `ProblemBanner` above the composer.
 - Loading ([chat.md](chat.md) §4a):
   - **Agent activity** is one shimmering line of words, once per place: one `ShimmerText` view for
     the turn header, a row's activity line, the jump pill, `BotThinkingLine` and the background

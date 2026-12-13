@@ -19,7 +19,10 @@ struct CatalogPluginReviewView: View {
     @State private var keys: [String: String] = [:]
     @State private var savingKeys = false
     @State private var keysSaved = false
-    @State private var keysError: String?
+    @State private var keysProblem: Problem?
+    /// The keys saved, but Hermes didn't reload them (`plugin.envReload`).
+    @State private var reloadProblem: Problem?
+    @State private var checkingCatalog = false
 
     private var hub: PluginHubModel { workspace.pluginHub }
     private var gateway: String { workspace.bot.name }
@@ -35,8 +38,7 @@ struct CatalogPluginReviewView: View {
                     review(entry)
                 }
             } else if hub.catalogChecked {
-                ContentUnavailableView(String(localized: "Not in the Catalog"), systemImage: "puzzlepiece.extension",
-                                       description: Text("\(name) isn’t in Hermes’s catalog as this device last read it."))
+                notFound
             } else {
                 Spinner(size: .regular).task { await hub.load() }
             }
@@ -48,6 +50,27 @@ struct CatalogPluginReviewView: View {
         .task { await hub.readPresence(name) }
         // A finished install's result isn't shown again the next time the review opens.
         .onDisappear { if hub.runs[name]?.isDone == true { hub.clearRun(name) } }
+    }
+
+    /// `plugin.notInCatalog`, or `plugin.lookupFailed` when Hermes couldn't be asked: Check Again
+    /// reads the catalog again and asks Hermes.
+    private var notFound: some View {
+        ScrollView {
+            PluginProblemCard(problem: hub.lookUpProblems[name] ?? .notInCatalog(name), gateway: gateway, workspace: workspace) { action in
+                guard action == .checkAgain, !checkingCatalog else { return }
+                Task {
+                    checkingCatalog = true
+                    await hub.checkCatalogAgain()
+                    _ = await hub.lookUp(name)
+                    checkingCatalog = false
+                }
+            }
+            .disabled(checkingCatalog)
+            .padding(16)
+            .frame(maxWidth: 560)
+            .frame(maxWidth: .infinity)
+        }
+        .background(Theme.sheetBackground)
     }
 
     // MARK: The review
@@ -69,6 +92,9 @@ struct CatalogPluginReviewView: View {
                     }
                     if let reason = hub.unavailable(entry) {
                         Text(reason).font(.callout).foregroundStyle(Theme.warning)
+                    }
+                    if busyText != nil, let wait = hub.installWait {
+                        Text(wait).font(.callout).foregroundStyle(Theme.secondaryText)
                     }
                     #endif
                     CatalogPluginReviewContent(workspace: workspace, entry: entry, chosen: $chosen, showsHero: false)
@@ -98,7 +124,7 @@ struct CatalogPluginReviewView: View {
         return InstallBar(
             title: String(localized: "Install on \(gateway)"),
             busy: busyText,
-            caption: busyText != nil ? String(localized: "You can close this. It keeps going on \(gateway).")
+            caption: busyText != nil ? (hub.installWait ?? String(localized: "You can close this. It keeps going on \(gateway)."))
                 : reason ?? String(localized: "Turns on right away. Turn it off or remove it any time in Apps and Tools."),
             isEnabled: reason == nil && hub.isOnline
         ) {
@@ -118,10 +144,10 @@ struct CatalogPluginReviewView: View {
     @ViewBuilder
     private func result(_ entry: PluginCatalogEntry, _ run: PluginHubModel.Run) -> some View {
         let installedSomewhere = run.result != nil
-        if !installedSomewhere, let failure = run.failures.sorted(by: { $0.key < $1.key }).first {
-            failed(entry, failure.value)
+        if !installedSomewhere, !run.failures.isEmpty {
+            failed(entry, run)
         } else if let missing = run.result?.missingEnv, !missing.isEmpty, !keysSaved {
-            PluginKeysForm(hub: hub, title: entry.title, envs: missing, values: $keys, error: keysError)
+            PluginKeysForm(hub: hub, title: entry.title, envs: missing, values: $keys, problem: keysProblem)
                 .safeAreaBar(edge: .bottom) {
                     InstallBar(title: String(localized: "Save Keys"), busy: savingKeys ? String(localized: "Saving…") : nil,
                                caption: String(localized: "\(entry.title) starts from the next turn."),
@@ -131,15 +157,20 @@ struct CatalogPluginReviewView: View {
                     .frame(maxWidth: 560)
                 }
         } else {
-            CatalogInstalledPage(workspace: workspace, entry: entry, run: run) { finish() }
+            CatalogInstalledPage(workspace: workspace, entry: entry, run: run, reloadProblem: reloadProblem,
+                                 reload: { reloadProblem = await hub.reloadKeys() }) { finish() }
         }
     }
 
-    private func failed(_ entry: PluginCatalogEntry, _ message: String) -> some View {
+    private func failed(_ entry: PluginCatalogEntry, _ run: PluginHubModel.Run) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 PluginHero(tile: entry.tile, name: entry.title, line: entry.summary, tags: PluginTags(tier: entry.tier))
-                FailureCard(title: String(localized: "Couldn’t install on \(gateway)"), failure: PluginInstallFailure(message: message), gateway: gateway)
+                // Every profile it failed in, each with its cause. The bar below is Try Again, so
+                // the cards keep only the details.
+                ForEach(hub.problems(of: run, plugin: entry.title), id: \.profile) { item in
+                    PluginProblemCard(problem: item.problem.without(.tryAgain), gateway: gateway, workspace: workspace)
+                }
                 PluginSection(title: String(localized: "Or set it up in Terminal on \(gateway)"),
                               footer: String(localized: "Add -p <bot> for each Bot you want it in.")) {
                     SetupCommand(command: "hermes plugins install \(entry.name) --enable")
@@ -155,7 +186,7 @@ struct CatalogPluginReviewView: View {
         .background(Theme.sheetBackground)
         .safeAreaBar(edge: .bottom) {
             InstallBar(title: String(localized: "Try Again"), caption: String(localized: "Nothing was changed on \(gateway)."), isEnabled: hub.isOnline) {
-                let profiles = run?.profiles ?? ["default"]
+                let profiles = run.profiles
                 hub.clearRun(entry.name)
                 Task { await hub.install(entry, into: profiles) }
             }
@@ -169,13 +200,20 @@ struct CatalogPluginReviewView: View {
         savingKeys = true
         Task {
             do {
-                try await hub.saveKeys(secrets, into: profiles)
+                reloadProblem = try await hub.saveKeys(secrets, into: profiles)
+                keysProblem = nil
                 keysSaved = true
             } catch {
-                keysError = error.localizedDescription
+                // The values were cleared, so they're typed again rather than retried.
+                keysProblem = Problem.pluginSecret(error, key: Self.keyWords(secrets.keys), gateway: gateway).without(.tryAgain)
             }
             savingKeys = false
         }
+    }
+
+    /// The key's name when there's one, otherwise "the keys".
+    static func keyWords(_ names: some Collection<String>) -> String {
+        names.count == 1 ? names.first ?? "" : String(localized: "the keys")
     }
 
     private func finish() {
@@ -191,9 +229,16 @@ struct CatalogPluginReviewContent: View {
     @Binding var chosen: Set<String>
     var showsHero = true
     @State private var picking = false
+    @State private var checkingApp = false
 
     private var hub: PluginHubModel { workspace.pluginHub }
     private var gateway: String { workspace.bot.name }
+
+    /// The entry's app isn't running or isn't on the gateway.
+    private var appAbsent: Bool {
+        guard let state = hub.presence[entry.name]?.state else { return false }
+        return state == "app_not_running" || state == "missing_app"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
@@ -210,6 +255,29 @@ struct CatalogPluginReviewContent: View {
             PluginSection(title: String(localized: "What it can do on \(gateway)"),
                           footer: String(localized: "From the plugin’s catalog entry and manifest at this commit.")) {
                 ForEach(lines) { CapabilityRowView(line: $0) }
+                if appAbsent {
+                    // `docs/errors.md` §11 plugin.appAbsent: the app may be started meanwhile.
+                    Button {
+                        Task { checkingApp = true; await hub.readPresence(entry.name); checkingApp = false }
+                    } label: {
+                        Text("Check Again")
+                            .font(.subheadline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(checkingApp)
+                    .accessibilityLabel(String(localized: "Check again whether its app is on \(gateway)"))
+                }
+            }
+            if let problem = hub.presenceProblems[entry.name] {
+                PluginProblemCard(problem: problem, gateway: gateway, workspace: workspace) { action in
+                    guard action == .checkAgain, !checkingApp else { return }
+                    Task { checkingApp = true; await hub.readPresence(entry.name); checkingApp = false }
+                }
+                .disabled(checkingApp)
             }
             if let disclosure = hub.presence[entry.name]?.disclosure.nilIfEmpty ?? entry.disclosure {
                 DisclosureNote(label: String(localized: "The catalog’s disclosure"), text: disclosure)
@@ -353,6 +421,8 @@ private struct CatalogInstalledPage: View {
     let workspace: BotWorkspace
     let entry: PluginCatalogEntry
     let run: PluginHubModel.Run
+    var reloadProblem: Problem?
+    var reload: () async -> Void = {}
     let done: () -> Void
 
     private var hub: PluginHubModel { workspace.pluginHub }
@@ -388,11 +458,13 @@ private struct CatalogInstalledPage: View {
                                                                names: activation.deferredTools + activation.deferredPrompt))
                     }
                 }
-                if !run.failures.isEmpty {
-                    ForEach(run.failures.sorted(by: { $0.key < $1.key }), id: \.key) { profile, message in
-                        FailureCard(title: String(localized: "Couldn’t install in \(hub.title(of: profile))"),
-                                    failure: PluginInstallFailure(message: message), gateway: workspace.bot.name)
+                if let reloadProblem {
+                    PluginProblemCard(problem: reloadProblem, gateway: workspace.bot.name, workspace: workspace) { action in
+                        if action == .tryAgain { Task { await reload() } }
                     }
+                }
+                ForEach(hub.problems(of: run, plugin: entry.title), id: \.profile) { item in
+                    PluginProblemCard(problem: item.problem.without(.tryAgain), gateway: workspace.bot.name, workspace: workspace)
                 }
                 ForEach(run.result?.knownIssues ?? [], id: \.self) { KnownIssueNote(text: $0) }
             }

@@ -96,7 +96,7 @@ chat, and an older Hermes gets the command without a session, as before. `/app-w
 | `preferences` | `device_id`, `preferences` | the stored preferences |
 | `presence` | `device_id`, `state` (`foreground` with `session_id`, `running`, `away`), `live`, `sync` (with `away`: the chats to keep current, at most 20), `unread` and `muted` (with `away`: `{chats, rooms}`, the chats the app icon badge counts, one session id each, and the muted ones, when it counts unread chats) with `listed` (every chat its list shows, the only ones the plugin may add; 1.4.2), `unmarked` (the listed chats Hermes never marked, which it adds only once a `read` names them; 1.4.7), `badge_others` (what the person's other gateways add to the badge; plugin 1.4.0) and `badge` (what the icon shows as the app leaves; 1.4.5) | `open` (open requests), `read` (the last six hours' reads, as notices list them; 1.4.6) |
 | `read` | `device_id` (the device that read), `chats` (session ids: each chat's id and its lineage root, a Bot Chat's stored id), `rooms` (group room ids). Plugin 1.4.0 | `ok`, `open` |
-| `activity` | `device_id`, `token` (none to end), `session_id`, `activity_id` | `ok` |
+| `activity` | `device_id`, `token` (none to end), `session_id`, `activity_id`; from plugin 1.5.0 `card_id` (the activity a push started for a card, §4.3), or `start_token` (Board work's push-to-start token, hex, empty to stop) with `app_id` (the app's id for this gateway) | `ok`, `version` |
 | `status` | `device_id` | `version`, `gateway`, `relay_error`, `devices`, `registered`, `preferences`, `open`, `read` (1.4.6) |
 | `test` | `device_id` | sends a test notice now |
 | `host` | none | `host {os, machine_id, jobs}`: Hermes's launchd jobs on the gateway's Mac and how launchd runs them, for Settings → Setup → Priority ([setup.md](setup.md) §4.17; plugin 1.3.0) |
@@ -105,6 +105,9 @@ chat, and an older Hermes gets the command without a session, as before. `/app-w
   connected gateway, then checks again hourly, when the gateway comes back online and when the token
   changes. A check that finds no plugin or fails waits 30 s, then twice as long each time, up to an
   hour; the Set Up Push sheet asks at once.
+- `relay` in `register` and `relay_error` in `status` say whether the plugin can reach the
+  relay. An answer without the field reads as unknown, never as ok (`AppPushClient.RelayHealth`):
+  the row and Setup say "Couldn't check the push relay" with Check Again (§5).
 - `device_id` is this installation's id (survives updates, not reinstalls). The gateway's relay
   installation id names it in notices; the app keeps the mapping in its App Group.
 - Preference changes go to every gateway with push on, 0.6 s after the last change.
@@ -140,6 +143,10 @@ chat, and an older Hermes gets the command without a session, as before. `/app-w
   the outage or the launch; a read of a chat the list doesn't show yet waits for it, up to six hours
   (as long as the plugin remembers reads). A gateway without the plugin, or an older plugin that
   answers `read` with an error, drops them.
+- `start_token` goes only to a plugin at 1.5.0 or later (`AppPushClient.startsBoardWork`, from the
+  version `register` and `status` answer). An older plugin reads an `activity` call without `token`
+  as "the chat's activity ended", so it is never sent one; Settings offers the plugin update
+  once the app has one to install (§5).
 
 ### 1.3 Encryption
 
@@ -210,7 +217,10 @@ Mode lists it: that profile is who answered, with its own model, memory and pers
 says who replied. A tap still opens the chat it came from (§3). It also clears delivered notices
 for requests answered elsewhere and for chats read since (`read`, §2 Reading), adds the notice's
 chat to the unread list and sets the badge (§2, Badge). If anything fails or time runs out, the
-notification keeps the relay's kind-only text, never content.
+notification keeps the relay's kind-only text, never content. A notice it couldn't open (no key,
+a newer format, a damaged envelope, out of time) is counted in the App Group with its reason and
+envelope version (`PushShared.noteUnreadable`), and Settings → Notifications shows it with the
+reason's fix and Check Again (`docs/errors.md` §13.2 `push.undecryptable`).
 
 ### 1.6 Mac
 
@@ -512,6 +522,14 @@ Rules:
   command; the plugin sends both as `OPEN` even in the fallback notification, with no request id in
   the Live Activity (`notices.opens_only`; a card fill since plugin 1.4.3). From 1.4.4 a card fill
   is sealed as `smart_denied` too, so app builds from before card fills refuse its Allow as well.
+- From plugin 1.4.11 an approval also seals `command_is_exact`, true only when the preview is the
+  command itself. Redaction, whitespace folded onto one line (a tab, a newline, a double space, a
+  leading or trailing space), the 600-character clip and a cut to fit the 4096-byte payload each
+  make it false, and a non-empty incomplete preview always ends in "…" so older app builds refuse
+  it too. Such a notice goes as `OPEN`, a memory save included; its Live Activity carries no
+  request id when the preview itself is incomplete. The app refuses Allow and Save for
+  `command_is_exact: false` (`PushNotice.carriesWholeCommand`); a notice from an older plugin has
+  no flag and is judged by its length and "…" as before.
 - Approval text is decoded through `VisibleText`, so invisible and reordering characters show as
   their codes (`⟨U+202E⟩`) on the notification, the expanded view and the Live Activity.
 - **More Options…** opens the chat with the approval card docked, showing every answer it allows
@@ -532,7 +550,8 @@ Rules:
 - Hermes Agent 0.23 refuses an answer with a reason: `already_resolved` (answered elsewhere or
   timed out) is "Already answered"; `stale_generation` (the turn that asked ended or moved on) is
   "Hermes stopped waiting · The turn on Home Server ended before your answer got there."; any other
-  refusal is the quiet failure notification with Hermes's words as its body.
+  refusal is the quiet failure notification "Home Server didn't take your answer" with Hermes's
+  words as its body.
 - **Reply…** on a reply or a message sends a new message: a chat's as a new run on the API server
   (`POST /v1/runs`), a Bot Chat's with `session.resume` in the Bot's profile and `prompt.submit`, a
   room's with `groups.send`. Which of the first two is decided by the chat, as a tap is: a chat
@@ -557,11 +576,37 @@ Rules:
 - On the Mac, answers from its own notifications go straight back through the chat's live
   connection (`MacNotifier.handle`): Allow Once and Deny answer the approval card, a choice or a
   typed answer answers the question, and Reply… sends a message.
-- Only a failure leaves a notification, a quiet one: "Couldn't reach Home Server · Open Hermes to
-  answer.", "Already answered" when the request settled first, or one of the refusals above.
+- Only a failure leaves a notification, a quiet one, worded by the `push.answerFailed` and
+  `push.notSent` rows (docs/errors.md §13.2):
+  - An answer that never left the device: "Your answer didn't go out · Home Server didn't get it.
+    Open Hermes to answer." It never says "Already answered".
+  - Anything else that stopped it: "Your answer didn't go out" (or "Your reply didn't go out")
+    with the short cause, such as "Home Server is offline." or "Bot Mode needs you to sign in
+    again.", then "Open Hermes to answer."
+  - A gateway this device no longer knows, or a Live Activity that no longer names one: "Hermes on
+    this iPhone isn't connected to Home Server." A notice that needs Bot Mode on a gateway with
+    none linked says so.
+  - "Already answered" only when Hermes no longer had the request pending, and the refusals above.
 - Answering in the background needs the gateway reachable from the device (the same network,
-  Tailscale and so on). If it isn't, the failure notification says so; the app shows its offline
-  banner when opened.
+  Tailscale and so on). If it isn't, the failure notification gives that cause; the app shows its
+  offline banner when opened.
+
+### 3.1 What the Watch sees
+
+Hermes has no Apple Watch app. A paired Watch shows the iPhone's notifications as watchOS mirrors
+them, and an action tapped there runs on the iPhone, which answers in the background as above.
+
+- An approval raised while the iPhone is locked reaches the Watch with Allow Once and Deny, and
+  either one answers it from the wrist. A notice that opens the chat instead (a flagged command, a
+  card fill, a command that's cut or not shown whole) has no Allow Once there either: it's answered
+  on the chat's card in the app.
+- While the iPhone is awake and in use, watchOS doesn't mirror notifications to the Watch at all.
+  That is watchOS's own rule, not the app's: to answer from the wrist, lock the iPhone first.
+- When a banner doesn't show the actions under it, expanding the notification, or long-pressing it
+  in Notification Center, shows them.
+- iMessage through BlueBubbles is no way around this. The gateway can only send as the owner's own
+  Apple ID, so an answer typed on the Watch arrives as `isFromMe`, and Hermes's BlueBubbles adapter
+  drops it by design.
 
 ## 4. Live Activity and Dynamic Island
 
@@ -577,8 +622,8 @@ Rules:
   is ignored.
 - States (`TurnActivityState`):
   - **Working:** the step from the latest tool ("Running a command: npm test", "Searching the web"),
-    progress from the plan (steps done of total), elapsed time. The plugin sends at most one working
-    update every 12 s.
+    progress from the plan (steps done of total), elapsed time, and the helpers still running
+    (§4.1). The plugin sends at most one working update every 12 s.
   - **Needs you:** the command (or the question). Deny and Allow Once (`AnswerFromActivityIntent`, a
     `LiveActivityIntent` that needs Face ID or the passcode) show only beside a command on one line
     of at most 50 characters; anything longer opens the app. The app never puts a flagged command's
@@ -588,7 +633,9 @@ Rules:
     in Hermes" instead of an answer. A 0.23 prompt doesn't say whether the command was flagged, so
     one that offers neither Allow in This Chat nor Always Allow, or carries an edit, is treated as
     flagged.
-  - **Done:** the result line and whether it succeeded; it ends after 4 minutes.
+  - **Done:** the result line and whether it succeeded; it ends after 4 minutes. A turn that
+    didn't finish ends on "Didn't finish: " and its short cause (the §8 headline of
+    [errors.md](errors.md), at most 80 characters), or "Didn't finish: it was stopped".
 - Designs: `liveActivity`, `liveActivityNeedsYou`, `liveActivityDone`, `islandCompact`,
   `islandCompactNeedsYou`, `islandExpanded`. A Bot with a drawn face shows it in the Island; others
   show the Hermes wing.
@@ -607,6 +654,57 @@ Rules:
   comes out beside it.
 - Toggle: Settings → Notifications → Live Activity.
 
+### 4.1 Helpers
+
+- The state carries `helpers`, how many of the turn's helpers still run ([helpers.md](helpers.md)
+  §5); nil or 0 shows none. The plugin counts them from Hermes's `subagent_start` and
+  `subagent_stop` (1.5.0) and updates the activity as the count changes.
+- Working, the count rides at the end of the step row as a chip (`helpersChip`: `person.2.fill`
+  and "3 helpers", footnote medium, never truncated). Needs you, it moves to the subtitle beside
+  the orange Waiting cue ("Ada · 2 helpers running"), so the step row holds only what the person
+  answers.
+- The Island's compact view shows the count beside the timer only while the timer reads under
+  10:00, and never during Needs you; the minimal view shows only the face or the wing.
+- A turn that ends while helpers still run keeps its activity working, without a step, until the
+  last helper stops; then it ends with the turn's result. Delegation runs in the background
+  ([helpers.md](helpers.md) §1.1), so without this the activity would end before the work did.
+
+### 4.2 Larger text
+
+- The Lock Screen view and the expanded Island cap Dynamic Type at the first accessibility size.
+  From there Deny and Allow Once stack (an `AnyLayout`), the step wraps to its line limit and the
+  timer keeps its width (72 on the Lock Screen, 52 in the compact Island).
+
+### 4.3 Board work
+
+- **Settings → Notifications → Board work** (on by default, dimmed while Live Activity is off):
+  a Live Activity starts when a Bot picks up a Board card, even while Hermes is closed.
+- ActivityKit can't start an activity for an app that isn't in front, so this one starts by push
+  (push-to-start). The app follows `pushToStartTokenUpdates` and sends the token to each gateway
+  with push on whose plugin is 1.5.0 or later (`/app-push activity` with `start_token` and
+  `app_id`, §1.2). Turning Board work or Live Activity off sends an empty token, and the plugin
+  starts nothing on this device.
+- When a Bot claims a card (Hermes's `kanban_task_claimed`), the plugin sends an `event: start`
+  push through the relay, once per run of the card, to every device with a start token and no
+  activity for that card yet. Its attributes carry ids only (the app's id for the gateway, the
+  card, its project, `kind: board`); the card's title, board name, the Bot and its face go sealed
+  in `content-state` like any update. The alert is kind-only (`loc-key` "A Bot picked up a card",
+  "Open Hermes to see it."), and the relay checks both (`Relay/convex/validate.ts`).
+- The app sees the new activity (`activityUpdates`) and sends its push token back with `card_id`;
+  the plugin updates and ends it from there. A turn never ends a Board activity, and a Board
+  activity never replaces the gateway's turn activity.
+- States: **Working** shows the card's title, the Bot and the board, the latest line of the card's
+  log as the step, the elapsed time and the helpers (§4.1). **Needs you** (the card is blocked on
+  the person) shows the question with the orange Waiting cue and "Open the card to answer"; the
+  card's own notification alerts, so this update doesn't. **Done** says what became of the card
+  ("moved to Done", "moved to In review", or why it stopped) and ends.
+- Designs: `liveActivityBoard`, `liveActivityBoardNeedsYou`, `liveActivityBoardDone`
+  (`screens/iphone/live-activity-board.elyx`).
+- **Tapping it** opens the card: `<scheme>://board/<project id>?card=<id>&gateway=<id>`
+  (`CardLink`, the Board's Copy Link). A card whose board has no project names the board instead
+  (`board/?card=<id>&board=<slug>`), and the app opens it only when that board is one of the
+  gateway's own. Like the chat link it only shows the card.
+
 ## 5. Asking for permission and settings
 
 - **When to ask.** Never at first launch or during setup after pairing. The app asks with
@@ -615,13 +713,16 @@ Rules:
   in front is kept and asked about when they're back. Turn On Notifications calls
   `requestAuthorization([.alert, .sound, .badge, .providesAppNotificationSettings])`; Time Sensitive
   comes from the entitlement. Not Now waits 7 days and asks once more at the next moment, then only
-  from Settings.
+  from Settings. A no at the system's question keeps the sheet open on "Notifications are off",
+  the path to turn them on and Open Settings; a request that fails says "Couldn't ask for
+  notifications" with Try Again (`docs/errors.md` §12).
 - **Settings → Notifications** (`settingsNotifications`, `macSettingsNotifications`). The gateway
   decides what to send, so the preferences go to every gateway with push on (`PushPreferences`):
   - Needs you: Approvals and questions (on), Passwords and sign-ins (on).
   - While you're away: Replies (on, turns over 30 s), Scheduled tasks (All / Failures Only / Off;
     default All), Bots and group chats (All / Mentions / Off; default Mentions).
-  - Lock Screen (iPhone and iPad): Show Message Text (on) and Live Activity (on). The footer
+  - Lock Screen (iPhone and iPad): Show Message Text (on), Live Activity (on) and Board work (on,
+    dimmed while Live Activity is off, §4.3). The footer
     explains Show Previews' When Unlocked and ends in the Notification Settings link (ink), which
     opens Hermes's page in iOS Settings. "When Unlocked" is left to iOS's Show Previews. The words
     fit the device (`LockScreenWording`): iPad says iPad and leaves out the Dynamic Island, and the
@@ -637,6 +738,13 @@ Rules:
     on". On the Mac, a gateway without the plugin says the Mac is notified while Hermes is open and
     the plugin reaches iPhone and iPad (§1.6). A gateway with push on opens its detail page: status,
     the relay's gateway id, Send a Test Notification, and Stop Notifications from it.
+  - A gateway with push on whose plugin is older than 1.5.0, while Live Activity and Board work
+    are on and the app's pinned plugin (`AppPlugin.push`) is 1.5.0 or later, reads "Push on.
+    Board work needs a plugin update." with Update…, which opens the plugin's review as Set Up…
+    does (`AppPushClient.offersBoardWorkUpdate`). The row still opens its detail page; Update…
+    is its own button. While the pin is older there is nothing to install, so the row reads
+    "Push on" as usual. Everything else push does keeps working meanwhile; only Board work's Live
+    Activity waits for the update.
   - Check Again on an Offline row asks that gateway's Bot Mode connection to reconnect now,
     skipping its backoff, then checks once the connection is back or 8 s have passed
     (`PushShared.CheckAgain`). Meanwhile the row says Checking… and a spinner takes the button's
@@ -646,14 +754,21 @@ Rules:
     Mode's own fix), never Check Again. A gateway whose Bot Mode reached the wrong server stays
     Offline, and its Check Again only checks; Bot Mode's own row says why. Failed and Not
     registered check again at once.
+  - A gateway whose plugin can't reach the relay, or didn't say, reads "On · The push relay isn't
+    answering" or "On · Couldn't check the push relay", and a card under that gateway gives the
+    cause, that until then what the gateway needs shows only while Hermes is open, and Check Again.
+    The relay's own words stay out of the row; Copy Details carries the HTTP status. A plugin
+    answer this app can't read names the plugin's version and offers Update when it's older than
+    the app needs (`docs/errors.md` §13.1).
   - The Settings row sums it up: "Approvals, replies, tasks · 2 of 3 gateways".
 - **Not asked yet** (`notificationsNotDetermined`): a card at the top with Turn On Notifications
   (ink) and the footer "Hermes asks when it first needs you. You can also turn notifications on
   here." The rows keep their places below it.
-- **Partly off** in iOS Settings (`notificationsSystemOff`): Time Sensitive off adds "Time
-  Sensitive is off for Hermes in iOS Settings, so a Focus holds them back." to the Needs you
-  footer; Live Activities off adds "Live Activities are off for Hermes in iOS Settings, so none
-  show." above the link, or says the last one failed to start.
+- **Partly off** in iOS Settings (`notificationsSystemOff`): Time Sensitive off adds "Time Sensitive
+  is off for Hermes in iOS Settings, so a Focus holds them back." and Open iOS Settings to the Needs
+  you footer, and Setup shows Notifications as Partly set up; Live Activities off adds "Live
+  Activities are off for Hermes in iOS Settings, so none show." above the link, or says the last one
+  failed to start.
 - **Denied** in the system settings (`settingsNotificationsOff`): a card at the top, a bell on
   orange, says Hermes can't reach the person when it needs an answer, and Open iOS Settings (ink;
   Open System Settings on the Mac) opens the system's settings for Hermes
@@ -680,8 +795,10 @@ Rules:
   there. It offers the install only once a check says the plugin is missing, and keeps the review
   from then on; until then (Set Up… on a stopped gateway) it shows its title, Close and a spinner
   after half a second (`pushSetupWaiting`, `PushSetupFlow`). A check that ends without push
-  (offline, not set up for want of permission or a push address, or an error) closes the sheet,
-  and the row says why, with Check Again. A gateway without Bot Mode is asked to link it first
+  (offline, not set up for want of permission or a push address, or an error) keeps the sheet open
+  on "Notifications aren't on for \(gateway) yet" and the row's reason, with Check Again. A plugin
+  that doesn't answer for 60 s ends the wait on "\(gateway) didn't finish turning on notifications",
+  with Check Again, which waits another 60 s. A gateway without Bot Mode is asked to link it first
   (Link Bot Mode…, the docs), with the commands. The first time Bot Mode connects, the one ask
   (`pluginsAsk`) offers push together with the app's other plugins.
 

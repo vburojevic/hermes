@@ -124,7 +124,7 @@ Two lines: 62 pt on iPhone and iPad, 46 pt on the Mac with 13 pt type (`InboxMet
 | Unread | Title semibold, time primary | Last message, brighter | Ink count |
 | Marked unread | Semibold | Last message | Ink dot |
 | Muted | Title, slashed bell, time | Last message | Grey count |
-| Live | Still ink dot, semibold title | The activity line, shimmering | – |
+| Live | Semibold title, still ink rail at the leading edge | The activity line, shimmering | – |
 | Needs you | Semibold | Orange hand + what it needs | Orange hand badge |
 | Draft | Title | **Draft:** then the draft (a chat or Bot Chat opened this launch, `RowDraft`) | – |
 | Failed | Title | Red triangle + "Stopped: …" until opened | – |
@@ -160,6 +160,21 @@ Two lines: 62 pt on iPhone and iPad, 46 pt on the Mac with 13 pt type (`InboxMet
   (`ActivityLine.faceMood`, `docs/bot-faces.md` §5.9). Group rows (`GroupInboxRow`) stack the
   members' faces with whoever is working in front.
 - Line 2 is one line, cut at the tail.
+- **Hairlines** (`chatRow.rule`): a chat row ends in a 0.5 pt hairline in the separator colour
+  (darker with Increase Contrast), inset to the text on both sides: 12 pt in from the row's edge,
+  8 pt on the Mac, matching its 8 pt row padding (the design pads 10). None under the selected
+  row, none under the row above it (the wash parts them already) and none under the list's last
+  row (`InboxRowChrome.showsSeparator`). On iPhone the list shows no selection, so only the last row
+  goes without. Each row reads the selection itself and learns only the key of the row below it,
+  so picking a chat still redraws rows, not the sidebar. Bot and group rows draw none.
+- **The rail** (`chatRowLive`): a chat Hermes is working on (its activity line shimmers:
+  starting, thinking, writing, a tool, helpers, a routine) has a still 3 pt ink rail in its
+  leading padding, 4 pt in from the row's edge (2 pt on the Mac), as tall as the two lines, so it
+  clears the text and nothing in the row moves for it (`InboxRowChrome.showsRail`). It isn't on a
+  row that waits for you (orange), one sending to the gateway, or one that stopped. It never
+  moves: the shimmer is the row's one moving thing, and with Reduce Motion the line stands still
+  in grey and the rail stays (`chatRowLiveStill`). Hover and selection wash the row behind it and
+  never move it; the title, time and marks keep their places on a selected running row.
 - Only the open chat's row hides what's new (`BadgeScope.rowBadge`): it's read as it's shown. A
   chat backed out of on iPhone (or an iPad window as narrow) stays selected under the list but
   isn't open, so its row shows its count, its @ and its draft, a Bot's and a group chat's too.
@@ -211,7 +226,7 @@ search).
 | Element | Motion |
 |---|---|
 | Count appears / changes | Scale 0.6 → 1 (spring 0.3 / 0.7), digits roll (`.numericText`) |
-| Live dot | Still: an ink dot in a soft halo |
+| Live rail | Still: fades in and out (0.2 s) as a turn starts and ends, never moves |
 | Activity shimmer | A soft `thinking-shimmer` band, the words' full ink, crosses them at a steady pace every 1.6 s, then rests ([chat.md](chat.md) §4a) |
 | Activity text | Cross-fades when the chat does something else (thinking, a step, writing); a reply's newest words, at most 4 updates a second, switch in place. Cross-faded, a streaming chat's row was always mid-fade, and on the Mac that fade is drawn on the CPU: about a third of the app's main-thread time while an essay streamed (`ActivityLine.fadeKey`) |
 | Rows | Spring to the top (0.4 / 0.85) |
@@ -378,17 +393,21 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
 
 ## 5. Lists: filters, menus, swipes, counts
 
-- **Filters** (Chats mode): one filter button (`inboxFilterMenu`; `InboxFilterButton`) with a
+- **Filters** (Chats and Bots): one filter button (`inboxFilterMenu`; `InboxFilterButton`) with a
   menu: a Show section, then Only Unread n, Only Needs You n, Only Running n (one at a time;
-  turning the one that's on off shows everything again), then Mark All as Read. On iPhone it
-  leads the root's bottom toolbar, on iPad it sits in the sidebar's toolbar, on the Mac in the
-  source list's titlebar and as View ▸ Filter. For anything but This App with no Only the button
-  fills, and VoiceOver reads both choices ("This App", "Other Platforms, Unread").
+  turning the one that's on off shows everything again), then Clear Filter while one is on, then
+  Mark All as Read. On iPhone it leads the root's bottom toolbar, on iPad it sits in the
+  sidebar's toolbar, on the Mac in the source list's titlebar and as View ▸ Filter. For anything
+  but This App with no Only the button fills, and VoiceOver reads both choices ("This App",
+  "Other Platforms, Unread"). Bots has the same Only choices without Show, and keeps its own
+  (§5a). While an Only is on, a heading card above the rows names it with its count, says what it
+  covers and has Clear (`filterHeading`, `InboxFilterSummary`). At accessibility text sizes Clear
+  sits below the words, so a narrow sidebar keeps its width for them.
 - **Show** picks which chats the list holds, by the session's `source`
   ([sessions-and-models.md](sessions-and-models.md) §1; `SessionOrigin`, `InboxShow`):
   - **This App**, the default: chats started here, in Hermes Desktop or another API client (no
-    source, `api_server`, `desktop`, `hermes_app`), plus any chat the person pinned, wherever it
-    came from. Each launch starts here.
+    source, `api_server`, `desktop`, `hermes_app`, `gui`), plus any chat the person pinned,
+    wherever it came from. Each launch starts here.
   - **All Chats**: every chat, scheduled runs left out (below).
   - **Other Platforms**: the terminal, messaging platforms, editors and the Board's workers
     (`cli`, `tui`, `telegram`, `discord`, `acp`, `kanban`…).
@@ -417,9 +436,9 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
   the list where it was left. With one list for both modes every switch replaced each row, and
   AppKit compared and measured the whole list again, which held up the window for a quarter of a
   second or more. While Bots shows, the chats list keeps what it showed before the switch, with
-  no search results in it (entering Bots clears the search). Bots mode hides the toolbar's filter
-  button instead of taking it out, so a switch doesn't build the toolbar again. iPhone and iPad
-  keep one list for every mode.
+  no search results in it (entering Bots clears the search). The filter button stays in the
+  toolbar in both modes, so a switch doesn't build the toolbar again. iPhone and iPad keep one
+  list for every mode.
 - **Empty lists** (`CaughtUpState`): an Only with nothing in it shows "You're all caught up". A
   Show that holds nothing, once every page is in, says so, with or without an Only: "No chats
   from this app" (This App), "No chats from other platforms", "No scheduled runs", each with
@@ -467,6 +486,65 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
     again (`UnreadStore.catchUpMarks`), so a chat read on another device while it slept stays off.
     Set with `UNUserNotificationCenter.setBadgeCount` and `NSApp.dockTile.badgeLabel`.
 
+## 5a. Filtering Bots and answering from the list
+
+- **Bots filters** (`BotWorkspace.botInboxFilter`, `InboxFilter`): Only Unread, Only Needs You and
+  Only Running over the Bots list, kept apart from the Chats filter, so switching tabs keeps each
+  one. They cover the visible Bots and the group chats on this gateway; hidden Bots show only
+  with no filter, and "Your Bots" and "Hidden · N" go while one is on. The menu's counts and Mark
+  All as Read cover the same rows. A Bot is Running while its chat runs a turn or one of its
+  background workers beat in the last 150 s (`BotRoster.isBusy`, [bots-groups-skills.md](bots-groups-skills.md)
+  §1.2); a group chat while a member works. A request waiting for the person puts the row under
+  Needs You, not Running. Search narrows the filtered rows further. A filter with no rows shows
+  its own empty state with Clear Filter: "You’re all caught up" / "Nothing unread from your Bots.",
+  "Nothing needs you" / "No Bot or group chat is waiting for you.", "Nothing running" / "No Bot or
+  group chat is working right now."; a search with no match in it, "No results" / "No Bot that
+  needs you matches “…”." (`CaughtUpState`).
+- **Needs You rows** (`needsYouRow`, `InboxRequestRow`): under Only Needs You a Bot's row and a
+  chat's row carry a chevron. On iPhone a tap on the row unfolds a panel under it with what waits,
+  and a 12 pt chevron after the time marks that it does; on iPad and the Mac (`sidebarRequest`,
+  `macRequestPanel`) a tap on the row opens the chat and the chevron button beside the badge
+  unfolds the panel. Unfolding never opens the chat or answers. The unfolded row sits on
+  `surfaceRaised` and the panel on `surface`. What the panel offers comes from the chat's open
+  card, by its request id (`InboxRequestActions`):
+  - A one-time approval whose command shows whole (240 characters on four lines at most, through
+    `VisibleText`): the command, Deny and Allow Once. Always, Session and the batch's choices stay
+    on the card.
+  - One clarifying question with a single pick: its choices as capsules, and "Or open the chat to
+    answer in your own words."
+  - On iPhone the approval and the question also offer Open Chat. In the iPad and Mac sidebar
+    they don't: selecting the row opens the chat.
+  - Open Chat only, with why: a flagged command (`smart_denied`), a command too long to show
+    whole, a memory save, a payment card, several questions or one that takes words, one that
+    takes several picks, a key or a password, a request that ran out of time ("Ops stopped
+    waiting · no answer after 5 min") and a chat not open in this launch ("Couldn’t load this
+    request"). The list never attaches to a chat to find its requests.
+- **Answering:** a tap checks that what waits is still exactly what the panel showed (the same
+  request, command and choices, not out of time) and then answers through the chat's own path
+  (`ConversationModel.respond`, `answer`), as the card would. A request that changed sends nothing
+  and the row says "This request changed. Check it again before you answer." The row shows
+  "Allowing once…" (or Denying…, Sending…) until the chat reports what became of the answer
+  (`AnswerOutcome`, `InlineAnswerPhase`), and stays under Needs You while it's on its way:
+  - Hermes took it: "Allowed once" (Denied, "Answered · <pick>") for 2 s.
+  - Someone answered first: "Answered on another device", and the buttons go.
+  - Hermes stopped waiting before it arrived: "<Bot> stopped waiting", and the buttons go.
+  - It couldn't be sent: "Couldn’t send your answer. <Bot> is still waiting." with Open Chat and
+    Try Again, which sends the same pick again only if the same request still waits.
+  - A question's answer the chat holds until its turn can take it: the row lets go, and the
+    chat's own receipt says it's queued.
+  VoiceOver announces each of these. A panel whose request was answered elsewhere before it
+  opened says "Nothing waits here any more."
+- **Group chats** under Needs You stay plain rows and open their chat.
+- **Mac:** with a panel focused, Return is Allow Once, Esc folds it and ⌘O opens the chat. The
+  design's ⌥⌘ shortcuts for the filters aren't used: ⌥⌘1–9 already pick the Inspector's tabs.
+- **Accessibility:** on iPhone the row's hint is "Shows the request" (or "Hides the request")
+  and Open Chat is a custom action on it; on iPad and the Mac the chevron reads "Show Request" /
+  "Hide Request" and is a custom action on the row; the command reads as "Command: …"; Deny and Allow Once have hints. Under Increase
+  Contrast the heading card and the panel get a stronger edge. A question's choices wrap onto
+  more lines. The buttons sit in one row against the trailing edge; at the accessibility text
+  sizes they stack, each on its own line across the panel, and a label too long for a narrow
+  sidebar wraps rather than cutting off.
+
 ## 6. Accessibility
 
 - Rows read "Release notes for 1.3, 3 unread, 14:21, 23 merged PRs"; live "…, Hermes: Running
@@ -497,7 +575,14 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
   Skills and settings glyphs grow with the text up to a cap, and the connection line wraps with
   the settings button below it. On iPhone the connection line leaves the subtitle under the large
   title, which the system cuts off, and is the list's first row instead
-  ([design-to-swiftui.md](design-to-swiftui.md) §6).
+  ([design-to-swiftui.md](design-to-swiftui.md) §6). On iPad and the iPhone Duo's unfolded
+  display the same footer stops being pinned and is the list's last row
+  (`SidebarFooterPlacement`): pinned, it and the header left the Duo's sidebar 15 of its 669
+  points and the list showed through it. The footer keeps its design, `ipadFooterStatusAx`;
+  only its place follows the iPhone's `navStatusRow` rule. The sidebar's states (can't reach, connecting, no chats, caught up) are
+  then rows too, under the navigation rows and above the footer: drawn over the list, they were
+  placed below rows of the default height and covered the taller rows and the footer. Below AX1
+  the footer stays pinned and the states stay centered over the list.
 
 ## 7. Checks
 
@@ -547,6 +632,11 @@ Against the mock (`Tools/mock-hermes/backend.py --gateway-port 18642`, `inbox.py
   and the window's key view loop. The hidden list isn't in the window's accessibility tree, and Tab
   never reaches it.
 - Reduce Motion: no shimmer or slide. Light, dark and Increase Contrast match the renders.
+- Hairlines and the rail ("slow" or `--inbox-demo`'s writing chat): hairlines between rows,
+  none under the last row; on iPad and the Mac none under the selected row or the row above it.
+  The running row has the still rail clear of its text; selected on the Mac, its time stays
+  beside the title. With Reduce Motion the rail stays and the line goes still. Check at the
+  largest text sizes (AX5 on iPhone, the largest on the Mac) and in a narrow Mac window.
 - Fast flicks up and down that start on a reply's text, a message, a row or a row with its
   actions open all scroll the chat and the list; a swipe left on a reply still replies, and one
   right from the edge goes back to the list on iPhone. The message keeps under the finger from
@@ -564,9 +654,11 @@ Against the mock (`Tools/mock-hermes/backend.py --gateway-port 18642`, `inbox.py
   two quotes, in portrait and landscape (`SelectedWordsUITests` runs these steps). A long press on
   a code block, a table or the margin, and on a streaming reply or your own message, opens the
   message menu; a link opens with no preview.
-- Unit tests: `InboxTests` (counting, read marks null / 0 / time, mute expiry, the line with partial
-  reads, pill priority, the messages below the pill, activity, quotes, row times and their order,
-  compaction summaries, Bot faces, group mentions, last lines and the `LastLineBook`),
+- Unit tests: `InboxRowChromeTests` (where hairlines go around the selection and the last row,
+  which lines get the rail), `InboxTests` (counting, read marks null / 0 / time, mute expiry, the
+  line with partial reads, pill priority, the messages below the pill, activity, quotes, row times
+  and their order, compaction summaries, Bot faces, group mentions, last lines and the
+  `LastLineBook`),
   `SidebarCountsTests` (a group chat's count read page by page, the segments' rows),
   `GroupRowSummaryTests` (a group chat's newest message and its time, opened or not),
   `SidewaysSwipeTests` (which drags a row's swipe takes, and `RowSwipe`'s geometry),

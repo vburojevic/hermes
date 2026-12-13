@@ -30,6 +30,8 @@ actor SpeechInput {
         var locale: Locale = .current
         /// Words to recognise (Bot names, projects, skills): one or two words each, up to 100.
         var contextualStrings: [String] = []
+        /// The device a failure names ("Speech recognition on this iPad stopped").
+        var device: ClientApp.Device = Problem.Context.thisDevice
     }
 
     enum Event: Sendable {
@@ -419,7 +421,7 @@ actor SpeechInput {
         } catch {
             let code = (error as NSError).code
             Self.logger.error("speech analysis failed: \((error as NSError).domain, privacy: .public) \(code)")
-            eventContinuation?.yield(.failed(error.localizedDescription))
+            eventContinuation?.yield(.failed(Problem.voiceCause(error, device: configuration.device)))
         }
     }
 

@@ -189,6 +189,8 @@ final class VideoPlayback {
     }
 
     private(set) var phase = Phase.idle
+    /// The error behind a failed phase, so the state names its real cause (`docs/errors.md` §10.2).
+    private(set) var failure: (any Error)?
     private(set) var player: AVPlayer?
     /// What the File tab's footer says about it, once it's ready.
     private(set) var bytes: Int64?
@@ -228,6 +230,7 @@ final class VideoPlayback {
         stop(keepingPlace: true)
         generation += 1
         let generation = generation
+        failure = nil
         phase = .loading
         let loader = MediaStreamLoader(source: source, type: type) { [weak self] error in
             Task { @MainActor in self?.fail(error, generation: generation) }
@@ -291,6 +294,7 @@ final class VideoPlayback {
             Self.log.error("video stream failed: \(String(describing: Swift.type(of: error)), privacy: .public)")
         }
         stop(keepingPlace: true)
+        self.failure = error
         phase = .failed(failure)
     }
 }

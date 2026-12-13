@@ -265,13 +265,7 @@ struct TranscriptView: View {
                     // While a turn runs the card is about an earlier one, and its Try Again can't act yet.
                     // A turn the app lost track of says so in its own header, with Reload.
                     if let failure = conversation.turnError, !conversation.isWorking, LostTurn(line: failure.message) == nil {
-                        TurnErrorRow(
-                            failure: failure,
-                            conversation: conversation,
-                            retry: conversation.retryLastMessage,
-                            reload: conversation.reload,
-                            dismiss: conversation.dismissTurnError
-                        )
+                        ChatFailureRow(failure: failure, conversation: conversation)
                         .transition(.growIn.combined(with: .opacity).animation(.smooth(duration: 0.3)))
                     }
                 } else {
@@ -1726,7 +1720,7 @@ struct TranscriptView: View {
             NoticeRow(notice: notice)
         case .command(let command):
             CommandRow(entry: command, isBotChat: conversation.isBotChat, job: conversation.job(forCommand: command.id),
-                       setup: conversation.workspace?.setup)
+                       setup: conversation.workspace?.setup, conversation: conversation)
         }
     }
 
@@ -1809,7 +1803,9 @@ struct TranscriptView: View {
                 memoryContext: memoryContext,
                 rowKey: rowKey,
                 answersVoice: answersVoice,
-                asker: conversation.askerName
+                asker: conversation.askerName,
+                // The failure row under this reply says why, once (`run.failed`).
+                failureBelow: conversation.turnError?.turnID == turn.id && !conversation.isWorking
             )
             .equatable()
         }
@@ -2300,143 +2296,6 @@ private struct FailedTurnRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 4)
-    }
-}
-
-private struct TurnErrorRow: View {
-    let failure: TurnFailure
-    let conversation: ConversationModel
-    let retry: () -> Void
-    let reload: () -> Void
-    let dismiss: () -> Void
-    @State private var addingKey = false
-    @State private var choosingProvider = false
-    @State private var keySaved = false
-    @State private var signingIn = false
-    @State private var signedIn = false
-    @State private var fixFailed: String?
-
-    /// A provider that refused Hermes's key or sign-in, or none set up (`docs/setup.md` §4.3).
-    private var setup: SetupStatus? {
-        failure.provider?.status(gatewayName: conversation.gatewayName)
-    }
-
-    private var canAddKey: Bool {
-        if case .key? = failure.provider?.kind { return setup?.fix != nil && conversation.canSaveProviderKey }
-        return false
-    }
-
-    private var canSignIn: Bool {
-        (failure.provider?.signsInFromApp ?? false) && conversation.canSaveProviderKey && !signedIn
-    }
-
-    /// What the card says once the fix worked.
-    private var fixed: String? {
-        if keySaved { return String(localized: "Key saved on \(conversation.gatewayName). Try again.") }
-        if signedIn { return String(localized: "Signed in again. Try again.") }
-        return nil
-    }
-
-    private var canChooseProvider: Bool {
-        failure.provider?.kind == .notConfigured && conversation.canSaveProviderKey && conversation.workspace != nil
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label {
-                // Hermes's own words are already in the turn above, as its failure note.
-                Text(fixed ?? setup?.detail ?? failure.message)
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.primaryText)
-            } icon: {
-                Image(systemName: fixed != nil ? "checkmark.circle.fill" : (setup != nil ? "key.fill" : "exclamationmark.triangle.fill"))
-                    .foregroundStyle(fixed != nil ? Theme.success : Theme.warning)
-            }
-            if signingIn {
-                HStack(spacing: 8) {
-                    Spinner()
-                    Text("Waiting for the sign-in in the browser…")
-                }
-                .font(.footnote)
-                .foregroundStyle(Theme.secondaryText)
-            } else if let fixFailed {
-                Text(fixFailed)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.secondaryText)
-            }
-            if let setup, fixed == nil, !canAddKey, !canChooseProvider, !canSignIn || fixFailed != nil {
-                SetupSteps(steps: setup.steps)
-                if let docs = setup.docs {
-                    SetupDocsLink(url: docs).font(.footnote)
-                }
-            }
-            HStack(spacing: 8) {
-                if canAddKey, !keySaved {
-                    Button(setup?.fix?.title ?? String(localized: "Add Key…")) { addingKey = true }
-                        .prominentGlassButton()
-                } else if canSignIn, let problem = failure.provider {
-                    Button(setup?.fix?.title ?? String(localized: "Sign In…")) { signIn(problem) }
-                        .prominentGlassButton()
-                        .disabled(signingIn)
-                } else if canChooseProvider {
-                    Button(setup?.fix?.title ?? String(localized: "Choose a Provider…")) { choosingProvider = true }
-                        .prominentGlassButton()
-                }
-                if failure.canRetry {
-                    if (canAddKey && !keySaved) || canSignIn || canChooseProvider {
-                        Button("Try Again", action: retry).glassButton()
-                    } else {
-                        Button("Try Again", action: retry).prominentGlassButton()
-                    }
-                } else {
-                    Button("Reload", action: reload)
-                        .prominentGlassButton()
-                    // Hermes didn't confirm it got the message: sending it again is the person's call.
-                    if failure.mayResend {
-                        Button("Send Again", action: retry).glassButton()
-                    }
-                }
-                Button("Dismiss", action: dismiss)
-                    .glassButton()
-            }
-            .controlSize(.small)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .surface(radius: Theme.Radius.card)
-        .sheet(isPresented: $addingKey) {
-            if let problem = failure.provider {
-                ProviderKeySheet(problem: problem, gatewayName: conversation.gatewayName) { key in
-                    try await conversation.saveProviderKey(key, for: problem)
-                    keySaved = true
-                }
-            }
-        }
-        .sheet(isPresented: $choosingProvider) {
-            if let workspace = conversation.workspace {
-                SetupFlowView(workspace: workspace, startAt: .model, modelOnly: true) { choosingProvider = false }
-                    #if os(macOS)
-                    .frame(width: 560, height: 680)
-                    #endif
-            }
-        }
-    }
-
-    private func signIn(_ problem: ProviderProblem) {
-        signingIn = true
-        fixFailed = nil
-        Task {
-            defer { signingIn = false }
-            do {
-                if try await conversation.signInToProvider(problem) {
-                    signedIn = true
-                } else {
-                    fixFailed = String(localized: "The sign-in didn't finish. Try again, or run the command below.")
-                }
-            } catch {
-                fixFailed = (error as? BackendClient.Failure)?.errorDescription ?? error.localizedDescription
-            }
-        }
     }
 }
 

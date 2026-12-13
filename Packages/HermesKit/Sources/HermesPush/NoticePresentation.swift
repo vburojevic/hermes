@@ -233,9 +233,11 @@ extension PushNotice {
     }
 
     /// The command (or memory entry) arrived whole. The push plugin clips it at 600 characters and
-    /// ends the cut with "…", and sends none when its redactor couldn't run: Allow then would
-    /// approve text the person never saw (security scan F7).
+    /// ends the cut with "…", sends none when its redactor couldn't run, and marks any preview that
+    /// isn't the command itself `command_is_exact: false`: Allow then would approve text the person
+    /// never saw (security scan F7). Older plugins send no flag; the "…" still tells.
     var carriesWholeCommand: Bool {
+        guard commandIsExact != false else { return false }
         guard let command = command?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty else { return false }
         return !command.hasSuffix("…")
     }

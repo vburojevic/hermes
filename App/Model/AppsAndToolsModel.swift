@@ -37,6 +37,10 @@ final class AppsAndToolsModel {
         var description: String { entry?.description ?? "" }
         var logoURL: URL? { entry?.logoURL }
         var needsAttention: Bool { row.needsAttention || accounts.contains { $0.status.needsAttention && $0.active } }
+        /// Which of signed out, access removed or sign-in failed, for the row's tag.
+        var attentionStatus: ConnectorStatus? {
+            accounts.first { $0.status.needsAttention && $0.active }?.status ?? (row.needsAttention ? row.status : nil)
+        }
         /// The account Hermes uses.
         var activeAccount: ConnectorAccount? { accounts.first(where: \.active) ?? accounts.first }
     }
@@ -104,7 +108,12 @@ final class AppsAndToolsModel {
     private(set) var policy: ConnectorPolicy?
     /// Tool switches still on their way to the policy.
     private var toolChanges = PendingChanges<ToolChoice>()
-    private(set) var appsError: String?
+    /// Why the apps didn't refresh, or why the page couldn't tell whether they're off, signed out
+    /// or not in the plan (`docs/errors.md` §11.2 `conn.appReason`, `conn.blockUnread`).
+    private(set) var appsError: Problem?
+    /// The apps listed, but their catalog entries, accounts, tool switches or tool counts didn't
+    /// refresh: the rows keep what Hermes had last and say so (`docs/errors.md` §15.4).
+    private(set) var appsDetailsError: Problem?
 
     private var gatewayServers: [McpServer] = []
     private var serverChanges = PendingChanges<McpServer>()
@@ -112,34 +121,55 @@ final class AppsAndToolsModel {
     private(set) var presets: [McpPreset] = []
     /// The last test of each server: how a failed one says why.
     private(set) var serverTests: [String: McpTestResult] = [:]
-    private(set) var serversError: String?
+    /// Why the server list didn't refresh, shown over the list it had too (`docs/errors.md`
+    /// §11.2 `mcp.listFailed`).
+    private(set) var serversError: Problem?
+    /// The servers listed, but the suggested ones didn't refresh (`docs/errors.md` §15.4).
+    private(set) var presetsError: Problem?
+    /// Why Add and Test didn't add the server, shown inside its sheet (`mcp.addFailed`).
+    var addProblem: Problem?
+    /// Why Install from Git didn't install, shown inside its sheet (`plugin.installOther`).
+    var gitProblem: Problem?
 
     private var gatewayPlugins: [HermesPlugin] = []
     private var pluginChanges = PendingChanges<HermesPlugin>()
     var plugins: [HermesPlugin] { pluginChanges.applied(to: gatewayPlugins) }
     private(set) var catalogPlugins: [CatalogPlugin] = []
     private(set) var pluginAdds: [String: PluginAdds] = [:]
-    private(set) var pluginsError: String?
+    /// Why the plugin list didn't refresh (`docs/errors.md` §11.3 `plugin.listFailed`), shown
+    /// over the list it had too, which may be out of date.
+    private(set) var pluginsError: Problem?
+    /// The plugins listed, but the catalog or what each one adds didn't refresh: the rows keep
+    /// what Hermes had last and say so (`docs/errors.md` §15.4).
+    private(set) var pluginsDetailsError: Problem?
 
     private var gatewayToolsets: [BuiltInToolset] = []
     private var toolsetChanges = PendingChanges<BuiltInToolset>()
     var toolsets: [BuiltInToolset] { toolsetChanges.applied(to: gatewayToolsets) }
-    private(set) var toolsetsError: String?
+    /// Why the toolset list didn't refresh, as `pluginsError`.
+    private(set) var toolsetsError: Problem?
     /// On, but with no key on the gateway: Hermes leaves their tools out (`docs/setup.md` §4.5).
     private(set) var toolsetsWithoutKeys: Set<String> = []
+    /// The last read of which toolsets need a key failed.
+    private(set) var keysUnread = false
     /// The toolset Add a Key is open for.
     var addingKeyFor: BuiltInToolset?
 
-    /// Something to say in an alert.
-    var message: String?
-    /// A change the gateway refused, said once: what was put back, and why.
-    var refusal: RefusedChange?
+    /// Steps that didn't go through, each said once in the alert, oldest first, so a second
+    /// refusal never hides the first (`docs/errors.md` §11.2 `conn.refusedChange`).
+    private(set) var notes: [AppsNote] = []
+    /// The note the alert shows now.
+    var note: AppsNote? { notes.first }
     /// A sign-in under way (slug or server name).
     private(set) var signingIn: String?
     /// Work under way on one item (key of the row).
     private(set) var busy: Set<String> = []
     var consent: UpdateConsent?
     var pluginNotes: PluginNotes?
+    /// A restart from Try Again waiting on the running-replies warning (`alertRestartRunning`).
+    var pendingRestart: PendingRestart?
+    /// Try Again on a failed restart is reading whether replies run (up to 3 s).
+    @ObservationIgnored private var isConfirmingRestart = false
 
     init(workspace: BotWorkspace) {
         self.workspace = workspace
@@ -151,7 +181,15 @@ final class AppsAndToolsModel {
 
     /// Apps and Tools speak the gateway protocol: Bot Mode's socket.
     var isOnline: Bool { roster?.isConnected ?? false }
+    /// Bot Mode is linked, so the app can restart the gateway itself.
+    var canRestartGateway: Bool { roster != nil }
     var needsBotMode: Bool { roster == nil }
+    /// Why Bot Mode isn't connected, in one sentence, for the offline note (`docs/errors.md`
+    /// §11 conn.offlineNote): nil while it's only connecting or reconnecting.
+    var offlineCause: String? {
+        guard !isOnline, let problem = roster?.state.problem else { return nil }
+        return Problem.shortCause(of: problem)
+    }
     var gatewayName: String { workspace?.bot.name ?? "" }
     private var profileName: String? { workspace?.bot.profileName }
 
@@ -229,24 +267,42 @@ final class AppsAndToolsModel {
             guard available else {
                 gatewayApps = []
                 appsError = nil
+                appsDetailsError = nil
                 await readAppsBlock()
                 return
             }
             async let catalog = client.catalog()
             async let accounts = client.accounts()
             async let policy = client.policy()
-            let entries = (try? await catalog) ?? self.catalog
-            let allAccounts = (try? await accounts) ?? []
+            // Each read that fails keeps what Hermes had last, and the first failure says so.
+            var detailsFailure: (any Error)?
+            var entries = self.catalog
+            do { entries = try await catalog } catch { detailsFailure = detailsFailure ?? error }
+            var allAccounts = gatewayApps.flatMap(\.accounts)
+            do { allAccounts = try await accounts } catch { detailsFailure = detailsFailure ?? error }
+            do { self.policy = try await policy } catch { detailsFailure = detailsFailure ?? error }
             self.catalog = entries
-            self.policy = (try? await policy) ?? self.policy
             var lists = toolLists
-            await withTaskGroup(of: (String, ConnectorToolList?).self) { group in
+            await withTaskGroup(of: (String, Result<ConnectorToolList, any Error>).self) { group in
                 for row in rows where row.connected {
-                    group.addTask { (row.connector, try? await client.tools(of: row.connector)) }
+                    group.addTask {
+                        // Built first and returned once: at -O, Swift 6.4 drops the key from a tuple
+                        // returned both in a `do` that awaits and in its `catch` (swiftlang/swift#92698),
+                        // and the loop below then read a string nobody wrote, which crashed Skills.
+                        let list: Result<ConnectorToolList, any Error>
+                        do { list = .success(try await client.tools(of: row.connector)) } catch { list = .failure(error) }
+                        return (row.connector, list)
+                    }
                 }
                 for await (slug, list) in group {
-                    if let list { lists[slug] = list }
+                    switch list {
+                    case .success(let list): lists[slug] = list
+                    case .failure(let error): detailsFailure = detailsFailure ?? error
+                    }
                 }
+            }
+            appsDetailsError = detailsFailure.map {
+                Problem.pluginList($0, what: String(localized: "the apps’ accounts and tools"), gateway: gatewayName, stale: true)
             }
             toolLists = lists
             gatewayApps = rows.filter(\.connected).map { row in
@@ -265,21 +321,27 @@ final class AppsAndToolsModel {
                 appsError = nil
                 appsBlock = .signIn
             } else {
-                appsError = ConnectorErrorReason.line(for: error)
+                appsError = .pluginList(error, what: String(localized: "apps"), gateway: gatewayName, stale: !gatewayApps.isEmpty)
             }
         }
     }
 
     /// Turned off, signed in without apps in the plan, or not signed in: each has its own fix.
+    /// An answer it couldn't read says so, rather than asking to sign in (`conn.blockUnread`).
     private func readAppsBlock() async {
         guard let backend = roster?.backendClient else { return }
         let profile = workspace?.bot.profileName
-        if (try? await backend.appsTurnedOn(profile: profile)) == false {
-            appsBlock = .turnedOff
-        } else if (try? await backend.signedInToNous(profile: profile)) == true {
-            appsBlock = .notIncluded
-        } else {
+        do {
+            if try await backend.appsTurnedOn(profile: profile) == false {
+                appsBlock = .turnedOff
+            } else if try await backend.signedInToNous(profile: profile) {
+                appsBlock = .notIncluded
+            } else {
+                appsBlock = .signIn
+            }
+        } catch {
             appsBlock = .signIn
+            appsError = .appsUnread(error, gateway: gatewayName)
         }
     }
 
@@ -291,7 +353,7 @@ final class AppsAndToolsModel {
         do {
             try await backend.updateConfig(.object(["tools": .object(["connectors": .object(["enabled": .bool(true)])])]), profile: workspace?.bot.profileName)
         } catch {
-            message = error.localizedDescription
+            say(.appsTurnOn(error, gateway: gatewayName)) { await self.turnOnApps() }
         }
         await load()
     }
@@ -299,20 +361,39 @@ final class AppsAndToolsModel {
     private func loadServers(_ client: ConnectionsClient) async {
         do {
             gatewayServers = try await client.mcpServers()
-            presets = (try? await client.mcpCatalog()) ?? presets
             serversError = nil
+            do {
+                presets = try await client.mcpCatalog()
+                presetsError = nil
+            } catch {
+                presetsError = .pluginList(error, what: String(localized: "the suggested MCP servers"), gateway: gatewayName, stale: !presets.isEmpty)
+            }
         } catch {
-            serversError = error.localizedDescription
+            serversError = .pluginList(error, what: String(localized: "MCP servers"), gateway: gatewayName, stale: !gatewayServers.isEmpty)
         }
     }
 
     private func loadPlugins(_ client: ConnectionsClient) async {
         do {
             gatewayPlugins = try await client.plugins()
-            catalogPlugins = (try? await client.catalogPlugins()) ?? catalogPlugins
             pluginsError = nil
-            let toolsets = (try? await client.toolsetTools()) ?? [:]
-            let skills = (try? await client.skillNames()) ?? []
+            pluginsDetailsError = nil
+            do {
+                catalogPlugins = try await client.catalogPlugins()
+            } catch {
+                pluginsDetailsError = .pluginList(error, what: String(localized: "the plugin catalog"), gateway: gatewayName, stale: true)
+            }
+            let toolsets: [String: [String]]
+            let skills: [String]
+            do {
+                toolsets = try await client.toolsetTools()
+                skills = try await client.skillNames()
+            } catch {
+                // Each plugin keeps the tools and skills it listed last.
+                pluginsDetailsError = pluginsDetailsError
+                    ?? .pluginList(error, what: String(localized: "what each plugin adds"), gateway: gatewayName, stale: true)
+                return
+            }
             var adds: [String: PluginAdds] = [:]
             for plugin in plugins where !plugin.isBundled {
                 var tools = toolsets[plugin.key] ?? toolsets[plugin.name] ?? []
@@ -327,7 +408,7 @@ final class AppsAndToolsModel {
             }
             pluginAdds = adds
         } catch {
-            pluginsError = error.localizedDescription
+            pluginsError = .pluginList(error, what: String(localized: "plugins"), gateway: gatewayName, stale: !gatewayPlugins.isEmpty)
         }
     }
 
@@ -336,18 +417,61 @@ final class AppsAndToolsModel {
             gatewayToolsets = try await client.toolsets()
             toolsetsError = nil
         } catch {
-            toolsetsError = error.localizedDescription
+            toolsetsError = .pluginList(error, what: String(localized: "toolsets"), gateway: gatewayName, stale: !gatewayToolsets.isEmpty)
         }
         // Over REST: `toolsets.list` doesn't say which have their keys.
-        if let backend = roster?.backendClient,
-           let missing = try? await backend.toolsetsWithoutKeys(profile: workspace?.bot.profileName) {
-            toolsetsWithoutKeys = missing
+        if let backend = roster?.backendClient { await readKeys(backend) }
+    }
+
+    /// `hermes gateway restart` through Bot Mode, for a plugin that needs one to finish
+    /// (`docs/errors.md` §11.3 `plugin.notes`). Running replies get a short time to finish, then
+    /// stop. True when it restarted.
+    func restartGateway() async -> Bool {
+        guard let roster else {
+            say(.appsNotConnected(gateway: gatewayName))
+            return false
+        }
+        busy.insert("restart")
+        defer { busy.remove("restart") }
+        do {
+            try await roster.restartGateway()
+            // The restart writes the gateway's plist again without full priority (`docs/setup.md` §4.17).
+            workspace?.setup.followRestart()
+            return true
+        } catch {
+            say(.pluginRestart(error, gateway: gatewayName)) { await self.restartAgain() }
+            return false
+        }
+    }
+
+    /// Try Again on a restart that failed asks first while replies run, like every other
+    /// Restart Gateway (`SetupCenter.confirmingRestart`). A second tap while the running replies
+    /// are read, or while the warning is up, starts nothing more.
+    private func restartAgain() async {
+        guard !isConfirmingRestart, pendingRestart == nil else { return }
+        guard let setup = workspace?.setup else {
+            _ = await restartGateway()
+            return
+        }
+        isConfirmingRestart = true
+        defer { isConfirmingRestart = false }
+        pendingRestart = await setup.confirmingRestart { _ = await self.restartGateway() }
+    }
+
+    /// Which toolsets still need a key. A failed read says so, rather than showing that none
+    /// do (`docs/errors.md` §11.3 `tool.needsKey`).
+    private func readKeys(_ backend: BackendClient) async {
+        do {
+            toolsetsWithoutKeys = try await backend.toolsetsWithoutKeys(profile: workspace?.bot.profileName)
+            keysUnread = false
+        } catch {
+            keysUnread = true
         }
     }
 
     /// A toolset's providers and whether their keys are set, for Add a Key (`docs/setup.md` §4.5).
     func toolsetKeys(_ name: String) async throws -> ToolsetKeys {
-        guard let backend = roster?.backendClient else { throw HermesError.invalidResponse(String(localized: "\(gatewayName) isn't connected.")) }
+        guard let backend = roster?.backendClient else { throw PluginFailure.notConnected(gateway: gatewayName) }
         return try await backend.toolsetKeys(name, profile: workspace?.bot.profileName)
     }
 
@@ -356,7 +480,7 @@ final class AppsAndToolsModel {
     /// a key at once, and asks again with a note if the gateway refuses. The keys aren't kept.
     func saveToolsetKeys(_ name: String, provider: String, keys: [String: String]) async {
         guard let backend = roster?.backendClient else {
-            message = String(localized: "\(gatewayName) isn't connected.")
+            say(.appsNotConnected(gateway: gatewayName))
             return
         }
         let wasMissing = toolsetsWithoutKeys.remove(name) != nil
@@ -364,14 +488,9 @@ final class AppsAndToolsModel {
             try await backend.saveToolsetKeys(name, provider: provider, keys: keys, profile: workspace?.bot.profileName)
         } catch {
             if wasMissing { toolsetsWithoutKeys.insert(name) }
-            let note = RefusedChange(String(localized: "Couldn't save the key for \(name)"),
-                                     message: ConnectorErrorReason.line(for: error) + " " + String(localized: "Add it again."))
-            refusal = note
-            AccessibilityNotification.Announcement("\(note.title). \(note.message)").post()
+            say(.toolsetKeySave(error, toolset: name, gateway: gatewayName))
         }
-        if let missing = try? await backend.toolsetsWithoutKeys(profile: workspace?.bot.profileName) {
-            toolsetsWithoutKeys = missing
-        }
+        await readKeys(backend)
     }
 
     /// A change the person made: shown at once through `changes`, sent with `work` (which takes
@@ -381,7 +500,7 @@ final class AppsAndToolsModel {
         for id: Item.ID, refused title: String, _ work: (ConnectionsClient) async throws -> Void
     ) async where Item.ID: Sendable {
         guard let client else {
-            message = String(localized: "\(gatewayName) isn't connected.")
+            say(.appsNotConnected(gateway: gatewayName))
             return
         }
         let token = self[keyPath: changes].begin(change, for: id)
@@ -389,18 +508,20 @@ final class AppsAndToolsModel {
             try await work(client)
         } catch {
             if self[keyPath: changes].isNewest(token, for: id) {
-                let note = RefusedChange(title, message: ConnectorErrorReason.line(for: error) + " " + String(localized: "It's back as it was."))
-                refusal = note
-                AccessibilityNotification.Announcement("\(note.title). \(note.message)").post()
+                say(.appsStep(error, headline: title, gateway: gatewayName, undone: true))
             }
         }
         self[keyPath: changes].settle(token, for: id)
     }
 
-    /// Runs `work` against the gateway, marking `key` busy and turning failures into one line.
-    private func perform(_ key: String, _ work: (ConnectionsClient) async throws -> Void) async {
+    /// Runs `work` against the gateway, marking `key` busy. A failure is said under `failed`,
+    /// which names the step, with `retry` behind Try Again where the cause says to try again.
+    private func perform(
+        _ key: String, failed headline: String, retry: (@MainActor () async -> Void)? = nil,
+        _ work: (ConnectionsClient) async throws -> Void
+    ) async {
         guard let client else {
-            message = String(localized: "\(gatewayName) isn't connected.")
+            say(.appsNotConnected(gateway: gatewayName))
             return
         }
         busy.insert(key)
@@ -408,7 +529,7 @@ final class AppsAndToolsModel {
         do {
             try await work(client)
         } catch {
-            message = ConnectorErrorReason.line(for: error)
+            say(.appsStep(error, headline: headline, gateway: gatewayName), retry: retry)
         }
     }
 
@@ -419,7 +540,10 @@ final class AppsAndToolsModel {
     /// Apps come through the person's Nous account: the gateway signs in by device code, the
     /// browser shows Nous's approval page, and the app polls until it's approved.
     func signInToNous() async {
-        guard let roster else { return }
+        guard let roster else {
+            say(.appsNotConnected(gateway: gatewayName))
+            return
+        }
         signingIn = "nous"
         defer { signingIn = nil }
         do {
@@ -436,14 +560,17 @@ final class AppsAndToolsModel {
                 let status = try await roster.pollProviderSignIn(provider: "nous", sessionID: flow.sessionID, profile: profile)
                 if status == "approved" { break }
                 if status != "pending" {
-                    message = String(localized: "The Nous sign-in didn't finish. Try again.")
+                    say(.signIn(.refused(status), to: "Nous", nous: true, gateway: gatewayName)) { await self.signInToNous() }
                     return
                 }
-                if let closed = browser.at, Date.now.timeIntervalSince(closed) > 6 { return }
+                if let closed = browser.at, Date.now.timeIntervalSince(closed) > 6 {
+                    say(.signIn(.cancelled, to: "Nous", nous: true, gateway: gatewayName)) { await self.signInToNous() }
+                    return
+                }
             }
             if let client { await loadApps(client) }
         } catch {
-            message = error.localizedDescription
+            say(.signIn(.failed(error), to: "Nous", nous: true, gateway: gatewayName)) { await self.signInToNous() }
         }
     }
 
@@ -483,7 +610,8 @@ final class AppsAndToolsModel {
     }
 
     func refreshTools(of slug: String) async {
-        await perform("tools:\(slug)") { client in
+        await perform("tools:\(slug)", failed: String(localized: "Couldn't refresh \(app(slug)?.name ?? slug)'s tools"),
+                      retry: { await self.refreshTools(of: slug) }) { client in
             self.toolLists[slug] = try await client.tools(of: slug, refresh: true)
         }
     }
@@ -491,10 +619,12 @@ final class AppsAndToolsModel {
     /// Connects an app, another account (`alias`) or repairs one (`reconnect`), through the browser.
     func connect(_ slug: String, alias: String? = nil, reconnect account: ConnectorAccount? = nil) async {
         guard let client else {
-            message = String(localized: "\(gatewayName) isn't connected.")
+            say(.appsNotConnected(gateway: gatewayName))
             return
         }
         let isNewApp = app(slug) == nil
+        let name = app(slug)?.name ?? catalog.first { $0.slug == slug }?.name ?? slug
+        let again: @MainActor () async -> Void = { await self.connect(slug, alias: alias, reconnect: account) }
         signingIn = slug
         defer { signingIn = nil }
         do {
@@ -507,12 +637,14 @@ final class AppsAndToolsModel {
                 operation = try await follow(operation, with: client, patience: back == nil ? 4 : 30)
             }
             if operation.succeeded {
-                if isNewApp { await turnOffDestructiveTools(of: slug, with: client) }
-            } else if let detail = operation.targets.first?.detail, !detail.isEmpty {
-                message = detail
+                if isNewApp { await turnOffDestructiveTools(of: slug, named: name, with: client) }
+            } else if operation.isFinished {
+                say(.signIn(.refused(operation.targets.first?.detail ?? ""), to: name, gateway: gatewayName), retry: again)
+            } else {
+                say(.signIn(.cancelled, to: name, gateway: gatewayName), retry: again)
             }
         } catch {
-            message = ConnectorErrorReason.line(for: error)
+            say(.appsStep(error, headline: String(localized: "Couldn't connect \(name)"), gateway: gatewayName), retry: again)
         }
         await loadApps(client)
     }
@@ -531,12 +663,23 @@ final class AppsAndToolsModel {
     }
 
     /// A new app's destructive tools start off (`docs/connections.md` §3).
-    private func turnOffDestructiveTools(of slug: String, with client: ConnectionsClient) async {
-        guard let tools = try? await client.tools(of: slug), let policy = try? await client.policy(),
-              !policy.memberHasRule(for: slug) else { return }
-        let destructive = tools.tools.filter { $0.facet == .destructive }.map(\.slug)
-        guard !destructive.isEmpty else { return }
-        self.policy = try? await client.setPolicy(policy) { _ in .tools(connector: slug, disabled: destructive) }
+    private func turnOffDestructiveTools(of slug: String, named name: String, with client: ConnectionsClient) async {
+        do {
+            // A read that fails here would leave every destructive tool on, so it says so like the
+            // write does rather than giving up quietly.
+            let tools = try await client.tools(of: slug)
+            let policy = try await client.policy()
+            guard !policy.memberHasRule(for: slug) else { return }
+            let destructive = tools.tools.filter { $0.facet == .destructive }.map(\.slug)
+            guard !destructive.isEmpty else { return }
+            self.policy = try await client.setPolicy(policy) { _ in .tools(connector: slug, disabled: destructive) }
+        } catch {
+            // The app is connected either way; say its destructive tools are still on, and keep
+            // the policy the app had rather than forgetting it.
+            say(.appsStep(error, headline: String(localized: "Couldn't turn off \(name)'s destructive tools"),
+                          gateway: gatewayName),
+                retry: { await self.turnOffDestructiveTools(of: slug, named: name, with: client) })
+        }
     }
 
     /// The new name shows at once.
@@ -587,7 +730,8 @@ final class AppsAndToolsModel {
     }
 
     func test(_ server: String) async {
-        await perform("server:\(server)") { client in
+        await perform("server:\(server)", failed: String(localized: "Couldn't test \(server)"),
+                      retry: { await self.test(server) }) { client in
             self.serverTests[server] = try await client.testServer(server)
             await self.loadServers(client)
         }
@@ -601,7 +745,7 @@ final class AppsAndToolsModel {
 
     /// Writes a key, tests the server again and reloads open chats. The value isn't kept.
     func setKey(_ value: String, for server: McpServer, envVar: String?) async {
-        await perform("server:\(server.name)") { client in
+        await perform("server:\(server.name)", failed: String(localized: "Couldn't save the key for \(server.name)")) { client in
             try await client.setAPIKey(server: server.name, value: value, envVar: envVar)
             self.serverTests[server.name] = try await client.testServer(server.name)
             try? await client.reloadMCP()
@@ -624,7 +768,11 @@ final class AppsAndToolsModel {
     /// gateway, so the app polls and closes the browser when Hermes has the tokens. If the person
     /// closes the browser first, it keeps looking for a few seconds (they may have finished).
     func signIn(_ server: String) async -> Bool {
-        guard let client else { return false }
+        guard let client else {
+            say(.appsNotConnected(gateway: gatewayName))
+            return false
+        }
+        let again: @MainActor () async -> Void = { _ = await self.signIn(server) }
         signingIn = server
         defer { signingIn = nil }
         do {
@@ -641,6 +789,7 @@ final class AppsAndToolsModel {
                 case .pending:
                     if let closed = browser.at, Date.now.timeIntervalSince(closed) > 4 {
                         try? await client.cancelOAuth(server: server, flow: flow.sessionID)
+                        say(.signIn(.cancelled, to: server, gateway: gatewayName), retry: again)
                         return false
                     }
                 case .approved:
@@ -649,12 +798,12 @@ final class AppsAndToolsModel {
                     await loadServers(client)
                     return true
                 case .failed(let reason):
-                    message = reason
+                    say(.signIn(.refused(reason), to: server, gateway: gatewayName), retry: again)
                     return false
                 }
             }
         } catch {
-            message = error.localizedDescription
+            say(.signIn(.failed(error), to: server, gateway: gatewayName), retry: again)
             return false
         }
     }
@@ -662,14 +811,16 @@ final class AppsAndToolsModel {
     // MARK: Adding an MCP server
 
     /// Adds the server (once) and writes its keys, then tests it: the sheet's ✓ waits for a pass.
-    /// Returns the test, or `nil` when the add itself failed (the reason is in `message`).
+    /// Returns the test, or `nil` when the add itself failed (the reason is in `addProblem`, which
+    /// the sheet shows above its fields, keeping what was typed).
     func addAndTest(name: String, preset: String?, config: [String: JSONValue]?, keys: [String: String], alreadyAdded: Bool) async -> McpTestResult? {
         guard let client else {
-            message = String(localized: "\(gatewayName) isn't connected.")
+            addProblem = .appsNotConnected(gateway: gatewayName)
             return nil
         }
         busy.insert("add")
         defer { busy.remove("add") }
+        addProblem = nil
         do {
             if !alreadyAdded {
                 try await client.addServer(name: name, preset: preset, config: config)
@@ -681,7 +832,8 @@ final class AppsAndToolsModel {
             serverTests[name] = result
             return result
         } catch {
-            message = error.localizedDescription
+            addProblem = .appsStep(error, headline: String(localized: "Couldn't add \(name)"), gateway: gatewayName)
+            AccessibilityNotification.Announcement(Self.spoken(addProblem)).post()
             return nil
         }
     }
@@ -696,7 +848,13 @@ final class AppsAndToolsModel {
     /// Cancel after a test added it: the server goes again.
     func abandon(_ name: String) async {
         guard let client else { return }
-        try? await client.removeServer(name)
+        do {
+            try await client.removeServer(name)
+        } catch {
+            // The test added it, so a Cancel that couldn't take it out again leaves it listed: say so.
+            say(.appsStep(error, headline: String(localized: "Couldn't remove \(name)"), gateway: gatewayName),
+                retry: { await self.abandon(name) })
+        }
         serverTests[name] = nil
         await loadServers(client)
     }
@@ -712,15 +870,19 @@ final class AppsAndToolsModel {
         await change(\.pluginChanges, .update(changed), for: plugin.id,
                      refused: enabled ? String(localized: "Couldn't turn on \(plugin.name)") : String(localized: "Couldn't turn off \(plugin.name)")) { client in
             let result = try await client.togglePlugin(plugin.key, enable: enabled)
-            if let index = self.gatewayPlugins.firstIndex(where: { $0.id == plugin.id }) { self.gatewayPlugins[index].status = changed.status }
-            self.show(result, for: plugin.name)
+            if try self.wentThrough(result, enabled ? .turnOn : .turnOff, plugin: plugin.name) {
+                if let index = self.gatewayPlugins.firstIndex(where: { $0.id == plugin.id }) { self.gatewayPlugins[index].status = changed.status }
+                self.show(result, for: plugin.name)
+            }
             await self.loadPlugins(client)
         }
     }
 
     func install(catalogName: String, title: String) async {
-        await perform("install:\(catalogName)") { client in
+        await perform("install:\(catalogName)", failed: String(localized: "Couldn't install \(title)"),
+                      retry: { await self.install(catalogName: catalogName, title: title) }) { client in
             let result = try await client.installPlugin(catalogName: catalogName)
+            if let problem = result.problem(.install, plugin: title, gateway: self.gatewayName) { self.say(problem) }
             self.show(result, for: title, always: true)
             await self.loadPlugins(client)
             try? await client.reloadMCP()
@@ -728,27 +890,42 @@ final class AppsAndToolsModel {
         }
     }
 
+    /// Installs from a Git repository. A failure shows inside the sheet (`gitProblem`), which
+    /// stays open with what was typed; an alert would sit behind it.
     func install(repo: String, ref: String?) async -> Bool {
-        var installed = false
-        await perform("install:git") { client in
-            let result = try await client.installPlugin(repo: repo, ref: ref)
-            installed = result.ok
-            self.show(result, for: result.plugin?.name ?? repo, always: true)
-            await self.loadPlugins(client)
+        guard let client else {
+            gitProblem = .appsNotConnected(gateway: gatewayName)
+            return false
         }
-        return installed
+        busy.insert("install:git")
+        defer { busy.remove("install:git") }
+        gitProblem = nil
+        do {
+            let result = try await client.installPlugin(repo: repo, ref: ref)
+            gitProblem = result.problem(.install, plugin: repo, gateway: gatewayName)
+            show(result, for: result.plugin?.name ?? repo, always: true)
+            await loadPlugins(client)
+        } catch {
+            gitProblem = .appsStep(error, headline: String(localized: "Couldn't install \(repo)"), gateway: gatewayName)
+        }
+        if let gitProblem { AccessibilityNotification.Announcement(Self.spoken(gitProblem)).post() }
+        return gitProblem == nil
     }
 
     /// Updates; an update that asks for more access waits on the consent card.
     func update(_ plugin: HermesPlugin, accept: Bool = false) async {
-        await perform("plugin:\(plugin.key)") { client in
+        await perform("plugin:\(plugin.key)", failed: String(localized: "Couldn't update \(plugin.name)"),
+                      retry: { await self.update(plugin, accept: accept) }) { client in
             let result = try await client.updatePlugin(plugin.key, acceptCapabilities: accept)
             if result.consentRequired {
                 self.consent = UpdateConsent(plugin: plugin, lines: result.deltaLines)
                 return
             }
             self.consent = nil
-            if !result.ok, let error = result.error { self.message = error }
+            if let failure = result.failure {
+                self.say(failure.kind == .refused ? .pluginUpdateRefused(result.error, plugin: plugin.name)
+                         : .pluginStep(failure.doing(.update), plugin: plugin.name, gateway: self.gatewayName))
+            }
             self.show(result, for: plugin.name)
             await self.loadPlugins(client)
         }
@@ -757,8 +934,8 @@ final class AppsAndToolsModel {
     /// The plugin leaves the list at once.
     func remove(_ plugin: HermesPlugin) async {
         await change(\.pluginChanges, .remove, for: plugin.id, refused: String(localized: "Couldn't remove \(plugin.name)")) { client in
-            _ = try await client.removePlugin(plugin.key)
-            self.gatewayPlugins.removeAll { $0.id == plugin.id }
+            let result = try await client.removePlugin(plugin.key)
+            if try self.wentThrough(result, .remove, plugin: plugin.name) { self.gatewayPlugins.removeAll { $0.id == plugin.id } }
             await self.loadPlugins(client)
             try? await client.reloadMCP()
             await self.loadServers(client)
@@ -769,27 +946,79 @@ final class AppsAndToolsModel {
     func saveSettings(_ plugin: HermesPlugin, values: [String: JSONValue]) async {
         let changed = plugin.withValues(values)
         await change(\.pluginChanges, .update(changed), for: plugin.id, refused: String(localized: "Couldn't change \(plugin.name)'s settings")) { client in
-            _ = try await client.savePluginSettings(plugin.key, values: values)
-            if let index = self.gatewayPlugins.firstIndex(where: { $0.id == plugin.id }) { self.gatewayPlugins[index] = changed }
+            let result = try await client.savePluginSettings(plugin.key, values: values)
+            if try self.wentThrough(result, .change, plugin: plugin.name),
+               let index = self.gatewayPlugins.firstIndex(where: { $0.id == plugin.id }) {
+                self.gatewayPlugins[index] = changed
+            }
             await self.loadPlugins(client)
         }
     }
 
     /// A secret setting goes to the gateway's `.env` (`PUT /api/env`); the app keeps nothing.
     func saveSecret(_ value: String, env: String, for plugin: HermesPlugin) async {
-        guard let roster else { return }
+        guard let roster else {
+            say(.appsNotConnected(gateway: gatewayName))
+            return
+        }
         busy.insert("plugin:\(plugin.key)")
         defer { busy.remove("plugin:\(plugin.key)") }
         do {
             try await roster.setEnv(key: env, value: value, profile: profileName)
             if let client { await loadPlugins(client) }
         } catch {
-            message = error.localizedDescription
+            say(.pluginSecret(error, key: env, gateway: gatewayName))
         }
     }
 
+    /// A step that didn't go through, queued for the alert as its row in `docs/errors.md` §11
+    /// words it: what didn't happen, then why. `retry` runs the step again from Try Again or
+    /// Check Again, which show only where the row offers them.
+    func say(_ problem: Problem, retry: (@MainActor () async -> Void)? = nil) {
+        let asks = problem.actions.contains(.tryAgain) || problem.actions.contains(.checkAgain)
+        notes.append(AppsNote(problem: problem, retry: asks ? retry : nil))
+        AccessibilityNotification.Announcement(Self.spoken(problem)).post()
+    }
+
+    /// A link's catalog plugin opens its review, which is the consent (`docs/plugins.md` §5):
+    /// the link never installs. One the catalog hasn't got says so (`plugin.notInCatalog`), with
+    /// Check Again to look it up again.
+    func openReview(ofCatalogPlugin name: String) async {
+        let found = await workspace?.pluginHub.lookUp(name)
+        guard !Task.isCancelled else { return }
+        if let found {
+            route = .review(.catalog(found))
+        } else if let problem = workspace?.pluginHub.lookUpProblems[name] {
+            // Hermes couldn't be asked, which isn't the same as the catalog not having it.
+            say(problem) { await self.openReview(ofCatalogPlugin: name) }
+        } else {
+            say(.notInCatalog(name)) { await self.openReview(ofCatalogPlugin: name) }
+        }
+    }
+
+    /// The alert has closed on the note it showed; the next one, if any, shows.
+    func dismissNote(_ note: AppsNote) {
+        notes.removeAll { $0.id == note.id }
+    }
+
+    private static func spoken(_ problem: Problem?) -> String {
+        guard let problem else { return "" }
+        return [problem.message, problem.cause].compactMap { $0 }.joined(separator: " ")
+    }
+
+    /// One rule for a step's answer on every plugin page (`docs/errors.md` §11.3
+    /// `plugin.manageIgnored`): a refusal throws, so the change goes back with Hermes's words; a
+    /// missing `ok` is said as unknown and claims neither, and the list read after settles it.
+    private func wentThrough(_ result: PluginActionResult, _ verb: Problem.PluginVerb, plugin: String) throws -> Bool {
+        guard let failure = result.failure else { return true }
+        if failure.kind == .refused { throw failure.doing(verb) }
+        say(.pluginStep(failure.doing(verb), plugin: plugin, gateway: gatewayName))
+        return false
+    }
+
+    /// Notes only for a step that went through; one that didn't shows only its problem.
     private func show(_ result: PluginActionResult, for name: String, always: Bool = false) {
-        if result.hasNotes || (always && !(result.activation?.isEmpty ?? true)) {
+        if result.showsNotes(always: always) {
             pluginNotes = PluginNotes(pluginName: name, result: result)
         }
     }
@@ -815,6 +1044,14 @@ nonisolated struct ToolChoice: Identifiable, Sendable {
     var allowed: Bool
 
     static func id(_ tool: String, of app: String) -> String { "\(app)/\(tool)" }
+}
+
+/// A step in Apps & Tools that didn't go through, as the alert says it.
+struct AppsNote: Identifiable {
+    let id = UUID()
+    let problem: Problem
+    /// The step again, behind Try Again.
+    let retry: (@MainActor () async -> Void)?
 }
 
 /// When the person closed the sign-in browser, if they did.

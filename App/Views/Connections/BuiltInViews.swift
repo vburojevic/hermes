@@ -75,8 +75,12 @@ struct BuiltInTabSections: View {
         let main = rows(BuiltInToolsetInfo.main)
         let more = rows(BuiltInToolsetInfo.more)
         Section {
-            if let error = model.toolsetsError, model.toolsets.isEmpty {
-                Text(error).foregroundStyle(Theme.secondaryText)
+            if let problem = model.toolsetsError {
+                PluginProblemCard(problem: problem, gateway: model.gatewayName, workspace: model.workspace) { action in
+                    if action == .checkAgain { Task { await model.load() } }
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
             }
             ForEach(main) { toolset in
                 row(toolset)
@@ -86,6 +90,12 @@ struct BuiltInTabSections: View {
         } footer: {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Changes apply to new chats on \(model.gatewayName); open chats reload their tools.")
+                if model.keysUnread {
+                    // `docs/errors.md` §11.3 `tool.needsKey`: never "none needed" from a failed read.
+                    Text("Couldn't check keys on \(model.gatewayName), so a toolset that needs one may not say so.")
+                    Button("Check Again") { Task { await model.load() } }
+                        .buttonStyle(.borderless)
+                }
                 if !model.toolsetsWithoutKeys.isEmpty {
                     // `docs/setup.md` §4.5: on, but left out until a key is set.
                     Text("Hermes leaves out the tools of a toolset that needs a key until it has one.")

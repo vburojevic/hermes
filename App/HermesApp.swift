@@ -77,7 +77,9 @@ struct HermesApp: App {
         WindowGroup(id: Self.mainWindow) {
             Group {
                 #if DEBUG
-                if let page = UserDefaults.standard.string(forKey: "HERMES_GALLERY") {
+                if let page = DebugLaunch.problem {
+                    ProblemGallery(page: page)
+                } else if let page = UserDefaults.standard.string(forKey: "HERMES_GALLERY") {
                     DesignGallery(page: page)
                 } else {
                     RootView()
@@ -96,12 +98,17 @@ struct HermesApp: App {
             }
                 .environment(model)
                 #if os(macOS)
+                .environment(updater)
                 .frame(minWidth: 480, minHeight: 520)
                 #endif
         }
         #if os(iOS)
         .backgroundTask(.appRefresh(AppModel.refreshTask)) { [model] in
             await model.refreshInBackground()
+        }
+        // Bots added, renamed, hidden or removed reach the app icon's menu.
+        .onChange(of: model.botMessageShortcuts, initial: true) { _, shortcuts in
+            BotQuickActions.publish(shortcuts)
         }
         #endif
         .onChange(of: scenePhase) { _, phase in

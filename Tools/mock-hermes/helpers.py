@@ -15,7 +15,8 @@ Mock-only, to make every state easy to reach:
 - `subagent.spawn_requested` (Hermes builds it but its relay drops it) marks the fourth helper
   "waiting for a free slot", and `delegation.status` reports 3 concurrent children.
 - A steer containing "late" lands after the helper's last step (missed); one containing "reject"
-  is rejected.
+  is rejected; one containing "drop" fails with JSON-RPC's internal error, as a gateway that
+  broke mid-call answers.
 
 Chat triggers: a message containing "helpers" (or "swift 6") runs the four-helper team; "nested"
 runs a lead with three sub-helpers; add "slowly" to stretch the timings for screenshots.
@@ -218,6 +219,10 @@ def emit(helper, kind, extra=None):
     # Hermes leaves out falsy keys.
     payload = {k: v for k, v in payload.items() if v not in (None, "", [], {}) or k in ("task_index", "tool_count", "depth")}
     C.emit(helper["sid"], kind, payload)
+    # The push plugin hears Hermes's subagent_start and subagent_stop hooks: the chat's Live Activity
+    # counts its helpers (push.py).
+    if kind in ("subagent.start", "subagent.complete") and B.get("MOCK_PUSH_HELPER"):
+        B["MOCK_PUSH_HELPER"](helper["stored"], helper["id"], kind == "subagent.start")
 
 
 def run_team(sid, stored, helpers, scale, nested, delegation):
@@ -449,6 +454,8 @@ def subagent_steer(params):
     text = (params.get("text") or "").strip()
     if not text:
         raise rpc_error(4002, "text is required")
+    if "drop" in text.lower():
+        raise rpc_error(-32603, "Internal error")
     helper = find(params)
     if not helper or helper["status"] != "running" or not helper["accepting_steer"] or "reject" in text.lower():
         return {"status": "rejected", "subagent_id": params.get("subagent_id"), "text": text}

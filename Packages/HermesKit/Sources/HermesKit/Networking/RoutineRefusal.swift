@@ -1,0 +1,53 @@
+import Foundation
+
+/// Hermes's refusals of a routine's Run Now and Pause, in plain words (`docs/tasks.md` §1). Run Now
+/// is the dashboard's `POST /api/cron/jobs/{id}/trigger` (`hermes_cli/web_routers/cron.py`,
+/// `web_server_cron.py` `_run_cron_job_on_gateway`); Pause is `cron.manage`, whose tool refuses a
+/// finished routine with the same words the dashboard's 409 carries (`cron/jobs.py` `pause_job`).
+public enum RoutineRefusal: LocalizedError, Equatable, Sendable {
+    /// No gateway runs this Bot's routines: 503 `gateway_unavailable: gateway_<state>:<reason>`.
+    case gatewayNotRunning
+    /// The gateway took the request and never answered (503 `gateway_unavailable:
+    /// control_socket_no_answer`). Hermes doesn't retry it, so the run may still start.
+    case gatewayDidNotAnswer
+    /// A run is already going, or another scheduler claimed this one (409).
+    case alreadyRunning
+    /// The routine has finished and has no runs left to pause.
+    case finished
+
+    public var errorDescription: String? {
+        switch self {
+        case .gatewayNotRunning:
+            String(localized: "The gateway that runs this Bot's routines isn't running. Start it on the computer that runs Hermes, then try again.")
+        case .gatewayDidNotAnswer:
+            String(localized: "The gateway didn't answer in time. The run may still start, so check its runs before trying again.")
+        case .alreadyRunning:
+            String(localized: "It's already running.")
+        case .finished:
+            String(localized: "It has finished and has no runs left, so there's nothing to pause.")
+        }
+    }
+
+    /// Run Now's refusal, or nil when the error's own words are the best there are.
+    public static func runNow(_ error: any Error) -> RoutineRefusal? {
+        switch error {
+        case BackendClient.Failure.http(503, let detail?) where detail.hasPrefix("gateway_unavailable"):
+            detail.contains("control_socket_no_answer") ? .gatewayDidNotAnswer : .gatewayNotRunning
+        case BackendClient.Failure.http(409, let detail?) where detail.lowercased().contains("already running"):
+            .alreadyRunning
+        default:
+            nil
+        }
+    }
+
+    /// Pause's refusal, or nil when the error's own words are the best there are.
+    public static func pause(_ error: any Error) -> RoutineRefusal? {
+        let message: String? = switch error {
+        case HermesError.server(_, _, let message?): message
+        case BackendClient.Failure.http(409, let detail?): detail
+        default: nil
+        }
+        guard let message = message?.lowercased() else { return nil }
+        return message.hasPrefix("cannot pause") && message.contains("has finished") ? .finished : nil
+    }
+}

@@ -123,6 +123,23 @@ extension View {
     }
     #endif
 
+    /// The top bar never shrinks away while the content scrolls (`docs/design-to-swiftui.md` §6).
+    /// iOS 27 minimizes it on its own, and reads a chat opening at its newest message as a scroll
+    /// down, so the title could be gone before the person touched anything, and back only after
+    /// they scrolled up.
+    @ViewBuilder
+    func keepsTopBarShown() -> some View {
+        #if os(iOS)
+        if #available(iOS 27.0, *) {
+            toolbarMinimizationBehavior(.never, for: .navigationBar)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+
     /// A sheet whose only button closes it keeps its own horizontal bar on the outer display
     /// (`docs/iphone-duo-design.md` §2, call 7).
     @ViewBuilder

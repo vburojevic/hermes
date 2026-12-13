@@ -24,11 +24,40 @@ public struct AppPushClient: Sendable {
         }
     }
 
+    /// Whether the gateway reaches the push relay (`docs/errors.md` §13.1 `push.relay`). A plugin
+    /// that leaves the field out hasn't said, which is never the same as ok.
+    public enum RelayHealth: Sendable, Equatable {
+        case ok
+        /// The relay's own words, for Copy Details only.
+        case failing(String)
+        case unknown
+
+        /// `register`'s `relay`: "ok", "error: <why>", or missing.
+        static func registered(_ value: JSONValue?) -> RelayHealth {
+            guard let words = value?.stringValue else { return .unknown }
+            let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed == "ok" { return .ok }
+            let why = trimmed.hasPrefix("error:") ? String(trimmed.dropFirst(6)).trimmingCharacters(in: .whitespaces) : trimmed
+            return .failing(why)
+        }
+
+        /// `status`'s `relay_error`: null when the relay is fine, its words when it isn't, and
+        /// missing from a plugin that doesn't say.
+        static func status(_ value: JSONValue?) -> RelayHealth {
+            switch value {
+            case nil: .unknown
+            case .null?: .ok
+            case let value?:
+                value.stringValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .map { $0.isEmpty ? .ok : .failing($0) } ?? .unknown
+            }
+        }
+    }
+
     public struct Registration: Sendable, Equatable {
         public var installationID: String
         public var gatewayName: String
-        /// `ok`, or why the gateway can't reach the relay.
-        public var relay: String
+        public var relay: RelayHealth
         public var version: String?
     }
 
@@ -37,7 +66,7 @@ public struct AppPushClient: Sendable {
         public var registered: Bool
         public var open: Int
         public var installationID: String?
-        public var relayError: String?
+        public var relay: RelayHealth
         /// The last six hours' reads on any device (plugin 1.4.6; nil from older ones).
         public var reads: ReadMarks? = nil
     }
@@ -64,14 +93,25 @@ public struct AppPushClient: Sendable {
 
     /// Runs `/app-push <command> <json>` and returns the plugin's JSON answer.
     public func run(_ command: String, _ arguments: [String: JSONValue] = [:]) async throws -> JSONValue {
-        let encoded = try JSONEncoder().encode(JSONValue.object(arguments))
-        let arg = command + " " + (String(data: encoded, encoding: .utf8) ?? "{}")
         let result: JSONValue
         do {
-            result = try await transport("command.dispatch", ["name": .string("app-push"), "arg": .string(arg)])
+            result = try await transport("command.dispatch", try Self.dispatch(command, arguments))
         } catch where CommandDispatchSession.isCommandMissing(error) {
             throw Failure.notInstalled
         }
+        return try Self.answer(result)
+    }
+
+    /// The `command.dispatch` params for one `/app-push` command, for a caller that sends them
+    /// over a socket it only holds for the call.
+    public static func dispatch(_ command: String, _ arguments: [String: JSONValue]) throws -> [String: JSONValue] {
+        let encoded = try JSONEncoder().encode(JSONValue.object(arguments))
+        let arg = command + " " + (String(data: encoded, encoding: .utf8) ?? "{}")
+        return ["name": .string("app-push"), "arg": .string(arg)]
+    }
+
+    /// The plugin's one line of JSON from a `command.dispatch` result; a refusal throws.
+    public static func answer(_ result: JSONValue) throws -> JSONValue {
         guard let output = result["output"]?.stringValue,
               let line = output.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("{") }),
               let answer = JSONValue.parse(Data(line.utf8))
@@ -125,7 +165,7 @@ public struct AppPushClient: Sendable {
         guard let id = answer["gateway"]?["id"]?.stringValue else { throw Failure.malformed }
         return Registration(
             installationID: id, gatewayName: answer["gateway"]?["name"]?.stringValue ?? "",
-            relay: answer["relay"]?.stringValue ?? "ok", version: answer["version"]?.stringValue
+            relay: .registered(answer["relay"]), version: answer["version"]?.stringValue
         )
     }
 
@@ -208,13 +248,47 @@ public struct AppPushClient: Sendable {
         return Int(answer["open"]?.doubleValue ?? 0)
     }
 
-    /// A Live Activity started (`token`) or ended (`nil`) for a chat.
-    public func setActivity(deviceID: String, token: String?, sessionID: String?, activityID: String?) async throws {
+    /// A Live Activity started (`token`) or ended (`nil`) for a chat, or, from plugin 1.5.0, for a
+    /// card a Bot picked up (`cardID`, an activity a push started).
+    public func setActivity(deviceID: String, token: String?, sessionID: String?, activityID: String?,
+                            cardID: String? = nil) async throws {
+        _ = try await run("activity", Self.activityArguments(deviceID: deviceID, token: token, sessionID: sessionID,
+                                                             activityID: activityID, cardID: cardID))
+    }
+
+    public static func activityArguments(deviceID: String, token: String?, sessionID: String?, activityID: String?,
+                                         cardID: String?) -> [String: JSONValue] {
         var args: [String: JSONValue] = ["device_id": .string(deviceID)]
         if let token { args["token"] = .string(token) }
         if let sessionID { args["session_id"] = .string(sessionID) }
         if let activityID { args["activity_id"] = .string(activityID) }
-        _ = try await run("activity", args)
+        if let cardID { args["card_id"] = .string(cardID) }
+        return args
+    }
+
+    /// The first plugin that starts Board work's Live Activity by push (`start_token`, #205).
+    public static let boardWorkVersion = "1.5.0"
+
+    /// Whether the plugin takes a push-to-start token and starts Board work's Live Activity. An
+    /// older one reads `activity` without `token` as "the turn's activity ended", so the app never
+    /// sends it one: Settings shows the plugin update instead (`docs/notifications.md` §5).
+    public static func startsBoardWork(pluginVersion: String?) -> Bool {
+        pluginVersion.map { AppPlugin.version($0, isAtLeast: boardWorkVersion) } ?? false
+    }
+
+    /// Whether Settings offers the push plugin update for Board work: only when the version the
+    /// app installs (`pinned`) starts it and the installed one doesn't. Until the pin reaches
+    /// `boardWorkVersion` there is nothing to install, so the gateway's row stays as it is
+    /// (`docs/notifications.md` §5).
+    public static func offersBoardWorkUpdate(installed: String?, pinned: String = AppPlugin.push.version) -> Bool {
+        startsBoardWork(pluginVersion: pinned) && !startsBoardWork(pluginVersion: installed)
+    }
+
+    /// The push-to-start token for Board work (`start_token`), or nil to stop: the plugin then
+    /// starts no Live Activity on this device. `appID` is the app's id for this gateway, which the
+    /// activity names so the widget opens it with this gateway's keys.
+    public static func startTokenArguments(deviceID: String, token: String?, appID: UUID) -> [String: JSONValue] {
+        ["device_id": .string(deviceID), "start_token": .string(token ?? ""), "app_id": .string(appID.uuidString)]
     }
 
     public func status(deviceID: String) async throws -> Status {
@@ -224,7 +298,7 @@ public struct AppPushClient: Sendable {
             registered: answer["registered"]?.boolValue ?? false,
             open: Int(answer["open"]?.doubleValue ?? 0),
             installationID: answer["gateway"]?["id"]?.stringValue,
-            relayError: answer["relay_error"]?.stringValue,
+            relay: .status(answer["relay_error"]),
             reads: Self.reads(in: answer)
         )
     }

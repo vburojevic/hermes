@@ -27,3 +27,22 @@ struct ConnectionStatusPlacementTests {
         #expect(!placement.showsSubtitle)
     }
 }
+
+@Suite("Sidebar footer placement")
+struct SidebarFooterPlacementTests {
+    @Test func belowTheAccessibilitySizesTheFooterStaysPinned() {
+        // The Duo's unfolded display and the iPad at the default size (`duoInnerLandscape`).
+        #expect(SidebarFooterPlacement(isAccessibilitySize: false) == .pinned)
+    }
+
+    @Test func atTheAccessibilitySizesTheFooterIsTheLastRow() {
+        // The Duo's unfolded display at AX5 had 15 of its 669 points left for the list.
+        #expect(SidebarFooterPlacement(isAccessibilitySize: true) == .lastRow)
+    }
+
+    @Test func statesJoinTheListOnlyWhereTheFooterDoes() {
+        // Drawn over the list at AX5, "Bots are offline" covered All Bots, New Bot and Tasks.
+        #expect(SidebarFooterPlacement(isAccessibilitySize: true).showsStatesInList)
+        #expect(!SidebarFooterPlacement(isAccessibilitySize: false).showsStatesInList)
+    }
+}

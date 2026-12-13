@@ -81,7 +81,7 @@ struct PluginOffersTests {
 
     @Test func presenceFromTheSurvey() async {
         let rows: [String: [HermesPlugin]] = ["ada": [row("hermes-app-widgets", status: "not enabled")]]
-        let survey = await AppPluginsSurvey.read(profiles: ["default", "ada"], plugins: [.widgets, .push]) { rows[$0] ?? [] }
+        let survey = await AppPluginsSurvey.read(profiles: ["default", "ada"], plugins: [.widgets, .push], gateway: "Studio") { rows[$0] ?? [] }
         #expect(AppPluginPresence(survey.entries(for: .widgets)) == .off)
         #expect(AppPluginPresence(survey.entries(for: .push)) == .missing)
     }

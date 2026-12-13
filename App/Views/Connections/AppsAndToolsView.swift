@@ -151,12 +151,7 @@ struct AppsAndToolsView: View {
         router?.pluginInstallRequest = nil
         model.tab = .plugins
         for _ in 0..<40 where !model.hasLoaded { try? await Task.sleep(for: .milliseconds(250)) }
-        // The review is the consent (`docs/plugins.md` §5): the link opens it, never installs.
-        if let workspace = model.workspace, let found = await workspace.pluginHub.lookUp(name) {
-            model.route = .review(.catalog(found))
-        } else {
-            model.message = String(localized: "\(name) isn't in the Hermes catalog.")
-        }
+        await model.openReview(ofCatalogPlugin: name)
     }
 
     /// `plugins:catalog`, `plugins:hidden`, `plugins:review:<catalog name>`, `plugins:app:<name>`
@@ -313,6 +308,11 @@ struct OfflineNote: View {
                      : (model.hasLoaded ? String(localized: "Showing what it had last. Changes wait until it's back.") : String(localized: "Its apps and tools show when it's back.")))
                     .font(.footnote)
                     .foregroundStyle(Theme.secondaryText)
+                if !model.needsBotMode, let cause = model.offlineCause {
+                    Text(cause)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.secondaryText)
+                }
                 if model.needsBotMode, let workspace = model.workspace {
                     // `docs/setup.md` §4.1.
                     BotModeLinkButton(workspace: workspace)
@@ -332,16 +332,31 @@ struct OfflineNote: View {
 /// Alerts and cards every tab shares: errors, what a plugin action said.
 struct AppsAndToolsAlerts: ViewModifier {
     @Bindable var model: AppsAndToolsModel
+    @State private var settingUpBotMode = false
 
     func body(content: Content) -> some View {
         content
-            // One alert for both: what went wrong, or what was put back and why.
-            .alert(model.refusal?.title ?? model.message ?? "",
-                   isPresented: Binding(get: { model.refusal != nil || model.message != nil },
-                                        set: { if !$0 { model.refusal = nil; model.message = nil } })) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                if let refusal = model.refusal { Text(refusal.message) }
+            // One alert at a time for a step that didn't go through (`docs/errors.md` §11): what
+            // didn't happen, why, and the row's fixes. The next note shows once this one closes.
+            .alert(model.note?.problem.headline ?? "",
+                   isPresented: Binding(get: { model.note != nil },
+                                        set: { if !$0, let note = model.note { model.dismissNote(note) } }),
+                   presenting: model.note) { note in
+                noteButtons(note)
+            } message: { note in
+                Text([note.problem.explanation, note.problem.fallback].compactMap { $0 }.joined(separator: "\n\n"))
+            }
+            // Try Again on a restart that failed asks first while replies run.
+            .restartWarning($model.pendingRestart)
+            .sheet(isPresented: $settingUpBotMode) {
+                if let bot = model.workspace?.bot {
+                    NavigationStack {
+                        BotEditorView(mode: .edit(bot)) { settingUpBotMode = false }
+                    }
+                    #if os(macOS)
+                    .frame(width: 520).frame(minHeight: 420, idealHeight: 540)
+                    #endif
+                }
             }
             .sheet(item: $model.pluginNotes) { notes in
                 PluginNotesSheet(model: model, notes: notes)
@@ -350,5 +365,33 @@ struct AppsAndToolsAlerts: ViewModifier {
             .sheet(item: $model.addingKeyFor) { toolset in
                 ToolsetKeySheet(model: model, toolset: toolset)
             }
+    }
+
+    /// The note's actions, in the row's order, with OK last. Try Again and Check Again run the
+    /// step again when it can be; Check Again otherwise reads the page again.
+    @ViewBuilder
+    private func noteButtons(_ note: AppsNote) -> some View {
+        let problem = note.problem
+        ForEach(problem.actions, id: \.self) { action in
+            switch action {
+            case .tryAgain:
+                if let retry = note.retry { Button(action.title) { Task { await retry() } } }
+            case .checkAgain:
+                Button(action.title) { Task { await (note.retry ?? model.load)() } }
+            case .setUpBotMode:
+                if model.workspace != nil { Button(action.title) { settingUpBotMode = true } }
+            case .copySteps:
+                if !problem.fix.isEmpty {
+                    Button(action.title) {
+                        Pasteboard.copy(problem.fix.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n"))
+                    }
+                }
+            case .copyDetails:
+                if let detail = problem.detail { Button(action.title) { Pasteboard.copy(detail.text) } }
+            default:
+                EmptyView()
+            }
+        }
+        Button("OK", role: .cancel) {}
     }
 }

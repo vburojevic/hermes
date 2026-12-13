@@ -31,6 +31,56 @@ The first public beta, for iPhone, iPad and Mac.
   notifications, pairing links only Hermes opens, and content that can't approve commands or reach
   your network.
 
+### Build 2612120704 (December 12, 2026)
+
+- **Push:** open incomplete approval previews in the app
+- **Bots:** message a Bot from the Home Screen's quick actions
+- **Setup:** show gateway relay status and warn before restarting active chats
+- **Mac:** smoother panel transitions, lower streaming CPU, and bounded chat memory
+- **Mac:** keep the Routines toolbar button stable when resizing a narrow window
+- **Chat:** explain gateway storage, draining, and thread-move refusals in plain words
+- **Group chats:** edit members mid-chat, view reply tools, track teammates, and discard stopped turns
+- **Chats:** add subtle row separators and a running indicator rail
+
+### Build 2612110204 (December 11, 2026)
+
+- **Duo:** sheets open in the book's right half, the outer display's sheets use the side bar, VoiceOver reads times in full, and sidebar states and the footer stop covering rows
+- **Duo:** a Bot's chat keeps its title bar, and the Inspector opens as a column beside the chat even with the sidebar showing
+- **Setup:** Check Again tries a refused Bot Mode sign-in again
+- **Chat:** answering an approval in a chat with pictures reaches Hermes, and says so when it can't
+- **Bot Mode:** a failed reply says the provider's own words instead of "unknown"
+
+### Build 2612101442 (December 10, 2026)
+
+- **Errors:** every failure is diagnosed step by step and explained with its real cause and fix
+- **Errors:** approvals, helpers, processes, models and commands say what went wrong, why and how to fix it
+- **Inspector:** a localhost page that is offline, times out or can't be found says why instead of blaming the dev server
+- **Voice:** a Talk turn Hermes couldn't transcribe gives Hermes's refusal, and later words let it go
+- **Chat:** a failed reply says why once, and Hermes's refusal shows hidden characters in Up Next
+- **Connections:** a gateway, pairing, setup or Bot Mode failure says what happened, why and the fix
+- **Relay:** update ws to 8.23.1 through convex 1.51.2
+- **Bot Mode:** a refused sign-in stops reconnecting until Check Again or a new sign-in
+- **Connecting:** a key the Keychain can't read right now no longer shows as missing, and connects once it can
+- **Plugins:** the app moves push to 1.4.10 and widgets to 1.6.1, which read chats through Hermes's storage interface
+- **Talk:** saying stop interrupts a reply when the gateway transcribes
+
+### Build 2612100354 (December 10, 2026)
+
+- **Plugins:** push and widgets run on Hermes Agent 1.0.0 without the old session store
+
+### Build 2612092311 (December 9, 2026)
+
+- **iPhone and iPad:** Settings and the sidebar follow the window's size, and key hints a hardware keyboard
+- **Windows:** New Window shows only where Hermes can have a second window, and says so when the system refuses one
+- **iPhone Duo:** toolbars stand on the side in Back, pinned, then the rest order, with a symbol on every button
+- **iPhone Duo:** Talk and the Inspector fit each pose, and full-screen views run under the side bar
+- **Chat:** the composer and bottom bars stay clear of iPhone Duo's fold
+- **Chat:** on iPhone Duo a short bar shows one More and the Inspector by name
+- **Chat:** answering a Bot's question on Hermes v1 no longer comes back with not_found
+- **Widgets:** grids stay even across iPhone Duo's fold
+- **Groups:** group chats always show in the chat list, and an older Hermes says to update it
+- **Connections:** a gateway whose name can't be found says so, with the fix for a tailnet name
+
 ### Build 2612031310 (December 3, 2026)
 
 - **Bot Mode:** Messages reach the secondary Bot you selected

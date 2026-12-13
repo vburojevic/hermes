@@ -54,7 +54,8 @@ private struct TalkPage: View {
                         .frame(width: 402 * 0.86, height: 820 * 0.86, alignment: .topLeading)
                 }
                 VStack(alignment: .leading, spacing: 20) {
-                    TalkPanel(session: stages[0])
+                    // A problem state shows in the panel too, so both layouts can be checked.
+                    TalkPanel(session: stages.dropFirst(start).first { $0.problem != nil } ?? stages[0])
                     CallPill(session: stages[0])
                         .frame(width: 382)
                     CallSummaryCard(

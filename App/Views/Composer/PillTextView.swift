@@ -198,6 +198,9 @@ nonisolated final class PillStandIn: NSTextAttachment {
 /// The field itself: hardware keys, plain-form copy and pill-making paste, the query capsule
 /// and the placeholder.
 final class PillUITextView: UITextView {
+    /// The binding's focus. A field asked to focus before it's in a window (a chat opened from the
+    /// Home Screen) takes focus once it arrives.
+    var wantsFocus = false
     var onKey: ((ComposerKey) -> Bool)?
     var menuOpen = false
     var sendWithReturn = true
@@ -229,6 +232,16 @@ final class PillUITextView: UITextView {
         if subviews.first !== capsule { sendSubviewToBack(capsule) }
         if subviews.last !== emptyTextLabel { bringSubviewToFront(emptyTextLabel) }
         onLayout?()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if wantsFocus, window != nil, !isFirstResponder {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.wantsFocus, self.window != nil, !self.isFirstResponder else { return }
+                self.becomeFirstResponder()
+            }
+        }
     }
 
     override var keyCommands: [UIKeyCommand]? {
@@ -1353,6 +1366,7 @@ extension PillTextView: UIViewRepresentable {
         context.coordinator.apply(text: text, references: references, command: command)
         context.coordinator.updatePlaceholder()
         context.coordinator.updateCapsule()
+        view.wantsFocus = isFocused
         if isFocused, !view.isFirstResponder, view.window != nil {
             DispatchQueue.main.async { view.becomeFirstResponder() }
         } else if !isFocused, view.isFirstResponder {

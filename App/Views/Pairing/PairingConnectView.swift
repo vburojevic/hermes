@@ -20,13 +20,16 @@ struct PairingConnectView: View {
     @State private var access: GatewayAccessDraft?
     @State private var accessCheck: AccessCheck?
     @State private var showsAccess = false
+    /// Whether a VPN is up, so a Tailscale name that can't be found says MagicDNS isn't answering.
+    @State private var route: RouteWatcher?
     @FocusState private var focusesPassword: Bool
 
     private enum Phase: Equatable {
         case idle
         case connecting(AppModel.PairingStep)
         case connected
-        case failed(String, suggestion: String?, botModeFailed: Bool)
+        /// The cause's own row (`docs/errors.md` §6 `pair.botMode`, `pair.genericCatch`).
+        case failed(Problem, botModeFailed: Bool)
         /// An access gateway answered, not Hermes: pairing waits for its Access settings.
         case accessRefused(AccessRefusal)
     }
@@ -79,6 +82,7 @@ struct PairingConnectView: View {
         .sensoryFeedback(.success, trigger: celebrations)
         .onAppear {
             isUpdate = app.existingBot(for: link) != nil
+            if route == nil { route = RouteWatcher(label: "hermes.pairing.network") { _ in } }
             if needsPassword {
                 focusesPassword = true
             } else if connectsRightAway {
@@ -90,14 +94,18 @@ struct PairingConnectView: View {
                 }
             }
         }
-        .onDisappear { connectTask?.cancel() }
+        .onDisappear {
+            connectTask?.cancel()
+            route?.cancel()
+            route = nil
+        }
         .sheet(isPresented: $showsAccess) {
             accessSheet
         }
         .onChange(of: phase) { _, new in
             switch new {
-            case .failed(let message, _, _):
-                AccessibilityNotification.Announcement(message).post()
+            case .failed(let problem, _):
+                AccessibilityNotification.Announcement(problem.message).post()
             case .accessRefused(let refusal):
                 AccessibilityNotification.Announcement(refusal.title).post()
             case .connected:
@@ -157,18 +165,10 @@ struct PairingConnectView: View {
                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                 }
 
-                if case .failed(let message, let suggestion, _) = phase {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label(message, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(Theme.danger)
-                        if let suggestion {
-                            Text(suggestion)
-                                .font(.footnote)
-                                .foregroundStyle(Theme.secondaryText)
-                        }
+                if case .failed(let problem, let botModeFailed) = phase {
+                    ProblemHost(problem: problem, make: { presenter(for: $0, botModeFailed: botModeFailed) }) {
+                        ProblemCard(presenter: $0)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 18)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                 }
@@ -217,7 +217,7 @@ struct PairingConnectView: View {
 
     private var actions: some View {
         VStack(spacing: 12) {
-            if case .failed(_, _, true) = phase {
+            if case .failed(_, true) = phase {
                 Button("Connect Without Bot Mode") { connect(includingBotMode: false) }
                     .glassButton()
                     .controlSize(.large)
@@ -419,16 +419,42 @@ struct PairingConnectView: View {
                 dismiss()
             } catch is CancellationError {
             } catch let failure as AppModel.PairingFailure {
+                // A gateway that can't be reached may be one Local Network is off for (§5).
+                let failure = failure.step == .gateway
+                    ? AppModel.PairingFailure(step: .gateway, underlying: await LocalNetworkAccess.explaining(failure.underlying, reaching: link.gateway))
+                    : failure
                 guard !Task.isCancelled else { return }
                 phase = describe(failure)
             } catch {
+                let error = await LocalNetworkAccess.explaining(error, reaching: link.gateway)
                 guard !Task.isCancelled else { return }
-                phase = .failed(BotRoster.describe(error), suggestion: nil, botModeFailed: false)
+                phase = .failed(Problem.of(error, in: gatewayContext).inForm(botMode: false), botModeFailed: false)
             }
         }
     }
 
-    /// Says which part failed and what usually fixes it.
+    /// This gateway and this device, for the words of its problems.
+    private var gatewayContext: Problem.Context {
+        var context = Problem.Context(link.gateway, name: link.name, device: .current)
+        context.vpnUp = route?.vpnUp ?? false
+        return context
+    }
+
+    /// The error card's presenter: Check Again walks the ladder against the link's address and
+    /// key, and a ladder that finds nothing wrong pairs again. Bot Mode's Check Again pairs again.
+    private func presenter(for problem: Problem, botModeFailed: Bool) -> ProblemPresenter {
+        let retry: () -> Void = { connect() }
+        guard !botModeFailed else {
+            return ProblemPresenter(problem: problem, context: gatewayContext, onAction: { action in
+                if action == .checkAgain { retry() }
+            })
+        }
+        return ProblemPresenter(
+            problem: problem, url: link.gateway, context: gatewayContext,
+            environment: .gateway(link.gateway, apiKey: link.apiKey), onRecovered: retry)
+    }
+
+    /// Says which part failed, why and how to fix it, from the cause's own row.
     private func describe(_ failure: AppModel.PairingFailure) -> Phase {
         let host = link.gateway.host() ?? "the gateway"
         switch failure.step {
@@ -446,18 +472,14 @@ struct PairingConnectView: View {
                 }
                 return .accessRefused(refusal)
             }
-            let message = error?.errorDescription ?? BotRoster.describe(failure.underlying)
-            let suggestion = error?.recoverySuggestion
-                ?? String(localized: "Make sure this device can reach \(host): the same network, or Tailscale on.")
-            return .failed(message, suggestion: suggestion, botModeFailed: false)
+            let problem = error.map { Problem.of($0, in: gatewayContext) } ?? Problem.of(failure.underlying, in: gatewayContext)
+            return .failed(problem.inForm(botMode: false), botModeFailed: false)
         case .botMode:
-            return .failed(
-                String(localized: "Bot Mode: \(BotRoster.describe(failure.underlying))"),
-                suggestion: needsPassword
-                    ? String(localized: "Check the password, or connect without Bot Mode and sign in later.")
-                    : String(localized: "Check that hermes serve is running, or connect without Bot Mode for now."),
-                botModeFailed: true
-            )
+            var context = link.backend.map { Problem.Context($0.url, place: .backend, name: link.name, device: .current) }
+                ?? gatewayContext
+            context.vpnUp = route?.vpnUp ?? false
+            context.signIn = link.backend?.signIn
+            return .failed(Problem.of(failure.underlying, in: context).inForm(botMode: true), botModeFailed: true)
         }
     }
 }

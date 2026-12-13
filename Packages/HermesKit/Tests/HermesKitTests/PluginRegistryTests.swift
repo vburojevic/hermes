@@ -83,8 +83,27 @@ struct PluginRegistryTests {
     /// Push 1.4.9 runs on a Windows gateway host with 1.4.8's access, so the pin moved to it quietly.
     @Test func push149KeepsTheSameAccess() throws {
         let push = AppPlugin.push
-        #expect(push.version == "1.4.9" && push.minimumVersion == "1.4.9")
         let older = try #require(push.capabilities["1.4.8"]), newer = try #require(push.capabilities["1.4.9"])
+        #expect(!newer.widens(older))
+        #expect(newer == older)
+    }
+
+    /// Push 1.4.10 reads chat titles through Hermes's storage interface with 1.4.9's access, so the pin
+    /// moved to it quietly.
+    @Test func push1410KeepsTheSameAccess() throws {
+        let push = AppPlugin.push
+        let older = try #require(push.capabilities["1.4.9"]), newer = try #require(push.capabilities["1.4.10"])
+        #expect(!newer.widens(older))
+        #expect(newer == older)
+    }
+
+    /// Push 1.4.11 opens the app for an approval whose preview isn't the whole command, with 1.4.10's
+    /// access, so the pin moved to it quietly.
+    @Test func push1411KeepsTheSameAccess() throws {
+        let push = AppPlugin.push
+        #expect(push.version == "1.4.11" && push.minimumVersion == "1.4.11")
+        #expect(push.ref == "b53aacf061b8bdfbf51fc0954b0f45b324a01564")
+        let older = try #require(push.capabilities["1.4.10"]), newer = try #require(push.capabilities["1.4.11"])
         #expect(!newer.widens(older))
         #expect(newer == older)
     }
@@ -94,6 +113,15 @@ struct PluginRegistryTests {
     @Test func widgets160KeepsTheSameAccess() throws {
         let widgets = AppPlugin.widgets
         let older = try #require(widgets.capabilities["1.5.0"]), newer = try #require(widgets.capabilities["1.6.0"])
+        #expect(!newer.widens(older))
+        #expect(newer == older)
+    }
+
+    /// Widgets 1.6.1 reads a compacted chat's sessions through Hermes's storage interface with 1.6.0's
+    /// access, so its pin can move quietly.
+    @Test func widgets161KeepsTheSameAccess() throws {
+        let widgets = AppPlugin.widgets
+        let older = try #require(widgets.capabilities["1.6.0"]), newer = try #require(widgets.capabilities["1.6.1"])
         #expect(!newer.widens(older))
         #expect(newer == older)
     }
@@ -188,7 +216,7 @@ struct PluginRegistryTests {
     // MARK: Keeping current
 
     private func survey(_ rows: [String: [HermesPlugin]], plugins: [AppPlugin] = [.widgets]) async -> AppPluginsSurvey {
-        await AppPluginsSurvey.read(profiles: ["default", "ada", "ops"], plugins: plugins) { rows[$0] ?? [] }
+        await AppPluginsSurvey.read(profiles: ["default", "ada", "ops"], plugins: plugins, gateway: "Studio") { rows[$0] ?? [] }
     }
 
     @Test func aWideningPinWaitsForTheConsentCard() async {
@@ -225,6 +253,27 @@ struct PluginRegistryTests {
     /// Push 1.4.8 installed: 1.4.9 has the same access, so it updates without asking.
     @Test func push149MovesQuietlyFrom148() async {
         let survey = await survey(["default": [row("hermes-app-push", version: "1.4.8")]], plugins: [.push])
+        #expect(survey.held().isEmpty)
+        #expect(survey.plan().map(\.profile) == ["default", "ada", "ops"])
+    }
+
+    /// Push 1.4.9 installed: 1.4.10 has the same access, so it updates without asking.
+    @Test func push1410MovesQuietlyFrom149() async {
+        let survey = await survey(["default": [row("hermes-app-push", version: "1.4.9")]], plugins: [.push])
+        #expect(survey.held().isEmpty)
+        #expect(survey.plan().map(\.profile) == ["default", "ada", "ops"])
+    }
+
+    /// Push 1.4.10 installed: 1.4.11 has the same access, so it updates without asking.
+    @Test func push1411MovesQuietlyFrom1410() async {
+        let survey = await survey(["default": [row("hermes-app-push", version: "1.4.10")]], plugins: [.push])
+        #expect(survey.held().isEmpty)
+        #expect(survey.plan().map(\.profile) == ["default", "ada", "ops"])
+    }
+
+    /// Widgets 1.6.0 installed: 1.6.1 has the same access, so it updates without asking.
+    @Test func widgets161MovesQuietlyFrom160() async {
+        let survey = await survey(["default": [row("hermes-app-widgets", version: "1.6.0")]])
         #expect(survey.held().isEmpty)
         #expect(survey.plan().map(\.profile) == ["default", "ada", "ops"])
     }

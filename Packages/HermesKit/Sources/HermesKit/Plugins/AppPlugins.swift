@@ -177,21 +177,21 @@ public struct AppPluginsSurvey: Sendable, Hashable {
     }
 
     public let entries: [Entry]
-    /// Profiles whose plugins couldn't be read, with Hermes's message.
-    public let failures: [String: String]
+    /// Profiles whose plugins couldn't be read, and why (`docs/errors.md` §11.1 `plugin.gapFailed`).
+    public let failures: [String: PluginFailure]
 
-    public init(entries: [Entry], failures: [String: String] = [:]) {
+    public init(entries: [Entry], failures: [String: PluginFailure] = [:]) {
         self.entries = entries
         self.failures = failures
     }
 
     /// Reads every profile's plugins; one profile failing doesn't stop the others.
     public static func read(
-        profiles: [String], plugins: [AppPlugin] = AppPlugin.all,
+        profiles: [String], plugins: [AppPlugin] = AppPlugin.all, gateway: String,
         list: @Sendable (String) async throws -> [HermesPlugin]
     ) async -> AppPluginsSurvey {
         var entries: [Entry] = []
-        var failures: [String: String] = [:]
+        var failures: [String: PluginFailure] = [:]
         for profile in profiles {
             do {
                 let installed = try await list(profile)
@@ -200,7 +200,9 @@ public struct AppPluginsSurvey: Sendable, Hashable {
                     return Entry(profile: profile, plugin: plugin, state: plugin.state(in: installed), isOn: row?.isEnabled ?? false)
                 }
             } catch {
-                failures[profile] = error.localizedDescription
+                // A read stopped by its caller didn't fail: it says nothing about the profile.
+                if Task.isCancelled { break }
+                failures[profile] = .of(error, gateway: gateway, reading: true)
             }
         }
         return AppPluginsSurvey(entries: entries, failures: failures)
@@ -330,7 +332,8 @@ public enum AppPluginStatus: Sendable, Hashable {
     case off(profiles: [String])
     /// Installed everywhere; the gateway hasn't restarted since the root got it.
     case restartPending
-    /// Hermes's words: a profile that couldn't be read, or an install that didn't go through.
+    /// One line: a profile that couldn't be read ("Couldn't check plugins in scout"), or a step
+    /// that didn't go through, in Hermes's words or the connection's cause. Never Ready.
     case failed(String)
 
     public var isReady: Bool {
@@ -340,10 +343,16 @@ public enum AppPluginStatus: Sendable, Hashable {
     /// From what the last check found. Missing comes first, then older copies, then copies turned
     /// off, then a pending restart: each is what the person would fix next.
     public static func of(_ plugin: AppPlugin, in survey: AppPluginsSurvey, restartPending: Bool,
-                          installFailures: [String: String] = [:]) -> AppPluginStatus {
+                          installFailures: [String: PluginFailure] = [:],
+                          title: (String) -> String = { $0 }) -> AppPluginStatus {
         if let failure = installFailures.merging(survey.failures, uniquingKeysWith: { first, _ in first })
             .sorted(by: { $0.key < $1.key }).first {
-            return .failed(failure.value)
+            // A survey failure is a read, refused or not: say which profile couldn't be checked,
+            // while Hermes's own words stay with the Profiles page's check (`docs/errors.md` §11.1).
+            if failure.value.kind == .unread || installFailures[failure.key] == nil {
+                return .failed(String(localized: "Couldn't check plugins in \(title(failure.key))"))
+            }
+            return .failed(failure.value.line)
         }
         let entries = survey.entries(for: plugin)
         func profiles(_ match: (AppPluginState) -> Bool) -> [String] { entries.filter { match($0.state) }.map(\.profile) }

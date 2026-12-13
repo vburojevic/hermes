@@ -26,7 +26,8 @@ final class LearnedModel {
     /// Archived skills (`/curator list-archived`); nil until Tidying asked.
     private(set) var archived: [String]?
     private(set) var isLoading = false
-    private(set) var loadError: String?
+    /// Why the graph didn't load while none is shown: `learned.load` (`docs/errors.md` §14.4).
+    private(set) var loadFailure: (problem: Problem, context: Problem.Context)?
     /// A tidy started from here is running.
     private(set) var isTidying = false
     /// Skills with a /curator call in flight.
@@ -90,7 +91,7 @@ final class LearnedModel {
 
     func load() async {
         guard let backend else {
-            loadError = String(localized: "What Hermes learned is part of Bot Mode.")
+            // The page shows Turn On Bot Mode before it would read this.
             return
         }
         // Bot Mode still connecting: the page loads when it's up (`task(id: isOnline)`).
@@ -105,9 +106,12 @@ final class LearnedModel {
             }
             if let creationDates { fresh = fresh.applyingCreationDates(creationDates) }
             if fresh != graph { graph = fresh }
-            loadError = nil
+            loadFailure = nil
         } catch {
-            if graph == nil { loadError = (error as? HermesError)?.errorDescription ?? error.localizedDescription }
+            if graph == nil {
+                let context = workspace.problemContext(for: error)
+                loadFailure = (Problem.learnedLoad(error, learner: learnerName, refreshing: false, in: context), context)
+            }
         }
         async let status = try? backend.curatorStatus(profile: profile)
         async let latest = try? backend.latestCuratorReport(profile: profile)
@@ -220,7 +224,7 @@ final class LearnedModel {
                 message = reply.message.isEmpty ? String(localized: "\(gatewayName) didn't change it.") : reply.message
             }
         } catch {
-            if pinChanges.isNewest(token, for: skill.id) { message = Self.describe(error) }
+            if pinChanges.isNewest(token, for: skill.id) { message = describe(error) }
         }
         await load()
         pinChanges.settle(token, for: skill.id)
@@ -239,7 +243,7 @@ final class LearnedModel {
             await load()
             if archived != nil { await loadArchived() }
         } catch {
-            message = String(localized: "Couldn't archive \(skill.label). \(Self.describe(error))")
+            message = String(localized: "Couldn't archive \(skill.label). \(describe(error))")
         }
     }
 
@@ -256,7 +260,7 @@ final class LearnedModel {
                     restoredNames.remove(name)
                 }
             } catch {
-                failures.append(Self.describe(error))
+                failures.append(describe(error))
                 restoredNames.remove(name)
             }
         }
@@ -286,7 +290,7 @@ final class LearnedModel {
             skillTexts[skill.id] = content
             return nil
         } catch {
-            return Self.describe(error)
+            return describe(error)
         }
     }
 
@@ -343,7 +347,7 @@ final class LearnedModel {
             try await backend.setCuratorPaused(paused, profile: profile)
         } catch {
             curator?.paused = !paused
-            message = Self.describe(error)
+            message = describe(error)
         }
         if let fresh = try? await backend.curatorStatus(profile: profile) { curator = fresh }
     }
@@ -360,7 +364,7 @@ final class LearnedModel {
             try await backend.updateConfig(.object(["curator": .object(["enabled": .bool(true)])]), profile: profile)
             try await backend.setCuratorPaused(false, profile: profile)
         } catch {
-            message = Self.describe(error)
+            message = describe(error)
         }
         if let fresh = try? await backend.curatorStatus(profile: profile) { curator = fresh }
     }
@@ -373,7 +377,7 @@ final class LearnedModel {
         do {
             try await backend.runCurator(profile: profile)
         } catch {
-            message = Self.describe(error)
+            message = describe(error)
             return
         }
         // A curator pass reviews with a model: minutes, not seconds.
@@ -474,10 +478,10 @@ final class LearnedModel {
         return reply["output"]?.stringValue ?? reply["message"]?.stringValue ?? ""
     }
 
-    static func describe(_ error: any Error) -> String {
-        if let error = error as? HermesError, let description = error.errorDescription { return description }
-        if let error = error as? GatewayRPCError { return error.message }
-        return error.localizedDescription
+    /// Hermes's words when it refused, otherwise the error's short cause (`docs/errors.md` §14.4
+    /// `learned.change`), never a system error's text.
+    func describe(_ error: any Error) -> String {
+        Problem.changeCause(error, in: workspace.problemContext(for: error))
     }
 }
 

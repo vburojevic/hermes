@@ -27,6 +27,12 @@ public struct LiveTurn: Sendable, Equatable {
     /// Reload may find cut off (`AssistantTurn.settledAfterLoss`).
     public private(set) var cutOff: Set<String> = []
 
+    /// Whether this is `runID`'s turn: its own, or a turn that never learned its run's id (a
+    /// session stream's `run.started` that didn't come), whose approvals name the run themselves.
+    public func isTurn(ofRun runID: String) -> Bool {
+        (self.runID ?? runID) == runID
+    }
+
     public init(id: String, sessionID: String?, startedAt: Date = .now) {
         self.turn = AssistantTurn(id: id, state: .streaming, startedAt: startedAt)
         self.sessionID = sessionID
@@ -139,7 +145,7 @@ public struct LiveTurn: Sendable, Equatable {
             flushNarration()
             turn.steps.append(.subagent(SubagentActivity(
                 id: id ?? "\(turn.id)-s\(turn.steps.count)",
-                goal: goal ?? "Subagent",
+                goal: goal ?? String(localized: "Subagent"),
                 status: .running
             )))
 
@@ -198,9 +204,13 @@ public struct LiveTurn: Sendable, Equatable {
         case .providerProblem(let problem):
             turn.providerProblem = problem
 
+        case .providerFailure(let failure):
+            turn.providerFailure = failure
+
         case .failed(let message):
             if turn.providerProblem == nil { turn.providerProblem = ProviderProblem.from(message: message) }
-            let fallback = pendingText.isEmpty ? "Hermes couldn't finish this reply." : "The reply was cut short."
+            let fallback = pendingText.isEmpty
+                ? String(localized: "Hermes couldn't finish this reply.") : String(localized: "The reply was cut short.")
             finish(.failed(message ?? fallback), now: now)
 
         case .held(let hold):
@@ -211,7 +221,7 @@ public struct LiveTurn: Sendable, Equatable {
             finish(.stopped, now: now)
 
         case .interrupted(let message):
-            finish(.failed(message ?? "The gateway restarted before the reply finished."), now: now)
+            finish(.failed(message ?? String(localized: "The gateway restarted before the reply finished.")), now: now)
 
         case .replayTruncated:
             needsReload = true
@@ -326,6 +336,28 @@ public struct LiveTurn: Sendable, Equatable {
         }
         return held
     }
+
+    /// When a running turn this device joins started. Hermes 1.0's session authority reports no
+    /// `turn_started_at` and stamps no time on its events, so the clock falls back to the stored
+    /// message the turn answers, when the chat ends with it (`docs/chat.md` §4a). A chat that ends
+    /// with a reply still in progress keeps that reply's own start (`joining`); otherwise `nil`,
+    /// and the clock starts now. The message's time is the gateway's clock, so one ahead of this
+    /// device's, or so old the turn more likely answers a message not stored yet, starts the clock
+    /// now rather than show a negative or absurd time.
+    public static func joinedStart(reported: Date?, items: [TranscriptItem], now: Date = .now) -> Date? {
+        if let reported { return reported }
+        let asked: Date?
+        switch items.last {
+        case .user(let entry)?: asked = entry.timestamp
+        case .notice(let notice)?: asked = notice.timestamp
+        default: asked = nil
+        }
+        guard let asked, asked <= now, now.timeIntervalSince(asked) <= joinedStartWindow else { return nil }
+        return asked
+    }
+
+    /// How old a stored message can be and still date the turn this device joins.
+    static let joinedStartWindow: TimeInterval = 6 * 60 * 60
 
     /// A turn this device joins while it runs (back from the background, a dropped stream,
     /// another device's turn). When the stored chat stops partway through a turn, that is this

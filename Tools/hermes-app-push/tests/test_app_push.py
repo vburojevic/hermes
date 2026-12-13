@@ -142,6 +142,15 @@ def relay_allowlists() -> tuple[set[str], set[str]]:
     return set(re.findall(r'"([^"]+)"', titles)), set(re.findall(r'"([^"]+)"', categories))
 
 
+def relay_start_titles() -> set[str]:
+    """The loc-key titles the relay lets a push-to-start Live Activity show."""
+    path = PLUGIN_DIR.parents[1] / "Relay" / "convex" / "validate.ts"
+    if not path.is_file():
+        pytest.skip(f"the relay's allowlists aren't checked out beside the plugin ({path})")
+    titles = re.search(r"START_TITLES = new Set\(\[(.*?)\]\)", path.read_text(), re.S).group(1)
+    return set(re.findall(r'"([^"]+)"', titles))
+
+
 def test_every_notice_kind_is_one_the_relay_forwards(hermes):
     module = sys.modules[_core_module().__name__.rsplit(".", 1)[0] + ".notices"]
     titles, categories = relay_allowlists()
@@ -151,7 +160,8 @@ def test_every_notice_kind_is_one_the_relay_forwards(hermes):
     assert module.MEMORY in categories
 
 
-def wait_for(predicate, timeout=6.0):
+def wait_for(predicate, timeout=15.0):
+    # Generous: the first approval imports half of Hermes, and on a busy machine that alone took over 6 s.
     deadline = time.time() + timeout
     while time.time() < deadline:
         found = predicate()
@@ -159,6 +169,15 @@ def wait_for(predicate, timeout=6.0):
             return found
         time.sleep(0.05)
     raise AssertionError("timed out waiting")
+
+
+def gateway_wait():
+    """``_await_gateway_decision``, which Hermes Agent 1.0.0 moved to ``approval.gateway_wait``."""
+    try:
+        from approval.gateway_wait import _await_gateway_decision
+    except ImportError:  # Hermes before 1.0.0
+        from tools.approval_gateway_wait import _await_gateway_decision
+    return _await_gateway_decision
 
 
 def pushes_for(token, push_type=None):
@@ -205,7 +224,7 @@ def test_register_status_and_bad_input(hermes):
     status = json.loads(handler('status {"device_id": "dev-status"}'))
     assert status["registered"] and status["relay_registered"] and status["gateway"]["name"] == "Test Mac"
     manifest = re.search(r"^version: (\S+)$", (PLUGIN_DIR / "plugin.yaml").read_text(), re.M).group(1)
-    assert status["version"] == manifest == "1.4.9"  # VERSION in core.py and plugin.yaml move together
+    assert status["version"] == manifest == "1.5.0"  # VERSION in core.py and plugin.yaml move together
     assert status["preferences"]["tasks"] == "all" and status["preferences"]["bots"] == "mentions"
     bad = json.loads(handler('register {"device_id": "x", "token": "zz"}'))
     assert bad["ok"] is False and "malformed" in bad["error"]
@@ -219,7 +238,7 @@ def test_approval_notifies_with_request_id_and_withdraws_when_answered(hermes):
     _, handler = hermes
     key, token = make_device(handler, "approver")
     from tools import approval
-    from tools.approval_gateway_wait import _await_gateway_decision
+    _await_gateway_decision = gateway_wait()
     session = "20261014_approval_test"
     command = f"curl -H 'Authorization: Bearer {SECRET}' https://example.com/deploy"
     result = {}
@@ -233,7 +252,9 @@ def test_approval_notifies_with_request_id_and_withdraws_when_answered(hermes):
     content = opened(key, push)
     assert content["kind"] == "approval" and content["request_id"] == pending[0]["request_id"]
     assert push["collapse_id"] == content["request_id"]
-    assert push["payload"]["aps"]["category"] == "APPROVAL"
+    # The credential is redacted, so the notice can't carry the command exactly: it only opens the card.
+    assert push["payload"]["aps"]["category"] == "OPEN"
+    assert content["command_is_exact"] is False and content["command"].endswith("…")
     assert push["payload"]["aps"]["interruption-level"] == "time-sensitive"
     assert push["expiration"] >= time.time()
     assert content["choices"][0] == "once" and "deny" in content["choices"]
@@ -256,7 +277,7 @@ def test_a_memory_save_request_has_its_own_category(hermes):
     _, handler = hermes
     key, token = make_device(handler, "memory")
     from tools import approval
-    from tools.approval_gateway_wait import _await_gateway_decision
+    _await_gateway_decision = gateway_wait()
     session = "20261016_memory_test"
     result = {}
     worker = threading.Thread(target=lambda: result.update(_await_gateway_decision(
@@ -266,7 +287,7 @@ def test_a_memory_save_request_has_its_own_category(hermes):
     worker.start()
     push = wait_for(lambda: next(iter(pushes_for(token, "alert")), None))
     content = opened(key, push)
-    assert push["payload"]["aps"]["category"] == "MEMORY"
+    assert push["payload"]["aps"]["category"] == "MEMORY" and content["command_is_exact"] is True
     assert push["payload"]["aps"]["interruption-level"] == "active"
     assert content["title"] == "Hermes wants to remember something"
     assert content["body"] == "Vegetarian; avoids flights after 21:00."
@@ -277,13 +298,79 @@ def test_a_memory_save_request_has_its_own_category(hermes):
     assert result.get("choice") == "deny"
 
 
+@pytest.mark.parametrize(("command", "exact"), [("git status", True), ("git  status", False),
+                                               ("git status\n", False)])
+def test_only_an_exact_approval_preview_keeps_its_actions(hermes, command, exact):
+    """A command the notice carries exactly offers Allow (APPROVAL, and a Live Activity with its request
+    id). One whose whitespace the preview changed only opens the card, and ends in "…" for app builds
+    from before ``command_is_exact``."""
+    _, handler = hermes
+    device = "exact-" + command.encode().hex()
+    key, token = make_device(handler, device)
+    from tools import approval
+    _await_gateway_decision = gateway_wait()
+    session = "20261211_exact_" + command.encode().hex()
+    activity_token = os.urandom(40).hex()
+    handler("activity " + json.dumps({"device_id": f"dev-{device}", "token": activity_token, "session_id": session,
+                                      "activity_id": f"act-{device}"}))
+    worker = threading.Thread(target=lambda: _await_gateway_decision(
+        session, lambda data: None, {"command": command, "description": "Repository status",
+                                     "pattern_key": "git_status", "pattern_keys": ["git_status"]}))
+    worker.start()
+    push = wait_for(lambda: next(iter(pushes_for(token, "alert")), None))
+    content = opened(key, push)
+    activity = wait_for(lambda: next((p for p in pushes_for(activity_token, "liveactivity")
+                                      if p["payload"]["aps"]["content-state"]["phase"] == "needsYou"), None))
+    approval.resolve_gateway_approval(session, "deny", request_id=content["request_id"])
+    worker.join(5)
+    assert content["command_is_exact"] is exact
+    assert content["command"] == ("git status" if exact else "git status…")
+    assert push["payload"]["aps"]["category"] == ("APPROVAL" if exact else "OPEN")
+    assert opened(key, activity).get("request_id") == (content["request_id"] if exact else None)
+
+
+def test_an_approval_preview_says_whether_it_is_the_command(hermes):
+    """``command_is_exact`` is true only for a preview that is the command itself. Anything redaction,
+    whitespace or clipping changed, or an empty command, is open-only, and a non-empty preview ends in
+    "…" within the 600-byte limit."""
+    notices = sys.modules[_core_module().__name__.rsplit(".", 1)[0] + ".notices"]
+
+    def preview(command, description="d", **kwargs):
+        notice = notices.approval(request_id="r", session_id="s", chat="Chat", gateway_name="Test Mac",
+                                  command=command, description=description, choices=["once", "deny"],
+                                  expires_at=None, **kwargs)
+        return notice.extra["command"], notice.extra["command_is_exact"], notices.opens_only(notice)
+
+    assert preview("ls -la ./build") == ("ls -la ./build", True, False)
+    assert preview("echo wait…") == ("echo wait…", True, False)  # its own "…": the app still refuses Allow
+    assert preview(" ls") == ("ls…", False, True)
+    assert preview("ls\t-la") == ("ls -la…", False, True)
+    assert preview("cd /tmp\nrm -rf build") == ("cd /tmp rm -rf build…", False, True)
+    assert preview("") == ("", False, True)
+    redacted, exact, only = preview(f"curl -H 'Authorization: Bearer {SECRET}' https://example.com")
+    assert SECRET not in redacted and redacted.endswith("…") and (exact, only) == (False, True)
+    for command in ("x" * 601, "x" * 599 + " ", "é" * 300 + "\n", "é" * 700, "a" * 598 + "  b"):
+        shown, exact, only = preview(command)
+        assert len(shown.encode()) <= 600 and shown.endswith("…") and (exact, only) == (False, True), command
+    assert preview("x" * 600) == ("x" * 600, True, False)  # exactly at the limit: shown whole
+    assert preview("x" * 601)[0] == "x" * 597 + "…"
+    shown, exact, only = preview("Vegetarian;\n avoids flights.", description="Save to memory: add to user profile")
+    assert (shown, exact, only) == ("Vegetarian; avoids flights.…", False, True)
+    # A flagged command or a card fill stays open-only even when exact.
+    assert preview("ls", smart_denied=True)[1:] == (True, True)
+    assert preview("ls", surface="vault-payment")[1:] == (True, True)
+    # A notice built without the flag (as before it existed) is open-only too.
+    bare = notices.Notice(kind="approval", id="r", title="t", body="b", extra={"command": "ls"})
+    assert notices.opens_only(bare)
+
+
 def test_a_flagged_command_is_never_offered_allow_outside_the_app(hermes):
     """smart_denied: the alert goes out as OPEN (no Allow, even before the app's extension fills it in)
     and the Live Activity carries no request id (no Allow on the Lock Screen)."""
     _, handler = hermes
     key, token = make_device(handler, "flagged")
     from tools import approval
-    from tools.approval_gateway_wait import _await_gateway_decision
+    _await_gateway_decision = gateway_wait()
     session = "20261017_flagged_test"
     activity_token = os.urandom(40).hex()
     handler("activity " + json.dumps({"device_id": "dev-flagged", "token": activity_token, "session_id": session,
@@ -311,7 +398,7 @@ def test_a_card_fill_only_opens_the_chat(hermes):
     _, handler = hermes
     key, token = make_device(handler, "payment")
     from tools import approval
-    from tools.approval_gateway_wait import _await_gateway_decision
+    _await_gateway_decision = gateway_wait()
     session = "20261021_payment_test"
     activity_token = os.urandom(40).hex()
     handler("activity " + json.dumps({"device_id": "dev-payment", "token": activity_token, "session_id": session,
@@ -337,7 +424,7 @@ def test_a_card_fill_only_opens_the_chat(hermes):
 def test_approval_timeout_withdraws(hermes):
     _, handler = hermes
     key, token = make_device(handler, "timeout")
-    from tools.approval_gateway_wait import _await_gateway_decision
+    _await_gateway_decision = gateway_wait()
     session = "20261014_timeout_test"
     result = {}
     worker = threading.Thread(target=lambda: result.update(_await_gateway_decision(
@@ -425,6 +512,140 @@ def test_live_activity_updates(hermes):
     assert end["payload"]["aps"]["content-state"]["phase"] == "done" and "dismissal-date" in end["payload"]["aps"]
 
 
+def _push(handler):
+    """The copy Hermes's plugin manager loaded (configured with the relay): the one behind /app-push."""
+    return sys.modules[handler.__module__]._instance()
+
+
+def test_activity_takes_a_start_token_and_a_cards_activity(hermes):
+    _, handler = hermes
+    make_device(handler, "starter")
+    push = _push(handler)
+    start = os.urandom(40).hex()
+    app_id = "6f1c2a4e-1b2c-4d5e-8f90-0a1b2c3d4e5f"
+    answer = json.loads(handler("activity " + json.dumps({"device_id": "dev-starter", "start_token": start,
+                                                          "app_id": app_id})))
+    assert answer == {"ok": True, "version": "1.5.0"}
+    assert push.store.read()["start_tokens"]["dev-starter"]["app_id"] == app_id.upper()
+    for bad in ({"start_token": "not hex", "app_id": app_id}, {"start_token": start, "app_id": "home"},
+                {"start_token": start}):
+        assert not json.loads(handler("activity " + json.dumps({"device_id": "dev-starter", **bad})))["ok"]
+    # An empty token turns Board work off on this device.
+    assert json.loads(handler("activity " + json.dumps({"device_id": "dev-starter", "start_token": ""})))["ok"]
+    assert "dev-starter" not in push.store.read()["start_tokens"]
+    # A card's activity, which a push started: kept by the card's id, beside the chat's own.
+    token = os.urandom(40).hex()
+    handler("activity " + json.dumps({"device_id": "dev-starter", "token": token, "card_id": "t_card1",
+                                      "activity_id": "act-card"}))
+    assert push.store.read()["card_activities"]["dev-starter"]["t_card1"]["token"] == token
+    assert not json.loads(handler("activity " + json.dumps({"device_id": "dev-starter", "token": token,
+                                                            "card_id": "a card with words"})))["ok"]
+    handler("activity " + json.dumps({"device_id": "dev-starter", "card_id": "t_card1"}))
+    assert "dev-starter" not in push.store.read()["card_activities"]
+    handler("unregister " + json.dumps({"device_id": "dev-starter"}))
+
+
+def test_board_work_starts_a_live_activity_and_ends_with_the_card(hermes, monkeypatch):
+    plugins, handler = hermes
+    push = _push(handler)
+    key, _ = make_device(handler, "board-work")
+    make_device(handler, "board-off", board_work=False)
+    starts = {name: os.urandom(40).hex() for name in ("board-work", "board-off")}
+    app_id = "6F1C2A4E-1B2C-4D5E-8F90-0A1B2C3D4E5F"
+    for name, start in starts.items():
+        assert json.loads(handler("activity " + json.dumps({"device_id": f"dev-{name}", "start_token": start,
+                                                            "app_id": app_id})))["ok"]
+    from hermes_cli import kanban_db
+    from hermes_cli.kanban_db_boards import create_board
+    from hermes_cli.kanban_db_connect import connect_closing
+    create_board("launch", name="Launch board")
+    with connect_closing(board="launch") as conn:
+        tid = kanban_db.create_task(conn, title="Rotate the staging keys", assignee="ada", board="launch")
+    plugins.invoke_hook("kanban_task_claimed", task_id=tid, board="launch", assignee="ada", run_id=1,
+                        profile_name="default")
+    started = wait_for(lambda: next(iter(pushes_for(starts["board-work"], "liveactivity")), None))
+    aps = started["payload"]["aps"]
+    assert started["topic"] == "co.caffeinatedcode.hermes.dev.push-type.liveactivity" and started["priority"] == 10
+    assert aps["event"] == "start" and aps["attributes-type"] == "TurnActivityAttributes"
+    assert aps["attributes"] == {"gatewayID": app_id, "gatewayName": "", "sessionID": "", "chatTitle": "",
+                                 "kind": "board", "cardID": tid}
+    assert aps["alert"] == {"title": {"loc-key": "A Bot picked up a card"}, "body": {"loc-key": "Open Hermes to see it."}}
+    state = opened(key, started)
+    assert state["kind"] == "board" and state["card_id"] == tid and state["title"] == "Rotate the staging keys"
+    assert state["board"] == "launch" and state["board_name"] == "Launch board" and state["bot"] == "Ada"
+    assert state["bot_face"] == "ada" and state["step"] == "Starting" and state["gateway"] == "Test Mac"
+    # The same claim heard twice (a gateway serving several profiles) starts one; Board work off starts none.
+    plugins.invoke_hook("kanban_task_claimed", task_id=tid, board="launch", assignee="ada", run_id=1)
+    time.sleep(0.5)
+    assert len(pushes_for(starts["board-work"], "liveactivity")) == 1
+    assert not pushes_for(starts["board-off"])
+    # The app hands over the started activity's token; the card's worker updates it as it works.
+    token = os.urandom(40).hex()
+    handler("activity " + json.dumps({"device_id": "dev-board-work", "token": token, "card_id": tid,
+                                      "activity_id": "act-board"}))
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_BOARD", "launch")
+    plugins.invoke_hook("pre_tool_call", tool_name="terminal", args={"command": "ls"}, session_id="worker-1")
+    working = opened(key, wait_for(lambda: next(iter(pushes_for(token, "liveactivity")), None)))
+    assert working["kind"] == "board" and working["card_id"] == tid and working["step"]
+    plugins.invoke_hook("subagent_start", parent_session_id="worker-1", child_session_id="worker-1-h1")
+    helped = opened(key, wait_for(lambda: len(pushes_for(token)) >= 2 and pushes_for(token)[-1]))
+    assert helped["helpers"] == 1
+    plugins.invoke_hook("subagent_stop", parent_session_id="worker-1", child_session_id="worker-1-h1")
+    wait_for(lambda: len(pushes_for(token)) >= 3)
+    # Waiting on the person: the activity says so and stays; nothing else alerts from it.
+    push.card_notice("card_needs_you", tid, "launch", "ada", "Which region first?")
+    asked = wait_for(lambda: len(pushes_for(token)) >= 4 and pushes_for(token)[-1])
+    assert asked["payload"]["aps"]["content-state"]["phase"] == "needsYou" and "alert" not in asked["payload"]["aps"]
+    assert opened(key, asked)["question"] == "Which region first?"
+    # Done: the card's outcome ends it, and the device forgets it.
+    plugins.invoke_hook("kanban_task_completed", task_id=tid, board="launch", assignee="ada", summary="Rotated.")
+    end = wait_for(lambda: next((p for p in pushes_for(token) if p["payload"]["aps"]["event"] == "end"), None))
+    done = opened(key, end)
+    assert done["phase"] == "done" and done["result"] == "moved to Done" and done["ok"] is True
+    assert "question" not in done and "step" not in done
+    assert tid not in (push.store.read()["card_activities"].get("dev-board-work") or {})
+    for name in starts:
+        handler("unregister " + json.dumps({"device_id": f"dev-{name}"}))
+
+
+def test_helpers_count_and_keep_the_chats_activity_alive(hermes):
+    plugins, handler = hermes
+    key, _ = make_device(handler, "helpers")
+    session = "20261213_helpers"
+    token = os.urandom(40).hex()
+    handler("activity " + json.dumps({"device_id": "dev-helpers", "token": token, "session_id": session,
+                                      "activity_id": "act-helpers"}))
+
+    def latest():
+        return opened(key, pushes_for(token)[-1])
+
+    plugins.invoke_hook("pre_llm_call", session_id=session, turn_id="help-1")
+    wait_for(lambda: pushes_for(token))
+    assert latest()["helpers"] == 0
+    plugins.invoke_hook("subagent_start", parent_session_id=session, child_session_id="help-a")
+    wait_for(lambda: latest().get("helpers") == 1)
+    # A helper's own helper counts for the chat it works for.
+    plugins.invoke_hook("subagent_start", parent_session_id="help-a", child_session_id="help-b")
+    wait_for(lambda: latest().get("helpers") == 2)
+    plugins.invoke_hook("post_llm_call", session_id=session, turn_id="help-1", assistant_response="Checked both servers.")
+    plugins.invoke_hook("on_session_end", session_id=session, turn_id="help-1", completed=True)
+    # The turn ended while helpers run: the activity keeps working, with no step of its own.
+    held = wait_for(lambda: len(pushes_for(token)) >= 4 and pushes_for(token)[-1])
+    assert held["payload"]["aps"]["event"] == "update"
+    assert opened(key, held)["phase"] == "working" and opened(key, held)["helpers"] == 2
+    assert "step" not in opened(key, held)
+    plugins.invoke_hook("subagent_stop", parent_session_id="help-a", child_session_id="help-b")
+    wait_for(lambda: latest().get("helpers") == 1)
+    assert not [p for p in pushes_for(token) if p["payload"]["aps"]["event"] == "end"]
+    # The last one stops: the activity ends with the turn's result.
+    plugins.invoke_hook("subagent_stop", parent_session_id=session, child_session_id="help-a")
+    end = wait_for(lambda: next((p for p in pushes_for(token) if p["payload"]["aps"]["event"] == "end"), None))
+    done = opened(key, end)
+    assert done["phase"] == "done" and done["result"] == "Checked both servers." and done["helpers"] == 0
+    handler("unregister " + json.dumps({"device_id": "dev-helpers"}))
+
+
 def test_cron_delivery_and_dead_tokens(hermes):
     _, handler = hermes
     key, token = make_device(handler, "cron", tasks="failures")
@@ -454,13 +675,18 @@ def test_relay_never_sees_content():
     blob = "\n".join(FakeRelay.raw)
     assert FakeRelay.raw, "no pushes were sent"
     for needle in (SECRET, "curl", "rm -rf", "apt-get", "Which branch", "Freed 12 GB", "Nightly backup", "disk full",
-                   "Test Mac", "Vegetarian"):
+                   "Test Mac", "Vegetarian", "Rotate the staging keys", "Launch board", "Which region first",
+                   "Checked both servers"):
         assert needle not in blob, f"{needle!r} reached the relay"
     allowed_titles, allowed_categories = relay_allowlists()
     for push in FakeRelay.pushes:
         aps = push["payload"].get("aps", {})
         alert = aps.get("alert")
-        if alert:
+        if alert and aps.get("event") == "start":
+            # Push-to-start names its alert by loc-key, which the relay checks on a list of its own.
+            assert alert["title"]["loc-key"] in relay_start_titles(), f"the relay refuses {alert['title']!r}"
+            assert "category" not in aps
+        elif alert:
             assert alert["title"] in allowed_titles, f"the relay refuses the title {alert['title']!r}"
             if push["push_type"] == "liveactivity":
                 assert "category" not in aps, "the relay refuses a category on a Live Activity"
@@ -616,7 +842,7 @@ def test_held_while_on_screen_then_sent_on_leaving(hermes):
     _, handler = hermes
     key, token = make_device(handler, "holder")
     from tools import approval
-    from tools.approval_gateway_wait import _await_gateway_decision
+    _await_gateway_decision = gateway_wait()
     session = "20261014_held"
     handler("presence " + json.dumps({"device_id": "dev-holder", "state": "foreground", "session_id": session}))
     worker = threading.Thread(target=lambda: _await_gateway_decision(
@@ -1423,6 +1649,54 @@ def reads_for(key, token):
     return [p for p in pushes_for(token, "background") if opened(key, p).get("kind") == "read"]
 
 
+class Chats:
+    """Creates, titles, deletes and archives chats in the session store as Hermes' own clients do, so its
+    ``on_session_delete`` fires. Hermes 0.23.4 and newer go through the storage interface (their ``hermes_state``
+    stand-in warns and has no archive); older ones through ``SessionDB``."""
+
+    def __init__(self):
+        try:
+            from persistence_assembly import open_persistence, profile_scope
+        except ImportError:
+            from hermes_state import SessionDB
+            self.db, self.store = SessionDB(db_path=HOME / "state.db"), None
+        else:
+            self.db, self.store = None, open_persistence(profile_scope(home=HOME))
+
+    def create(self, session_id, source="api_server", title=None):
+        if self.store is None:
+            self.db.create_session(session_id, source)
+            if title:
+                self.db.set_session_title(session_id, title)
+            return
+        from persistence.conversation.sessions import NewSession
+        self.store.sessions.create(NewSession(session_id=session_id, source=source))
+        if title:
+            self.store.sessions.set_title(session_id, title)
+
+    def delete(self, session_id) -> bool:
+        if self.store is None:
+            return self.db.delete_session(session_id)
+        import session_retention
+        from gateway.session_ingress_media import native_inputs_root
+        removed = self.store.sessions.delete(session_id, media_root=str(native_inputs_root()))
+        session_retention.after_sessions_removed(self.store, self.store.scope.profile_dir, removed,
+                                                 reason="delete", primary=session_id)
+        return bool(removed)
+
+    def archive(self, session_id) -> bool:
+        if self.store is None:
+            return self.db.set_session_archived(session_id, True)
+        import session_retention
+        change = self.store.sessions.set_archived(session_id, True)
+        session_retention.emit_session_deleted(self.store.scope.profile_dir, change.archived_ids, reason="archive",
+                                               primary=session_id)
+        return change.changed
+
+    def close(self):
+        (self.db or self.store).close()
+
+
 def read_times(body, kind="chats") -> dict:
     """A read push's (or notice's) ``read`` list of ``kind`` as {id: when it was read}."""
     return {key: at for key, at in body["read"][kind]}
@@ -1591,7 +1865,7 @@ def test_a_request_answered_elsewhere_comes_off_the_icon(reading):
     plugins, handler, push, later = reading
     key, token = make_device(handler, "asked-phone", reply_after=0)
     from tools import approval
-    from tools.approval_gateway_wait import _await_gateway_decision
+    _await_gateway_decision = gateway_wait()
     session = "20261021_badge_request"
     open_before = len(push.store.read()["requests"])
     presence(handler, "asked-phone", state="away", unread={"chats": [], "rooms": []}, listed={"chats": [session], "rooms": []},
@@ -1730,13 +2004,12 @@ def test_a_chat_deleted_or_archived_elsewhere_comes_off_the_badge(reading):
     it off every device's count, with a badge-only push and a read push so the app, woken, doesn't count it
     again. It once said 1 with nothing unread in the list until the app ran (plugin 1.4.7)."""
     plugins, handler, push, later = reading
-    from hermes_state import SessionDB
     key, token = make_device(handler, "gone-phone", reply_after=0)
     deleted, archived, kept, quiet = ("20261026_gone_deleted", "20261026_gone_archived", "20261026_gone_kept",
                                       "20261026_gone_quiet")
-    db = SessionDB(db_path=HOME / "state.db")
+    db = Chats()
     for session in (deleted, archived, kept, quiet):
-        db.create_session(session, "api_server")
+        db.create(session)
     counted = len(push.store.read()["requests"]) + 1
     presence(handler, "gone-phone", state="away", unread={"chats": [deleted], "rooms": []},
              listed={"chats": [deleted, archived, kept, quiet], "rooms": []}, badge=counted)
@@ -1744,7 +2017,7 @@ def test_a_chat_deleted_or_archived_elsewhere_comes_off_the_badge(reading):
     pushed = len(badges_for(token))
 
     # Deleted on the Mac, where the phone counted it unread as it left: the badge reaches what's left.
-    assert db.delete_session(deleted)
+    assert db.delete(deleted)
     assert push.store.read()["badges"]["dev-gone-phone"]["chats"] == []
     assert deleted not in push.store.read()["badges"]["dev-gone-phone"]["listed_chats"]
     assert later.delays(("badge", "dev-gone-phone")) == [3.0] and later.delays(("read", "dev-gone-phone")) == [3.0]
@@ -1761,7 +2034,7 @@ def test_a_chat_deleted_or_archived_elsewhere_comes_off_the_badge(reading):
     later.run()
     wait_for(lambda: badges_for(token)[-1]["payload"] == {"aps": {"badge": counted}})
     pushed = len(badges_for(token))
-    assert db.set_session_archived(archived, True)
+    assert db.archive(archived)
     record = push.store.read()["badges"]["dev-gone-phone"]
     assert record["chats"] == [] and archived not in record["listed_chats"]
     assert archived not in push.store.read()["delivered"]["dev-gone-phone"]["chats"]
@@ -1776,10 +2049,36 @@ def test_a_chat_deleted_or_archived_elsewhere_comes_off_the_badge(reading):
     # A chat no device counted or was sent anything for only leaves the lists: no read, no push.
     later.run()
     waiting = list(later.waiting)  # the archive's read push, waiting out the 30 s since the last one
-    assert db.delete_session(quiet)
+    assert db.delete(quiet)
     assert quiet not in push.store.read()["badges"]["dev-gone-phone"]["listed_chats"]
     assert quiet not in push.store.read()["reads"]["chats"]
     assert later.waiting == waiting
+    db.close()
+
+
+def test_a_notice_names_the_chat_by_its_title(reading):
+    """A notice names its chat by the title in Hermes' session store. Hermes 0.23.4 and newer read it through
+    the storage interface: their ``hermes_state`` stand-in has no title read, so chats once went untitled
+    there, and it warns that it goes away, so the plugin never loads it where the interface exists."""
+    plugins, handler, push, later = reading
+    key, token = make_device(handler, "titled-phone", reply_after=0)
+    titled, untitled = "20261209_titled_chat", "20261209_untitled_chat"
+    db = Chats()
+    db.create(titled, title="Garden plans")
+    db.create(untitled)
+    db.close()
+    push._titles.clear()
+
+    finish_turn(plugins, titled, "titled-1")
+    notice = wait_for(lambda: notices_for(key, token) and notices_for(key, token)[-1])
+    assert notice["title"] == "Garden plans"
+    assert push.chat_title(untitled) == ""
+    assert push.chat_title("20261209_no_such_chat") == ""
+    try:
+        import persistence_assembly  # noqa: F401
+    except ImportError:
+        return
+    assert "hermes_state" not in sys.modules and "hermes_state_registry" not in sys.modules
 
 
 def test_a_session_moved_to_another_profile_keeps_counting(reading):
@@ -1967,6 +2266,48 @@ def test_the_longest_approval_and_a_full_read_list_fit_the_relay(hermes):
     assert size(request) <= 4096 and len(opened(key, request)["command"].encode()) == 600
 
 
+def test_payload_fitting_makes_an_exact_approval_open_only_when_it_cuts_the_command(hermes, monkeypatch):
+    """A command the notice carried exactly, cut to fit the relay's limit, no longer arrives whole: the
+    sealed notice says so and the push goes out as OPEN, with no Allow even before the extension runs."""
+    notices = sys.modules[_core_module().__name__.rsplit(".", 1)[0] + ".notices"]
+    key = _device_key()
+    device = {"token": "ab" * 32, "topic": "co.caffeinatedcode.hermes", "public_key": _public_key(key)}
+    gateway = {"id": "inst_test", "name": "Test Mac"}
+    approval = notices.approval(request_id="request", session_id="chat", chat="Chat", gateway_name=gateway["name"],
+                                command="echo " + "x" * 595, description="A preview", choices=["once", "deny"],
+                                expires_at=1800000300)
+    memory = notices.approval(request_id="memory", session_id="chat", chat="Chat", gateway_name=gateway["name"],
+                              command="Prefers " + "x" * 592, description="Save to memory: add to user profile",
+                              choices=["once", "deny"], expires_at=1800000300)
+
+    def size(request):
+        return len(json.dumps(request["payload"], ensure_ascii=False, separators=(",", ":")).encode())
+
+    whole = {notice.id: notices.apns_request(device, notice, gateway, 1, []) for notice in (approval, memory)}
+    assert opened(key, whole["request"])["command_is_exact"] is True
+    assert whole["request"]["payload"]["aps"]["category"] == "APPROVAL"
+    assert whole["memory"]["payload"]["aps"]["category"] == "MEMORY"
+    # A limit a few bytes under the whole push: its `sent_at` drops trailing zeros, so one call can be a
+    # byte or two shorter than the last and would fit a limit only one byte under it. A cut saves hundreds.
+    for notice in (approval, memory):
+        monkeypatch.setattr(notices, "MAX_PAYLOAD", size(whole[notice.id]) - 16)
+        request = notices.apns_request(device, notice, gateway, 1, [])
+        content = opened(key, request)
+        assert size(request) <= notices.MAX_PAYLOAD
+        assert content["command"].endswith("…") and content["command_is_exact"] is False
+        assert request["payload"]["aps"]["category"] == "OPEN"
+        assert notice.extra["command_is_exact"] is True  # fitting cuts this device's copy, not the notice
+    # A cut that leaves the command whole (the description goes first) keeps Allow.
+    approval.extra["description"] = "d" * 700
+    monkeypatch.setattr(notices, "MAX_PAYLOAD", 4096)
+    long = notices.apns_request(device, approval, gateway, 1, [])
+    monkeypatch.setattr(notices, "MAX_PAYLOAD", size(long) - 16)
+    request = notices.apns_request(device, approval, gateway, 1, [])
+    content = opened(key, request)
+    assert content["description"].endswith("…") and content["command_is_exact"] is True
+    assert request["payload"]["aps"]["category"] == "APPROVAL"
+
+
 def test_text_is_clipped_by_bytes_between_characters(hermes):
     """The relay counts UTF-8 bytes: a character outside ASCII takes two to four, so text is clipped by
     bytes, never through a character, and marked "…" (security scan F7: a clipped command offers no Allow)."""
@@ -2007,6 +2348,7 @@ def test_a_long_non_ascii_approval_or_question_fits_the_relay(hermes):
     content = opened(key, request)
     assert size(request) <= 4096, size(request)
     assert content["command"].endswith("…") and len(content["command"].encode()) <= 600
+    assert content["command_is_exact"] is False and request["payload"]["aps"]["category"] == "OPEN"
     assert content["description"] and content["body"].startswith("Run ")
 
     questions = [{"question": "どのバックアップを残しますか? " * 30, "choices": ["最新のスナップショット " * 6] * 8,
@@ -2171,7 +2513,7 @@ def test_an_approval_withdrawn_by_stop_comes_off(reading):
     plugins, handler, push, later = reading
     key, token = make_device(handler, "stopped-phone", reply_after=0)
     from tools import interrupt
-    from tools.approval_gateway_wait import _await_gateway_decision
+    _await_gateway_decision = gateway_wait()
     session = "20261028_stopped_approval"
     before = _open_count(handler, "stopped-phone")
     result = {}

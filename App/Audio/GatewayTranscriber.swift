@@ -14,6 +14,8 @@ protocol TalkTranscriber: Actor {
     func cancel() async
     /// The person started talking near the microphone (`TalkEars`): a turn may begin.
     func personStarted() async
+    /// What the transcriber hears while the Bot speaks (`TalkEars.gateThreshold`): only near sound.
+    nonisolated func setGate(_ threshold: Float?)
 }
 
 extension SpeechInput: TalkTranscriber {
@@ -25,7 +27,9 @@ extension SpeechInput: TalkTranscriber {
 /// still hears when the person speaks and decides when a turn ends; each turn streams to
 /// `transcribe-stream` from half a second before they started, one socket per turn, as Hermes
 /// wants it. A turn opens only for the person's voice near the microphone (`TalkEars`), so a TV or
-/// a fan never streams the room to a paid provider.
+/// a fan never streams the room to a paid provider. That includes a voice that lowers the Bot
+/// mid-reply, so "stop" can stop it; while the Bot speaks, the audio passes through a `NearGate`
+/// as the device's transcriber hears it, and a turn the Bot came back up from is dropped.
 ///
 /// - A turn the gateway couldn't finish live goes to `POST /api/audio/transcribe` whole, as Hermes
 ///   Desktop does.
@@ -58,6 +62,10 @@ actor GatewayTranscriber: TalkTranscriber {
     private var tasks: [Task<Void, Never>] = []
     private var turn = Turn.idle
     private var reader: Task<Void, Never>?
+    /// The socket being opened for the turn; a dropped turn cancels it.
+    private var connection: Task<Void, Never>?
+    /// Set by Talk's ears from any thread, read on the audio thread.
+    private let gateThreshold = OSAllocatedUnfairLock<Float?>(initialState: nil)
     /// The last half second while no turn is open.
     private var recent = Data()
     /// Audio for a socket still connecting.
@@ -69,6 +77,8 @@ actor GatewayTranscriber: TalkTranscriber {
     private var waits = 0
     private var failures = 0
     private var gaveUp = false
+    /// The last turn the gateway couldn't turn into words, kept so Try Again can send it again.
+    private var lostTurn = LostTalkTurn()
 
     init(backend: BackendClient, profile: String?) {
         self.backend = backend
@@ -84,12 +94,15 @@ actor GatewayTranscriber: TalkTranscriber {
         // No analyzer to feed: the feed only measures levels.
         let feed = try await InputFeed.make(target: PCM16Converter.format, modules: [], analyzer: analyzer, events: activityContinuation)
         let (audio, audioContinuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(512))
-        let converter = PCM16Converter()
+        let converter = PCM16Converter(gated: true)
+        let gateThreshold = self.gateThreshold
         self.events = eventContinuation
         self.graph = graph
         consumer = try graph.addInputConsumer { buffer, time in
             feed.process(buffer, time: time)
-            if let pcm = converter.convert(buffer) { audioContinuation.yield(pcm) }
+            if let pcm = converter.convert(buffer, gateThreshold: gateThreshold.withLock { $0 }) {
+                audioContinuation.yield(pcm)
+            }
         }
         tasks = [
             Task { [weak self] in
@@ -115,6 +128,7 @@ actor GatewayTranscriber: TalkTranscriber {
             switch outcome {
             case .final(let text)?:
                 failures = 0
+                lostTurn.heard(text)
                 words = text
             case .failed(let message)?:
                 words = await wholeTurn(failure: message)
@@ -148,15 +162,19 @@ actor GatewayTranscriber: TalkTranscriber {
         events?.yield(event)
     }
 
+    nonisolated func setGate(_ threshold: Float?) {
+        gateThreshold.withLock { $0 = threshold }
+    }
+
     func personStarted() async {
-        if case .idle = turn, !gaveUp {
+        if case .idle = turn, !gaveUp, events != nil {
             // Connecting mustn't hold up the voice activity endpointing waits for.
             turn = .opening
             turnAudio = recent
             pending = recent
             recent = Data()
             outcome = nil
-            Task { await connect() }
+            connection = Task { [weak self] in await self?.connect() }
         }
     }
 
@@ -173,7 +191,8 @@ actor GatewayTranscriber: TalkTranscriber {
             do {
                 try await stream.send(pcm)
             } catch {
-                broke(error)
+                // A turn dropped while this was sent has moved on.
+                if case .open(let current) = turn, current === stream { broke(error) }
             }
         case .broken:
             keep(pcm)
@@ -188,25 +207,30 @@ actor GatewayTranscriber: TalkTranscriber {
     private func connect() async {
         do {
             let stream = try await backend.transcribeStream(profile: profile)
-            guard case .opening = turn else {
+            // A dropped turn cancels this; a new one may be opening by the time it wakes.
+            guard !Task.isCancelled, case .opening = turn else {
                 await stream.cancel()
                 return
             }
             try await stream.start(sampleRate: Self.sampleRate)
+            guard !Task.isCancelled else {
+                await stream.cancel()
+                return
+            }
             read(stream)
             // What arrived while connecting goes first; more may arrive while it's sent.
-            while !pending.isEmpty {
+            while !Task.isCancelled, !pending.isEmpty {
                 let chunk = pending
                 pending = Data()
                 try await stream.send(chunk)
             }
-            guard case .opening = turn else {
+            guard !Task.isCancelled, case .opening = turn else {
                 await stream.cancel()
                 return
             }
             turn = .open(stream)
         } catch {
-            guard case .opening = turn else { return }
+            guard !Task.isCancelled, case .opening = turn else { return }
             broke(error)
         }
     }
@@ -251,6 +275,8 @@ actor GatewayTranscriber: TalkTranscriber {
     }
 
     private func isCurrent(_ stream: TranscribeStream) -> Bool {
+        // The reader of a dropped turn's socket, still connecting when it was dropped.
+        guard !Task.isCancelled else { return false }
         if case .open(let current) = turn { return current === stream }
         if case .opening = turn { return true }
         return false
@@ -289,13 +315,38 @@ actor GatewayTranscriber: TalkTranscriber {
         do {
             let words = try await backend.transcribe(WAVFile.make(pcm: turnAudio, sampleRate: Self.sampleRate), mimeType: "audio/wav", profile: profile)
             failures = 0
+            lostTurn.forget()
             return words
         } catch {
             Self.logger.error("whole-turn transcription failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
             failures += 1
+            lostTurn.lost(turnAudio, refusal: error, stream: failure)
             if failures >= 2 { giveUp(reason) }
             return ""
         }
+    }
+
+    /// Why the last turn's words were lost, while its audio is kept to try again.
+    var lostReason: String? { lostTurn.reason }
+
+    /// Sends the lost turn's audio whole again. Its words, or nil when it failed again, with the
+    /// new reason kept for the next try.
+    func retryLost() async -> String? {
+        guard let audio = lostTurn.audio else { return nil }
+        do {
+            let words = try await backend.transcribe(WAVFile.make(pcm: audio, sampleRate: Self.sampleRate), mimeType: "audio/wav", profile: profile)
+            lostTurn.forget()
+            return words.trimmingCharacters(in: .whitespacesAndNewlines)
+        } catch {
+            Self.logger.error("retried transcription failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
+            lostTurn.lost(audio, refusal: error)
+            return nil
+        }
+    }
+
+    /// Lets the lost turn go: the person moved on.
+    func forgetLost() {
+        lostTurn.forget()
     }
 
     private func giveUp(_ reason: String) {
@@ -306,6 +357,8 @@ actor GatewayTranscriber: TalkTranscriber {
 
     private func closeTurn() {
         if case .open(let stream) = turn { Task { await stream.cancel() } }
+        connection?.cancel()
+        connection = nil
         reader?.cancel()
         reader = nil
         turn = .idle
@@ -328,10 +381,16 @@ nonisolated final class PCM16Converter: @unchecked Sendable {
         AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(GatewayTranscriber.sampleRate), channels: 1, interleaved: true)!
     }
     private var converter: AVAudioConverter?
+    /// Talk: while the Bot speaks, only sound near the microphone goes on.
+    private var gate: NearGate?
 
     private let target = PCM16Converter.format
 
-    func convert(_ buffer: AVAudioPCMBuffer) -> Data? {
+    init(gated: Bool = false) {
+        if gated { gate = NearGate(sampleRate: Double(GatewayTranscriber.sampleRate)) }
+    }
+
+    func convert(_ buffer: AVAudioPCMBuffer, gateThreshold: Float? = nil) -> Data? {
         if converter == nil || converter?.inputFormat != buffer.format {
             converter = AVAudioConverter(from: buffer.format, to: target)
             converter?.primeMethod = .none
@@ -353,6 +412,8 @@ nonisolated final class PCM16Converter: @unchecked Sendable {
             return buffer
         }
         guard status != .error, output.frameLength > 0, let samples = output.int16ChannelData?[0] else { return nil }
+        gate?.threshold = gateThreshold
+        gate?.process(UnsafeMutableBufferPointer(start: samples, count: Int(output.frameLength)))
         return Data(bytes: samples, count: Int(output.frameLength) * 2)
     }
 }

@@ -36,7 +36,7 @@ the Bot "Hermes", with the handle `@hermes`. A Bot's look and organisation live 
 | Photo avatars | `profiles.get_asset {name, asset: "avatar"}` | Fetched when `has_avatar` is set and the meta revision changed. Desktop also stores a 160 × 160 PNG raster of every drawn face; the app skips those (unless `imageKind` is `photo`) so the native face can animate. Photos are decoded and downsampled off the main thread (`FaceImageCache`), in a cache of their own that chat images can't push out. When memory pressure drops one, the next face to ask draws the Bot's own face, never a blank, and the roster fetches that same revision again, once however many faces ask (`FacePhotoBook`). A failed fetch is tried at the next roster refresh; a missing or unreadable picture isn't asked for again until the revision changes. |
 | Open a Bot's chat | `canonical_session.resolved_id` from the roster, else `session.list {profile, title: "Bot Chat", include_hidden: true, limit: 200}`, then resume; if there is none, `session.create {profile, title: "Bot Chat", hidden: true, follow_profile_config: true}` and `session.title` | **The title "Bot Chat" is the chat's identity.** The lookup fails closed: an error never reads as "no chat", so the app never mints a second one. The session authority has no `session.title` (error -32601, "unknown method"); the chat is created hidden with its title, so the app goes on without it. |
 | Bot hello | `prompt.submit` with "Hey, tell me about yourself!" | Sent once, right after creation, so the Bot introduces itself. |
-| Compact | `session.compress {session_id}` | In a Bot Chat, `/new`, `/reset`, `/compact` and `/compress` all compact. The transcript reloads and a note says what happened ("Bot Chats are one continuous conversation, so this one was compacted instead."). |
+| Compact | `session.compress {session_id}`; Hermes 1.0 (the session authority) answers that -32601 and compacts with `session.mutate {operation: "compress", payload: {}}`, fenced ([sessions-and-models.md](sessions-and-models.md) §3) | In a Bot Chat, `/new`, `/reset`, `/compact` and `/compress` all compact. The transcript reloads and a note says what happened ("Bot Chats are one continuous conversation, so this one was compacted instead."). A refusal shows "Couldn't compact this chat" with Details, whose card has Try Again. |
 | Routines | `cron.manage` with `profile` | See §1.3. |
 | Bot-to-Bot messages | No client call | The agent uses its `message_agent` tool (`target`, `message`; tools/bot_mode_dm.py). Its step in the sender's chat shows the words it sent and, once the delivery's background process finishes, the reply it carried back ([chat.md](chat.md) §2a). The receiving Bot Chat stores `Message from 🤖 Name (@handle): …`; the app shows it as the sender's card (`AgentMessageRow`, `botMessageCard`), long text folded and a machine-style handoff as a one-line brief. The receiving Bot answers in a one-shot `hermes -p <bot> chat` that sends no events: its row, tile, face and chat show it working from its stored rows ([chat.md](chat.md), a turn going on elsewhere). |
 | Mark a Bot Chat read on every device | `GET /api/sessions/<id>/mutation-snapshot?profile=`, then `PATCH /api/sessions/<id> {unread: false, request_id, expected_revision, expected_generation, profile}`; read back with `GET /api/sessions/<id>?profile=` (`last_read_at`) | See §1.2. |
@@ -65,6 +65,18 @@ for a chat this socket hasn't resumed) resumes the chat once ([composer.md](comp
 receipt says `queued` for every new message, an idle chat's too, so a message sent with no turn
 seen starts its own turn ([chat.md](chat.md) §4c).
 
+- **Message a Bot from the Home Screen.** On iPhone and iPad, touching and holding the app's icon
+  offers "Message <Bot>" for up to four Bots (`BotMessageShortcut`, published by
+  `BotQuickActions`): the last-used gateway's shown Bots first, in the Bots list's order, then the
+  other gateways', each naming its gateway when more than one gateway is listed. The list follows
+  each gateway's roster, the device's copy included, so it changes as Bots are added, renamed,
+  hidden or removed. Choosing one, with the app running or not, switches the window to that
+  gateway and opens the Bot's chat with the composer focused. A shortcut names the gateway and
+  the profile, never a position. The app checks the Bot before the window moves: it waits up to 5
+  seconds for the gateway's own Bot list, then goes by the device's copy, so a gateway that is out
+  of reach still opens a Bot its Bots list shows, and a Bot or gateway removed since the menu was
+  made opens nothing and leaves the window where it was, never on another Bot's chat. The Mac has
+  no Home Screen menu.
 - **@mentions.** When the person mentions other Bots, the prompt gets a note naming the profiles
   behind them (`BotMentions.prompt`), as Desktop's composer middleware does: the Bot then decides
   whether to message them with `message_agent`. The note is stripped from the message when shown.
@@ -118,6 +130,10 @@ seen starts its own turn ([chat.md](chat.md) §4c).
 
 ### 1.2 The roster, the grid and unread
 
+- **Filters:** the sidebar's filter button narrows the Bots list to Unread, Needs You or Running,
+  its own choice apart from Chats' ([inbox.md](inbox.md) §5a). It covers visible Bots and group
+  chats; a Bot whose background worker beat counts as Running. Under Needs You a Bot's row opens
+  what it waits on, and a one-time approval or a simple question can be answered there.
 - **Order:** pinned first, then by the row's time, then by title. The row's time is its last
   line's message ([inbox.md](inbox.md) §2, `RowTime`): the Bot Chat's newest message, else its
   activity until that's read, else when the Bot was made. A routine's run in a session of its own,
@@ -283,10 +299,13 @@ side.
 | Rooms in the sidebar | `groups.list {limit: 100}` | `room_id`, `name`, `members`, `revision`, `updated_at`, `latest_seq`, `disbanded_at`. Disbanded rooms are left out. Refreshed with every roster poll; a read that fails keeps the rooms already shown. |
 | New Group Chat → Create | `groups.create {room_id, name, members: [{member_id, profile, handle, display_name, target: {kind: "local", profile}}]}` | The app makes `room_id` (the name as a slug plus six random hex digits). `member_id` is the profile name, `handle` the Bot's mention tag, `display_name` its title. Hermes requires 2–6 members, unique handles, and refuses `all` and `everyone` as handles. The call is idempotent on `room_id`. |
 | Send (with @mentions, @all) | `groups.send {room_id, event_id, payload: {text, thread_id: "main"}}` | `event_id` is a fresh UUID, the idempotency key (Hermes appends a person's message once per id). `thread_id` is required. Members picked from the `@` menu are drawn as pills and sent as `@handle`. The message shows at once, with "Sending…" and after 1.5 s "Waiting for <Mac>…" under it, until the log has it; with the Bots away it waits for them, and a timeout or a dropped socket sends it again under the same `event_id`. Only a refusal puts it back in the field, and its menu has Don't Send meanwhile. |
-| Timeline | `groups.log` events | `message.user`; `message.member`; `turn.started`; `turn.settled` (with `passed: true`, "<Bot> passed"); `turn.failed` ("<Bot> couldn't reply · <error>"); `turn.cancelled`, `turn.deferred` and `turn.reassigned` (end the member's turn); `room.activity {status: "settled" \| "bounded" \| "stopped"}`; `room.renamed`. Events carry `round_index` (0–2), shown as "Round 2 of 3" dividers. |
+| Timeline | `groups.log` events | `message.user`; `message.member`; `turn.started`; `turn.settled` (with `passed: true`, "<Bot> passed"); `turn.failed` ("<Bot> couldn't reply · <error>"); `turn.cancelled`, `turn.deferred` and `turn.reassigned` (end the member's turn); `room.activity {status: "settled" \| "bounded" \| "stopped"}`; `room.renamed`; `room.members_changed {previous_members, members}`, a divider naming who joined and who left ("Scout joined · Ops left"); `turn.tools {member_id, message_event_id, tools: [{name, status, duration_s}], omitted}`, a "Used 3 tools · 1 failed" line under that reply that opens the list, with "4 more not listed" for the calls Hermes left out (it keeps no arguments or results). A record without `message_event_id` goes with that member's latest reply. Events carry `round_index` (0–2), shown as "Round 2 of 3" dividers. |
 | A member wants to run a command | `groups.state` → `driver_status.pending_actions`, `kind: "approval"` | Shown as an approval card naming the member. |
 | Approve | `groups.approve {room_id, member_id, task_id, execution_generation, choice, request_id}` | The app offers Allow once and Deny only. It answers the request the card showed, by `request_id`. |
-| Retry a failed member | `pending_actions` with `kind: "retry"`, then `groups.retry {room_id, task_id}` | "A Bot's turn didn't finish." with Retry; tapping Retry is the confirmation Hermes asks for. |
+| Retry a failed member | `pending_actions` with `kind: "retry"`, then `groups.retry {room_id, task_id, member_id, execution_generation}` | "A Bot's turn didn't finish." with Retry; tapping Retry is the confirmation Hermes asks for. The app sends back the member and generation the pending action named (`RoomAttempt`), never one it made up; a Hermes before 1.0 names only the task, and gets only the task. Hermes 1.0 refuses with error 5118 and a bare reason, shown after "Hermes didn't retry that turn:" in words: `stale_generation` "it already finished or was retried on another device.", `session_busy` "it may still be running. Try again once it stops.", `unknown_execution`, `invalid_params` and `permission_denied` each their own; any other message shows as it came. |
+| Discard a stopped turn | `pending_actions` with `kind: "discard"`, then `groups.discard {room_id, task_id, member_id, execution_generation}` (Hermes 1.0). The `discard` action is the offer: only the gateway that owns the room makes it, and a local `groups.capabilities` never lists the method | For a turn whose outcome Hermes doesn't know: the tray over the composer (`failedTurnTray`) reads "Ada's turn stopped partway" and offers Retry and Discard, one row on the Mac and stacked at narrow widths and large text. Discard asks first ("Discard Ada's turn?"). The toolbar reads "Needs you" while the tray shows. A refusal shows on a card, 4127 (a room another gateway owns) in Hermes's words and the rest as for Retry, and the tray then offers Retry only. A turn Hermes offers only Retry for reads "Ada's turn didn't finish". |
+| Teammates a member asked | `bot_delivery.list {profile}` (Hermes 1.0) | Read with each quick poll for the members at work, never for a Bot on another gateway. A member waiting on its messages shows "Ada is waiting on Ops and Research Buddy" instead of thinking (`botWaitingLine`), the toolbar reads "Ada is waiting on teammates" (on a wide Mac, after "Round 2 of 3 · "), and Activity tags it "Waiting on 2" with "Asked 2 teammates" and one row per message: Queued, Working with its time, Needs you, Failed with Hermes's reason, or May have acted ("Hermes won't send it again."). A Hermes without the method (-32601) is asked nothing more until Bot Mode reconnects. Not built yet: opening the teammate's chat from a "Needs you" row. |
+| Change members | `groups.members.update {room_id, event_id, expected_revision, members}` (Hermes 1.0) | Group Settings → Manage Members. Offered when `groups.capabilities` lists the method and `seatable_profiles`; an older gateway shows the row dimmed with "Update Hermes on this gateway to change members. For now, start a new group chat." `members` is the whole new roster, kept members as Hermes gave them. Save needs a change and 2 to 6 Bots, and waits while Bots reply (`MembersBusyNote`). A Bot that isn't in `seatable_profiles` reads unavailable, a Bot on another gateway keeps its seat, and the rest dim once six are picked. Refusals show on a card: 4129 `authority_conflict` and 5127 "A new Bot must be eligible on this gateway." in Hermes's words (the second reads `seatable_profiles` again); `room_membership_conflict` reloads the members, keeps the person's picks on them and leaves Save on; the other reasons are said plainly. Logs carry the error's domain and code only. |
 | Stop | `groups.stop {room_id, cancel_id}` | **Stops the whole room.** There's no per-member stop on the gateway. The send button turns into Stop while Bots reply. |
 | Rename | `groups.rename {room_id, event_id, name}` | Group Settings. Renaming keeps the history. |
 | Delete Group | `groups.disband {room_id, cancel_id}` | Permanent for every member; confirmed with an alert. |
@@ -296,7 +315,7 @@ A room's row counts its members' messages since this device last read it ([inbox
 to the list on iPhone ([inbox.md](inbox.md) §2). Rooms keep no read mark, so the app reads
 `groups.log` from 200 events before that point, page by page while `has_more` (500 a page,
 Hermes' most), and never from a `since_seq` past `latest_seq`, which Hermes refuses. Under the
-room's name, "N Bots" is its members as created, which can include a hidden Bot and one since
+room's name, "N Bots" is its current members, which can include a hidden Bot and one since
 deleted (Hermes keeps both; a deleted one's turn ends in `member.unavailable`), as Group
 Settings' "Members · N" lists them.
 
@@ -314,9 +333,10 @@ messages, all or only those that mention the person, are sent by the gateway plu
 
 ### What the app does about members, the lead and pausing
 
-- **Members are fixed at creation.** Hermes has no method to change them (`room.members_changed`
-  exists only as an event kind). Group Settings lists the members and says "Hermes fixes a room's
-  members when it's created. To change them, start a new group chat."
+- **Members change in Manage Members** on a Hermes 1.0 gateway (`groups.members.update`, above).
+  The change lands in the log as `room.members_changed`, so every device draws the same divider.
+  A Bot that left keeps the name and face that change gave it on what it said before.
+  An older gateway keeps a room's members as created, and Group Settings says so.
 - **"Lead"** is not a protocol role, and the speaking order rotates each round. The app tags the
   first member, the first Bot picked in New Group Chat, as Lead in messages, Group Settings and
   Activity. Not built yet: "Hand off to the lead".
@@ -329,7 +349,8 @@ messages, all or only those that mention the person, are sent by the gateway plu
 
 | Action | Call | Notes |
 |---|---|---|
-| Skills page (by category) | `GET /v1/skills` (the API server, `HermesClient.skills()`) | Name, description and category, grouped by category, with search. |
+| Skills page (by category) | With Bot Mode linked, `GET /api/skills?profile=<profile>` (`BackendClient.backendSkills`); without it, or when that read fails, `GET /v1/skills` (`HermesClient.skills()`) | Name, description and category, grouped by category, with search. Bot Mode's list has every skill with `enabled`, `locked` and `provenance`; the API server's has only the skills that are on. Not `skills.manage {action: "list"}`, which only plugin skills use. |
+| Turn a skill on or off | `PUT /api/skills/toggle?profile=<profile>` with `{name, enabled, profile}` → `{ok, name, enabled}` (`BackendClient.toggleSkill`) | Bot Mode only. The switch moves at once and goes back if the call fails (`skill.toggle`). |
 | Use | none | Puts the skill in the composer's skill tray of the chat that was open last, or of a new chat. A chat that only talks to the API server gets "Use the <name> skill to " typed instead. |
 | "/" menu skills | `commands.catalog {profile}` for names, `complete.slash {profile, text: "/"}` for descriptions | Over the socket only (`SlashCatalog`). |
 | Run with skills | `command.dispatch {name: <first skill>, arg: "/<other skills> <message>", session_id}`, then `prompt.submit` with the expanded message | The gateway expands the skills into the message. See [commands-and-references.md](commands-and-references.md). |
@@ -337,9 +358,31 @@ messages, all or only those that mention the person, are sent by the gateway plu
 | Archive a learned skill | `DELETE /api/learning/node {id}` | Restorable. See [learned.md](learned.md). |
 
 Not built yet: hub search, browse, inspect and install (`skills.manage {action: "search" |
-"browse" | "inspect" | "install"}`; a failed install answers 5031 with a log), turning a skill on or
-off per Bot (`profiles.configure {disabled_skills}`; `skills.manage` has no enable action), and
-Rescan (`skills.reload`).
+"browse" | "inspect" | "install"}`; a failed install answers 5031 with a log), and Rescan
+(`skills.reload`).
+
+### Skills that are off
+
+- With Bot Mode linked, Skills reads Bot Mode's list for the open Bot's profile, so skills that are
+  off show too, with a switch and no Use; their tile fades and their words step down a level, so
+  off never rests on color alone (`skillRowOff`, `skillCardOff`). A skill that's on has Use and
+  its switch. `locked` is not shown and doesn't stop the switch.
+- Flipping a switch turns the skill on or off for that profile at once, and goes back if Hermes
+  says no. The failure floats over the foot of the page (`skillsToggleFailed`): "Couldn't turn off
+  arxiv", why, "It's still on.", and Try Again. Leaving Skills dismisses it. One switch saves at a
+  time per skill; a second flip while one saves is ignored.
+- The footer under Tools and Apps says "Turning a skill on or off applies to new chats." whenever
+  Bot Mode is linked, in every state of the page.
+- On the Mac a card's menu adds Turn On or Turn Off after a divider; Use in a Chat is dimmed on a
+  skill that's off (`macSkillsMenuOff`).
+- If Bot Mode's list fails, Skills reads the API server's list instead and shows no switches. If
+  both fail, Bot Mode's error is shown.
+- Without Bot Mode, Skills lists what the API server returns, Use only, and shows the Skills setup
+  row ("Partly set up", Link Bot Mode…) below Tools and Apps: a row on iPhone, a wide card on iPad
+  and the Mac (`skillsGatewayOnly`). It hides while searching or when the list failed.
+- A Hermes older than 0.23.6 answers `/v1/skills` with a 500. Without Bot Mode that's
+  `skill.listOld` ([errors.md](errors.md) §14.4): the notice offers Link Bot Mode… and Try Again
+  (`skillsOldHermes`). With Bot Mode linked the list comes from Bot Mode and that 500 is never seen.
 
 ### Skills on iPad and Mac
 
@@ -366,10 +409,10 @@ Rescan (`skills.reload`).
   The failed and offline notices are the warning card Memory and Learned use (`MemoryNotice`).
   A list that loaded stays shown through a later failure.
 - On the Mac a card fills on hover, shows its description as help, and has a menu: Use in a
-  Chat and Copy Name (`macSkills`).
-- At the accessibility text sizes iPhone rows stack the glyph, then the words, then Use
-  (`skillsAx5`); iPad and the Mac show two wider cards a row, each as tall as its words, with Use
-  at the top right (`ipadSkillsAx5`). Glyph tiles keep their size.
+  Chat and Copy Name, then Turn On or Turn Off with Bot Mode (`macSkills`).
+- At the accessibility text sizes iPhone rows stack the glyph, then the words, then Use and the
+  switch (`skillsAx5`); iPad and the Mac show two wider cards a row, each as tall as its words,
+  with Use and the switch at the top right (`ipadSkillsAx5`). Glyph tiles keep their size.
 - The top of Skills links to What Hermes Learned. On the Mac, Skills has a Library | Learned
   picker in the toolbar (`macLearned`).
 - The sidebar button sits at the top left on iPhone and iPad, as in Tasks; in iPad portrait the
@@ -434,11 +477,19 @@ shape only when the person picks another one, with `custom: true`. A hex colour,
 swatches or the colour Hermes derives from the name stays as it was when only the title or role
 changes (`BotDraft.changesColor`, `BotRoster.updateBot`).
 
+Against the mock backend with `--withhold-token page`, the Bots page and the sidebar show "Bot
+Mode needs the session token" with the steps and Sign In…; with `--password pw` and no password
+saved, "Sign in to Bot Mode on <name>"; with Bot Mode's address set to the gateway's port, "Bot
+Mode's address is the gateway, not its backend" with Edit Backend….
+
 ## 5. Setup
 
 Bots need Bot Mode ([setup.md](setup.md) §4.1). On a gateway's Webapp (Hermes 0.23 and later)
-Bot Mode can't sign in by itself: the roster and the sidebar read "Sign in to see your Bots" with
-where to copy the session token, and Sign In… opens Edit Gateway, where Session token takes it.
+Bot Mode can't sign in by itself: the roster and the sidebar show "Bot Mode needs the session
+token" (`bot.tokenWithheld`, [errors.md](errors.md) §7.2) with where to copy the token, Sign In…,
+which opens Edit Gateway, where Session token takes it, and Copy Steps. Every other Bot Mode
+failure (a sign-in needed or refused, the gateway's address, a backend not answering) shows its
+own §7.2 row in the same card, with "Chats still work." and its fix.
 A Bot Chat's cards also need the Board ([board.md](board.md) §8); without it they don't show, and
 the chat says nothing about them. Group chats need the room service, two Bots and turn isolation
 off (§4.12): with it on, the room shows a note with Turn Off… above the composer, and New Group

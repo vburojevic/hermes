@@ -27,8 +27,8 @@ struct IndicatorsPage: View {
                 ActivityLineView(line: .helpers(3))
                 ActivityLineView(line: .waiting(.approval))
                 ActivityLineView(line: .failed("No API key"))
-                HStack(spacing: 8) {
-                    LiveDot()
+                HStack(spacing: 9) {
+                    LiveRail().frame(height: 34)
                     Text("Fix the reconnect after sleep").font(.headline)
                 }
             }

@@ -66,11 +66,22 @@ struct GroupChatScreen: View {
     }
 
     /// Who thinks before their first words; while the room works and nobody has started yet,
-    /// the next to answer, so there's never an empty gap.
+    /// the next to answer, so there's never an empty gap. A stopped turn waits on the person
+    /// (its tray), so then nobody is guessed.
     private var thinkingMembers: [String] {
         let started = chat.thinkingMemberIDs
-        if !started.isEmpty { return started }
-        return (chat.activeMemberID ?? waiting.first?.memberID).map { [$0] } ?? []
+        let next = chat.turnTray == nil ? (chat.activeMemberID ?? waiting.first?.memberID) : nil
+        var members = started.isEmpty ? next.map { [$0] } ?? [] : started
+        // A member whose turn waits on teammates is still at work, even between its steps.
+        for member in chat.room.members where !members.contains(member.memberID) && waitingLine(member.memberID) != nil {
+            members.append(member.memberID)
+        }
+        return members
+    }
+
+    /// "Ada is waiting on Ops", while its messages to teammates are open (`bot_delivery.list`).
+    private func waitingLine(_ memberID: String) -> String? {
+        BotDelivery.waitingLine(name: name(memberID), on: chat.deliveries[memberID] ?? [], targetName: chat.teammateName)
     }
 
     var body: some View {
@@ -107,6 +118,19 @@ struct GroupChatScreen: View {
         .sheet(isPresented: $showsSettings) {
             GroupSettingsSheet(chat: chat, rooms: rooms, workspace: workspace)
         }
+        #if DEBUG
+        // `-HERMES_GROUP_SHEET activity|settings|members` opens that sheet once the room has read
+        // its log (screenshots); `members` opens Manage Members over Group Settings.
+        .task {
+            guard let sheet = LaunchFlags.take("HERMES_GROUP_SHEET") else { return }
+            try? await Task.sleep(for: .seconds(2))
+            switch sheet {
+            case "activity": showsActivity = true
+            case "settings", "members": showsSettings = true
+            default: break
+            }
+        }
+        #endif
     }
 
     // MARK: Transcript
@@ -153,7 +177,12 @@ struct GroupChatScreen: View {
                 if !thinking.isEmpty {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(thinking.prefix(2), id: \.self) { member in
-                            BotThinkingLine(appearance: appearance(member), name: name(member))
+                            // A member waiting on teammates says on whom (`botWaitingLine`).
+                            if let line = waitingLine(member) {
+                                BotWaitingLine(appearance: appearance(member), text: line)
+                            } else {
+                                BotThinkingLine(appearance: appearance(member), name: name(member))
+                            }
                         }
                         if thinking.count > 2 {
                             Text("+\(thinking.count - 2) more")
@@ -164,6 +193,11 @@ struct GroupChatScreen: View {
                     }
                     .id("typing")
                     .transition(.opacity)
+                }
+                if let refusal = chat.discardRefusal {
+                    // After the last message (`groupDiscardRefused`): Hermes's words, no actions.
+                    HermesRefusalCard(title: RoomTurnTray.refusedTitle, message: refusal.message, isHermesWords: true)
+                        .transition(.opacity)
                 }
                 if let error = chat.error {
                     TurnNote(symbol: "exclamationmark.triangle", text: error, tint: Theme.warning)
@@ -328,8 +362,9 @@ struct GroupChatScreen: View {
                     }
                 }
                 .accessibilityElement(children: .combine)
-        case .member(_, let memberID, let text, let date):
-            MemberMessageRow(appearance: appearance(memberID), name: name(memberID), isLead: chat.room.members.first?.memberID == memberID, date: date, text: text)
+        case .member(let id, let memberID, let text, let date):
+            MemberMessageRow(appearance: appearance(memberID), name: name(memberID), isLead: chat.room.members.first?.memberID == memberID, date: date, text: text,
+                             tools: chat.tools[id])
         case .passed(_, let memberID):
             MemberPassedRow(appearance: appearance(memberID), name: name(memberID))
         case .failed(_, let memberID, let error):
@@ -340,6 +375,9 @@ struct GroupChatScreen: View {
             RoundDivider(text: bounded ? String(localized: "Room paused · reached its limit") : rounds == 1 ? String(localized: "Room settled · 1 round") : String(localized: "Room settled · \(rounds) rounds"))
         case .renamed(_, let name):
             RoundDivider(text: String(localized: "Renamed to \(name)"))
+        case .membersChanged(_, let joined, let left):
+            // "Scout joined · Ops left" (`membersChangedDivider`).
+            RoundDivider(text: RoomTranscript.membersChangedText(joined: joined, left: left))
         }
     }
 
@@ -353,18 +391,6 @@ struct GroupChatScreen: View {
                 }
                 .id(approval.requestID)
                 .transition(.opacity)
-            } else if chat.retryTask != nil {
-                HStack {
-                    Label("A Bot's turn didn't finish.", systemImage: "exclamationmark.triangle")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.secondaryText)
-                    Spacer()
-                    Button("Retry", action: chat.retry)
-                        .cardButton()
-                        .controlSize(.small)
-                }
-                .padding(12)
-                .glassEffect(.regular, in: .rect(cornerRadius: 18))
             }
             if rooms.turnIsolation {
                 // Members' turns wait for ever while it's on (`docs/setup.md` §4.12).
@@ -411,9 +437,20 @@ private struct GroupTitle: View {
     let roster: BotRoster?
 
     private var status: (String, Color) {
-        if chat.pendingApproval != nil { return (String(localized: "Needs you"), Theme.warning) }
+        if chat.pendingApproval != nil || chat.turnTray != nil { return (String(localized: "Needs you"), Theme.warning) }
+        if let waiting = waitingName { return (String(localized: "\(waiting) is waiting on teammates"), Theme.tertiaryText) }
         if chat.isWorking { return (String(localized: "Round \(chat.currentRound) of \(RoomTranscript.maxRounds) · replying…"), Theme.warning) }
         return (String(localized: "\(chat.room.members.count) Bots"), Theme.secondaryText)
+    }
+
+    /// The member whose turn waits on messages it sent teammates (`bot_delivery.list`).
+    private var waitingName: String? {
+        guard chat.isWorking else { return nil }
+        let member = chat.room.members.first { member in
+            chat.deliveries[member.memberID]?.contains(where: \.isOpen) == true
+                && chat.memberStates[member.memberID] != .replied && chat.memberStates[member.memberID] != .passed
+        }
+        return member.map { roster?.bot(named: $0.profile)?.title ?? $0.displayName ?? $0.handle }
     }
 
     var body: some View {
@@ -430,7 +467,7 @@ private struct GroupTitle: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.primaryText)
                     .lineLimit(1)
-                Text(status.0)
+                statusText
                     .font(.caption2)
                     .foregroundStyle(status.1)
                     .lineLimit(1)
@@ -440,6 +477,22 @@ private struct GroupTitle: View {
         }
         .animation(Theme.snappy, value: status.0)
         .accessibilityElement(children: .combine)
+    }
+
+    /// A wide Mac window also says the round while a member waits on teammates.
+    @ViewBuilder private var statusText: some View {
+        #if os(macOS)
+        if waitingName != nil {
+            ViewThatFits(in: .horizontal) {
+                Text(String(localized: "Round \(chat.currentRound) of \(RoomTranscript.maxRounds) · ") + status.0)
+                Text(status.0)
+            }
+        } else {
+            Text(status.0)
+        }
+        #else
+        Text(status.0)
+        #endif
     }
 }
 
@@ -465,6 +518,18 @@ private struct GroupComposer: View {
     @State private var width: CGFloat = 360
 
     private var hasText: Bool { !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    #if os(macOS)
+    private static let returnRetries = true
+    #else
+    private static let returnRetries = false
+    #endif
+
+    /// Who the stopped turn was, for Discard's question.
+    private func trayMemberName(_ tray: RoomTurnTray) -> String? {
+        guard let id = (tray.discard ?? tray.retry)?.memberID else { return nil }
+        return chat.room.members.first { $0.memberID == id }?.name
+    }
 
     private var context: ReferenceContext {
         var handles = Set<String>()
@@ -506,7 +571,12 @@ private struct GroupComposer: View {
                 return true
             }
             guard sendWithReturn else { return false }
-            if hasText { chat.send() }
+            if hasText {
+                chat.send()
+            } else if Self.returnRetries, chat.turnTray?.retry != nil {
+                // The Mac's tray: Return retries, as its default button does (`macFailedTurnTray`).
+                chat.retry()
+            }
             return true
         case .newline, .sendNext, .modeMenu:
             return false
@@ -553,75 +623,83 @@ private struct GroupComposer: View {
                 .glassEffect(.regular, in: .rect(cornerRadius: Theme.Radius.composer))
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { composerTop.update($0) }
             } else {
-                HStack(alignment: .bottom, spacing: 8) {
-                    PillTextView(
-                        text: $chat.draft,
-                        references: $chat.draftReferences,
-                        command: .constant(nil),
-                        isFocused: focused,
-                        placeholder: String(localized: "Message \(chat.room.name)"),
-                        controller: field,
-                        context: context,
-                        maxHeight: 200,
-                        menuOpen: !choices.isEmpty,
-                        sendWithReturn: sendWithReturn,
-                        onKey: handleKey,
-                        onPeek: { peek = $0 }
-                    )
-                    .padding(.vertical, 9)
-                    .popover(item: $peek, attachmentAnchor: .rect(.rect(peek?.rect ?? .zero))) { peek in
-                        ReferencePreviewCard(item: peek.item, onRemove: {
-                            if case .reference(let reference) = peek.item { field.remove(reference) }
-                        }, onDismiss: { self.peek = nil })
-                        .environment(\.references, context)
-                        .presentationCompactAdaptation(.popover)
+                VStack(alignment: .leading, spacing: 0) {
+                    if let tray = chat.turnTray {
+                        FailedTurnBar(tray: tray, memberName: trayMemberName(tray), onRetry: chat.retry, onDiscard: chat.discard)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 10)
+                            .transition(ComposerView.rowAppears)
                     }
-                    .opacity(hold.isHolding ? 0 : 1)
-                    .overlay(alignment: .leading) {
-                        if hold.isHolding, recorder.isActive {
-                            RecorderHoldBar(recorder: recorder, hold: hold)
+                    HStack(alignment: .bottom, spacing: 8) {
+                        PillTextView(
+                            text: $chat.draft,
+                            references: $chat.draftReferences,
+                            command: .constant(nil),
+                            isFocused: focused,
+                            placeholder: String(localized: "Message \(chat.room.name)"),
+                            controller: field,
+                            context: context,
+                            maxHeight: 200,
+                            menuOpen: !choices.isEmpty,
+                            sendWithReturn: sendWithReturn,
+                            onKey: handleKey,
+                            onPeek: { peek = $0 }
+                        )
+                        .padding(.vertical, 9)
+                        .popover(item: $peek, attachmentAnchor: .rect(.rect(peek?.rect ?? .zero))) { peek in
+                            ReferencePreviewCard(item: peek.item, onRemove: {
+                                if case .reference(let reference) = peek.item { field.remove(reference) }
+                            }, onDismiss: { self.peek = nil })
+                            .environment(\.references, context)
+                            .presentationCompactAdaptation(.popover)
                         }
-                    }
-                    if dictation.isActive {
-                        // Listening: the words land at the caret; tap to stop.
-                        Button { finishDictation() } label: {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 12, weight: .bold))
+                        .opacity(hold.isHolding ? 0 : 1)
+                        .overlay(alignment: .leading) {
+                            if hold.isHolding, recorder.isActive {
+                                RecorderHoldBar(recorder: recorder, hold: hold)
+                            }
+                        }
+                        if dictation.isActive {
+                            // Listening: the words land at the caret; tap to stop.
+                            Button { finishDictation() } label: {
+                                Image(systemName: "stop.fill")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(Theme.inkForeground)
+                                    .frame(width: 36, height: 36)
+                                    .background(Theme.danger, in: Circle())
+                            }
+                            .buttonStyle(PressableStyle())
+                            .accessibilityLabel("Stop dictating")
+                        } else {
+                            MicButton(
+                                recorder: recorder, hold: hold, cancelDistance: width / 2,
+                                onDictate: startDictation,
+                                onRecord: startRecording,
+                                onSend: sendRecording,
+                                onCancel: recorder.cancel,
+                                onLock: { recorder.lock() }
+                            )
+                        }
+                        Button {
+                            if hasText { chat.send() } else { chat.stop() }
+                        } label: {
+                            Image(systemName: hasText || !chat.isWorking ? "arrow.up" : "stop.fill")
+                                .font(.system(size: hasText || !chat.isWorking ? 16 : 12, weight: .bold))
                                 .foregroundStyle(Theme.inkForeground)
                                 .frame(width: 36, height: 36)
-                                .background(Theme.danger, in: Circle())
+                                .background(Circle().fill(Theme.ink))
+                                .opacity(hasText || chat.isWorking ? 1 : 0.35)
+                                .contentTransition(.symbolEffect(.replace))
                         }
                         .buttonStyle(PressableStyle())
-                        .accessibilityLabel("Stop dictating")
-                    } else {
-                        MicButton(
-                            recorder: recorder, hold: hold, cancelDistance: width / 2,
-                            onDictate: startDictation,
-                            onRecord: startRecording,
-                            onSend: sendRecording,
-                            onCancel: recorder.cancel,
-                            onLock: { recorder.lock() }
-                        )
+                        .disabled(!hasText && !chat.isWorking)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .accessibilityLabel(hasText || !chat.isWorking ? "Send" : "Stop")
                     }
-                    Button {
-                        if hasText { chat.send() } else { chat.stop() }
-                    } label: {
-                        Image(systemName: hasText || !chat.isWorking ? "arrow.up" : "stop.fill")
-                            .font(.system(size: hasText || !chat.isWorking ? 16 : 12, weight: .bold))
-                            .foregroundStyle(Theme.inkForeground)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(Theme.ink))
-                            .opacity(hasText || chat.isWorking ? 1 : 0.35)
-                            .contentTransition(.symbolEffect(.replace))
-                    }
-                    .buttonStyle(PressableStyle())
-                    .disabled(!hasText && !chat.isWorking)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .accessibilityLabel(hasText || !chat.isWorking ? "Send" : "Stop")
+                    .padding(.leading, 18)
+                    .padding(.trailing, 10)
+                    .padding(.vertical, 8)
                 }
-                .padding(.leading, 18)
-                .padding(.trailing, 10)
-                .padding(.vertical, 8)
                 .glassEffect(.regular, in: .rect(cornerRadius: Theme.Radius.composer))
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { composerTop.update($0) }
             }
@@ -635,6 +713,7 @@ private struct GroupComposer: View {
             if phase != .preparing, phase != .holding { hold.reset() }
         }
         .animation(Theme.snappy, value: choices.isEmpty)
+        .animation(Theme.spring, value: chat.turnTray)
         .onChange(of: field.query) { _, query in
             selection = nil
             if query?.range.location != dismissedQueryStart { dismissedQueryStart = nil }
@@ -672,6 +751,126 @@ extension GroupComposer {
     }
 }
 
+/// A member's turn that stopped (`failedTurnTray`, `failedTurnTrayRetryOnly`,
+/// `macFailedTurnTray`), at the top of the composer like Up next: what happened, Discard where
+/// Hermes offers it, which asks first (`alertDiscardTurn`), and Retry. On the Mac it's one line
+/// and Return retries (`docs/bots-groups-skills.md` §2).
+private struct FailedTurnBar: View {
+    let tray: RoomTurnTray
+    let memberName: String?
+    let onRetry: () -> Void
+    let onDiscard: () -> Void
+
+    @State private var confirming = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        content
+            .padding(EdgeInsets(top: 6, leading: 6, bottom: 2, trailing: 6))
+            .alert(RoomTurnTray.confirmTitle(memberName: memberName ?? String(localized: "this Bot")), isPresented: $confirming) {
+                Button("Cancel", role: .cancel) {}
+                Button("Discard", role: .destructive, action: onDiscard)
+                    #if os(macOS)
+                    .keyboardShortcut(.defaultAction)
+                    #endif
+            } message: {
+                Text(RoomTurnTray.confirmMessage)
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        #if os(macOS)
+        HStack(spacing: 12) {
+            message
+            HStack(spacing: 8) {
+                if tray.discard != nil { discardButton(fullWidth: false) }
+                if tray.retry != nil {
+                    retryButton(fullWidth: false)
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+            .fixedSize()
+        }
+        #else
+        VStack(alignment: .leading, spacing: 10) {
+            message
+            if typeSize.isAccessibilitySize {
+                // Stacked full width, Discard above Retry, so neither label is cut.
+                VStack(spacing: 8) {
+                    if tray.discard != nil { discardButton(fullWidth: true) }
+                    if tray.retry != nil { retryButton(fullWidth: true) }
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        if tray.discard != nil { discardButton(fullWidth: false) }
+                        if tray.retry != nil { retryButton(fullWidth: false) }
+                    }
+                    VStack(alignment: .trailing, spacing: 8) {
+                        if tray.discard != nil { discardButton(fullWidth: false) }
+                        if tray.retry != nil { retryButton(fullWidth: false) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+        }
+        #endif
+    }
+
+    private var message: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 15))
+                .foregroundStyle(Theme.warning)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(tray.title)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                if let detail = tray.detail {
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.secondaryText)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func discardButton(fullWidth: Bool) -> some View {
+        Button { confirming = true } label: {
+            Text("Discard")
+                .font(.footnote)
+                .frame(maxWidth: fullWidth ? .infinity : nil)
+        }
+        #if os(macOS)
+        .buttonStyle(.bordered)
+        #else
+        .cardButton()
+        .controlSize(.small)
+        #endif
+        .accessibilityLabel("Discard, asks first")
+    }
+
+    private func retryButton(fullWidth: Bool) -> some View {
+        Button(action: onRetry) {
+            Text("Retry")
+                .font(.footnote)
+                .frame(maxWidth: fullWidth ? .infinity : nil)
+        }
+        #if os(macOS)
+        .inkDefaultButton()
+        #else
+        .inkFilledButton()
+        .controlSize(.small)
+        #endif
+    }
+}
+
 /// Activity (`groupActivity`): the round, and where each Bot is in it.
 private struct GroupActivityView: View {
     let chat: GroupChatModel
@@ -685,14 +884,30 @@ private struct GroupActivityView: View {
                     let active = chat.room.members.firstIndex { $0.memberID == chat.activeMemberID }
                     ForEach(Array(chat.room.members.enumerated()), id: \.element.id) { index, member in
                         let bot = workspace.roster?.bot(named: member.profile)
+                        let deliveries = chat.deliveries[member.memberID] ?? []
                         MemberStatusRow(
                             appearance: bot.flatMap { workspace.roster?.appearance(for: $0) },
                             name: bot?.title ?? member.displayName ?? member.handle,
-                            subtitle: (chat.room.members.first == member ? String(localized: "Lead · ") : "") + "@\(member.handle)",
+                            subtitle: subtitle(for: member, asked: deliveries.count),
                             status: status(for: member),
                             // Everyone looks at the member that's replying.
                             look: active.flatMap { $0 == index || chat.memberStates[member.memberID] == .passed ? nil : CGVector(dx: 0.2, dy: $0 > index ? 1 : -1) }
                         )
+                        .listRowSeparator(deliveries.isEmpty ? .automatic : .hidden, edges: .bottom)
+                        // What it asked its teammates, under it (`deliveryRow`).
+                        ForEach(deliveries) { delivery in
+                            TimelineView(.periodic(from: .now, by: delivery.look == .working ? 1 : 60)) { context in
+                                DeliveryRow(
+                                    delivery: delivery,
+                                    appearance: workspace.roster?.bot(named: delivery.target).flatMap { workspace.roster?.appearance(for: $0) },
+                                    name: chat.teammateName(delivery),
+                                    now: context.date
+                                )
+                            }
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden, edges: .top)
+                            .listRowSeparator(delivery == deliveries.last ? .automatic : .hidden, edges: .bottom)
+                        }
                     }
                 } header: {
                     VStack(alignment: .leading, spacing: 4) {
@@ -724,8 +939,19 @@ private struct GroupActivityView: View {
         #endif
     }
 
+    /// "Lead · @ada", then how many teammates it asked while those are listed.
+    private func subtitle(for member: GroupRoom.Member, asked: Int) -> String {
+        var text = (chat.room.members.first == member ? String(localized: "Lead · ") : "") + "@\(member.handle)"
+        if asked > 0 { text += " · " + BotDelivery.askedText(asked) }
+        return text
+    }
+
     private func status(for member: GroupRoom.Member) -> MemberStatusRow.Status {
-        switch chat.memberStates[member.memberID] {
+        let open = chat.deliveries[member.memberID]?.filter(\.isOpen).count ?? 0
+        if open > 0, chat.memberStates[member.memberID] != .replied, chat.memberStates[member.memberID] != .passed {
+            return .waitingOn(open)
+        }
+        return switch chat.memberStates[member.memberID] {
         case .replied?: .replied
         case .passed?: .passed
         case .failed?: .paused
@@ -857,7 +1083,11 @@ private struct GroupSettingsSheet: View {
 
     @State private var name = ""
     @State private var confirmingDelete = false
+    @State private var managingMembers = false
     @State private var error: String?
+    #if DEBUG
+    private static var openedMembers = false
+    #endif
 
     var body: some View {
         NavigationStack {
@@ -871,8 +1101,6 @@ private struct GroupSettingsSheet: View {
                     TextField("Name", text: $name)
                 } header: {
                     Text("Name")
-                } footer: {
-                    Text("Renaming keeps the whole history.")
                 }
                 Section {
                     ForEach(chat.room.members) { member in
@@ -891,10 +1119,19 @@ private struct GroupSettingsSheet: View {
                             }
                         }
                     }
+                    // An older Hermes has no `groups.members.update`: the row stays, off, and the
+                    // footer says how to get it (`groupSettingsOlderGateway`).
+                    Button("Manage Members…") { managingMembers = true }
+                        .foregroundStyle(rooms.availability.offersMembersUpdate ? Theme.primaryText : Theme.tertiaryText)
+                        .disabled(!rooms.availability.offersMembersUpdate)
                 } header: {
                     Text("Members · \(chat.room.members.count)")
                 } footer: {
-                    Text("Hermes fixes a room's members when it's created. To change them, start a new group chat.")
+                    if rooms.availability.offersMembersUpdate {
+                        Text("Renaming keeps the whole history.")
+                    } else {
+                        Text("Update Hermes on this gateway to change members. For now, start a new group chat.")
+                    }
                 }
                 Section {
                     Button("Delete Group", role: .destructive) { confirmingDelete = true }
@@ -934,6 +1171,18 @@ private struct GroupSettingsSheet: View {
             }
         }
         .onAppear { name = chat.room.name }
+        #if DEBUG
+        .task {
+            // Once per launch, like the flag that opened this sheet.
+            guard UserDefaults.standard.string(forKey: "HERMES_GROUP_SHEET") == "members", !Self.openedMembers else { return }
+            Self.openedMembers = true
+            try? await Task.sleep(for: .seconds(1))
+            managingMembers = rooms.availability.offersMembersUpdate
+        }
+        #endif
+        .sheet(isPresented: $managingMembers) {
+            ManageMembersSheet(chat: chat, rooms: rooms, roster: workspace.roster)
+        }
         #if os(macOS)
         .frame(width: 440).frame(minHeight: 460, idealHeight: 560)
         #endif
@@ -951,6 +1200,109 @@ private struct GroupSettingsSheet: View {
                 dismiss()
             } catch {
                 self.error = (error as? GatewayRPCError)?.message ?? error.localizedDescription
+            }
+        }
+    }
+}
+
+/// Manage Members (`manageMembers`, `docs/bots-groups-skills.md` §2): the room's Bots and the
+/// gateway's others, two to six picked. Save sends the whole roster with the room's revision; a
+/// refusal shows on top and the members are read again.
+private struct ManageMembersSheet: View {
+    let chat: GroupChatModel
+    let rooms: GroupRooms
+    let roster: BotRoster?
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var edit: MembersEdit?
+    @State private var saving = false
+    @State private var refusal: MembersRefusal?
+
+    private var bots: [BotProfile] { (roster?.visibleBots ?? []) + (roster?.hiddenBots ?? []) }
+    private var seatable: Set<String> { rooms.availability.seatableProfiles ?? [] }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let refusal {
+                    Section {
+                        HermesRefusalCard(title: MembersRefusal.title, message: refusal.message, isHermesWords: refusal.isHermesWords)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
+                }
+                if chat.isBusyForMembers {
+                    Section {
+                        MembersBusyNote()
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
+                }
+                if let edit {
+                    Section {
+                        ForEach(edit.rows) { row in
+                            let bot = row.member.isPeer ? nil : roster?.bot(named: row.member.profile)
+                            MemberPickRow(
+                                appearance: bot.flatMap { roster?.appearance(for: $0) } ?? BotAppearance(profile: row.member.profile),
+                                name: bot?.title ?? row.member.name,
+                                handle: row.member.handle,
+                                isOn: edit.isOn(row),
+                                caption: edit.caption(row),
+                                isDimmed: !edit.canToggle(row) && !edit.isOn(row),
+                                isKept: row.isKept
+                            ) {
+                                withAnimation(Theme.snappy) { self.edit?.toggle(row) }
+                            }
+                        }
+                    } footer: {
+                        Text(edit.footer)
+                            .contentTransition(.opacity)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Manage Members")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: { BarItemLabel("Cancel", systemImage: "xmark") }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if saving {
+                        Spinner()
+                    } else {
+                        Button(action: save) { BarItemLabel("Save", systemImage: "checkmark") }
+                            .disabled(!(edit?.canSave(busy: chat.isBusyForMembers, saving: saving) ?? false))
+                    }
+                }
+            }
+        }
+        .onAppear {
+            if edit == nil { edit = MembersEdit(room: chat.room, bots: bots, seatable: seatable) }
+        }
+        #if os(macOS)
+        .frame(width: 440).frame(minHeight: 460, idealHeight: 560)
+        #endif
+    }
+
+    private func save() {
+        guard let edit else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            guard let refused = await chat.updateMembers(edit) else {
+                dismiss()
+                return
+            }
+            withAnimation(Theme.snappy) {
+                refusal = refused
+                // The members (or the Bots Hermes can seat) were read again: keep what the
+                // person added and cleared on top of them.
+                if refused.reloadsMembers || refused.rereadsSeatable {
+                    self.edit = edit.rebased(on: chat.room, bots: bots, seatable: seatable)
+                }
             }
         }
     }

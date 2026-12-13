@@ -39,7 +39,7 @@ parameters it doesn't know (error 4000), so `ProjectsClient` sends only document
 | What Hermes knows | `project.facts {cwd}` | manifests, packageManagers, verifyCommands, contextFiles → `factsCard`. `nil` outside a recognisable workspace |
 | Which project a folder is in | `projects.for_cwd {cwd}` | Also returns the branch. Without `cwd`, the gateway's default folder (used for "No Project" and to guess the gateway's home for `~/` paths) |
 | Start a chat in a project | `session.create {…, cwd}` | The placement's folder (§3). Without `cwd` the gateway uses its default folder |
-| Move a chat | `session.workspace.move {session_key, cwd}` | `session_key` is the stored session id. Returns cwd, branch, git_repo_root; a running agent follows, even mid-turn |
+| Move a chat | `session.workspace.move {session_key, cwd}` | `session_key` is the stored session id. Returns cwd, branch, git_repo_root; a running agent follows, even mid-turn. Hermes 1.0 moves it with `session.mutate` (`operation: "workspace"`, `payload: {cwd}`, fenced as in [chat.md](chat.md) §4) and refuses mid-reply (§3) |
 | Which chats are running | `session.active_list` | Polled every 30 s, as the desktop does: turns on other clients don't otherwise show. Every 2 minutes while the Mac app is behind other apps |
 | Browse folders on the gateway | `complete.path {word}` | Folder picker (§4) |
 | A repo's checkouts | `GET /api/git/worktrees?path=<repo>` (REST) | Branch picker in Run In. The protocol has no git calls; the dashboard's git routes do |
@@ -193,7 +193,8 @@ first message is sent: a new worktree is made then, and the folder goes to `sess
   sidebar):
   lists the projects and New Project…, says "Hermes moves its workspace; a running turn follows.",
   and calls `session.workspace.move` with the target's primary folder. Projects without a folder
-  can't be picked.
+  can't be picked. Hermes 1.0 refuses a move while the chat runs a turn (`session_busy`): "Hermes
+  is still writing a reply in this chat. Move it when the reply is done."
   - Not built yet: moving a chat back to No Project. The gateway has no call that clears a chat's
     project, so the sheet doesn't offer it.
 
@@ -217,9 +218,13 @@ first message is sent: a new worktree is made then, and the folder goes to `sess
   - Archive and Delete…, paired. Delete confirms with an alert ("The chats stay in Chats.").
   - Folder changes apply together on ✓: additions, then the new primary, then removals.
 - **When an action fails:** Archive, Restore, Delete and Add Folder, from a project's menu, the
-  Archived list, Delete's confirmation or the editor, show "Something went wrong" with Hermes's own
-  words (5061 is the gateway's generic failure). The editor stays open behind it, and nothing
-  moves in the sidebar or the lists.
+  Archived list, Delete's confirmation or the editor, say what didn't happen ("Couldn't archive
+  Site", "Couldn't add site") with the short cause: Hermes's own words for a refusal (5061 is the
+  gateway's generic failure), never raw system text, and Try Again (errors.md §14.5
+  `project.change`, `project.addFolder`). A Hermes without projects says "This version of Hermes
+  has no projects" with Update Hermes. The editor stays open behind it, and nothing moves in the
+  sidebar or the lists. All Projects that didn't load shows "Projects aren't available" with the
+  cause and Try Again.
 - Validation: a name is required. When the gateway refuses a primary folder that is already a
   project's (5063, "folder already belongs to project …"), the sheet says "That folder is already a
   project's primary folder. Open that project, or pick another folder." Other 5063 messages show as

@@ -1,5 +1,8 @@
 import HermesKit
 import SwiftUI
+#if os(macOS)
+import HermesMacSupport
+#endif
 
 /// The review of one of the app's own plugins (`pluginReview`, `pluginReviewPush`,
 /// `docs/plugins.md` §5): what you get, what it can do on the gateway, the promise, the source,
@@ -30,10 +33,9 @@ struct AppPluginReviewView: View {
     var body: some View {
         Group {
             if showsTerminal {
-                AppPluginTerminalPage(workspace: workspace, plugin: plugin, failure: nil)
+                AppPluginTerminalPage(workspace: workspace, plugin: plugin)
             } else if let run, !run.failures.isEmpty {
-                AppPluginTerminalPage(workspace: workspace, plugin: plugin, failure: run.failures.sorted { $0.key < $1.key }.first?.value,
-                                      tryAgain: { install() })
+                AppPluginTerminalPage(workspace: workspace, plugin: plugin, failures: run.failures, tryAgain: { install() })
             } else if let run, run.plugins.contains(plugin.name) {
                 AppPluginInstalledPage(workspace: workspace, plugin: plugin, result: run.results[plugin.name])
             } else {
@@ -83,7 +85,7 @@ struct AppPluginReviewView: View {
         InstallBar(
             title: installTitle,
             busy: busyText,
-            caption: isInstalling ? String(localized: "You can close this. It keeps going on \(gateway).")
+            caption: isInstalling ? (model.installWait ?? String(localized: "You can close this. It keeps going on \(gateway)."))
                 : (plugin.words.restartReason != nil
                    ? String(localized: "Installs on \(gateway) and turns on. Turn it off any time in Apps and Tools.")
                    : String(localized: "Turns on right away. Turn it off or remove it any time in Apps and Tools.")),
@@ -179,6 +181,7 @@ struct AppPluginInstalledPage: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.pluginReviewExit) private var exit
+    @State private var pendingRestart: PendingRestart?
     private var model: AppPluginsModel { workspace.plugins }
     private var gateway: String { workspace.bot.name }
 
@@ -213,7 +216,7 @@ struct AppPluginInstalledPage: View {
                     }
                 }
                 if model.needsRestart, let reason = plugin.words.restartReason {
-                    RestartNote(reason: reason, error: model.restartError)
+                    RestartNote(reason: reason, error: model.restartError, gateway: gateway)
                 }
             }
             .padding(.horizontal, 16)
@@ -257,10 +260,13 @@ struct AppPluginInstalledPage: View {
                        caption: String(localized: "Later leaves “Restart the gateway to finish” in Settings."),
                        isEnabled: !model.isBusy, link: String(localized: "Later"), onLink: { leave() }) {
                 Task {
-                    await model.restartGateway()
-                    if model.restartError == nil { leave() }
+                    pendingRestart = await workspace.setup.confirmingRestart {
+                        await model.restartGateway()
+                        if model.restartError == nil { leave() }
+                    }
                 }
             }
+            .restartWarning($pendingRestart)
         } else if let prompt = plugin.words.tryPrompt {
             InstallBar(title: String(localized: "Try It in a New Chat"),
                        caption: String(localized: "Starts a chat that asks: “\(prompt)”")) {
@@ -307,9 +313,20 @@ private struct ResultLine: View {
 /// "Restart the gateway to finish", with why, and what went wrong the last time it tried.
 struct RestartNote: View {
     let reason: String
-    var error: String?
+    /// Why the last restart didn't happen; the page's bar restarts again.
+    var error: Problem?
+    var gateway = ""
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            note
+            if let error {
+                PluginProblemCard(problem: error.without(.tryAgain), gateway: gateway)
+            }
+        }
+    }
+
+    private var note: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Image(systemName: "arrow.clockwise")
                 .foregroundStyle(Theme.primaryText)
@@ -321,11 +338,6 @@ struct RestartNote: View {
                 Text(reason)
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
-                if let error {
-                    Text("Couldn’t restart: \(error)")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.danger)
-                }
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -344,8 +356,9 @@ struct RestartNote: View {
 struct AppPluginTerminalPage: View {
     let workspace: BotWorkspace
     let plugin: AppPlugin
-    /// Hermes's message when an install didn't go through.
-    let failure: String?
+    /// Why an install didn't go through, by profile: Hermes's refusal or a lost connection. Every
+    /// profile it failed in gets its card (`docs/errors.md` §11.1 plugin.terminalSteps).
+    var failures: [String: PluginFailure] = [:]
     var tryAgain: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
@@ -354,15 +367,27 @@ struct AppPluginTerminalPage: View {
     private var gateway: String { workspace.bot.name }
     private var isInstalling: Bool { model.installing.contains(plugin.name) }
 
+    /// One card per profile, in order. A failure only in Hermes reads as the plugin's; with
+    /// Bots, each names where it failed.
+    private var problems: [(profile: String, problem: Problem)] {
+        let sorted = failures.sorted { $0.key < $1.key }
+        if sorted.count == 1, let only = sorted.first, only.key == "default" {
+            return [(only.key, Problem.pluginStep(only.value, plugin: plugin.words.title, gateway: gateway))]
+        }
+        return sorted.map { (profile: $0.key, problem: model.problem(for: $0.value, in: $0.key)) }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 PluginHero(tile: plugin.tile, name: plugin.words.title, line: plugin.words.tagline, tags: PluginTags(forThisApp: true))
-                if let failure {
-                    FailureCard(title: String(localized: "Couldn’t install on \(gateway)"),
-                                failure: PluginInstallFailure(message: failure), gateway: gateway)
+                // The bar below is Try Again, so each card keeps only Check Again, Update and the details.
+                ForEach(problems, id: \.profile) { item in
+                    PluginProblemCard(problem: item.problem.without(.tryAgain), gateway: gateway, workspace: workspace) { action in
+                        if action == .checkAgain { Task { await model.check() } }
+                    }
                 }
-                PluginSection(title: failure == nil ? String(localized: "Set it up in Terminal on \(gateway)")
+                PluginSection(title: failures.isEmpty ? String(localized: "Set it up in Terminal on \(gateway)")
                                                     : String(localized: "Or set it up in Terminal on \(gateway)"),
                               footer: String(localized: "Run the first line with -p <bot> for each Bot too. This sheet checks \(gateway) and closes by itself when the plugin answers.")) {
                     ForEach(Self.commands(for: plugin), id: \.self) { command in
@@ -417,36 +442,106 @@ struct AppPluginTerminalPage: View {
     }
 }
 
-/// The red card: what went wrong in words, Hermes's message in mono.
-struct FailureCard: View {
-    let title: String
-    let failure: PluginInstallFailure
+/// A plugin step that didn't go through, a profile that couldn't be read or a failed restart, on
+/// the shared error card (`docs/errors.md` §11.1). Its actions the page doesn't handle go to
+/// `onAction`. Given the gateway's `workspace`, a plugin that needs a newer Hermes
+/// (`plugin.hermesVersion`) offers Update, which updates Hermes there after the same confirmation
+/// as Settings → Setup and follows the run under the card; without it, the card drops Update.
+struct PluginProblemCard: View {
+    let problem: Problem
     let gateway: String
+    var workspace: BotWorkspace?
+    var onAction: (Problem.Action) -> Void = { _ in }
+
+    @State private var confirmsUpdate = false
+    @State private var update: GatewayJob.Ref?
+    @State private var updateRefused = false
+    #if os(macOS)
+    @Environment(Updater.self) private var updater: Updater?
+    #endif
+
+    private var updatesHermes: Bool { problem.id == Problem.hermesVersionID }
+
+    private var shown: Problem {
+        var shown = problem
+        if updatesHermes, workspace == nil || update != nil { shown = shown.without(.update) }
+        // Check for Updates is the Mac app's own Sparkle check; a build that doesn't update
+        // itself (and iOS, which updates through TestFlight) keeps Try Again and Copy Details.
+        if !checksForUpdates { shown = shown.without(.checkForUpdates) }
+        return shown
+    }
+
+    private var checksForUpdates: Bool {
+        #if os(macOS)
+        updater?.isAvailable == true
+        #else
+        false
+        #endif
+    }
+
+    private func perform(_ action: Problem.Action) {
+        switch action {
+        case .update where updatesHermes: confirmsUpdate = true
+        case .checkForUpdates:
+            #if os(macOS)
+            updater?.checkForUpdates()
+            #endif
+        default: onAction(action)
+        }
+    }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Theme.danger)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.headline)
-                    .foregroundStyle(Theme.primaryText)
-                Text(failure.words(gateway: gateway))
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.secondaryText)
-                Text(failure.detail)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(Theme.secondaryText)
-                    .textSelection(.enabled)
-                    .lineLimit(6)
+        VStack(alignment: .leading, spacing: 12) {
+            HeldProblemCard(problem: shown, context: Problem.Context(place: .backend, name: gateway)) { action in
+                perform(action)
             }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            if let workspace, let update, let job = workspace.setup.job(update) {
+                GatewayJobView(job: job, setup: workspace.setup, placement: .card)
+            } else if updateRefused {
+                Text(SetupCenter.needsBotModeToUpdate)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondaryText)
+            }
         }
-        .padding(16)
-        .background(Theme.dangerWash, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Theme.dangerBorder))
-        .accessibilityElement(children: .combine)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .confirmationDialog(String(localized: "Update Hermes on \(gateway)?"), isPresented: $confirmsUpdate,
+                            titleVisibility: .visible) {
+            Button(String(localized: "Update")) { startUpdate() }
+        } message: {
+            if let workspace { Text(GatewaySetup.updateConfirmation(workspace.setup.facts)) }
+        }
+    }
+
+    private func startUpdate() {
+        guard let workspace else { return }
+        update = workspace.setup.updateHermes()
+        updateRefused = update == nil
+    }
+}
+
+/// `plugin.needsBotMode`: plugins are checked and changed through Bot Mode, which isn't linked
+/// for this gateway (`docs/errors.md` §11.1). Set Up Bot Mode opens the gateway's editor, as
+/// Settings does; Check Again goes to `onCheckAgain`.
+struct PluginsNeedBotModeCard: View {
+    let workspace: BotWorkspace
+    var onCheckAgain: () async -> Void = {}
+    @State private var editing = false
+
+    var body: some View {
+        PluginProblemCard(problem: .pluginsNotConnected(gateway: workspace.bot.name), gateway: workspace.bot.name) { action in
+            switch action {
+            case .setUpBotMode: editing = true
+            case .checkAgain: Task { await onCheckAgain() }
+            default: break
+            }
+        }
+        .sheet(isPresented: $editing) {
+            NavigationStack {
+                BotEditorView(mode: .edit(workspace.bot)) { editing = false }
+            }
+            #if os(macOS)
+            .frame(width: 520).frame(minHeight: 420, idealHeight: 540)
+            #endif
+        }
     }
 }

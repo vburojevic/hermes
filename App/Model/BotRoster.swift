@@ -20,8 +20,8 @@ final class BotRoster {
         case connecting
         case online(version: String?)
         /// The backend needs a (fresh) token or password sign-in.
-        case signInRequired(String?)
-        case failed(String)
+        case signInRequired(Problem)
+        case failed(Problem)
 
         var isOnline: Bool {
             if case .online = self { true } else { false }
@@ -30,6 +30,25 @@ final class BotRoster {
         var isFailed: Bool {
             if case .failed = self { true } else { false }
         }
+
+        /// Why Bot Mode isn't running, as the person reads it (`docs/errors.md` §7.2).
+        var problem: Problem? {
+            switch self {
+            case .signInRequired(let problem), .failed(let problem): problem
+            default: nil
+            }
+        }
+
+        /// What the log says: the problem's id only, never words with an address in them.
+        var logLine: String {
+            switch self {
+            case .idle: "idle"
+            case .connecting: "connecting"
+            case .online: "online"
+            case .signInRequired(let problem): "sign-in required (\(problem.id))"
+            case .failed(let problem): "failed (\(problem.id))"
+            }
+        }
     }
 
     private(set) var link: BackendLink
@@ -37,13 +56,41 @@ final class BotRoster {
     /// is the gateway's rather than the backend's (`docs/setup.md` §4.1). No retry, poll or network change sends
     /// anything until the person signs in, changes the address or asks again (`reconnectNow`).
     private(set) var stop: BotModeStop?
+
+    /// This gateway's backend and this device, for the words of Bot Mode's problems.
+    var problemContext: Problem.Context {
+        var context = Problem.Context(link.url, place: .backend, name: workspace?.bot.name, device: .current)
+        context.signIn = link.signIn
+        context.vpnUp = route?.vpnUp ?? false
+        return context
+    }
+
+    /// Drives an error view for Bot Mode: Check Again walks the ladder against the backend, and a
+    /// ladder that finds nothing wrong connects again (a stop included: the person asked).
+    func problemPresenter(for problem: Problem, onAction: @escaping (Problem.Action) -> Void) -> ProblemPresenter {
+        ProblemPresenter(
+            problem: problem, url: link.url, context: problemContext,
+            environment: .backend(client, signsIn: link.signIn != .automatic), onAction: onAction,
+            onRecovered: { [weak self] in Task { await self?.reconnectNow() } })
+    }
     private(set) var state: State = .idle {
         didSet {
             guard state != oldValue else { return }
-            ConnectionLog.logger.notice("bots: \(String(describing: self.state), privacy: .public)")
+            ConnectionLog.logger.notice("bots: \(self.state.logLine, privacy: .public)")
             if state.isOnline { resumeConnectedWaiters() }
         }
     }
+    /// A roster read that failed after the list loaded: the list stays, with a quiet line above
+    /// it (`docs/errors.md` §7.2 `bot.refreshSilent`). Cleared by the next read that answers.
+    private(set) var refreshProblem: Problem?
+
+    /// Why Bots already listed may be old: Bot Mode stopped after they loaded, or a later read
+    /// failed (`docs/errors.md` §7.2 `bot.loadedHidden`, `bot.refreshSilent`).
+    var staleProblem: Problem? {
+        guard hasLoaded else { return nil }
+        return state.problem ?? refreshProblem
+    }
+
     /// Every Bot as `profiles.list` reports it.
     private(set) var profiles: [BotProfile] = []
     /// Pinned first, then most recently active or created. Rebuilt only when the roster changes.
@@ -185,6 +232,11 @@ final class BotRoster {
             ConnectionLog.logger.notice("bots: \(self.isBusy ? "busy" : "no longer busy", privacy: .public)")
         }
     }
+    /// A connect has waited a while and the backend says it's still starting the gateway
+    /// (Hermes Agent 1.0, `docs/connecting-and-voice.md` §1): "Starting Hermes…", not "Connecting…".
+    private(set) var isStartingHermes = false
+    /// Asks `/api/status` beside a slow connect, never in its way (`watchForStartingHermes`).
+    @ObservationIgnored private var startingProbe: Task<Void, Never>?
     /// Decides `isBusy` (`docs/connecting-and-voice.md` §3): the person's own turns are no sign,
     /// and busy clears by itself half a minute after the last sign once roster reads are quick.
     @ObservationIgnored private var busySignal = BusySignal()
@@ -513,19 +565,31 @@ final class BotRoster {
             }
             guard isCurrent() else { return }
             if await client.credential == nil {
-                // Addresses the Keychain can't confirm yet: Bot Mode waits for them, rather than
-                // signing in wherever bots.json points. The gateway's retries try again.
-                guard let bot = workspace?.bot, store.isVerified(bot) else {
-                    state = .failed(HermesError.keychainUnavailable.errorDescription ?? "")
+                // Addresses the Keychain can't confirm yet, or a sign-in it refused to read: Bot
+                // Mode waits for them, rather than signing in wherever bots.json points or asking
+                // for a sign-in that is saved. The gateway's retries try again.
+                // The refused status goes with it, so a locked device says so (`bot.keychain`).
+                let bot = workspace?.bot
+                guard let bot, store.foundNone(.backendCredential, for: bot) else {
+                    let status = bot.flatMap { store.refusedStatus(.backendCredential, for: $0) }
+                    state = .failed(Problem.of(HermesError.keychainUnavailable(status: status), in: problemContext))
                     return
                 }
                 guard link.signIn == .automatic else {
-                    state = .signInRequired(nil)
+                    state = .signInRequired(Problem.botSignInMissing(in: problemContext))
                     return
                 }
                 _ = try await client.discoverSessionToken()
             }
-            let socket = try await openSocket()
+            watchForStartingHermes(generation: generation)
+            let socket: GatewaySocket
+            do {
+                socket = try await client.connectGatewaySocket()
+                endStartingWatch()
+            } catch {
+                endStartingWatch()
+                throw error
+            }
             guard isCurrent() else {
                 await socket.close()
                 return
@@ -587,6 +651,15 @@ final class BotRoster {
         } catch is CancellationError {
         } catch {
             guard isCurrent() else { return }
+            // The backend refused the sign-in, on the socket or a request, after the one re-read
+            // of an Automatic link's token: stop until Check Again or a new sign-in, rather than
+            // knock and read the start page every few seconds (`docs/setup.md` §4.1).
+            if (error as? BackendClient.Failure) == .signInRequired, await client.isRefused {
+                guard isCurrent() else { return }
+                endPause()
+                stopTrying(.refused)
+                return
+            }
             // Linked to sign in by itself, but the backend is gated: it refuses Bot Mode until a
             // token or a password is chosen in Edit Gateway, so stop here (`docs/setup.md` §4.1).
             if link.signIn == .automatic, Self.mayNeedPassword(error), await backendAsksForSignIn() {
@@ -613,12 +686,38 @@ final class BotRoster {
         }
     }
 
+    /// A cold Hermes Agent 1.0 backend holds a new socket until its gateway is up, up to a minute
+    /// (`web_server_session_relay.py` `_SETTLE_S`). Connecting never waits for `/api/status`, the
+    /// dashboard's slowest call, so it's read beside a connect that's still waiting after a few
+    /// seconds, and again every few while it waits.
+    private func watchForStartingHermes(generation: Int) {
+        startingProbe?.cancel()
+        let client = client
+        startingProbe = Task { [weak self] in
+            try? await Task.sleep(for: Self.startingProbeDelay)
+            while !Task.isCancelled {
+                let starting = (try? await client.status())?.gatewayStarting ?? false
+                guard !Task.isCancelled, let self, generation == self.connectGeneration, !self.state.isOnline else { return }
+                if self.isStartingHermes != starting { self.isStartingHermes = starting }
+                try? await Task.sleep(for: Self.startingProbeDelay)
+            }
+        }
+    }
+
+    private func endStartingWatch() {
+        startingProbe?.cancel()
+        startingProbe = nil
+        isStartingHermes = false
+    }
+
+    private static let startingProbeDelay = Duration.seconds(4)
+
     /// A refusal that a backend with a password gives a client signing in by itself.
     private static func mayNeedPassword(_ error: any Error) -> Bool {
         if let failure = error as? BackendClient.Failure {
             return failure == .tokenNotFound || failure == .signInRequired || failure == .invalidCredentials
         }
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure { return reason.contains("sign-in") }
+        if (error as? GatewaySocket.Failure)?.closeKind == .signInRefused { return true }
         return false
     }
 
@@ -640,14 +739,13 @@ final class BotRoster {
         reconnectTask = nil
         let client = client
         Task { await client.refuse() }
-        let address = link.displayAddress
         switch stop {
         case .refused:
-            state = .signInRequired(BackendClient.Failure.signInRequired.errorDescription)
+            state = .signInRequired(Problem.botRefused(in: problemContext))
         case .wrongServer:
-            state = .failed(BotModeWarning.stopped(.wrongServer(address: address))?.body ?? "")
+            state = .failed(Problem.botWrongServer(address: link.displayAddress, in: problemContext))
         case .tokenWithheld:
-            state = .signInRequired(BotModeStop.tokenWithheldSteps)
+            state = .signInRequired(Problem.of(BackendClient.Failure.tokenNotFound, in: problemContext))
         }
         for conversation in allConversations {
             conversation.botChatWaitsForSignIn()
@@ -688,29 +786,6 @@ final class BotRoster {
         return version
     }
 
-    /// Opens `/api/ws`. A local backend's token changes on restart, so on a refusal the
-    /// token is read again once.
-    private func openSocket() async throws -> GatewaySocket {
-        do {
-            let socket = GatewaySocket(url: try await client.gatewaySocketURL())
-            try await socket.connect()
-            return socket
-        } catch {
-            guard link.signIn == .automatic, Self.isAuthFailure(error) else { throw error }
-            _ = try await client.discoverSessionToken()
-            let socket = GatewaySocket(url: try await client.gatewaySocketURL())
-            try await socket.connect()
-            return socket
-        }
-    }
-
-    private static func isAuthFailure(_ error: any Error) -> Bool {
-        if let failure = error as? BackendClient.Failure, failure == .signInRequired { return true }
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure { return reason.contains("sign-in") }
-        if let urlError = error as? URLError, urlError.code == .badServerResponse { return true } // handshake refused
-        return false
-    }
-
     private func handleConnectFailure(_ error: any Error) {
         if isReplacingSocket, !Self.needsThePerson(error, link: link) {
             return // the socket being proven may still answer (`verify`)
@@ -731,14 +806,34 @@ final class BotRoster {
                     return
                 }
             case .tokenNotFound, .notHermes:
-                state = .failed(failure.errorDescription ?? "")
+                state = .failed(Problem.of(failure, in: problemContext))
                 return
             default:
                 break
             }
         }
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure, reason.contains("sign-in"), link.signIn != .automatic {
+        if (error as? GatewaySocket.Failure)?.closeKind == .signInRefused, link.signIn != .automatic {
             stopTrying(.refused)
+            return
+        }
+        // Hermes answered, but its gateway isn't running (4513, `docs/errors.md` §7.5). One on its
+        // way up retries as usual under its own card; a stopped one gets no reconnect loop, only
+        // a look at `/api/status` every 15 s, and connects once the relay is back.
+        if let kind = (error as? GatewaySocket.Failure)?.closeKind, case .gatewayUnavailable(let reason) = kind {
+            state = .failed(Problem.gatewayUnavailable(reason: reason, in: problemContext))
+            if kind.gatewayStarting {
+                scheduleReconnect()
+            } else {
+                watchForGateway()
+            }
+            return
+        }
+        // Hermes refused this device's origin (4403): only the person can change that on its
+        // host, so no reconnect loop until Check Again (`docs/errors.md` §7.2).
+        if (error as? GatewaySocket.Failure)?.closeKind == .originRefused {
+            state = .failed(Problem.of(error, in: problemContext))
+            reconnectTask?.cancel()
+            reconnectTask = nil
             return
         }
         // The access gateway in front wants a sign-in or a token: retrying can't get through.
@@ -759,7 +854,7 @@ final class BotRoster {
                 scheduleReconnect()
                 return
             }
-            state = .failed(String(localized: "Your Bots haven't answered for 5 minutes. \(workspace?.bot.name ?? "The Mac") may be overloaded, or hermes serve stopped there."))
+            state = .failed(Problem.botBusyGiveUp(last: Problem.of(error, in: problemContext), in: problemContext))
             scheduleReconnect()
             return
         }
@@ -769,17 +864,32 @@ final class BotRoster {
             state = .connecting
         } else if let blocked = route?.blocked {
             // A setting, not the network: say which.
-            state = .failed(HermesError.unreachable(host: link.url.host() ?? "", reason: blocked.reason).errorDescription ?? "")
+            state = .failed(Problem.of(HermesError.unreachable(host: link.url.host() ?? "", reason: blocked.reason), in: problemContext))
         } else {
-            state = .failed(Self.describe(error, host: link.url.host()))
+            state = .failed(Problem.of(error, in: problemContext))
+            explainLocalNetwork(error)
         }
         scheduleReconnect()
+    }
+
+    /// Says Local Network is off for Hermes when that's why the backend can't be reached (§5,
+    /// `conn.localNetwork`). The check takes a moment, so it replaces the failure only while the
+    /// roster still shows it.
+    private func explainLocalNetwork(_ error: any Error) {
+        let shown = state
+        let url = link.url
+        Task { [weak self] in
+            let explained = await LocalNetworkAccess.explaining(error, reaching: url)
+            guard let self, case .unreachable(_, .localNetworkDenied)? = explained as? HermesError,
+                  self.state == shown else { return }
+            self.state = .failed(Problem.of(explained, in: self.problemContext))
+        }
     }
 
     /// The access gateway wants a sign-in: no retry until it's done, and no Bot chat says it's
     /// reconnecting meanwhile (`docs/connecting-and-voice.md` §11.10).
     private func waitForAccess(_ refusal: HermesError) {
-        state = .failed(Self.describe(refusal))
+        state = .failed(Problem.of(refusal, in: problemContext))
         for conversation in allConversations {
             conversation.botChatWaitsForSignIn()
         }
@@ -841,8 +951,8 @@ final class BotRoster {
             default: return false
             }
         }
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure {
-            return reason.contains("sign-in") && link.signIn != .automatic
+        if (error as? GatewaySocket.Failure)?.closeKind == .signInRefused {
+            return link.signIn != .automatic
         }
         return false
     }
@@ -863,6 +973,28 @@ final class BotRoster {
         }
         return error.localizedDescription
     }
+
+    /// Waits for a stopped gateway to come back: `/api/status` every 15 s, a connect once its
+    /// `session_relay` isn't down any more. Check Again (`reconnectNow`) tries at once.
+    private func watchForGateway() {
+        guard !isTornDown, !isAwayOnPhone, stop == nil else { return }
+        reconnectTask?.cancel()
+        let client = client
+        reconnectTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.gatewayWatchInterval)
+                guard !Task.isCancelled else { return }
+                guard let status = try? await client.status() else { continue }
+                if case .down? = status.sessionRelay { continue }
+                guard !Task.isCancelled, let self else { return }
+                self.reconnectTask = nil
+                self.connectIfNeeded(quietly: true)
+                return
+            }
+        }
+    }
+
+    static let gatewayWatchInterval = Duration.seconds(15)
 
     private func scheduleReconnect() {
         guard !isTornDown, !isAwayOnPhone, stop == nil else { return }
@@ -927,6 +1059,7 @@ final class BotRoster {
         endPause()
         versionTask?.cancel()
         versionTask = nil
+        endStartingWatch()
         pumpTask?.cancel()
         pollTask?.cancel()
         reconnectTask?.cancel()
@@ -1435,9 +1568,10 @@ final class BotRoster {
         }
         guard !isTornDown else { return }
         workspace?.checkConnectionNow()
-        // A rejected sign-in needs the person, not a retry loop: stop until something changes.
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure,
-           reason.contains("sign-in"), link.signIn != .automatic {
+        // A rejected sign-in needs the person, not a retry loop: stop until something changes. An
+        // Automatic link reconnects once, since its token may have rotated, and a refusal of the
+        // token read again stops it there (`connect`).
+        if (error as? GatewaySocket.Failure)?.closeKind == .signInRefused, link.signIn != .automatic {
             stopTrying(.refused)
             return
         }
@@ -1454,6 +1588,14 @@ final class BotRoster {
     /// One JSON-RPC call on the shared socket.
     func request(_ method: String, _ params: [String: JSONValue] = [:], timeout: Duration = .seconds(60)) async throws -> JSONValue {
         try await liveSocket().request(method, params, timeout: timeout)
+    }
+
+    /// One call shaped for the socket carrying it (`SessionWire`): `build` gets whether its gateway
+    /// has the session authority, read from that socket, since a reconnect may reach another Hermes.
+    func request(timeout: Duration = .seconds(60), _ build: (_ sessionAuthority: Bool) -> SessionCall) async throws -> JSONValue {
+        let socket = try await liveSocket()
+        let call = build(await socket.sessionAuthority)
+        return try await socket.request(call.method, call.params, timeout: timeout)
     }
 
     /// One message's `prompt.submit`, with the params the socket carrying it takes
@@ -1487,6 +1629,37 @@ final class BotRoster {
             ConnectionLog.logger.notice("chat: a stop wasn't taken (\(failure.domain, privacy: .public) \(failure.code, privacy: .public))")
             return BotStopOutcome(authority: authority, error: error)
         }
+    }
+
+    /// Steers or redirects a Bot Chat's running turn (`method`: `session.steer` or
+    /// `session.redirect`, `SessionWire.correction`). `generation` names the turn's execution,
+    /// asked only of the session authority; it throws when the turn can't be named, and so does this.
+    func correct(_ method: String, sessionID: String, profile: String?, text: String,
+                 generation: () async throws -> Int?) async throws -> JSONValue {
+        let socket = try await liveSocket()
+        let authority = await socket.sessionAuthority
+        let params = try SessionWire.correction(sessionID: sessionID, text: text, profile: profile,
+                                                generation: authority ? try await generation() : nil,
+                                                sessionAuthority: authority)
+        return try await socket.request(method, params)
+    }
+
+    /// Changes to a stored chat (branch, rewind, move, compact) when the socket's gateway has the
+    /// session authority, which takes them only as `session.mutate`; nil for an older gateway, which
+    /// keeps its one-call methods (`SessionMutation`). `timeout` bounds each call: compacting
+    /// summarizes the chat with a model first, so it waits longer.
+    func sessionMutation(profile: String?, timeout: Duration = .seconds(60)) async throws -> SessionMutation? {
+        guard try await sessionAuthority() else { return nil }
+        return SessionMutation(profile: profile) { [weak self] method, params in
+            guard let self else { throw GatewaySocket.Failure.notConnected }
+            return try await self.request(method, params, timeout: timeout)
+        }
+    }
+
+    /// Whether the socket's gateway has the session authority, read from the socket carrying the
+    /// next call, since a reconnect may reach another Hermes.
+    func sessionAuthority() async throws -> Bool {
+        await (try liveSocket()).sessionAuthority
     }
 
     /// The shared socket, once it can carry a request.
@@ -1702,6 +1875,7 @@ final class BotRoster {
                 cachedRows = rows
                 RosterCache.save(botID, rows: rows)
             }
+            if refreshProblem != nil { refreshProblem = nil }
             await groupRooms.refresh()
         } catch is CancellationError {
         } catch {
@@ -1711,7 +1885,9 @@ final class BotRoster {
                 updateBusy { $0.timedOut(ticket) }
                 if isBusy, busySince == nil { busySince = .now }
             } else if !hasLoaded {
-                state = .failed(Self.describe(error, host: link.url.host()))
+                state = .failed(Problem.of(error, in: problemContext))
+            } else {
+                refreshProblem = Problem.of(error, in: problemContext)
             }
         }
     }
@@ -2459,7 +2635,11 @@ final class BotRoster {
         let result = try await request("cron.manage", [
             "action": .string(paused ? "pause" : "resume"), "profile": .string(name), "name": .string(routine.id),
         ])
-        try Self.checkCron(result)
+        do {
+            try Self.checkCron(result)
+        } catch {
+            throw (paused ? RoutineRefusal.pause(error) : nil) ?? error
+        }
         return result["job"].flatMap(BotRoutine.init(json:))
     }
 
@@ -2471,7 +2651,11 @@ final class BotRoster {
     }
 
     func runRoutineNow(_ routine: BotRoutine, for name: String) async throws {
-        try await client.triggerRoutine(id: routine.id, profile: name)
+        do {
+            try await client.triggerRoutine(id: routine.id, profile: name)
+        } catch {
+            throw RoutineRefusal.runNow(error) ?? error
+        }
     }
 
     private static func checkCron(_ result: JSONValue) throws {

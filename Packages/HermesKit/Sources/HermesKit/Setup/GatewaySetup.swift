@@ -9,16 +9,20 @@ public struct GatewaySetupFacts: Sendable, Equatable {
         /// No backend linked: chats only.
         case notLinked
         case connecting
-        /// Linked, but the backend wants a (fresh) sign-in.
-        case signInNeeded
-        /// The backend at `address` refused Bot Mode's sign-in, and Bot Mode stopped trying.
-        case refused(address: String)
-        /// Hermes's API server (the gateway) answered at `address`, not its backend, and Bot
-        /// Mode stopped trying.
-        case wrongServer(address: String)
-        /// Linked, and it isn't answering; the reason as the roster has it.
-        case unreachable(String)
+        /// Linked, and not working: a sign-in it needs or was refused, the gateway at its
+        /// address, or a backend that isn't answering. The problem says which, with its fix
+        /// (`docs/errors.md` §7.2).
+        case stopped(Problem)
         case online
+
+        /// Whether a Check Again the person taps connects Bot Mode again first. Only a stopped
+        /// Bot Mode does: a refused sign-in sends nothing more until someone asks, and a
+        /// backend that isn't answering is tried now rather than after its wait
+        /// (`docs/setup.md` §4.1). Checks the app runs by itself never reconnect.
+        public var checkAgainReconnects: Bool {
+            if case .stopped = self { return true }
+            return false
+        }
     }
 
     /// `GET /api/hermes/update/check`.
@@ -76,6 +80,10 @@ public struct GatewaySetupFacts: Sendable, Equatable {
     public var gatewayRunning: Bool?
     /// `/api/status.fts_rebuild`: Hermes is rebuilding its search index.
     public var searchIndexRebuilding = false
+    /// `/api/status.session_relay`: where Hermes Agent 1.0's backend runs chats.
+    public var sessionRelay: SessionRelay?
+    /// The device the app runs on, for "this iPhone"; an iPad passes `.ipad` itself.
+    public var device: ClientApp.Device = Problem.Context.thisDevice
     /// `setup.status.provider_configured`.
     public var providerConfigured: Bool?
     /// The default model's name, when there is one.
@@ -130,12 +138,14 @@ public enum GatewaySetup {
         public static let board = "board"
         public static let projects = "projects"
         public static let learned = "learned"
+        public static let skills = "skills"
         public static let tasks = "tasks"
         public static let groupChats = "groupChats"
         public static let priority = "priority"
         public static let botReplies = "botReplies"
         public static let botScreen = "botScreen"
         public static let access = "access"
+        public static let relay = "relay"
     }
 
     public enum Docs {
@@ -239,35 +249,14 @@ public enum GatewaySetup {
             )
         case .connecting:
             return .checking(id: ID.botMode, title: title)
-        case .signInNeeded:
+        // The problem's own words and fix, never `hermes serve` for a Keychain or route cause
+        // (`docs/errors.md` §7.2 `bot.setupUnreachable`).
+        case .stopped(let problem):
             return SetupStatus(
-                id: ID.botMode, state: .notSetUp, title: title,
-                detail: String(localized: "Bot Mode on \(facts.gatewayName) needs you to sign in again."),
-                fix: .signIn,
-                docs: Docs.remoteBackend
-            )
-        // The row's state already says Not set up, so the line says only why.
-        case .refused:
-            return SetupStatus(
-                id: ID.botMode, state: .notSetUp, title: title,
-                detail: String(localized: "Sign-in refused, so Bot Mode stopped trying."),
-                fix: SetupFix(title: String(localized: "Edit Sign-In…"), action: .signIn),
-                docs: Docs.remoteBackend
-            )
-        case .wrongServer:
-            return SetupStatus(
-                id: ID.botMode, state: .notSetUp, title: title,
-                detail: String(localized: "The address is the gateway, not its backend."),
-                fix: SetupFix(title: String(localized: "Edit Backend…"), action: .linkBotMode),
-                steps: botModeSteps(facts), docs: Docs.botMode
-            )
-        case .unreachable(let reason):
-            return SetupStatus(
-                id: ID.botMode, state: .unknown, title: title,
-                detail: reason,
-                fallback: String(localized: "Chats still work."),
-                fix: SetupFix(title: String(localized: "Edit Gateway…"), action: .linkBotMode),
-                steps: [SetupStep(String(localized: "Check that Hermes's backend is running on \(facts.gatewayName):"), command: "hermes serve")],
+                id: ID.botMode, state: problem.setupState, title: title,
+                detail: problem.explanation.map { "\(problem.message) \($0)" } ?? problem.message,
+                fallback: problem.fallback,
+                fix: SetupFix(problem),
                 docs: Docs.botMode
             )
         case .online:
@@ -275,6 +264,73 @@ public enum GatewaySetup {
                 id: ID.botMode, state: .ready, title: title,
                 detail: facts.botCount == 1 ? String(localized: "Linked · 1 Bot") : String(localized: "Linked · \(facts.botCount) Bots")
             )
+        }
+    }
+
+    // MARK: Chats on the gateway
+
+    /// The one step that starts a stopped gateway: the 4513 card's and the row page's.
+    public static func startGatewayStep(_ host: String) -> SetupStep {
+        SetupStep(String(localized: "On \(host), start the gateway:"), command: "hermes gateway start")
+    }
+
+    /// Where Hermes Agent 1.0's backend runs chats (`docs/setup.md` §4.25): nil, so the row
+    /// hides, for a backend that doesn't say (older Hermes, or Bot Mode not linked yet).
+    public static func relay(_ facts: GatewaySetupFacts) -> SetupStatus? {
+        let title = String(localized: "Chats on the gateway")
+        let host = facts.gatewayName
+        guard facts.botMode != .notLinked else { return nil }
+        if facts.botMode == .connecting, facts.sessionRelay == nil {
+            return .checking(id: ID.relay, title: title)
+        }
+        switch facts.sessionRelay {
+        case nil:
+            return nil
+        case .ready?:
+            return SetupStatus(
+                id: ID.relay, state: .ready, title: title,
+                detail: String(localized: "Chats run on \(host)'s gateway")
+            )
+        case .starting?:
+            return SetupStatus(
+                id: ID.relay, state: .starting, title: title,
+                detail: String(localized: "Starting Hermes"),
+                fallback: String(localized: "Chats open as soon as it's running.")
+            )
+        case .down(let reason)?:
+            return SetupStatus(
+                id: ID.relay, state: .notRunning, title: title,
+                detail: GatewayUnavailable.rowLine(reason),
+                fallback: String(localized: "Chats you already have stay on this \(Problem.Context(device: facts.device).deviceWord)."),
+                steps: [startGatewayStep(host)], docs: Docs.remoteBackend
+            )
+        case .local?:
+            return SetupStatus(
+                id: ID.relay, state: .limited, title: title,
+                detail: String(localized: "Running in Hermes's backend for now"),
+                fallback: String(localized: "Chats still work, without what only the gateway gives them."),
+                steps: [startGatewayStep(host)], docs: Docs.remoteBackend
+            )
+        }
+    }
+
+    /// The row's page says more than its line (`docs/setup.md` §4.25): the reason as a sentence.
+    public static func relayPageDetail(_ facts: GatewaySetupFacts) -> String? {
+        let host = facts.gatewayName
+        switch facts.sessionRelay {
+        case .starting?:
+            return String(localized: "Hermes is starting its gateway on \(host).")
+        case .down(let reason)?:
+            switch GatewayUnavailable.kind(reason) {
+            case .stopped: return String(localized: "\(host)'s gateway stopped and couldn't restart, so Bots can't answer.")
+            default: return String(localized: "\(host)'s gateway isn't running, so Bots can't answer.")
+            }
+        case .ready?:
+            return String(localized: "Chats run on \(host)'s gateway.")
+        case .local?:
+            return String(localized: "\(host)'s gateway isn't running, so chats run in Hermes's backend for now.")
+        case nil:
+            return nil
         }
     }
 
@@ -500,6 +556,25 @@ public enum GatewaySetup {
         return SetupStatus(id: ID.projects, state: .ready, title: title, detail: String(localized: "Chats can belong to a project, in lanes by branch."))
     }
 
+    /// Turning skills on and off (`docs/setup.md`, `docs/bots-groups-skills.md` §3): the switches
+    /// save over Bot Mode, so without it the list shows only the skills that are on.
+    public static func skills(_ facts: GatewaySetupFacts) -> SetupStatus {
+        let title = String(localized: "Skills")
+        switch facts.botMode {
+        case .online:
+            return SetupStatus(id: ID.skills, state: .ready, title: title, detail: String(localized: "Lists every skill and turns them on or off."))
+        case .connecting:
+            return .checking(id: ID.skills, title: title)
+        default:
+            return SetupStatus(
+                id: ID.skills, state: .limited, title: title,
+                detail: String(localized: "Link Bot Mode to see skills that are off and turn skills on or off."),
+                fallback: String(localized: "Skills lists the skills that are on."),
+                fix: botModeFix(facts), steps: facts.botMode == .notLinked ? botModeSteps(facts) : [], docs: Docs.botMode
+            )
+        }
+    }
+
     public static func learned(_ facts: GatewaySetupFacts) -> SetupStatus {
         let title = String(localized: "Tidying")
         guard facts.botModeOnline else { return needsBotMode(id: ID.learned, title: title, facts) }
@@ -624,15 +699,12 @@ public enum GatewaySetup {
         switch facts.botMode {
         case .connecting:
             return .checking(id: id, title: title)
-        // A stopped Bot Mode reads as the nearest state these rows already have; Bot Mode's own
-        // row and card say why it stopped.
-        case .unreachable, .wrongServer:
-            return .unknown(id: id, title: title, reason: String(localized: "Bot Mode on \(facts.gatewayName) isn't answering."))
-        case .signInNeeded, .refused:
+        // The cause in short, with the cause's fix (`docs/errors.md` §7.2 `bot.featureRows`).
+        case .stopped(let problem):
             return SetupStatus(
-                id: id, state: .notSetUp, title: title,
-                detail: String(localized: "Needs Bot Mode, which needs you to sign in again."),
-                fix: .signIn, docs: Docs.botMode
+                id: id, state: problem.setupState, title: title,
+                detail: String(localized: "Needs Bot Mode: \(problem.shortCause)"),
+                fix: SetupFix(problem), docs: Docs.botMode
             )
         case .notLinked, .online:
             return SetupStatus(
@@ -647,10 +719,31 @@ public enum GatewaySetup {
     static func botModeFix(_ facts: GatewaySetupFacts) -> SetupFix? {
         switch facts.botMode {
         case .notLinked: .linkBotMode
-        case .signInNeeded: .signIn
-        case .refused: SetupFix(title: String(localized: "Edit Sign-In…"), action: .signIn)
-        case .wrongServer: SetupFix(title: String(localized: "Edit Backend…"), action: .linkBotMode)
+        case .stopped(let problem): SetupFix(problem)
         default: nil
         }
     }
+}
+
+extension SetupFix {
+    /// A problem's fix as a Setup row offers it: the edit that fixes it, opened in Edit Gateway.
+    /// Retry and Check Again are the row's own Check Again, so they make no fix here.
+    public init?(_ problem: Problem) {
+        guard let action = problem.buttons.primary else { return nil }
+        switch action {
+        case .signIn, .editSignIn: self.init(title: action.title, action: .signIn)
+        case .editBackend, .editGateway: self.init(title: action.title, action: .linkBotMode)
+        case .access: self.init(title: action.title, action: .editAccess)
+        case .openSettings: self = .openSettings
+        default: return nil
+        }
+    }
+}
+
+extension Problem {
+    /// The short cause, for one line: "Needs Bot Mode: Sign-in refused".
+    public var shortCause: String { status ?? headline }
+
+    /// A problem waiting for the person is Not set up; anything else Hermes can't tell yet.
+    var setupState: SetupStatus.State { emphasis == .needsYou ? .notSetUp : .unknown }
 }

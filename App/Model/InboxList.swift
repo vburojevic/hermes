@@ -1,10 +1,8 @@
 import Foundation
 import HermesKit
 
-/// The filters over the chat list (`filterChip`, `docs/inbox.md` §5).
-enum InboxFilter: String, CaseIterable {
-    case all, unread, needsYou, running
-
+/// The filters over the chat list and the Bots list (`filterChip`, `docs/inbox.md` §5).
+extension InboxFilter {
     var title: String {
         switch self {
         case .all: String(localized: "All")
@@ -12,6 +10,24 @@ enum InboxFilter: String, CaseIterable {
         case .needsYou: String(localized: "Needs You")
         case .running: String(localized: "Running")
         }
+    }
+
+    var symbol: String {
+        switch self {
+        case .all: "tray"
+        case .unread: "envelope"
+        case .needsYou: "hand.raised"
+        case .running: "clock"
+        }
+    }
+}
+
+extension BotProfile {
+    /// Search over the Bots list: a Bot's name, handle or role.
+    func matchesInboxQuery(_ query: String) -> Bool {
+        query.isEmpty || title.localizedCaseInsensitiveContains(query)
+            || handle.localizedCaseInsensitiveContains(query)
+            || (role?.localizedCaseInsensitiveContains(query) ?? false)
     }
 }
 
@@ -33,6 +49,18 @@ extension InboxShow {
         UserDefaults.standard.string(forKey: "HERMES_INBOX_SHOW").flatMap(InboxShow.init(rawValue:)) ?? .thisApp
         #else
         .thisApp
+        #endif
+    }
+}
+
+extension InboxFilter {
+    /// The Bots list starts unfiltered. `-HERMES_BOTS_FILTER unread|needsYou|running` starts it
+    /// filtered, for screenshots.
+    static var botsAtLaunch: InboxFilter {
+        #if DEBUG
+        UserDefaults.standard.string(forKey: "HERMES_BOTS_FILTER").flatMap(InboxFilter.init(rawValue:)) ?? .all
+        #else
+        .all
         #endif
     }
 }
@@ -92,12 +120,60 @@ extension BotWorkspace {
     }
 
     func matches(_ filter: InboxFilter, key: String) -> Bool {
-        switch filter {
-        case .all: true
-        case .unread: unread.badge(for: key).isUnread
-        case .needsYou: activity.line(for: key)?.needsYou == true
-        case .running: activity.line(for: key).map { $0.isLive && !$0.needsYou } ?? false
+        // A row answered inline stays under Needs You until its result has shown.
+        if filter == .needsYou, inlineAnswers[key] != nil { return true }
+        return filter.matches(unread: unread.badge(for: key).isUnread, activity: activity.line(for: key))
+    }
+
+    /// The Bots tab filters its Bots and group chats instead of chats (`docs/inbox.md` §5).
+    var filtersBots: Bool { sidebarMode == .bots && roster != nil }
+
+    /// The filter the visible tab uses. Each tab keeps its own; Show belongs to Chats only.
+    var sidebarFilter: InboxFilter {
+        get { filtersBots ? botInboxFilter : inboxFilter }
+        set {
+            if filtersBots { botInboxFilter = newValue } else { inboxFilter = newValue }
         }
+    }
+
+    func matches(_ filter: InboxFilter, room: GroupRoom) -> Bool {
+        guard let roster else { return false }
+        return filter.matches(unread: unread.badge(for: UnreadStore.groupKey(room.id)).isUnread,
+                              needsYou: roster.groupRooms.summary(for: room.id).needsYou,
+                              running: !roster.groupRooms.workingMembers(room.id).isEmpty)
+    }
+
+    /// A Bot's background worker counts as Running, though its chat shows no live turn.
+    func matches(_ filter: InboxFilter, bot: BotProfile) -> Bool {
+        let key = UnreadStore.botKey(bot.name)
+        // A row answered inline stays under Needs You until its result has shown.
+        if filter == .needsYou, inlineAnswers[key] != nil { return true }
+        return filter.matches(unread: unread.badge(for: key).isUnread, activity: activity.line(for: key),
+                              runningElsewhere: roster?.isBusy(bot.name) == true)
+    }
+
+    /// The Bots the Bots filter shows. Hidden Bots show only under All.
+    var inboxBots: [BotProfile] {
+        roster?.visibleBots.filter { matches(botInboxFilter, bot: $0) } ?? []
+    }
+
+    var inboxGroups: [GroupRoom] {
+        roster?.groupRooms.rooms.filter { matches(botInboxFilter, room: $0) } ?? []
+    }
+
+    /// The filter menu's counts for the visible tab.
+    func sidebarCount(for filter: InboxFilter) -> Int {
+        guard filtersBots, let roster else { return count(for: filter) }
+        return roster.visibleBots.filter { matches(filter, bot: $0) }.count
+            + roster.groupRooms.rooms.filter { matches(filter, room: $0) }.count
+    }
+
+    /// Mark All as Read's keys for the visible tab.
+    var sidebarUnreadKeys: [String] {
+        guard filtersBots, let roster else { return unreadChatKeys }
+        let keys = roster.visibleBots.map { UnreadStore.botKey($0.name) }
+            + roster.groupRooms.rooms.map { UnreadStore.groupKey($0.id) }
+        return keys.filter { unread.badge(for: $0).isUnread }
     }
 
     /// How many of the chats Show holds a filter would show.
@@ -138,5 +214,123 @@ extension BotWorkspace {
             unread.markUnread(key)
             // Marked unread: it reads as new next time; the chat stays open meanwhile.
         }
+    }
+}
+
+/// An answer sent from a Needs You row (`docs/inbox.md` §5a), kept while its result shows.
+struct InlineAnswer: Equatable {
+    enum Pick: Hashable {
+        case approval(ApprovalChoice)
+        case chip(RequestDock.Chip)
+    }
+
+    /// What the row showed when the person tapped, checked again before Try Again.
+    let panel: InboxRequestActions.Panel
+    let pick: Pick
+    /// Moves on only from what Hermes said about the answer, never on a timer.
+    var phase: InlineAnswerPhase
+    /// The waiting item the answer went to, to notice it coming back.
+    let itemID: String
+    /// The chat's banner before sending: Try Again clears only the one the failure added.
+    let bannerBefore: Problem?
+    /// Each tap's own; a report about an earlier tap is ignored.
+    let generation = UUID()
+}
+
+extension BotWorkspace {
+    /// How long an answer's result stays on the row before it leaves the filtered list.
+    private static let inlineResultStays = Duration.seconds(2)
+
+    /// Sends a Needs You row's answer by the request's id, after checking that what waits is
+    /// still exactly what the row showed and hasn't run out of time. A changed request sends
+    /// nothing and the row says so. The row says Sent only once Hermes has the answer
+    /// (`docs/inbox.md` §5a).
+    func answerInline(_ key: String, in conversation: ConversationModel, seen: InboxRequestActions.Panel,
+                      pick: InlineAnswer.Pick) {
+        let current = conversation.waitingItems.first
+        guard InboxRequestActions.stillAnswerable(seen, current: current), let current else {
+            markInlineChanged(key, seen: seen, pick: pick, current: current)
+            return
+        }
+        let answer = InlineAnswer(panel: seen, pick: pick, phase: .sending, itemID: current.id,
+                                  bannerBefore: conversation.banner)
+        let generation = answer.generation
+        // Set before sending: a report can come back before `respond` returns.
+        inlineAnswers[key] = answer
+        inlineTasks[key]?.cancel()
+        inlineTasks[key] = nil
+        let reported: @MainActor (AnswerOutcome) -> Void = { [weak self] outcome in
+            self?.settleInline(key, generation: generation, outcome: outcome)
+        }
+        switch (seen, pick) {
+        case (.approval(let approval, let choices), .approval(let choice)) where choices.contains(choice):
+            conversation.respond(to: approval, with: choice, reported: reported)
+        case (.question(let request, let chips), .chip(let chip)) where chips.contains(chip):
+            guard let result = RequestDock.pickedAnswer(chip, to: request) else {
+                inlineAnswers[key] = nil
+                return
+            }
+            conversation.answer(request, with: result, receipt: String(localized: "Answered · \(chip.label)"),
+                                reported: reported)
+        default:
+            inlineAnswers[key] = nil
+        }
+    }
+
+    /// Try Again after a failed answer: the same pick, if the same request still waits.
+    func retryInline(_ key: String, in conversation: ConversationModel) {
+        guard let answer = inlineAnswers[key], answer.phase == .failed else { return }
+        // The chat's banner is the failure this retries; a new one would be the retry's own.
+        if conversation.banner != nil, conversation.banner != answer.bannerBefore { conversation.banner = nil }
+        answerInline(key, in: conversation, seen: answer.panel, pick: answer.pick)
+    }
+
+    /// A failed answer whose request went away (answered in the chat, or Hermes stopped waiting)
+    /// has nothing left to retry, so the row lets go of it.
+    func checkInline(_ key: String, in conversation: ConversationModel) {
+        guard let answer = inlineAnswers[key], answer.phase == .failed || answer.phase == .changed,
+              !conversation.waitingItems.contains(where: { $0.id == answer.itemID }) else { return }
+        forgetInline(key)
+    }
+
+    /// Forgets the row's answer: it was folded, opened or cleared.
+    func forgetInline(_ key: String) {
+        inlineTasks[key]?.cancel()
+        inlineTasks[key] = nil
+        inlineAnswers[key] = nil
+    }
+
+    private func settleInline(_ key: String, generation: UUID, outcome: AnswerOutcome) {
+        guard var answer = inlineAnswers[key], answer.generation == generation else { return }
+        // Waiting on this device for Bot Mode: the chat's receipt says so, and the row lets go.
+        if outcome == .queued, answer.phase == .sending {
+            forgetInline(key)
+            return
+        }
+        answer.phase = answer.phase.after(outcome)
+        inlineAnswers[key] = answer
+        guard answer.phase.settlesRequest, answer.phase != .sending else { return }
+        // The result shows for a moment, then the row leaves the filtered list.
+        inlineTasks[key] = Task { [weak self] in
+            try? await Task.sleep(for: Self.inlineResultStays)
+            guard !Task.isCancelled, let self, self.inlineAnswers[key]?.generation == generation else { return }
+            self.inlineTasks[key] = nil
+            self.inlineAnswers[key] = nil
+        }
+    }
+
+    /// A refused tap: the row says the request changed, unless nothing waits any more or it ran
+    /// out of time, which the row shows on its own.
+    private func markInlineChanged(_ key: String, seen: InboxRequestActions.Panel, pick: InlineAnswer.Pick,
+                                   current: WaitingItem?) {
+        var expired = false
+        if case .chatOnly(.expired)? = current.flatMap({ InboxRequestActions.panel(for: $0, loaded: true) }) { expired = true }
+        inlineTasks[key]?.cancel()
+        inlineTasks[key] = nil
+        guard let current, !expired else {
+            inlineAnswers[key] = nil
+            return
+        }
+        inlineAnswers[key] = InlineAnswer(panel: seen, pick: pick, phase: .changed, itemID: current.id, bannerBefore: nil)
     }
 }

@@ -28,6 +28,7 @@ struct TalkScreen: View {
     /// A card or an ask needs the room, so the words aren't cut to one line.
     private var needsRoom: Bool {
         session.phase == .approval || session.pendingRequest != nil && session.phase == .needsTyping || showsCard
+            || session.problem != nil
     }
     private var arrangement: WindowLayout.TalkArrangement {
         WindowLayout.talkArrangement(
@@ -427,16 +428,23 @@ private struct TalkBottom: View {
 
     var body: some View {
         switch session.phase {
-        case .noMicrophone:
-            ChoiceButtons(
-                primary: String(localized: "Open Settings"), primaryAction: TalkActions.openSettings,
-                secondary: String(localized: "Type Instead"), secondaryAction: { TalkActions.type(session) }
-            )
-        case .offline, .failed:
-            ChoiceButtons(
-                primary: String(localized: "Try Again"), primaryAction: session.retry,
-                secondary: String(localized: "End"), secondaryAction: TalkCenter.shared.end
-            )
+        case .noMicrophone, .offline, .failed:
+            if let problem = session.problem {
+                VStack(spacing: 14) {
+                    TalkProblem(session: session, problem: problem)
+                        .id(TalkProblem.key(problem))
+                        .padding(.horizontal, 12)
+                    if session.phase == .noMicrophone {
+                        ChoiceButtons(
+                            primary: String(localized: "Open Settings"), primaryAction: TalkActions.openSettings,
+                            secondary: String(localized: "Type Instead"), secondaryAction: { TalkActions.type(session) }
+                        )
+                    } else {
+                        // The card has Try Again and the fix; leaving is Talk's own.
+                        ChoiceButtons(secondary: String(localized: "End"), secondaryAction: TalkCenter.shared.end)
+                    }
+                }
+            }
         case .approval:
             if let approval = session.pendingApproval {
                 ApprovalCard(approval: approval, asker: session.speakerName) { choice in session.respond(choice, to: approval) }
@@ -454,25 +462,37 @@ private struct TalkBottom: View {
                 }
             }
         default:
-            CallControls(session: session, showsLabels: showsLabels)
+            if let problem = session.problem {
+                // Lost words (`voice.transcribeLost`): the call goes on, with Try Again above it.
+                VStack(spacing: 14) {
+                    TalkProblem(session: session, problem: problem)
+                        .id(TalkProblem.key(problem))
+                        .padding(.horizontal, 12)
+                    CallControls(session: session, showsLabels: showsLabels)
+                }
+            } else {
+                CallControls(session: session, showsLabels: showsLabels)
+            }
         }
     }
 }
 
 private struct ChoiceButtons: View {
-    let primary: String
-    let primaryAction: () -> Void
+    var primary: String?
+    var primaryAction: () -> Void = {}
     let secondary: String
     let secondaryAction: () -> Void
 
     var body: some View {
         VStack(spacing: 10) {
-            Button(action: primaryAction) {
-                Text(primary)
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 50)
+            if let primary {
+                Button(action: primaryAction) {
+                    Text(primary)
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                }
+                .inkFilledButton()
             }
-            .inkFilledButton()
             Button(action: secondaryAction) {
                 Text(secondary)
                     .font(.headline)
@@ -692,6 +712,20 @@ struct TalkPanel: View {
                 .foregroundStyle(Theme.secondaryText)
                 .lineLimit(1)
             }
+            // The same notice and setup note as the full screen's (`docs/voice.md` §6.1).
+            if let notice = session.notice {
+                Text(notice)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Theme.controlFill, in: Capsule())
+            }
+            if let note = session.setupNote {
+                VoiceSetupNote(status: note, beforeOpening: { TalkCenter.shared.isExpanded = false })
+                    .multilineTextAlignment(.center)
+            }
             if let caption = session.caption, session.showsCaptions || session.phase != .listening {
                 Text.caption(caption)
                     .font(.title3)
@@ -731,38 +765,118 @@ struct TalkPanel: View {
                 RequestCard(request: request, conversation: chat)
                     .id(request.id)
             }
-        case .noMicrophone:
-            PanelButtons(primary: String(localized: "Open Settings"), action: TalkActions.openSettings)
-        case .offline, .failed:
-            PanelButtons(primary: String(localized: "Try Again"), action: session.retry)
+        case .noMicrophone, .offline, .failed:
+            if let problem = session.problem {
+                TalkProblem(session: session, problem: problem)
+                    .id(TalkProblem.key(problem))
+                if session.phase == .noMicrophone {
+                    PanelButtons(
+                        primary: String(localized: "Open Settings"), action: TalkActions.openSettings,
+                        secondary: String(localized: "Type Instead"), secondaryAction: { TalkActions.type(session) })
+                } else {
+                    PanelButtons()
+                }
+            }
         default:
+            if let problem = session.problem {
+                TalkProblem(session: session, problem: problem)
+                    .id(TalkProblem.key(problem))
+            }
             CallControls(session: session, compact: true)
         }
     }
 }
 
+/// The panel's own buttons under a problem card: the fix Talk does itself, End, and Type Instead.
 private struct PanelButtons: View {
-    let primary: String
-    let action: () -> Void
+    var primary: String?
+    var action: () -> Void = {}
+    var secondary: String?
+    var secondaryAction: () -> Void = {}
 
     var body: some View {
-        HStack(spacing: 10) {
-            Button(action: action) {
-                Text(primary)
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity, minHeight: 40)
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                if let primary {
+                    Button(action: action) {
+                        Text(primary)
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                    }
+                    .inkFilledButton()
+                }
+                Button(action: TalkCenter.shared.end) {
+                    Text("End")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background(Theme.danger, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel("End call")
             }
-            .inkFilledButton()
-            Button(action: TalkCenter.shared.end) {
-                Text("End")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 40)
-                    .background(Theme.danger, in: Capsule())
-                    .contentShape(Capsule())
+            if let secondary {
+                Button(action: secondaryAction) {
+                    Text(secondary)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.primaryText)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background(Theme.controlFill, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressableStyle())
             }
-            .buttonStyle(PressableStyle())
-            .accessibilityLabel("End call")
+        }
+    }
+}
+
+/// What stopped Talk, why and how to fix it, on the shared error card (`docs/voice.md` §4.3,
+/// `docs/errors.md` §9.1). The card does Try Again and the gateway's fixes; a missing microphone
+/// keeps Talk's own Open Settings, which opens the Mac's Microphone pane, so its card has none.
+private struct TalkProblem: View {
+    @State private var presenter: ProblemPresenter
+
+    init(session: any TalkDisplay, problem: Problem) {
+        let shown = session.phase == .noMicrophone
+            ? problem.withoutButtons
+            : problem.keepingActions(where: Self.handles)
+        _presenter = State(initialValue: ProblemPresenter(
+            problem: shown, context: Problem.Context(device: VoiceSetup.deviceKind),
+            onAction: { [weak session] action in
+                guard let session else { return }
+                Self.perform(action, session: session)
+            }))
+    }
+
+    var body: some View {
+        ProblemCard(presenter: presenter)
+    }
+
+    /// A new problem gets a new card, so its presenter holds the problem shown.
+    static func key(_ problem: Problem) -> String {
+        [problem.id, problem.headline, problem.cause ?? ""].joined(separator: "|")
+    }
+
+    /// The actions Talk can do: try the turn again, or put the call away and edit the gateway.
+    private static func handles(_ action: Problem.Action) -> Bool {
+        switch action {
+        case .tryAgain, .retry, .checkAgain, .editGateway, .editBackend, .editSignIn, .signIn, .access: true
+        // The card does these itself.
+        case .copyDetails, .copySteps, .learnMore: true
+        default: false
+        }
+    }
+
+    private static func perform(_ action: Problem.Action, session: any TalkDisplay) {
+        switch action {
+        case .tryAgain, .retry, .checkAgain:
+            session.retry()
+        case .editGateway, .editBackend, .editSignIn, .signIn, .access:
+            TalkCenter.shared.isExpanded = false
+            TalkCenter.shared.setupRequest = .setUpBotMode
+        default:
+            break
         }
     }
 }

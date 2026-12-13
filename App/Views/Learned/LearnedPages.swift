@@ -23,6 +23,7 @@ struct LearnedPage: View {
     @State private var openedMemory: LearningNode?
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(WindowRouter.self) private var router: WindowRouter?
 
     private var isWide: Bool {
         #if os(macOS)
@@ -43,11 +44,17 @@ struct LearnedPage: View {
                 // Linked but signed out, refused or not answering: the setup message names which.
                 BotModeSetupMessage(workspace: model.workspace, feature: GatewaySetup.ID.learned,
                                     title: String(localized: "What \(model.learnerName) Learned"), symbol: "sparkles")
-            } else if model.graph == nil, let error = model.loadError {
-                stateNotice(MemoryNotice(symbol: "exclamationmark.triangle",
-                                         title: String(localized: "What \(model.learnerName) learned isn't available"), detail: error) {
-                    Task { await model.load() }
-                })
+            } else if model.graph == nil, let failure = model.loadFailure {
+                stateNotice(
+                    HeldProblemCard(problem: failure.problem, context: failure.context) { action in
+                        if action.readsAgain {
+                            Task { await model.load() }
+                        } else if action.editsGateway {
+                            router?.sheet = .editGateway(model.workspace.bot)
+                        }
+                    }
+                    .accessibilityIdentifier("learned.loadProblem")
+                )
             } else if model.graph == nil {
                 stateNotice(
                     SkeletonRows()

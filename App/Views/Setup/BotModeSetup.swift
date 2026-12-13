@@ -61,10 +61,7 @@ struct BotModeSetupMessage: View {
 
     private func headline(_ status: SetupStatus) -> String {
         switch workspace.setup.facts.botMode {
-        case .signInNeeded: String(localized: "Sign in to Bot Mode")
-        case .refused: String(localized: "The backend refused Bot Mode's sign-in")
-        case .wrongServer: String(localized: "Bot Mode's address is the gateway, not its backend")
-        case .unreachable: String(localized: "Bot Mode isn't answering")
+        case .stopped(let problem): problem.headline
         default: String(localized: "\(title) needs Bot Mode")
         }
     }
@@ -75,15 +72,17 @@ extension BotWorkspace {
     /// after a refusal, or not answering. Connecting doesn't count.
     var botModeIsDown: Bool {
         switch setup.facts.botMode {
-        case .notLinked, .signInNeeded, .refused, .wrongServer, .unreachable: true
+        case .notLinked, .stopped: true
         case .connecting, .online: false
         }
     }
 
-    /// Settings' line for a gateway whose backend refused Bot Mode's sign-in, in place of its
-    /// address; nil otherwise (`docs/setup.md` §4.1).
+    /// Settings' line for a gateway whose Bot Mode stopped trying (a refused or withheld sign-in,
+    /// the wrong server), in place of its address: the problem's status words; nil otherwise
+    /// (`docs/setup.md` §4.1, `docs/errors.md` §5.3).
     var botModeStopLine: String? {
-        roster?.stop == .refused || roster?.stop == .tokenWithheld ? String(localized: "Bot Mode can't sign in") : nil
+        guard roster?.stop != nil, let problem = roster?.state.problem else { return nil }
+        return problem.statusLine ?? problem.headline
     }
 }
 
@@ -108,11 +107,9 @@ struct BotModeLinkButton: View {
     }
 
     private var title: String {
-        switch workspace.setup.facts.botMode {
-        case .signInNeeded: String(localized: "Sign In…")
-        case .refused: String(localized: "Edit Sign-In…")
-        case .wrongServer: String(localized: "Edit Backend…")
-        default: String(localized: "Link Bot Mode…")
+        if case .stopped(let problem) = workspace.setup.facts.botMode, let fix = SetupFix(problem) {
+            return fix.title
         }
+        return String(localized: "Link Bot Mode…")
     }
 }

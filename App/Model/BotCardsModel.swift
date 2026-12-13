@@ -44,6 +44,10 @@ final class BotCardsModel {
     private(set) var pendingBoards = 0
     /// Boards the first read couldn't read, by name, while the others' cards show.
     private(set) var failedBoards: [String] = []
+    /// Why the cards couldn't be read (`docs/errors.md` §14.5 `board.load`): the pill and the
+    /// failed lines stay short and carry it in their help and Copy Details. Keyed by board name,
+    /// with `nil` for a read that failed before any board answered.
+    private(set) var loadProblems: [String?: Problem] = [:]
     /// The first read has gone 0.5 s with no board answering: the skeleton shows.
     private(set) var showsSkeleton = false
     /// Cards being marked done, by strip id: they read "Done · now" and stay in place.
@@ -168,11 +172,17 @@ final class BotCardsModel {
         if phase == .loading { phase = hasLoaded ? .ready : .absent }
     }
 
+    /// Why no cards could be read at all: the one read that failed, or the first board's.
+    var loadProblem: Problem? {
+        loadProblems[nil] ?? failedBoards.lazy.compactMap { self.loadProblems[$0] }.first
+    }
+
     /// Try Again, after the cards couldn't be read.
     func retry() {
         hasLoaded = false
         failedSlugs = []
         failedBoards = []
+        loadProblems = [:]
         stop()
         start()
     }
@@ -190,11 +200,20 @@ final class BotCardsModel {
             order = boards.map(\.slug)
             sources = sources.filter { order.contains($0.key) }
             if first { pendingBoards = boards.count }
-            await withTaskGroup(of: (BoardInfo, BoardSnapshot?).self) { group in
+            var errors: [String: any Error] = [:]
+            await withTaskGroup(of: (BoardInfo, Result<BoardSnapshot, any Error>).self) { group in
                 for board in boards {
-                    group.addTask { (board, try? await client.board(board.slug)) }
+                    group.addTask {
+                        // Built first and returned once: at -O, Swift 6.4 drops the first element of a
+                        // tuple returned both in a `do` that awaits and in its `catch` (swiftlang/swift#92698).
+                        let result: Result<BoardSnapshot, any Error>
+                        do { result = .success(try await client.board(board.slug)) } catch { result = .failure(error) }
+                        return (board, result)
+                    }
                 }
-                for await (board, snapshot) in group {
+                for await (board, result) in group {
+                    let snapshot = try? result.get()
+                    if case .failure(let error) = result { errors[board.slug] = error }
                     if let snapshot {
                         let extras = sources[board.slug]?.extras ?? [:]
                         sources[board.slug] = BotTaskStrip.Source(board: board, snapshot: snapshot, workflow: workflow, extras: extras)
@@ -211,6 +230,15 @@ final class BotCardsModel {
             failedBoards = order.filter { failedSlugs.contains($0) }.map { slug in
                 boards.first { $0.slug == slug }.flatMap(\.name) ?? slug
             }
+            var problems: [String?: Problem] = [:]
+            if let workspace {
+                for slug in order where failedSlugs.contains(slug) {
+                    guard let error = errors[slug] else { continue }
+                    let name = boards.first { $0.slug == slug }.flatMap(\.name) ?? slug
+                    problems[name] = Problem.boardLoad(error, board: name, in: workspace.problemContext(for: error))
+                }
+            }
+            loadProblems = problems
             if boards.isEmpty {
                 phase = .absent
             } else if sources.isEmpty, !failedSlugs.isEmpty {
@@ -233,6 +261,9 @@ final class BotCardsModel {
             if !hasLoaded {
                 hasLoaded = true
                 phase = .failed
+                if let workspace {
+                    loadProblems = [nil: Problem.boardLoad(error, in: workspace.problemContext(for: error))]
+                }
             }
         }
         skeletonTask?.cancel()

@@ -100,14 +100,16 @@ keeps them.
 - **List (`appsTab`):** "Connected · N", then "Add an App" (catalog rows with Connect, then "Browse
   All Apps…", searchable by name and grouped by category).
   - A connected row shows the account names and the tool count.
-  - Expired, revoked or failed apps get an orange "Sign-in expired" tag.
+  - Expired, revoked or failed apps get an orange tag that says which: "Signed out", "Access
+    removed" or "Sign-in failed".
   - Footer: "Signed in through your Nous account. Your passwords stay with each app; Hermes only
     gets the tools you allow."
 - **Detail (`appDetail`):**
   - Logo, name and description.
-  - **Accounts:** each with its alias or label and its state (Active, Expired, Failed, Pending,
-    Inactive); with several, the one Hermes uses says so. "Add Another Account" asks for an alias
-    (lower case letters, digits and dashes, up to 32), then calls `connectors.connect` with it.
+  - **Accounts:** each with its alias or label and its state (Active, Signed out, Access removed,
+    Sign-in failed, Pending, Inactive); with several, the one Hermes uses says so. "Add Another
+    Account" asks for an alias (lower case letters, digits and dashes, up to 32), then calls
+    `connectors.connect` with it.
   - **Tools:** "Tools · 31 of 38 allowed", each with its kind tag and a switch. Show 5, then "Show
     All 38 Tools". Footer: "Hermes still asks before anything that writes, as set in Chat
     Permissions."

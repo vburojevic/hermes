@@ -102,6 +102,9 @@ struct SetupStatusTests {
 
 @Suite("Gateway setup checks")
 struct GatewaySetupTests {
+    static let backend = Problem.Context(URL(string: "http://studio.local:9119")!, place: .backend, name: "Studio Mac", device: .iphone)
+    static let timedOut = Problem.of(HermesError.unreachable(host: "studio.local", reason: .timedOut), in: backend)
+
     private func facts(_ botMode: GatewaySetupFacts.BotMode = .online, config: JSONValue? = nil) -> GatewaySetupFacts {
         var facts = GatewaySetupFacts(gatewayName: "Studio Mac", gatewayOnline: true, botMode: botMode)
         facts.config = config
@@ -118,12 +121,24 @@ struct GatewaySetupTests {
         #expect(GatewaySetup.botMode(facts(.notLinked)).state == .notSetUp)
         #expect(GatewaySetup.botMode(facts(.notLinked)).fix != nil)
         #expect(GatewaySetup.botMode(facts(.notLinked)).steps.first?.command == "hermes serve")
-        #expect(GatewaySetup.botMode(facts(.signInNeeded)).fix?.title == "Sign In…")
-        let offline = GatewaySetup.botMode(facts(.unreachable("Bots are offline")))
+        #expect(GatewaySetup.botMode(facts(.stopped(Problem.botSignInMissing(in: Self.backend)))).fix?.title == "Sign In…")
+        let offline = GatewaySetup.botMode(facts(.stopped(Self.timedOut)))
         #expect(offline.state == .unknown)
-        #expect(offline.detail == "Bots are offline")
+        #expect(offline.detail?.hasPrefix(Self.timedOut.message) == true)
+        // Retrying is the row's own Check Again, never a fix that opens Edit Gateway.
+        #expect(offline.fix == nil)
         #expect(GatewaySetup.botMode(facts()).state == .ready)
         #expect(GatewaySetup.botMode(facts()).detail == "Linked · 3 Bots")
+    }
+
+    @Test func checkAgainConnectsAStoppedBotModeAgain() {
+        // A refused sign-in sends nothing until the person asks: Check Again lifts the stop.
+        #expect(GatewaySetupFacts.BotMode.stopped(Problem.botRefused(in: Self.backend)).checkAgainReconnects)
+        #expect(GatewaySetupFacts.BotMode.stopped(Self.timedOut).checkAgainReconnects)
+        // Nothing to lift: a link that's up or on its way isn't dropped, and there's none to try.
+        #expect(!GatewaySetupFacts.BotMode.online.checkAgainReconnects)
+        #expect(!GatewaySetupFacts.BotMode.connecting.checkAgainReconnects)
+        #expect(!GatewaySetupFacts.BotMode.notLinked.checkAgainReconnects)
     }
 
     @Test func botModeFeaturesSayWhatTheyNeed() {
@@ -132,7 +147,7 @@ struct GatewaySetupTests {
             #expect(status.state == .notSetUp)
             #expect(status.fix?.title == "Link Bot Mode…")
             #expect(check(facts(.connecting)).state == .checking)
-            #expect(check(facts(.unreachable("x"))).state == .unknown)
+            #expect(check(facts(.stopped(Self.timedOut))).state == .unknown)
         }
         let search = GatewaySetup.search(facts(.notLinked))
         #expect(search.state == .limited)
@@ -350,6 +365,7 @@ struct ProviderProblemTests {
         let events = decode("message.complete", #"{"status": "error", "text": "", "error": "Provider authentication failed: 401", "error_surface": {"layer": "auth", "code": "auth", "provider": "anthropic", "provider_label": "Anthropic", "auth_kind": "api_key", "api_key_env": "ANTHROPIC_API_KEY"}}"#)
         #expect(events == [
             .finalText(""),
+            .providerFailure(ProviderFailure(layer: "auth", code: "auth", provider: "anthropic", providerLabel: "Anthropic")),
             .providerProblem(ProviderProblem(kind: .key(envVar: "ANTHROPIC_API_KEY"), provider: "anthropic", providerLabel: "Anthropic")),
             .failed("Provider authentication failed: 401"),
         ])
@@ -357,12 +373,23 @@ struct ProviderProblemTests {
 
     @Test func otherFailuresCarryNoProblem() {
         let events = decode("message.complete", #"{"status": "error", "text": "", "error": "529 overloaded", "error_surface": {"layer": "provider", "code": "overloaded"}}"#)
-        #expect(events == [.finalText(""), .failed("529 overloaded")])
+        #expect(events == [.finalText(""), .providerFailure(ProviderFailure(layer: "provider", code: "overloaded")), .failed("529 overloaded")])
     }
 
     @Test func noProviderIsSaidByItsCode() {
         let events = decode("error", #"{"message": "No inference provider configured.", "code": "provider_not_configured"}"#)
         #expect(events == [.providerProblem(ProviderProblem(kind: .notConfigured)), .failed("No inference provider configured.")])
+    }
+
+    @Test func anAgentThatCouldNotStartNamesItsProvider() {
+        // Hermes 1.0's agent build failure carries the provider's surface on the session `error`.
+        let events = decode("error", #"{"message": "Agent init failed: 401", "error_surface": {"layer": "auth", "code": "auth", "provider": "anthropic", "provider_label": "Anthropic", "auth_kind": "api_key", "api_key_env": "ANTHROPIC_API_KEY"}}"#)
+        #expect(events == [
+            .providerProblem(ProviderProblem(kind: .key(envVar: "ANTHROPIC_API_KEY"), provider: "anthropic", providerLabel: "Anthropic")),
+            .failed("Agent init failed: 401"),
+        ])
+        let overloaded = decode("error", #"{"message": "Agent init failed: 529", "error_surface": {"layer": "provider", "code": "overloaded"}}"#)
+        #expect(overloaded == [.failed("Agent init failed: 529")])
     }
 
     @Test func aSignInComesFromOAuth() {
@@ -807,5 +834,213 @@ struct BotRepliesSetupTests {
         #expect(GatewaySetup.botReplies(facts(lost, canApply: false), fixedIn: "0.22.4")?.fix == nil)
         // Already on the fixed version or newer: unprotected there is something else, so no update.
         #expect(GatewaySetup.botReplies(facts(DeliveryProtection(version: "0.23.0", protected: false)), fixedIn: "0.22.4")?.fix == nil)
+    }
+}
+
+/// Hermes Agent 1.0's gateway relay (`docs/setup.md` §4.25, `docs/errors.md` §7.5) and the
+/// restart warning (`docs/plugins.md` §2): what `/api/status` and a 4513 close say, in the app's
+/// words.
+@Suite("Gateway relay")
+struct GatewayRelayTests {
+    static let backend = Problem.Context(URL(string: "http://studio.local:9119")!, place: .backend, name: "Studio Mac", device: .iphone)
+
+    private func relay(_ text: String) -> SessionRelay? {
+        SessionRelay(json: JSONValue.parse(Data(text.utf8)))
+    }
+
+    private func facts(_ relay: SessionRelay?, botMode: GatewaySetupFacts.BotMode = .online) -> GatewaySetupFacts {
+        var facts = GatewaySetupFacts(gatewayName: "Studio Mac", gatewayOnline: true, botMode: botMode)
+        facts.sessionRelay = relay
+        facts.device = .iphone
+        return facts
+    }
+
+    // MARK: session_relay
+
+    /// `web_server_session_relay.py` `snapshot()`: a starting gateway is `starting`, or
+    /// `unavailable` with a `gateway_starting:` reason until its deadline passes.
+    @Test func snapshotsReadAsTheirState() {
+        #expect(relay(#"{"mode":"gateway","state":"ready","reason":null}"#) == .ready)
+        #expect(relay(#"{"mode":"gateway","state":"starting"}"#) == .starting)
+        #expect(relay(#"{"mode":"gateway","state":"unavailable","reason":"gateway_starting:waiting"}"#) == .starting)
+        #expect(relay(#"{"mode":"gateway","state":"unavailable","reason":"gateway_starting:deadline"}"#)
+                == .down(reason: "gateway_starting:deadline"))
+        #expect(relay(#"{"mode":"gateway","state":"unavailable","reason":"gateway_absent:runtime_exited"}"#)
+                == .down(reason: "gateway_absent:runtime_exited"))
+        #expect(relay(#"{"mode":"gateway","state":"unavailable"}"#) == .down(reason: nil))
+        #expect(relay(#"{"mode":"local","state":"ready","reason":"disabled"}"#) == .local(reason: "disabled"))
+        #expect(relay(#"{"mode":"gateway","state":"local"}"#) == .local(reason: nil))
+        // A state this app doesn't know hides the row rather than guess.
+        #expect(relay(#"{"mode":"gateway","state":"rebalancing"}"#) == nil)
+        #expect(relay(#""ready""#) == nil)
+        #expect(SessionRelay(json: nil) == nil)
+    }
+
+    @Test func statusCarriesTheRelayAndRunningReplies() throws {
+        let status = BackendStatus(json: try #require(JSONValue.parse(
+            #"{"version":"1.0.0","active_agents":2,"session_relay":{"mode":"gateway","state":"ready"}}"#)))
+        #expect(status.sessionRelay == .ready)
+        #expect(status.activeAgents == 2)
+
+        let older = BackendStatus(json: try #require(JSONValue.parse(#"{"version":"0.23.4","active_agents":-1}"#)))
+        #expect(older.sessionRelay == nil)
+        #expect(older.activeAgents == 0)
+    }
+
+    /// The re-read while starting stops after two minutes, so an idle Setup page doesn't poll
+    /// forever.
+    @Test func startingIsReadAgainForTwoMinutesAtMost() {
+        #expect(SessionRelay.rereadEvery == .seconds(4))
+        #expect(SessionRelay.rereadEvery * SessionRelay.rereadLimit == .seconds(120))
+    }
+
+    // MARK: Reasons
+
+    @Test func closeReasonsLoseTheirPrefix() {
+        #expect(GatewayUnavailable.reason(fromClose: "gateway_unavailable: gateway_absent:runtime_exited") == "gateway_absent:runtime_exited")
+        #expect(GatewayUnavailable.reason(fromClose: "dial_failed") == "dial_failed")
+        #expect(GatewayUnavailable.reason(fromClose: "gateway_unavailable: ") == nil)
+        #expect(GatewayUnavailable.reason(fromClose: "  ") == nil)
+    }
+
+    @Test func reasonsBecomeTheCardsAndRowsWords() {
+        let expected: [(String?, String, String)] = [
+            ("gateway_absent:runtime_exited", "Stopped, couldn't restart", "Stopped, couldn't restart"),
+            ("runtime_start_failed", "Stopped, couldn't restart", "Stopped, couldn't restart"),
+            ("gateway_draining:update_paused", "Updating", "Hermes is updating"),
+            ("gateway_draining", "Updating", "Hermes is updating"),
+            ("gateway_starting:deadline", "Too slow to start", "The gateway isn't running"),
+            ("protocol_mismatch", "Different version", "A different version"),
+            ("profile_unknown", "This Bot's profile is missing", "The gateway isn't running"),
+            ("gateway_absent:dial_refused", "Refused Hermes", "The gateway isn't running"),
+            ("dial_failed", "Not running", "The gateway isn't running"),
+            (nil, "Not running", "The gateway isn't running"),
+        ]
+        for (reason, check, row) in expected {
+            #expect(GatewayUnavailable.checkValue(reason) == check)
+            #expect(GatewayUnavailable.rowLine(reason) == row)
+        }
+    }
+
+    // MARK: Setup row
+
+    @Test func theRowHidesWithoutARelay() {
+        #expect(GatewaySetup.relay(facts(.ready, botMode: .notLinked)) == nil)
+        #expect(GatewaySetup.relay(facts(nil)) == nil)
+        #expect(GatewaySetup.relay(facts(nil, botMode: .connecting))?.state == .checking)
+    }
+
+    @Test func everyRelayStateIsARow() throws {
+        let ready = try #require(GatewaySetup.relay(facts(.ready)))
+        #expect(ready.id == GatewaySetup.ID.relay)
+        #expect(ready.title == "Chats on the gateway")
+        #expect(ready.state == .ready)
+        #expect(ready.detail == "Chats run on Studio Mac's gateway")
+
+        let starting = try #require(GatewaySetup.relay(facts(.starting)))
+        #expect(starting.state == .starting)
+        #expect(starting.detail == "Starting Hermes")
+        #expect(starting.steps.isEmpty)
+        #expect(starting.docs == nil)
+        #expect(!starting.state.needsAttention)
+
+        let down = try #require(GatewaySetup.relay(facts(.down(reason: "gateway_absent:runtime_exited"))))
+        #expect(down.state == .notRunning)
+        #expect(down.detail == "Stopped, couldn't restart")
+        #expect(down.fallback == "Chats you already have stay on this iPhone.")
+        #expect(down.steps.first?.command == "hermes gateway start")
+        #expect(down.docs != nil)
+
+        let local = try #require(GatewaySetup.relay(facts(.local(reason: nil))))
+        #expect(local.state == .limited)
+        #expect(local.detail == "Running in Hermes's backend for now")
+        #expect(local.steps.first?.command == "hermes gateway start")
+    }
+
+    @Test func thePageSaysTheReasonAsASentence() {
+        #expect(GatewaySetup.relayPageDetail(facts(.starting)) == "Hermes is starting its gateway on Studio Mac.")
+        #expect(GatewaySetup.relayPageDetail(facts(.down(reason: "gateway_absent:runtime_exited")))
+                == "Studio Mac's gateway stopped and couldn't restart, so Bots can't answer.")
+        #expect(GatewaySetup.relayPageDetail(facts(.down(reason: nil)))
+                == "Studio Mac's gateway isn't running, so Bots can't answer.")
+        #expect(GatewaySetup.relayPageDetail(facts(nil)) == nil)
+    }
+
+    @Test func startingAndNotRunningAreStates() {
+        #expect(SetupStatus.State.starting.word == "Starting…")
+        #expect(SetupStatus.State.starting.spokenWord == "Starting")
+        #expect(SetupStatus.State.starting.symbol == "clock")
+        #expect(SetupStatus.State.notRunning.word == "Not running")
+        #expect(SetupStatus.State.notRunning.spokenWord == "Not running")
+        #expect(SetupStatus.State.notRunning.needsAttention)
+        let statuses = [
+            SetupStatus(id: "a", state: .ready, title: "A"),
+            SetupStatus(id: "b", state: .starting, title: "B"),
+            SetupStatus(id: "c", state: .notRunning, title: "C"),
+            SetupStatus(id: "d", state: .limited, title: "D"),
+        ]
+        #expect(statuses.sortedForAttention.map(\.id) == ["c", "d", "b", "a"])
+        #expect(SetupSummary.text(statuses, hasChecked: true) == "2 things to set up")
+        #expect(SetupStatus(id: "b", state: .starting, title: "Chats on the gateway", detail: "Starting Hermes").spokenLabel
+                == "Chats on the gateway, Starting, Starting Hermes")
+    }
+
+    // MARK: 4513
+
+    @Test func aStoppedGatewayIsItsOwnCard() throws {
+        let problem = Problem.gatewayUnavailable(reason: "gateway_absent:runtime_exited", in: Self.backend)
+        #expect(problem.id == "bot.close4513")
+        #expect(problem.headline == "studio.local's gateway isn't running")
+        #expect(problem.symbol == "power")
+        #expect(problem.actions.contains(.checkAgain))
+        #expect(problem.detail?.text == "GatewaySocket.close 4513\ngateway_unavailable: gateway_absent:runtime_exited")
+        #expect(problem.fix.first?.contains("`hermes gateway start`") == true)
+
+        let words = StatusWords.botMode(problem)
+        #expect(words.tone == .down)
+        #expect(words.title == "Not running")
+
+        let steps: [ConnectionCheck.Step] = [.network, .nameLookup, .connect, .answer, .signIn]
+        let rows = try #require(ProblemChecklist.rows(implying: problem, steps: steps, context: Self.backend))
+        #expect(rows.map(\.state) == [.passed, .passed, .passed, .passed, .passed, .failed])
+        #expect(rows.last?.label == "Gateway")
+        #expect(rows.last?.value == "Stopped, couldn't restart")
+        #expect(rows[4].value == "Yes")
+    }
+
+    @Test func aStartingGatewayRetriesByItself() {
+        let problem = Problem.gatewayUnavailable(reason: "gateway_starting:waiting", in: Self.backend)
+        #expect(problem.id == "bot.gatewayStarting")
+        #expect(problem.headline == "studio.local's gateway is starting")
+        #expect(problem.symbol == "clock")
+        #expect(problem.actions == [.checkAgain])
+        #expect(StatusWords.botMode(problem).tone == .retrying)
+        #expect(StatusWords.botMode(problem).title == "Starting…")
+        #expect(ProblemChecklist.rows(implying: problem, steps: [.network, .answer], context: Self.backend) == nil)
+
+        // The kinds the roster acts on: a starting gateway reconnects, a stopped one waits.
+        #expect(GatewaySocket.Failure.CloseKind.gatewayUnavailable(reason: "gateway_starting:waiting").gatewayStarting)
+        #expect(GatewaySocket.Failure.CloseKind.gatewayUnavailable(reason: "gateway_starting:deadline").gatewayDown)
+        #expect(GatewaySocket.Failure.CloseKind.gatewayUnavailable(reason: nil).gatewayDown)
+        #expect(!GatewaySocket.Failure.CloseKind.lost.gatewayDown)
+    }
+
+    @Test func aRefusedOriginNamesItsSteps() {
+        let problem = Problem.of(GatewaySocket.Failure.originRefused("studio.local"), in: Self.backend)
+        #expect(problem.id == "bot.close4403")
+        #expect(problem.symbol == "lock.shield.fill")
+        #expect(problem.fix.first == "On studio.local, let other devices connect: `hermes serve --host 0.0.0.0`")
+    }
+
+    // MARK: Restart warning
+
+    @Test func theRestartWarningCountsRunningReplies() throws {
+        #expect(RestartWarning(running: 0, host: "Studio Mac") == nil)
+        let one = try #require(RestartWarning(running: 1, host: "Studio Mac"))
+        #expect(one.title == "Restart the gateway?")
+        #expect(one.message == "1 reply is running on Studio Mac. They get a short time to finish, then stop. Your chats stay.")
+        let two = try #require(RestartWarning(running: 2, host: "Studio Mac"))
+        #expect(two.message == "2 replies are running on Studio Mac. They get a short time to finish, then stop. Your chats stay.")
+        #expect(RestartWarning.readTimeout == .seconds(3))
     }
 }

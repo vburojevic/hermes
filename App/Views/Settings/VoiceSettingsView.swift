@@ -19,6 +19,8 @@ struct VoiceSettingsView: View {
     @AppStorage(TalkPreferences.Key.transcribeOn) private var transcribeOn = TalkPreferences.TranscribeOn.device
     @AppStorage(TalkPreferences.Key.heyHermes) private var heyHermes = false
     @AppStorage(TalkPreferences.Key.sounds) private var sounds = true
+    @AppStorage(TalkPreferences.Key.workingSound) private var workingSound = true
+    @AppStorage(TalkPreferences.Key.endByVoice) private var endByVoice = true
     @State private var realtimeAvailable: Bool?
     @State private var hermesVoice: BotVoiceModel?
     @State private var showsHermesVoice = false
@@ -60,6 +62,25 @@ struct VoiceSettingsView: View {
                 }
             }
 
+            // docs/voice.md §4.2 and §4.7.
+            Section {
+                Toggle("Working sound", isOn: $workingSound)
+                    .disabled(!sounds)
+                Toggle("End call by voice", isOn: $endByVoice)
+            } header: {
+                Text("During a call")
+            } footer: {
+                if sounds {
+                    #if os(macOS)
+                    Text("A quiet pulse while Hermes works on an answer, so a silence doesn’t sound like a dropped call. Realtime calls on the Mac stay quiet, so GPT-Live doesn’t hear it. Say “hang up” or “bye for now” to end a call.")
+                    #else
+                    Text("A quiet pulse while Hermes works on an answer, so a silence doesn’t sound like a dropped call. Say “hang up” or “bye for now” to end a call.")
+                    #endif
+                } else {
+                    Text("The working sound needs Sounds and haptics. Say “hang up” or “bye for now” to end a call.")
+                }
+            }
+
             Section {
                 Toggle("Hey Hermes", isOn: $heyHermes)
                     .onChange(of: heyHermes) {
@@ -67,6 +88,9 @@ struct VoiceSettingsView: View {
                         guard let workspace else { return }
                         Task { await VoiceSetup.of(workspace).checkSetup() }
                     }
+                if heyHermes {
+                    WakeStatusLine(retry: { HeyHermes.shared.update(workspace: workspace, retry: true) })
+                }
             } footer: {
                 #if os(iOS)
                 Text("Say “Hey Hermes” to start a call while this \(VoiceSetup.device) is charging and Hermes is open. The microphone streams to the gateway while it listens, and the gateway’s wake word engine hears the words; Hermes may install that engine the first time.")
@@ -463,10 +487,10 @@ extension View {
         sheet(item: keyEntry) { entry in
             if let setup { VoiceKeySheet(name: entry.name, setup: setup, profile: profile) }
         }
-        .alert("Couldn't Change It", isPresented: Binding(get: { setup?.fixError != nil }, set: { if !$0 { setup?.fixError = nil } })) {
+        .alert(setup?.fixError?.headline ?? "", isPresented: Binding(get: { setup?.fixError != nil }, set: { if !$0 { setup?.fixError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(setup?.fixError ?? "")
+            Text(setup?.fixError?.explanation ?? "")
         }
         .task(id: profile) { await setup?.check(profile: profile) }
     }
@@ -482,7 +506,7 @@ struct VoiceKeySheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var value = ""
     @State private var isSaving = false
-    @State private var failure: String?
+    @State private var failure: Problem?
 
     var body: some View {
         NavigationStack {
@@ -499,8 +523,21 @@ struct VoiceKeySheet: View {
                 }
                 if let failure {
                     Section {
-                        Label(failure, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(Theme.danger)
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(failure.headline)
+                                    .foregroundStyle(Theme.danger)
+                                if let explanation = failure.explanation {
+                                    Text(explanation)
+                                        .font(.footnote)
+                                        .foregroundStyle(Theme.secondaryText)
+                                }
+                            }
+                        } icon: {
+                            Image(systemName: failure.symbol)
+                                .foregroundStyle(Theme.danger)
+                        }
+                        .accessibilityElement(children: .combine)
                     }
                 }
             }
@@ -531,12 +568,45 @@ struct VoiceKeySheet: View {
                 try await setup.saveKey(name, value: typed, profile: profile)
                 value = ""
                 dismiss()
-            } catch BackendClient.Failure.http(_, let detail?) where !detail.isEmpty {
-                // Hermes says why (a pinned key, a name it won't take).
-                failure = detail
             } catch {
-                failure = String(localized: "The gateway didn't take the key. Check that Bot Mode is connected and try again.")
+                // Hermes's own reason when it gave one (a pinned key, a name it won't take).
+                failure = setup.changeProblem(error)
             }
+        }
+    }
+}
+
+/// Why "Hey Hermes" isn't listening, under its switch (`docs/voice.md` §4.6, `docs/errors.md`
+/// §9.4): the cause with Try Again, or who has the microphone while it waits.
+private struct WakeStatusLine: View {
+    let retry: () -> Void
+
+    var body: some View {
+        if let problem = HeyHermes.shared.problem {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(problem.headline)
+                            .font(.footnote.weight(.semibold))
+                        if let cause = problem.cause {
+                            Text(cause)
+                                .font(.footnote)
+                                .foregroundStyle(Theme.secondaryText)
+                        }
+                    }
+                } icon: {
+                    Image(systemName: problem.symbol)
+                        .foregroundStyle(Theme.danger)
+                }
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 8)
+                Button("Try Again", action: retry)
+                    .font(.footnote.weight(.semibold))
+            }
+        } else if let paused = HeyHermes.shared.pausedLine {
+            Label(paused, systemImage: "pause.circle")
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryText)
         }
     }
 }

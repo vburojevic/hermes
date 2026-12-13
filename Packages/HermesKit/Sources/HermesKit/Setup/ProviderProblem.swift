@@ -95,3 +95,107 @@ public struct ProviderProblem: Hashable, Sendable {
         }
     }
 }
+
+/// Why a turn failed at its model provider, or in Hermes around it, from any `error_surface`
+/// (`docs/errors.md` §8.2): the reason the failure row gives when Hermes sent no words of its own,
+/// and whether sending the message again can help.
+///
+/// Hermes builds the surface in `agent/error_surface.py` and words a failed turn from it in
+/// `tui_gateway/user_messages.py` (`turn_error_title`); the titles here are that file's. A surface
+/// with no classified reason says `code: "unknown"`, which is never shown.
+public struct ProviderFailure: Hashable, Sendable {
+    /// provider, endpoint, streaming, auth, billing, gateway, disk, runtime.
+    public var layer: String?
+    /// Hermes's failure reason: "content_policy_blocked", "rate_limit", "unknown".
+    public var code: String?
+    /// False when Hermes says another try fails the same way (a policy refusal, a refused key, no
+    /// credit left); nil when it doesn't say.
+    public var retryable: Bool?
+    /// Hermes's slug: "anthropic".
+    public var provider: String?
+    /// "Anthropic".
+    public var providerLabel: String?
+    /// The surface's own words, when it carries them (a usage window, a free tier).
+    public var message: String?
+
+    public init(layer: String? = nil, code: String? = nil, retryable: Bool? = nil, provider: String? = nil,
+                providerLabel: String? = nil, message: String? = nil) {
+        self.layer = layer
+        self.code = code
+        self.retryable = retryable
+        self.provider = provider
+        self.providerLabel = providerLabel
+        self.message = message
+    }
+
+    /// From `message.complete`'s `error_surface`, of any layer.
+    public static func from(surface: JSONValue?) -> ProviderFailure? {
+        guard let surface, case .object = surface else { return nil }
+        func text(_ key: String) -> String? {
+            surface[key]?.stringValue.flatMap(ProviderFailure.meaningful)
+        }
+        return ProviderFailure(
+            layer: text("layer"), code: text("code"), retryable: surface["retryable"]?.boolValue,
+            provider: text("provider"), providerLabel: text("provider_label"), message: text("message"))
+    }
+
+    /// Sending the message again can help: Hermes didn't say it can't.
+    public var retryHelps: Bool { retryable != false }
+
+    /// What the failure row says: the surface's own words, else Hermes's title for the reason (or
+    /// for the layer), with the provider it came from.
+    public var sentence: String {
+        if let message { return message }
+        let title = Self.title(code: code) ?? Self.title(layer: layer) ?? String(localized: "The request failed")
+        guard let name = providerLabel ?? provider else { return title }
+        return String(localized: "\(title) (\(name))")
+    }
+
+    /// The title for a bare failure reason (`failure_reason`), or nil for one Hermes has no words
+    /// for, "unknown" included: a code is never shown as it is.
+    public static func sentence(reason: String?) -> String? {
+        title(code: reason)
+    }
+
+    /// Text that says something: not empty, and not Hermes's placeholder for no reason.
+    static func meaningful(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed.lowercased() == "unknown" ? nil : trimmed
+    }
+
+    /// `_TURN_ERROR_CODE_COPY`.
+    private static func title(code: String?) -> String? {
+        switch code {
+        case "auth", "auth_permanent": String(localized: "The model provider rejected the API key")
+        case "billing", "billing_unverified": String(localized: "The model provider reports no credit left")
+        case "rate_limit", "upstream_rate_limit": String(localized: "The model provider is rate-limiting requests")
+        case "upstream_blocked": String(localized: "A firewall or CDN in front of the model provider blocked the request")
+        case "overloaded": String(localized: "The model provider is overloaded")
+        case "server_error": String(localized: "The model provider had an internal error")
+        case "timeout": String(localized: "The model provider did not answer in time")
+        case "context_overflow": String(localized: "The conversation is too long for this model")
+        case "payload_too_large": String(localized: "The request was too large for this model")
+        case "model_not_found": String(localized: "The model provider does not know this model")
+        case "content_policy_blocked": String(localized: "The model provider refused this request (content policy)")
+        case "provider_policy_blocked": String(localized: "The model provider refused this request (account policy)")
+        case "format_error": String(localized: "The model provider rejected the request format")
+        case "local_runtime_unavailable": String(localized: "The local model server is not running")
+        case "ssl_cert_verification": String(localized: "The connection to the model provider could not be verified (TLS)")
+        default: nil
+        }
+    }
+
+    /// `_TURN_ERROR_LAYER_COPY`.
+    private static func title(layer: String?) -> String? {
+        switch layer {
+        case "auth": String(localized: "The model provider rejected the credentials")
+        case "billing": String(localized: "The model provider reports no credit left")
+        case "endpoint": String(localized: "Your custom model endpoint did not answer")
+        case "streaming": String(localized: "The connection to the model provider dropped mid-reply")
+        case "disk": String(localized: "The disk is full, so Hermes could not save the turn")
+        case "gateway": String(localized: "Hermes hit an internal error while running this turn")
+        case "provider": String(localized: "The model provider returned an error")
+        default: nil
+        }
+    }
+}

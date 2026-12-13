@@ -3,14 +3,13 @@ import Foundation
 /// What a window request does (`docs/architecture.md`, "Windows and scenes"). Only New Window asks
 /// the system for another scene; every other way into Hermes reuses the window that's open. When
 /// the system refuses a second window, the request falls back to this window with a passing
-/// notice, as the design's `duoOuterNewWindow` and `duoOuterOpenedHere` say.
+/// notice, as the design's `duoOuterNewWindow` says. No iOS request carries content to open, so
+/// a refusal has only the one notice.
 public enum SceneActivation {
     /// A way into Hermes that could open a window.
     public enum Entry: CaseIterable, Sendable {
-        /// New Window (⌥⌘N) with nothing to show in it.
+        /// New Window (⌥⌘N).
         case newWindow
-        /// A window request that carries something to open, such as a chat.
-        case newWindowWithContent
         /// Hermes starting.
         case launch
         /// Hermes coming back from the background.
@@ -57,15 +56,12 @@ public enum SceneActivation {
 
     /// The passing notice a request that fell back to this window shows (`memoryNotice`).
     public enum Notice: Equatable, Sendable {
-        /// A plain New Window the system couldn't place.
+        /// A New Window the system couldn't place.
         case openForSecondWindow
-        /// A request with content, opened in this window instead.
-        case openedHere
 
         public var text: String {
             switch self {
             case .openForSecondWindow: "Open iPhone Duo to use a second window"
-            case .openedHere: "Opened in this window"
             }
         }
 
@@ -85,7 +81,7 @@ public enum SceneActivation {
 
     public static func route(for entry: Entry) -> Route {
         switch entry {
-        case .newWindow, .newWindowWithContent: .requestScene
+        case .newWindow: .requestScene
         case .launch, .foreground, .notice, .link, .widget: .reuseThisWindow
         }
     }
@@ -95,6 +91,6 @@ public enum SceneActivation {
     public static func result(for entry: Entry, outcome: Outcome) -> Result {
         guard route(for: entry) == .requestScene else { return .thisWindow(notice: nil) }
         if outcome == .granted { return .newWindow }
-        return .thisWindow(notice: entry == .newWindowWithContent ? .openedHere : .openForSecondWindow)
+        return .thisWindow(notice: .openForSecondWindow)
     }
 }

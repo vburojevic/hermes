@@ -318,7 +318,8 @@ public struct FinishedProcess: Hashable, Sendable {
             head = isTests ? String(localized: "Tests failed") : String(localized: "\(name) failed")
             if let code { parts.append(FinishedSummary.Part(text: String(localized: "exit \(code)"))) }
         case .stopped: head = String(localized: "\(name) was stopped")
-        case .lost: head = String(localized: "Lost track of \(name)")
+        // The cause, not just the outcome (`docs/errors.md` §8.5 process.failed).
+        case .lost: head = String(localized: "\(name) was lost when the gateway restarted")
         case .didNotStart: return FinishedSummary(head: String(localized: "\(name) didn't start"))
         case .matched(let pattern): head = String(localized: "\(name) printed “\(pattern)”")
         case .unlisted: return FinishedSummary(head: String(localized: "A background process finished"))
@@ -344,7 +345,7 @@ public struct FinishedProcess: Hashable, Sendable {
         case (.failed(let code?), nil): word = String(localized: "Failed · exit \(code)")
         case (.failed(nil), nil): word = String(localized: "Failed")
         case (.stopped, nil): word = String(localized: "Stopped")
-        case (.lost, nil): word = String(localized: "Lost")
+        case (.lost, nil): word = String(localized: "Lost when the gateway restarted")
         case (.didNotStart, nil): return String(localized: "Didn't start")
         case (.matched(let pattern), nil): word = String(localized: "Printed “\(pattern)”")
         case (.unlisted, nil): return String(localized: "Finished")

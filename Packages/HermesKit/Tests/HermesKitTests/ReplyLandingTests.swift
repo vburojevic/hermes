@@ -46,6 +46,14 @@ struct ReplyLandingTests {
         #expect(landing(AssistantTurn(id: "a", answer: "Partly", state: .failed("The model refused."))) == .failure)
     }
 
+    @Test func aFailedTurnWithTheChatsFailureRowBelowLandsOnItsOwnWords() {
+        // The chat's failure row says why under the reply, so the reply draws no failure line.
+        let failed = AssistantTurn(id: "a", answer: "Partly", state: .failed("The model refused."))
+        #expect(failed.landing(stepsOpen: false, showsUsage: false, showsCards: false, isLatestOnBranch: false, failureBelow: true) == .reply)
+        let silent = AssistantTurn(id: "b", state: .failed("The model refused."))
+        #expect(silent.landing(stepsOpen: false, showsUsage: false, showsCards: false, isLatestOnBranch: false, failureBelow: true) == nil)
+    }
+
     @Test func shownUsageIsTheLastThingAReplyDraws() {
         var turn = AssistantTurn(id: "a", answer: "Done.")
         turn.usage = TokenUsage(inputTokens: 10, outputTokens: 2, totalTokens: 12)

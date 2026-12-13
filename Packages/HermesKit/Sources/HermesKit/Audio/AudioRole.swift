@@ -101,6 +101,19 @@ public struct AudioSessionProfile: Sendable, Hashable, CustomStringConvertible {
         self.voiceProcessing = voiceProcessing
     }
 
+    /// The session without the microphone, for spoken clips that stand in for it in Debug
+    /// (`-HERMES_VOICE_INPUT`): a recording session makes the system ask for the real microphone,
+    /// and that alert covers the app in UI tests. The engine still reads the clips as its input.
+    public var playbackOnly: AudioSessionProfile {
+        guard category == .playAndRecord else { return self }
+        return AudioSessionProfile(
+            category: .playback, mode: mode == .spokenAudio ? .spokenAudio : .default,
+            // Only the options a playback session accepts; the rest are for a microphone.
+            options: options.intersection([.allowBluetoothA2DP, .duckOthers, .interruptSpokenAudioAndMixWithOthers, .mixWithOthers]),
+            voiceProcessing: voiceProcessing
+        )
+    }
+
     /// `docs/voice.md` §4.2 (Talk), §2 (recording), §5 (dictation), §3 (Listen), §4.6 (Hey Hermes).
     public static func `for`(_ role: AudioRole, options: AudioRoleOptions = .init()) -> AudioSessionProfile {
         switch role {

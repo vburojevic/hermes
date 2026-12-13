@@ -28,6 +28,10 @@ Scripted behaviour by message content:
   contains "approve" and "clarify" -> an approval in front of a question: a command and a question
                          asked at once, both waiting, the approval first; the turn goes on once
                          both are answered
+  a photo and "approve" -> the chat's session stream asks for approval as Hermes 1.0.0 does: the
+                         lean prompt naming its run, answered with `POST /v1/runs/{id}/approval`
+                         ("approve unnamed": `run.started` names no run; "approve unnamed nowhere":
+                         neither does the approval, which Hermes 1.0.0 never does)
   contains "fail"     -> the run fails
   contains "key expired" -> the run fails on the provider's key (Provider authentication failed)
   contains "slow"     -> a long multi-tool turn (good for testing stop/resume)
@@ -35,6 +39,11 @@ Scripted behaviour by message content:
   anything else       -> searches, runs a command, then answers in rich Markdown
 
 A starved Mac (starve.py): `--starve 5-30`, or `POST /api/mock/starve {"seconds": 600}`.
+
+The error catalog's failures (docs/errors.md §17.1): `POST /api/mock/fail {"status": 401}`, 403,
+404, 502, 503 with or without `"reason": "gateway_draining"`, `"page": true` for something else on
+the port, `"slow": 40` for a gateway that answers too late, `"path": "/api/jobs"` for those paths
+alone; `{}` puts it back.
 
 Tasks (/api/jobs): each job carries `model` (null for the gateway's default) and `live_execution`,
 the run under way, as cron/jobs.py list_jobs adds it. Run Now only marks the task due, as
@@ -166,6 +175,10 @@ RUNTIME = {"pid": 40000}
 NETWORK = {"kbps": 0, "busy": 0}  # --bandwidth: a phone on Wi-Fi or Tailscale, not localhost; --busy: see below
 # --token-flush: how long the chat list waits on a reply that's running (`token_flush_wait`).
 TOKEN_FLUSH = {"seconds": 0.0}
+# --skills-500: `/v1/skills` fails as Hermes older than 0.23.6 can (its skill scan raising), with the
+# gateway's own envelope. SKILLS_SOURCE: backend.py's skills.py lists them when it runs alongside.
+SKILLS_FAIL = {"on": False}
+SKILLS_SOURCE = []
 
 
 def token_flush_wait():
@@ -635,13 +648,14 @@ def public_session(s, listing):
 
 
 # Mock-only: the next N read marks (`unread: false`) are refused with 503, as a busy gateway does
-# (`POST /api/mock/fail-reads {count}` on the backend), for the app's read outbox.
-FAILED_READS = {"count": 0}
+# (`POST /api/mock/fail-reads {count, unread}` on the backend), for the app's read outbox; with
+# `unread: true` Mark as Unread (`unread: true`) is refused too.
+FAILED_READS = {"count": 0, "unread": False}
 
 
-def take_failed_read() -> bool:
+def take_failed_read(unread: bool = False) -> bool:
     with LOCK:
-        if FAILED_READS["count"] <= 0:
+        if FAILED_READS["count"] <= 0 or (unread and not FAILED_READS.get("unread")):
             return False
         FAILED_READS["count"] -= 1
         return True
@@ -661,6 +675,27 @@ RUN_CAPS = {"max_runs": 10, "queue_max": 32}
 # `POST /api/mock/runs-down {seconds}`: a run's status answers 502 for that long (a proxy in front
 # of a gateway too busy to answer) while the stored chats still read.
 RUNS_DOWN = {"until": 0.0}
+# `POST /api/mock/fail {status, reason, message, page, slow, seconds, path}`: the gateway answers
+# every request (or, with `path`, only those whose path starts with it) with the failure the error
+# catalog names (docs/errors.md §17.1), until `seconds` pass (none: until the next `{}`).
+# `/api/mock/*` always answers. See `failure_answer`.
+FAIL = {"status": 0, "reason": None, "message": None, "page": False, "slow": 0.0, "path": None, "until": 0.0}
+
+
+def configure_failure(body):
+    """`POST /api/mock/fail`'s body; `{}` clears it."""
+    seconds = float(body.get("seconds") or 0)
+    with LOCK:
+        FAIL.update(status=int(body.get("status") or 0), reason=body.get("reason"), message=body.get("message"),
+                    page=bool(body.get("page")), slow=float(body.get("slow") or 0), path=body.get("path") or None,
+                    until=time.time() + seconds if seconds else float("inf"))
+        if not FAIL["status"] and not FAIL["slow"]:
+            FAIL["until"] = 0.0
+        return {key: value for key, value in FAIL.items() if key != "until"}
+
+
+PROXY_PAGE = ("<html>\r\n<head><title>{status} {phrase}</title></head>\r\n<body>\r\n<center><h1>{status} {phrase}"
+              "</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n")
 
 
 class Run:
@@ -1202,9 +1237,69 @@ class Handler(BaseHTTPRequestHandler):
     def error(self, status, message, code=None, kind="invalid_request_error", extra=None):
         self.send_json(status, {"error": {"message": message, "type": kind, "param": None, "code": code}}, extra)
 
+    def session_stream_approval(self, run, mid, send, named):
+        """A chat's session stream asks, as Hermes 1.0.0 does (api_server.py
+        `_register_session_stream_approval`): the run waits for approval, its `approval.request` is
+        the lean prompt (approval/gate.py and gateway_wait.py, no `execution_generation`), and the
+        answer comes back as `POST /v1/runs/{run_id}/approval` with `{choice, request_id}`. Hermes
+        sends nothing more on this stream once it's answered. Says whether the turn goes on."""
+        command = "rm -rf ./build && make release"
+        request_id = uuid.uuid4().hex
+        event = {"command": command, "pattern_key": "rm_rf", "pattern_keys": ["rm_rf"],
+                 "description": "Recursive delete", "allow_permanent": True, "allow_session": True,
+                 "request_id": request_id, "timeout_s": 300, "event": "approval.request",
+                 "timestamp": time.time(), "message_id": mid, "choices": ["once", "session", "always", "deny"]}
+        # The run's status carries the prompt too (`_set_run_status(..., approval=event)`).
+        run.lean = {**event, **({"run_id": run.id} if named else {})}
+        run.status = "waiting_for_approval"
+        send("approval.request", named=named, **event)
+        deadline = time.time() + event["timeout_s"]
+        while run.approval_choice is None and not run.stop.is_set():
+            if time.time() > deadline:
+                run.approval_choice = "deny"  # no answer in time: Hermes denies it
+            time.sleep(0.1)
+        choice, run.lean, run.approval_choice = run.approval_choice, None, None
+        run.status = "running"
+        if choice is None:
+            return False  # stopped while it waited
+        failed = choice == "deny"
+        send("tool.started", message_id=mid, tool_name="terminal", preview=command, args={"command": command})
+        time.sleep(0.4)
+        send("tool.failed" if failed else "tool.completed", message_id=mid, tool_name="terminal",
+             preview="BLOCKED: denied by user" if failed else None, args=None)
+        return True
+
+    def respond_lean(self, run, body):
+        """POST /v1/runs/{id}/approval as Hermes 1.0.0 answers a session stream's approval (no session
+        authority, api_server_runs.py `_handle_run_approval`): `choice` (approval/gate.py aliases),
+        an optional `request_id`, refusals in its order and words."""
+        if not isinstance(body, dict):
+            return self.error(400, "Invalid JSON")
+        choice = body.get("choice")
+        choice = choice.strip().lower() if isinstance(choice, str) else ""
+        choice = {"approve": "once", "approved": "once", "allow": "once"}.get(choice, choice)
+        raw = body.get("request_id")
+        request_id = raw.strip() if isinstance(raw, str) else ""
+        if raw is not None and (not request_id or len(request_id) > 256):
+            return self.error(400, "Approval request_id is invalid.", "invalid_approval_request")
+        if choice not in ("once", "session", "always", "deny"):
+            return self.error(400, "Invalid approval choice; expected one of: always, deny, once, session",
+                              "invalid_approval_choice")
+        if run.terminal:
+            return self.error(409, f"Run has no active approval session: {run.id}", "approval_not_active")
+        prompt = run.lean
+        if not prompt or run.approval_choice is not None or (request_id and request_id != prompt["request_id"]):
+            return self.error(409, f"Run has no pending approval: {run.id}", "approval_not_pending")
+        run.approval_choice = choice
+        return self.send_json(200, {"object": "hermes.run.approval_response", "run_id": run.id, "choice": choice,
+                                    **({"request_id": request_id} if request_id else {}), "resolved": 1})
+
     def respond_run(self, run, body, kind):
         """POST /v1/runs/{id}/approval|clarify as Hermes answers it (api_server_authority_runs.respond_run):
-        exactly {request_id, execution_generation, choice|answer}; a refusal's message is its bare reason."""
+        exactly {request_id, execution_generation, choice|answer}; a refusal's message is its bare reason.
+        A chat's session-stream run has no session authority, so its approval is answered the lean way."""
+        if kind == "approval" and hasattr(run, "lean"):
+            return self.respond_lean(run, body)
         field = "choice" if kind == "approval" else "answer"
         if not isinstance(body, dict) or set(body) != {"request_id", "execution_generation", field}:
             return self.error(400, "invalid_params", "invalid_params")
@@ -1226,6 +1321,55 @@ class Handler(BaseHTTPRequestHandler):
         else:
             run.approval_choice = body[field]
         return self.send_json(200, {"run_id": run.id, "status": "resolved", "prompt_id": prompt["prompt_id"]})
+
+    def failure_answer(self, path):
+        """Answers with the switched-on failure, if any (`POST /api/mock/fail`), and says whether it did.
+
+        - 401: Hermes's own refusal of the key. With 401 or 403 the health check, which needs no
+          key, still answers.
+        - Any other status: Hermes's error envelope when there's a `reason` or `message` (503 with
+          `gateway_draining` is a restart). Without one, 404 is aiohttp's bare "404: Not Found" (a
+          Hermes without the route) and the rest have no body (a proxy that gave up).
+        - `page`: a web server's or proxy's HTML page instead, on every path, health included:
+          something other than Hermes on the port.
+        - `slow`: every answer waits this long first; with no status, then answers as usual.
+        - `path`: only requests whose path starts with it fail (`/api/jobs`: Tasks alone).
+        """
+        with LOCK:
+            fail = dict(FAIL) if time.time() < FAIL["until"] else None
+        if not fail or path.startswith("/api/mock/") or (fail["path"] and not path.startswith(fail["path"])):
+            return False
+        if fail["slow"]:
+            time.sleep(fail["slow"])
+        status = fail["status"]
+        if not status or (status in (401, 403) and not fail["page"] and path in ("/health", "/v1/health")):
+            return False
+        # The request's body is read and dropped, so the next request on this connection still parses.
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if fail["page"]:
+            phrase = self.responses.get(status, ("Error",))[0]
+            data = PROXY_PAGE.format(status=status, phrase=phrase).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return True
+        if status == 401:
+            self.send_json(401, {"error": {"message": "Invalid gateway API key (API_SERVER_KEY)",
+                                           "type": "gateway_auth_error", "code": "gateway_auth_failed"}})
+            return True
+        if fail["reason"] or fail["message"]:
+            self.error(status, fail["message"] or fail["reason"], fail["reason"])
+            return True
+        data = b"404: Not Found" if status == 404 else b""
+        self.send_response(status)
+        if data:
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+        return True
 
     def body(self):
         length = int(self.headers.get("Content-Length") or 0)
@@ -1277,6 +1421,8 @@ class Handler(BaseHTTPRequestHandler):
         path, query = self.route("GET")
         if self.hooked("GET", path, query):
             return
+        if self.failure_answer(path):
+            return
         STARVE.wait(health=path in ("/health", "/v1/health"))
         if path in ("/health", "/v1/health"):
             return self.send_json(200, {"status": "ok", "platform": "hermes-agent", "version": "0.21.6"})
@@ -1296,7 +1442,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/model/options":
             return self.send_json(200, MODEL_OPTIONS)
         if path == "/v1/skills":
-            return self.send_json(200, {"object": "list", "data": SKILLS})
+            if SKILLS_FAIL["on"]:
+                return self.send_json(500, {"error": {"message": "Failed to enumerate skills", "type": "server_error"}})
+            return self.send_json(200, {"object": "list", "data": SKILLS_SOURCE[0]() if SKILLS_SOURCE else SKILLS})
         if path == "/v1/toolsets":
             return self.send_json(200, {"object": "list", "platform": "api_server", "data": TOOLSETS})
         if path == "/api/sessions":
@@ -1342,6 +1490,9 @@ class Handler(BaseHTTPRequestHandler):
             body = {"object": "hermes.run", "run_id": run.id, "status": run.status, "session_id": run.session_id,
                     "admission_id": run.admission_id, "execution_generation": run.generation, "pending_controls": pending,
                     "model": "hermes-agent", "output": run.output if run.terminal else None}
+            if getattr(run, "lean", None):
+                # A session stream's run, which no session authority projects: the prompt it waits on.
+                body["approval"] = dict(run.lean)
             if run.error:
                 body["error"] = run.error
             return self.send_json(200, body)
@@ -1419,6 +1570,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path, query = self.route("POST")
         if self.hooked("POST", path, query):
+            return
+        if path == "/api/mock/fail":
+            return self.send_json(200, configure_failure(self.body()))
+        if self.failure_answer(path):
             return
         if path == "/api/mock/starve":
             # Mock-only (starve.py): the whole machine starved, this gateway and the backend with it.
@@ -1603,12 +1758,23 @@ class Handler(BaseHTTPRequestHandler):
         stored, extra = load_image_turns().image_turn_row(text, paths)
         run_id = f"run_{uuid.uuid4().hex}"
         run = Run(run_id, sid, text)
+        run.lean = None  # the approval it waits on, answered the lean way (`respond_lean`)
         RUNS[run_id] = run
         seq = [0]
 
-        def send(event, **fields):
+        lowered = text.lower()
+        # Never from Hermes 1.0.0, whose session stream names its run on every event: "approve
+        # unnamed" leaves it off `run.started`, so the app never learns the run from the turn, and
+        # "approve unnamed nowhere" leaves it off the approval too.
+        unnamed = "approve" in lowered and "unnamed" in lowered
+        nowhere = unnamed and "nowhere" in lowered
+
+        def send(name, named=True, **fields):
             seq[0] += 1
-            self.sse({**fields, "session_id": sid, "run_id": run_id, "seq": seq[0], "ts": time.time()}, event=event)
+            frame = {**fields, "session_id": sid, "run_id": run_id, "seq": seq[0], "ts": time.time()}
+            if not named:
+                frame.pop("run_id")
+            self.sse(frame, event=name)
 
         self.start_sse()
         try:
@@ -1616,12 +1782,20 @@ class Handler(BaseHTTPRequestHandler):
             s = SESSIONS[sid]
             if not s["title"]:
                 s["title"] = (text or "Image").split("\n")[0][:48]
-            send("run.started", user_message={"role": "user", "content": parts}, runtime={"provider": "", "model": "", "route_source": "global"})
+            run.status = "running"
+            send("run.started", named=not unnamed, user_message={"role": "user", "content": parts},
+                 runtime={"provider": "", "model": "", "route_source": "global"})
             mid = f"msg_{uuid.uuid4().hex}"
             send("message.started", message={"id": mid, "role": "assistant"})
             send("tool.started", message_id=mid, tool_name="vision_analyze", preview=f"{images} image(s)", args={"count": images})
             time.sleep(1.2)
             send("tool.completed", message_id=mid, tool_name="vision_analyze", preview=None, args=None)
+            if "approve" in lowered and not self.session_stream_approval(run, mid, send, named=not nowhere):
+                run.status = "cancelled"
+                run.finish()
+                send("run.cancelled", message_id=mid, completed=False, partial=False, interrupted=True)
+                send("done")
+                return
             answer = f"I can see **{images} image{'s' if images != 1 else ''}**. " + ("It looks like a screenshot of an app with a dark interface — the layout is clean and the hierarchy is clear." if images else "")
             for word in re.findall(r"\S+\s*", answer):
                 send("assistant.delta", message_id=mid, delta=word)
@@ -1639,12 +1813,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PATCH(self):
         path, _ = self.route("PATCH")
+        if self.failure_answer(path):
+            return
         STARVE.wait()
         if not self.authorized():
             return
         body = self.body()
         m = re.fullmatch(r"/api/sessions/([^/]+)", path)
-        if m and body.get("unread") is False and take_failed_read():
+        if m and isinstance(body.get("unread"), bool) and take_failed_read(body["unread"]):
             return self.error(503, "Gateway busy", "busy")
         if m and m.group(1) in SESSIONS:
             # api_server.py's PATCH: these fields only, flags as booleans; `unread` moves the read
@@ -1672,6 +1848,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         path, _ = self.route("DELETE")
+        if self.failure_answer(path):
+            return
         STARVE.wait()
         if not self.authorized():
             return
@@ -1709,7 +1887,10 @@ MODEL_OPTIONS = {
         {"slug": "openrouter", "name": "OpenRouter", "is_current": True, "is_user_defined": False, "authenticated": True,
          "models": ["anthropic/claude-sonnet-4.6", "anthropic/claude-opus-4.6", "openai/gpt-5", "x-ai/grok-4.5", "google/gemini-3-pro", "deepseek/deepseek-v4", "qwen/qwen3-coder", "moonshotai/kimi-k2"],
          "featured_models": ["anthropic/claude-sonnet-4.6", "openai/gpt-5", "x-ai/grok-4.5", "google/gemini-3-pro"], "total_models": 8,
-         "capabilities": {"openai/gpt-5": {"fast": True, "reasoning": True}},
+         # Hermes 1.0 adds a model's own declared levels (hermes_cli/inventory.py@v1.0.0:577-579), only
+         # when it declares some; the other models offer the whole ladder.
+         "capabilities": {"openai/gpt-5": {"fast": True, "reasoning": True,
+                                           "reasoning_efforts": ["low", "medium", "high"]}},
          "pricing": {"anthropic/claude-sonnet-4.6": {"input": "$3.00", "output": "$15.00", "cache": None, "free": False}}},
         {"slug": "nous", "name": "Nous Portal", "is_current": False, "is_user_defined": False, "authenticated": True,
          "models": ["Hermes-4-405B", "Hermes-4-70B"], "featured_models": [], "total_models": 2},
@@ -1753,7 +1934,7 @@ def main():
     parser.add_argument("--port", type=int, default=18642)
     parser.add_argument("--key", default="dev-key-0123456789abcdef")
     parser.add_argument("--no-widgets", action="store_true", help="a gateway without the hermes-app-widgets plugin")
-    parser.add_argument("--widgets-version", choices=["1.6.0", "1.5.0"], default="1.6.0",
+    parser.add_argument("--widgets-version", choices=["1.6.1", "1.6.0", "1.5.0"], default="1.6.1",
                         help="the widgets plugin's version: 1.5.0 has no `/app-widgets client` (widgets.py)")
     parser.add_argument("--starve", metavar="MIN-MAX",
                         help="a Mac too loaded to run Hermes, from launch: answers come in bursts every MIN-MAX seconds (starve.py)")
@@ -1775,7 +1956,10 @@ def main():
     parser.add_argument("--token-flush", type=float, default=0, metavar="SECONDS",
                         help="the chat list waits up to this long while a run is live, as Hermes's "
                              "token barrier does (token_flush_wait; Hermes: 5)")
+    parser.add_argument("--skills-500", action="store_true",
+                        help="GET /v1/skills fails with 500 (Failed to enumerate skills), as some Hermes before 0.23.6 does")
     args = parser.parse_args()
+    SKILLS_FAIL["on"] = args.skills_500
     if args.starve:
         STARVE.start(float("inf"), gap=STARVE.parse_gap(args.starve))
     TOKEN_FLUSH["seconds"] = args.token_flush

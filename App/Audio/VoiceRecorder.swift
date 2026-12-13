@@ -52,8 +52,11 @@ final class VoiceRecorder {
     private(set) var levels: [Float] = []
     /// Seconds recorded.
     private(set) var duration: TimeInterval = 0
-    /// What went wrong, in a sentence; the recording stays.
-    private(set) var failure: String?
+    /// Why recording couldn't start (`docs/errors.md` §9.3).
+    private(set) var failure: Problem?
+    /// Why recording paused into Review by itself: the 10-minute limit, or audio that couldn't be
+    /// written. What was recorded stays (`docs/errors.md` §9.3).
+    private(set) var note: Problem?
     /// Review: what's playing back.
     let playback = ClipPlayer()
 
@@ -143,6 +146,7 @@ final class VoiceRecorder {
     func resume() async {
         guard phase == .review else { return }
         playback.stop()
+        note = nil
         generation += 1
         let attempt = generation
         earlierWords = transcript
@@ -241,6 +245,7 @@ final class VoiceRecorder {
         levels = []
         duration = 0
         failure = nil
+        note = nil
         segments = []
         closedDuration = 0
         earlierWords = ""
@@ -295,12 +300,10 @@ final class VoiceRecorder {
                 phase = .locked
             }
             transcriber = Task { [weak self] in await self?.transcribe(on: lease, attempt: attempt) }
-        } catch AudioCoordinatorError.busy {
-            failure = String(localized: "The microphone is in a call.")
-            phase = .idle
         } catch {
             Self.logger.error("voice message didn't start: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
-            failure = String(localized: "Couldn't start recording. Try again.")
+            // A held microphone names its holder; anything else says what stopped.
+            failure = Problem.messageStart(error, device: VoiceSetup.deviceKind)
             phase = .idle
         }
     }
@@ -308,7 +311,8 @@ final class VoiceRecorder {
     /// Starts the transcriber on the recording's microphone, once its model is ready.
     private func transcribe(on lease: AudioLease, attempt: Int) async {
         guard let speech = await prepareSpeech(), attempt == generation, self.lease === lease else { return }
-        let input = SpeechInput(SpeechInput.Configuration(model: .conversation, locale: TalkPreferences.language ?? .current, contextualStrings: contextualStrings))
+        let input = SpeechInput(SpeechInput.Configuration(
+            model: .conversation, locale: TalkPreferences.language ?? .current, contextualStrings: contextualStrings, device: VoiceSetup.deviceKind))
         do {
             let words = try await input.start(on: lease.graph, prepared: speech)
             guard attempt == generation, self.lease === lease else {
@@ -406,11 +410,18 @@ final class VoiceRecorder {
 
     private func handle(_ progress: VoiceFileWriter.Progress) async {
         guard isRecording || phase == .preparing else { return }
+        if progress.failed {
+            // The audio stopped being written: what's recorded so far waits in Review.
+            await pause()
+            note = .messageEncode
+            return
+        }
         levels.append(contentsOf: progress.levels)
         duration = closedDuration + progress.seconds
         if duration >= Self.limit {
-            // At 10:00 it pauses into Review.
+            // At 10:00 it pauses into Review, ready to send.
             await pause()
+            note = .messageLimit
         }
     }
 
@@ -443,6 +454,8 @@ nonisolated final class VoiceFileWriter: @unchecked Sendable {
     struct Progress: Sendable {
         var levels: [Float]
         var seconds: TimeInterval
+        /// Encoding failed; nothing more is written.
+        var failed = false
     }
 
     private let url: URL
@@ -528,6 +541,7 @@ nonisolated final class VoiceFileWriter: @unchecked Sendable {
             progress.yield(Progress(levels: levels, seconds: Double(frames) / file.processingFormat.sampleRate))
         } catch {
             failed = true
+            progress.yield(Progress(levels: [], seconds: 0, failed: true))
             VoiceRecorder.logger.error("voice message encoding failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
         }
     }

@@ -616,6 +616,10 @@ public struct ApprovalRequest: Decodable, Sendable, Hashable, Identifiable {
     /// When Hermes asked, by the gateway's clock: a run's event carries it (`timestamp`), so a
     /// deadline counts from the asking, not from when the event reached this device.
     public var askedAt: Date?
+    /// The `/v1/runs` run that asked, as its event names it (`run_id`): a chat's session stream
+    /// says it on every event, so the answer goes to that run even when the turn never learned its
+    /// id (`docs/chat.md` §2).
+    public var runID: String?
 
     public var id: String { requestID ?? gatewayRequestID ?? (command ?? "") + (description ?? "") }
 
@@ -623,6 +627,7 @@ public struct ApprovalRequest: Decodable, Sendable, Hashable, Identifiable {
         case command, description, choices
         case requestID = "request_id"
         case promptID = "prompt_id"
+        case runID = "run_id"
         case executionGeneration = "execution_generation"
         case allowSession = "allow_session"
         case allowPermanent = "allow_permanent"
@@ -646,6 +651,7 @@ public struct ApprovalRequest: Decodable, Sendable, Hashable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         // A run's event says `request_id`; its status lists the same prompt as `prompt_id`.
         requestID = (try? c.decodeIfPresent(String.self, forKey: .requestID)) ?? (try? c.decodeIfPresent(String.self, forKey: .promptID))
+        runID = (try? c.decodeIfPresent(String.self, forKey: .runID)).flatMap { $0.isEmpty ? nil : $0 }
         executionGeneration = try? c.decodeIfPresent(Int.self, forKey: .executionGeneration)
         timeout = (try? c.decodeIfPresent(Double.self, forKey: .timeout)).flatMap { $0 > 0 ? $0 : nil }
         askedAt = HermesDate.fromEpoch(try? c.decodeIfPresent(Double.self, forKey: .askedAt))
@@ -683,6 +689,12 @@ public struct ApprovalRequest: Decodable, Sendable, Hashable, Identifiable {
             choices = derived
         }
         if !choices.contains(.deny) { choices.append(.deny) }
+    }
+
+    /// The run its answer goes to (`POST /v1/runs/{id}/approval`): the one its event named, else
+    /// the turn's own. Nil when neither is known: the answer has nowhere to go.
+    public func answeringRun(turnRunID: String?) -> String? {
+        runID ?? turnRunID
     }
 
     /// What to show as the headline: the command, else the description.

@@ -10,19 +10,19 @@ struct PluginProfilesView: View {
     let plugin: AppPlugin
     @State private var confirmingOff = false
     @State private var confirmingRemove = false
+    @State private var pendingRestart: PendingRestart?
 
     private var model: AppPluginsModel { workspace.plugins }
     private var gateway: String { workspace.bot.name }
     private var entries: [AppPluginsSurvey.Entry] { model.survey?.entries(for: plugin) ?? [] }
-    private var isWorking: Bool { model.installing.contains(plugin.name) }
 
     var body: some View {
         Form {
             if model.needsBotMode {
                 Section {
-                    Text("The app installs and checks its plugins through Bot Mode. Link Bot Mode for \(gateway) first.")
-                        .foregroundStyle(Theme.secondaryText)
-                    BotModeLinkButton(workspace: workspace)
+                    PluginsNeedBotModeCard(workspace: workspace) { await model.check() }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
                 }
             } else {
                 if let added = model.heldUpdates[plugin] {
@@ -33,9 +33,13 @@ struct PluginProfilesView: View {
                     }
                 } else if let summary {
                     Section {
-                        summaryCard(summary)
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets())
+                        PluginProblemCard(problem: summary.problem, gateway: gateway, workspace: workspace) { action in
+                            fix(action, in: summary.profiles)
+                        }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                    } footer: {
+                        if !summary.effect.isEmpty { Text(summary.effect) }
                     }
                 }
                 Section {
@@ -46,12 +50,14 @@ struct PluginProfilesView: View {
                 } header: {
                     SectionHeading(title: String(localized: "On \(gateway) · \(AppPluginsModel.places(entries.map(\.profile), title: model.title(of:)))"))
                 }
-                if !problems.isEmpty {
+                if !model.failureProblems.isEmpty {
                     Section {
-                        ForEach(problems, id: \.key) { profile, message in
-                            LabeledContent(model.title(of: profile)) {
-                                Text(PluginInstallFailure(message: message).words(gateway: gateway)).foregroundStyle(Theme.danger)
+                        ForEach(model.failureProblems, id: \.profile) { item in
+                            PluginProblemCard(problem: item.problem, gateway: gateway, workspace: workspace) { action in
+                                fix(action, in: [item.profile])
                             }
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets())
                         }
                     } header: {
                         SectionHeading(title: String(localized: "Problems"))
@@ -75,11 +81,14 @@ struct PluginProfilesView: View {
                 }
                 if model.needsRestart, let reason = plugin.words.restartReason {
                     Section {
-                        RestartNote(reason: reason, error: model.restartError)
+                        RestartNote(reason: reason, error: model.restartError, gateway: gateway)
                             .listRowBackground(Color.clear)
                             .listRowInsets(EdgeInsets())
-                        Button(String(localized: "Restart Gateway")) { Task { await model.restartGateway() } }
-                            .disabled(model.isBusy || !model.isOnline)
+                        Button(String(localized: "Restart Gateway")) {
+                            Task { pendingRestart = await workspace.setup.confirmingRestart { await model.restartGateway() } }
+                        }
+                        .disabled(model.isBusy || !model.isOnline)
+                        .restartWarning($pendingRestart)
                     }
                 }
                 if entries.contains(where: { $0.state != .missing }) {
@@ -120,56 +129,40 @@ struct PluginProfilesView: View {
     // MARK: The summary
 
     private struct Summary {
-        let title: String
-        let detail: String
-        let fix: String
+        /// `plugin.notInstalled`, `plugin.tooOld` or `plugin.turnedOff` (`docs/errors.md` §11.1).
+        let problem: Problem
+        /// What the person misses while it's not on.
+        let effect: String
         let profiles: Set<String>
     }
 
-    /// The first thing to fix: missing somewhere, then older, then turned off.
+    /// The first thing to fix: missing somewhere, then older, then turned off. The card names
+    /// every profile with that state; its button fixes them all.
     private var summary: Summary? {
-        let title = model.title(of:)
-        let missing = entries.filter { $0.state == .missing }.map(\.profile)
-        if !missing.isEmpty {
-            let places = AppPluginsModel.places(missing, title: title)
-            return Summary(title: String(localized: "Missing in \(places)"), detail: plugin.words.missingEffect,
-                           fix: String(localized: "Install in \(places)"), profiles: Set(missing))
-        }
-        let older = entries.filter { if case .outdated = $0.state { true } else { false } }.map(\.profile)
-        if !older.isEmpty {
-            let places = AppPluginsModel.places(older, title: title)
-            return Summary(title: String(localized: "Older in \(places)"), detail: String(localized: "The app updates it the next time it checks."),
-                           fix: String(localized: "Update Now"), profiles: Set(older))
-        }
-        let off = entries.filter { $0.state == .off }.map(\.profile)
-        if !off.isEmpty {
-            let places = AppPluginsModel.places(off, title: title)
-            return Summary(title: String(localized: "Turned off in \(places)"), detail: plugin.words.missingEffect,
-                           fix: String(localized: "Turn On in \(places)"), profiles: Set(off))
-        }
-        return nil
+        let missing = entries.filter { $0.state == .missing }
+        let older = entries.filter { if case .outdated = $0.state { true } else { false } }
+        let off = entries.filter { $0.state == .off }
+        let (matching, effect): ([AppPluginsSurvey.Entry], String) =
+            if !missing.isEmpty { (missing, plugin.words.missingEffect) }
+            else if !older.isEmpty { (older, String(localized: "The app updates it the next time it checks.")) }
+            else { (off, plugin.words.missingEffect) }
+        guard let first = matching.first else { return nil }
+        let places = AppPluginsModel.places(matching.map(\.profile), title: model.title(of:))
+        guard let problem = Problem.pluginPresence(first.state, plugin: plugin, profile: places) else { return nil }
+        return Summary(problem: problem, effect: effect, profiles: Set(matching.map(\.profile)))
     }
 
-    private func summaryCard(_ summary: Summary) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label {
-                Text(summary.title).font(.headline).foregroundStyle(Theme.primaryText)
-            } icon: {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
-            }
-            if !summary.detail.isEmpty {
-                Text(summary.detail)
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            InkButton(title: summary.fix, isWorking: isWorking) {
-                Task { await model.install(only: [plugin.name], profiles: summary.profiles) }
-            }
-            .disabled(model.isBusy || !model.isOnline)
-            .padding(.top, 4)
+    /// The error cards' Install, Update, Turn On, Try Again and Check Again.
+    private func fix(_ action: Problem.Action, in profiles: Set<String>) {
+        guard !model.isBusy, model.isOnline else { return }
+        switch action {
+        case .install, .update, .turnOn, .tryAgain:
+            Task { await model.install(only: [plugin.name], profiles: profiles) }
+        case .checkAgain:
+            Task { await model.check() }
+        default:
+            break
         }
-        .pluginRowCard()
     }
 
     // MARK: Rows
@@ -215,10 +208,5 @@ struct PluginProfilesView: View {
         case .outdated(let version): String(localized: "Older (\(version))")
         case .off: String(localized: "Turned off")
         }
-    }
-
-    private var problems: [(key: String, value: String)] {
-        let failures = (model.survey?.failures ?? [:]).merging(model.failures) { $1 }
-        return failures.sorted { $0.key < $1.key }
     }
 }

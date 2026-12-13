@@ -2,15 +2,18 @@ import Foundation
 import HermesKit
 import HermesPush
 import Observation
+import os
 import SwiftUI
 
 /// One conversation: its transcript, the turn in flight and the composer draft.
 @MainActor
 @Observable
 final class ConversationModel: Identifiable {
+    private static let log = Logger(subsystem: "co.caffeinatedcode.hermes", category: "chat")
+
     enum LoadState: Equatable {
         case idle, loading, loaded
-        case failed(HermesError)
+        case failed(Problem)
     }
 
     let id = UUID()
@@ -88,6 +91,9 @@ final class ConversationModel: Identifiable {
     /// When the turn running at the last attach started (`turn_started_at`), to tell a turn Hermes
     /// took for a lost send from an older one.
     @ObservationIgnored private var attachedTurnStartedAt: Date?
+    /// This connection's hold on the chat's session under Hermes 1.0 (`subscription_id` from
+    /// `session.resume`), which `session.detach` names.
+    @ObservationIgnored private var attachedSubscriptionID: String?
     /// Why the last turn didn't finish, shown under the transcript.
     private(set) var turnError: TurnFailure? {
         didSet { if turnError != oldValue { workspace?.activity.conversationChanged() } }
@@ -129,6 +135,8 @@ final class ConversationModel: Identifiable {
     /// the socket: the same on every try, so Hermes makes it once.
     @ObservationIgnored private var newChatID: String?
     @ObservationIgnored private var newChatCreateKey = UUID().uuidString
+    /// The name `/new <name>` gave this chat before it has a session: its create stores it.
+    @ObservationIgnored var newChatTitle: String?
     /// "Reconnecting…" while a detached run's event stream is down.
     private(set) var connectionNote: String? { didSet { syncDerivedState() } }
     /// Increments whenever a turn completes, for haptics and scroll anchoring.
@@ -169,6 +177,9 @@ final class ConversationModel: Identifiable {
     var attachments: [ImageAttachment] = []
     /// Documents going with the next message.
     var files: [FileAttachment] = []
+    /// What couldn't be attached, one "Can't Attach" alert for the composer and a drop on the
+    /// chat alike (`docs/errors.md` §10.1).
+    var attachProblems: [Problem] = []
     /// Skills chosen from the "/" menu for the next message, up to five (`composerSkills`).
     var skills: [String] = []
     /// The standing goal set with `/goal`, pinned above the composer until cleared.
@@ -336,9 +347,23 @@ final class ConversationModel: Identifiable {
     /// `nil` means the gateway's configured default model.
     var model: ModelSelection?
     var reasoningEffort: ReasoningEffort?
+
+    /// The levels Think offers for this chat's model: Off plus what the model declares, or the
+    /// whole ladder (docs/sessions-and-models.md §4).
+    var offeredEfforts: [ReasoningEffort] {
+        ReasoningEffort.offered(declared: workspace?.modelOptions?.declaredEfforts(for: model))
+    }
+
+    /// The level Hermes runs for this chat: the one asked for, brought down to the nearest
+    /// level the model declares, as Hermes does.
+    var effectiveEffort: ReasoningEffort? {
+        reasoningEffort?.clamped(to: workspace?.modelOptions?.declaredEfforts(for: model))
+    }
     /// Hermes asked before switching to an expensive model (`confirm_required`): the chat keeps its
     /// model until the person confirms.
     var modelConfirmation: ModelConfirmation?
+    /// /restart waiting on its warning while replies run on the gateway (`alertRestartRunning`).
+    var pendingRestart: PendingRestart?
 
     struct ModelConfirmation: Identifiable, Equatable {
         let selection: ModelSelection
@@ -350,8 +375,28 @@ final class ConversationModel: Identifiable {
     var placement: ChatPlacement?
     /// Where the gateway says the chat runs (`session.info`): folder, branch and project.
     private(set) var liveWorkspace: LiveWorkspace?
-    /// A transient error shown above the composer.
-    var banner: HermesError?
+    /// A transient problem shown above the composer (`ProblemBanner`, `docs/errors.md` §8).
+    var banner: Problem?
+    /// What the banner's Try Again does when it isn't sending the draft again: an answer, a
+    /// setting or a command that didn't go (`docs/errors.md` §8.4-§8.6). Kept only while that
+    /// banner shows.
+    @ObservationIgnored private var bannerRetry: (problem: Problem, again: @MainActor () -> Void)?
+
+    /// Shows `problem` on the banner; `retry` is what its Try Again does.
+    func showBanner(_ problem: Problem, retry: (@MainActor () -> Void)? = nil) {
+        banner = problem
+        bannerRetry = retry.map { (problem, $0) }
+    }
+
+    /// Runs the banner's own Try Again, if it has one, and clears the banner. False when Try Again
+    /// should send the draft again instead.
+    func retryBanner() -> Bool {
+        guard let retry = bannerRetry, retry.problem == banner else { return false }
+        banner = nil
+        bannerRetry = nil
+        retry.again()
+        return true
+    }
 
     // MARK: Sending while Hermes works (docs/follow-ups.md)
 
@@ -362,6 +407,8 @@ final class ConversationModel: Identifiable {
     /// Messages waiting for the turn to end (Send Next), oldest first. Kept on the device per chat.
     private(set) var queue: [QueuedFollowUp] = [] {
         didSet {
+            // Undo ends with the next change to the queue (`UpNextRemoval`, docs/follow-ups.md §4b).
+            if let removedQueued, !removedQueued.holds(in: queue) { endRemovedQueued() }
             guard queue != oldValue, let queueKey else { return }
             FollowUpQueueStore.save(queue, key: queueKey)
         }
@@ -395,6 +442,10 @@ final class ConversationModel: Identifiable {
     @ObservationIgnored private var stopGiveBack: Task<Void, Never>?
     /// Gives back what Hermes dropped from its queue while the app was away, once an attach found it.
     @ObservationIgnored private var droppedGiveBack: Task<Void, Never>?
+    /// Marks steers whose answer was lost as having had no word after 30 seconds, by steer id.
+    @ObservationIgnored private var steerNoWord: [String: Task<Void, Never>] = [:]
+    /// Adds the cause to an answer's "goes when it's back" line after two minutes, by request id.
+    @ObservationIgnored private var queuedCause: [String: Task<Void, Never>] = [:]
 
     /// How many of this chat's messages wait in the gateway's own queue, behind work the gateway
     /// runs in this chat (`session.info` `pending_submissions`), for the tray to say so.
@@ -409,17 +460,62 @@ final class ConversationModel: Identifiable {
     /// it (`adopt`). The stored transcript replaces them when the turn ends.
     private(set) var redirectedParts: [TranscriptItem] = []
 
-    /// The queued message being edited in the field: where it goes back, and how it was.
+    /// The queued message being edited in the field, as it was. Its row stays in its place in Up
+    /// Next, marked Editing, and the queue never sends it until the edit ends
+    /// (`docs/follow-ups.md` §4b).
     private(set) var editingQueued: EditingQueued?
 
     struct EditingQueued: Equatable {
         let original: QueuedFollowUp
-        let index: Int
     }
+
+    /// The message just removed from Up Next, while its place offers Undo: for
+    /// `UpNext.undoWindow`, or until the queue changes (`docs/follow-ups.md` §4b).
+    private(set) var removedQueued: UpNextRemoval<QueuedFollowUp>?
+    @ObservationIgnored private var removedQueuedExpiry: Task<Void, Never>?
 
     /// What the gateway holds for the next turn, read-only in the tray ("on Studio Mac").
     var gatewayName: String {
         workspace?.bot.name ?? "Hermes"
+    }
+
+    /// What a problem in this chat names (`docs/errors.md` §2): the gateway, or Bot Mode's
+    /// backend, by the gateway's name, on this device.
+    func problemContext(_ place: Problem.Context.Place = .gateway) -> Problem.Context {
+        guard let bot = workspace?.bot else { return Problem.Context(place: place, name: gatewayName, device: Self.device) }
+        if place == .backend, let link = bot.backend {
+            var context = Problem.Context(link.url, place: .backend, name: bot.name, device: Self.device)
+            context.signIn = link.signIn
+            return context
+        }
+        return Problem.Context(bot.baseURL, place: place, name: bot.name, device: Self.device)
+    }
+
+    /// An error from this chat as the row the person reads: Hermes's refusals keep Hermes's words,
+    /// the app's own sentences their own rows (`docs/errors.md` §8).
+    func problem(_ error: any Error, _ place: Problem.Context.Place = .gateway) -> Problem {
+        Problem.chat(error, in: problemContext(place))
+    }
+
+    /// Where Check Again walks the connection for a problem from `place`, with this gateway's
+    /// probes (`docs/errors.md` §3.1); nil without a gateway.
+    func connectionCheck(_ place: Problem.Context.Place) -> (url: URL, environment: ConnectionCheck.Environment)? {
+        guard let workspace else { return nil }
+        let bot = workspace.bot
+        if place == .backend {
+            guard let link = bot.backend, let roster = workspace.roster else { return nil }
+            return (link.url, .backend(roster.backendClient, signsIn: workspace.app?.backendCredential(for: bot) != nil))
+        }
+        return (bot.baseURL, .gateway(bot.baseURL, apiKey: workspace.app?.apiKey(for: bot)))
+    }
+
+    /// iPhone, iPad or Mac, for the words that name this device.
+    private static var device: ClientApp.Device {
+        #if os(macOS)
+        .mac
+        #else
+        UIDevice.current.userInterfaceIdiom == .pad ? .ipad : .iphone
+        #endif
     }
 
     /// How stored messages were sent (the queue, a redirect, a steer sent after the reply), by row.
@@ -431,19 +527,21 @@ final class ConversationModel: Identifiable {
     /// Something was queued after Stop, with Send: the person wants it sent once the stopped
     /// turn ends, so the queue doesn't wait (`docs/chat.md` §4b).
     @ObservationIgnored private var sendsAfterStop = false
+    /// Resume was tapped while the stopped turn still held the chat: its rule runs when it ends.
+    @ObservationIgnored private var resumesAfterStop = false
     /// Hermes refused a message because another of its processes holds this chat (`waitForChat`):
     /// Up Next waits for it, and says so.
     private(set) var waitsForChat = false
     /// What holds the chat while a message waits for it, in words for Up Next: a Bot answering
     /// another Bot, a routine's follow-up, or a terminal (`ChatHolder`).
     private(set) var chatHolder: ChatHolder?
-    /// A refusal the app can't wait out, above the composer (`refusedBanner`): Hermes's words and
-    /// Try Again. Never the red error banner (`docs/chat.md` §4d).
+    /// A refusal the app can't wait out, above the composer (`refusalRow`): Hermes's words and
+    /// the one action that can help. Never red (`docs/chat.md` §4d).
     var refusedNotice: RefusedNotice?
 
     /// What Up Next says it waits for, in its header (`UpNextWait`, `docs/follow-ups.md` §4).
     var upNextWait: UpNextWait {
-        UpNextWait.of(isEditing: editingQueued != nil, waitsForChat: waitsForChat,
+        UpNextWait.of(isEditing: editingQueued != nil, paused: queuePaused && !queue.isEmpty, waitsForChat: waitsForChat,
                       turnHoldsChat: isWorking || isFinishing || isBotTurnOpen || isStopping, reachable: isReachable,
                       heldOnGateway: !gatewayHeld.isEmpty || waitingOnGateway > 0, allHeld: !queue.isEmpty && queue.allSatisfy(\.isHeld))
     }
@@ -712,6 +810,9 @@ final class ConversationModel: Identifiable {
     @ObservationIgnored private var needsReconcile = false
     /// False when the turn's fate on the gateway is unknown, so a retry could run it twice.
     @ObservationIgnored private var failureIsRetryable = true
+    /// The row a turn the app ended itself shows (`fail(_:)`); a run Hermes failed gets
+    /// `run.failed` with Hermes's words (`docs/chat.md` §2).
+    @ObservationIgnored private var failureProblem: Problem?
     @ObservationIgnored private var userImages: [String: [ImageAttachment]] = [:]
     @ObservationIgnored private let backgroundActivity = BackgroundActivity()
     @ObservationIgnored private var subscription: Task<Void, any Error>?
@@ -922,8 +1023,18 @@ final class ConversationModel: Identifiable {
     @discardableResult
     func reattachForSettings() async -> Bool {
         guard !isWorking, !isFinishing, let roster = gatewayRoster, let runtime = runtimeSessionID else { return false }
-        _ = try? await CheckpointsClient { method, params in try await roster.request(method, params) }.closeSession(sessionID: runtime)
+        if (try? await roster.sessionAuthority()) == true {
+            // Hermes 1.0 has no `session.close`: this connection lets go of the session instead,
+            // without ending the chat, and the resume below builds the agent again.
+            if let subscription = attachedSubscriptionID {
+                _ = try? await roster.request("session.detach", SessionMutation.detachParams(
+                    sessionID: runtime, subscriptionID: subscription, profile: gatewayProfile))
+            }
+        } else {
+            _ = try? await CheckpointsClient { method, params in try await roster.request(method, params) }.closeSession(sessionID: runtime)
+        }
         runtimeSessionID = nil
+        attachedSubscriptionID = nil
         return await attachGatewayChat() != nil
     }
 
@@ -990,7 +1101,7 @@ final class ConversationModel: Identifiable {
             do {
                 try await workspace.fork(session)
             } catch {
-                banner = error as? HermesError
+                banner = problem(error)
             }
         }
     }
@@ -1109,7 +1220,7 @@ final class ConversationModel: Identifiable {
         if let pendingUser { rows.append(.user(pendingUser)) }
         rows += shownTurnReceipts
         // A live notice of finished work joins the line just before it, as the stored chat folds it.
-        rows = TranscriptBuilder.appending(redirectedParts, to: rows)
+        if !redirectedParts.isEmpty { rows = TranscriptBuilder.appending(redirectedParts, to: rows) }
         if let liveTurn { rows.append(.assistant(liveTurn)) }
         return rows
     }
@@ -1122,7 +1233,7 @@ final class ConversationModel: Identifiable {
         if let pendingUser { rows.append(.user(pendingUser)) }
         rows += shownTurnReceipts
         // A live notice of finished work joins the line just before it, as the stored chat folds it.
-        rows = TranscriptBuilder.appending(redirectedParts, to: rows)
+        if !redirectedParts.isEmpty { rows = TranscriptBuilder.appending(redirectedParts, to: rows) }
         if let liveOutline { rows.append(.assistant(liveOutline)) }
         return rows
     }
@@ -1130,7 +1241,9 @@ final class ConversationModel: Identifiable {
     /// The running turn's receipts as rows: an answered question shows in the reply instead
     /// (`liveTurn`), while there is one to show it in.
     private var shownTurnReceipts: [TranscriptItem] {
-        guard liveRow != nil else { return turnReceipts }
+        // By the outline, which is there exactly while the turn is: the list doesn't redraw for
+        // each streamed word (`liveRow` would observe every one).
+        guard liveOutline != nil else { return turnReceipts }
         return turnReceipts.filter { if case .notice(let notice) = $0 { notice.question == nil } else { true } }
     }
 
@@ -1370,9 +1483,9 @@ final class ConversationModel: Identifiable {
                     return
                 }
                 if items.isEmpty {
-                    loadState = .failed(error as? HermesError ?? .invalidResponse(error.localizedDescription))
+                    loadState = .failed(.loadFailed(problem(error)))
                 } else {
-                    banner = error as? HermesError
+                    banner = problem(error)
                 }
             }
         }
@@ -1992,6 +2105,13 @@ final class ConversationModel: Identifiable {
         }
     }
 
+    /// Try Again on a command that didn't run (`docs/errors.md` §8.6): its card goes and the
+    /// command runs again.
+    func retryCommand(_ entry: CommandEntry) {
+        removeLocal(entry.id)
+        runCommand(entry.name, argument: entry.argument)
+    }
+
     private func removeLocal(_ id: String) {
         items.removeAll { $0.id == id }
         localItems.removeAll { $0.item.id == id }
@@ -2186,7 +2306,7 @@ final class ConversationModel: Identifiable {
         if let lapsed = pickedHelperTarget, helperSteerTarget == nil {
             pickedHelperTarget = nil
             if hasDraftText {
-                addReceipt(String(localized: "Not sent · helper \(lapsed.number) finished. Send again to send it to Hermes"), symbol: "info.circle")
+                addReceipt(String(localized: "Not sent · helper \(lapsed.number) finished. Send again to send it to Hermes."), symbol: "info.circle")
                 return
             }
         }
@@ -2329,10 +2449,10 @@ final class ConversationModel: Identifiable {
             animateRows { queue.insert(item, at: 0) }
             // Sending it again only repeats the refusal: the banner says what settles it, and the
             // row's Send stays the person's choice.
-            refusedNotice = RefusedNotice(line: refusal.line, heldItemID: item.id, offersRetry: false)
+            refusedNotice = RefusedNotice(problem: .refusal(refusal), heldItemID: item.id)
         case .checkTheChat, .tryAgain:
             // `.checkTheChat` only before the prompt left (it can't): handled with the turn above.
-            restoreDraft(text: text, images: images, files: files, error: HermesError.refused(refusal.line))
+            restoreDraft(text: text, images: images, files: files, error: Problem.refusal(refusal))
         }
     }
 
@@ -2435,6 +2555,17 @@ final class ConversationModel: Identifiable {
         catalog.load(roster: roster, profile: gatewayProfile)
     }
 
+    /// /update's or /restart's card: the job on the dashboard, or why it couldn't start.
+    private func startGatewayJob(_ name: String) {
+        let setup = workspace?.setup
+        let ref = name == "update" ? setup?.updateHermes() : setup?.restartGateway()
+        let entry = CommandEntry(name: name, argument: nil, outcome: ref == nil
+            ? .failed(.noBotModeCommand(name: name, headline: name == "update" ? SetupCenter.needsBotModeToUpdate : SetupCenter.needsBotModeToRestart))
+            : .running(nil))
+        if let ref { commandJobs[entry.id] = ref }
+        appendLocal(.command(entry))
+    }
+
     /// Runs a slash command. The app handles its own (new chat, rename, model, reasoning, retry,
     /// stop, steer, queue…); the rest run on the gateway (`slash.exec`, then
     /// `command.dispatch`), and the chat shows a command card with what came of it.
@@ -2447,10 +2578,10 @@ final class ConversationModel: Identifiable {
         switch name {
         case "new":
             if isBotChat {
-                // Bot Chats don't reset: they compact.
-                start(text: "/compact", images: [], files: [])
+                // Bot Chats don't reset: they compact, and the note says why (`compactBotChat`).
+                start(text: "/new", images: [], files: [])
             } else {
-                workspace?.startNewChat()
+                workspace?.startNewChat(title: hasArgument ? argument : nil)
             }
             return
         case "compress" where isBotChat:
@@ -2483,7 +2614,8 @@ final class ConversationModel: Identifiable {
                 pickModel(selection)
                 appendLocal(.command(CommandEntry(name: name, argument: argument, outcome: .note(String(localized: "Model changed to \(ModelNames.display(selection.model))")))))
             } else {
-                appendLocal(.command(CommandEntry(name: name, argument: argument, outcome: .failed(String(localized: "No model called “\(argument!)” on this gateway.")))))
+                // docs/errors.md §8.6 model.unknown
+                appendLocal(.command(CommandEntry(name: name, argument: argument, outcome: .failed(.modelUnknown(name: argument!)))))
             }
             return
         case "reasoning":
@@ -2495,6 +2627,10 @@ final class ConversationModel: Identifiable {
             } else if wanted == "auto" {
                 reasoningEffort = nil
                 appendLocal(.command(CommandEntry(name: name, argument: argument, outcome: .note(String(localized: "Reasoning set to Auto")))))
+            } else {
+                // docs/errors.md §8.6 model.reasoningSilent: a value that isn't a level says so.
+                let levels = ["auto", "off"] + ReasoningEffort.allCases.filter { $0 != .off }.map(\.rawValue)
+                appendLocal(.command(CommandEntry(name: name, argument: argument, outcome: .failed(.reasoningInvalid(value: argument!, levels: levels)))))
             }
             return
         case "title" where !isBotChat:
@@ -2502,12 +2638,18 @@ final class ConversationModel: Identifiable {
             let entry = CommandEntry(name: name, argument: argument, outcome: .running(nil))
             appendLocal(.command(entry))
             Task {
+                // docs/errors.md §8.6 list.titleBlamed: the empty-chat line only for a chat Hermes
+                // hasn't saved yet; any other failure gives its cause.
+                guard let workspace, let key = stableKey, let session = workspace.session(forKey: key) else {
+                    updateCommand(entry.id) { $0.outcome = .failed(.titleFailed(cause: nil)) }
+                    return
+                }
                 do {
-                    guard let workspace, let key = stableKey, let session = workspace.session(forKey: key) else { throw HermesError.notFound(message: nil) }
                     try await workspace.rename(session, to: argument!)
                     updateCommand(entry.id) { $0.outcome = .note(String(localized: "Renamed to “\(argument!)”")) }
                 } catch {
-                    updateCommand(entry.id) { $0.outcome = .failed(String(localized: "Send a message first, then rename the chat.")) }
+                    let cause = problem(error, .backend)
+                    updateCommand(entry.id) { $0.outcome = .failed(.titleFailed(cause: cause)) }
                 }
             }
             return
@@ -2516,12 +2658,16 @@ final class ConversationModel: Identifiable {
             // on its desktop surface, so the app starts them on the dashboard, as Settings →
             // Setup does, and the card streams their lines (`docs/setup.md` §4.2a).
             let setup = workspace?.setup
-            let ref = name == "update" ? setup?.updateHermes() : setup?.restartGateway()
-            let entry = CommandEntry(name: name, argument: nil, outcome: ref == nil
-                ? .failed(name == "update" ? SetupCenter.needsBotModeToUpdate : SetupCenter.needsBotModeToRestart)
-                : .running(nil))
-            if let ref { commandJobs[entry.id] = ref }
-            appendLocal(.command(entry))
+            if name == "restart", let setup {
+                // Replies running on the gateway get only its drain time: ask first while any
+                // run (`alertRestartRunning`).
+                Task { [weak self] in
+                    let pending = await setup.confirmingRestart { [weak self] in self?.startGatewayJob(name) }
+                    self?.pendingRestart = pending
+                }
+                return
+            }
+            startGatewayJob(name)
             return
         case "goal":
             if hasArgument, !["clear", "stop", "off", "done"].contains(argument!.lowercased()) {
@@ -2533,9 +2679,8 @@ final class ConversationModel: Identifiable {
             break
         }
         guard usesGateway, let roster = gatewayRoster else {
-            appendLocal(.command(CommandEntry(name: name, argument: argument, outcome: .failed(
-                String(localized: "/\(name) runs over Bot Mode. Link this gateway's Hermes backend to use commands.")
-            ))))
+            // docs/errors.md §8.6 cmd.noBotMode
+            appendLocal(.command(CommandEntry(name: name, argument: argument, outcome: .failed(.noBotModeCommand(name: name)))))
             return
         }
         let entry = CommandEntry(name: name, argument: hasArgument ? argument : nil, outcome: .running(nil))
@@ -2565,7 +2710,9 @@ final class ConversationModel: Identifiable {
             let directive = try await roster.request("command.dispatch", params, timeout: .seconds(120))
             apply(directive: directive, to: entry, commandLine: commandLine)
         } catch {
-            updateCommand(entry.id) { $0.outcome = .failed((error as? GatewayRPCError)?.message ?? HermesError.botMode(error).errorDescription ?? "") }
+            // docs/errors.md §8.6 cmd.failed: Hermes's own words, or the cause in short, never empty.
+            let failure = Problem.command(name: entry.name, error: error, in: problemContext(.backend))
+            updateCommand(entry.id) { $0.outcome = .failed(failure) }
         }
     }
 
@@ -2626,13 +2773,31 @@ final class ConversationModel: Identifiable {
         return nil
     }
 
+    /// A read the chat makes on its own, which a failure leaves as it was: nil then, logged as its
+    /// method, domain and code, never shown (`docs/errors.md` §15.2, §8.6 cmd.completeSilent).
+    private func quietRead(_ roster: BotRoster, _ method: String, _ params: [String: JSONValue] = [:],
+                           timeout: Duration = .seconds(60)) async -> JSONValue? {
+        await quietly(method) { try await roster.request(method, params, timeout: timeout) }
+    }
+
+    /// `quietRead` for a read built another way (a session call that names its profile).
+    private func quietly(_ method: String, _ read: () async throws -> JSONValue) async -> JSONValue? {
+        do {
+            return try await read()
+        } catch {
+            let failure = error as NSError
+            Self.log.notice("\(method, privacy: .public) failed: \(failure.domain, privacy: .public) \(failure.code, privacy: .public)")
+            return nil
+        }
+    }
+
     /// Files and folders on the gateway for an `@path` being typed (`complete.path`).
     func completePath(_ word: String) async -> [PathCompletion] {
         guard usesGateway, let roster = gatewayRoster else { return [] }
         var params: [String: JSONValue] = ["word": .string(word)]
         if let runtimeSessionID { params["session_id"] = .string(runtimeSessionID) }
         if let gatewayProfile { params["profile"] = .string(gatewayProfile) }
-        guard let result = try? await roster.request("complete.path", params, timeout: .seconds(10)),
+        guard let result = await quietRead(roster, "complete.path", params, timeout: .seconds(10)),
               case .array(let items)? = result["items"] else { return [] }
         return items.prefix(12).compactMap { item in
             guard let text = item["text"]?.stringValue else { return nil }
@@ -2661,7 +2826,7 @@ final class ConversationModel: Identifiable {
 
     private func listProcesses() async {
         guard let roster = gatewayRoster, let runtime = runtimeSessionID,
-              let result = try? await roster.request("process.list", ["session_id": .string(runtime)]),
+              let result = await quietRead(roster, "process.list", ["session_id": .string(runtime)]),
               case .array(let rows)? = result["processes"] else { return }
         flushOutput()
         needsProcessList = false
@@ -2683,9 +2848,19 @@ final class ConversationModel: Identifiable {
         processTracker.stopRequested(id)
         publishProcesses(force: true)
         Task {
-            let result = try? await roster.request("process.kill", ["session_id": .string(runtime), "process_id": .string(id)])
-            if result == nil || result?["status"]?.stringValue == "error" {
-                processTracker.stopFailed(id)
+            // A Stop that didn't go says why on the process (`docs/errors.md` §8.5 process.stopSilent).
+            var cause: Problem?
+            do {
+                let result = try await roster.request("process.kill", ["session_id": .string(runtime), "process_id": .string(id)])
+                if result["status"]?.stringValue == "error" {
+                    let words = result["error"]?.stringValue ?? result["message"]?.stringValue ?? ""
+                    cause = problem(HermesError.refused(words.isEmpty ? String(localized: "Hermes didn't stop it.") : words), .backend)
+                }
+            } catch {
+                cause = problem(error, .backend)
+            }
+            if let cause {
+                processTracker.stopFailed(id, cause: Problem.processStopFailed(cause: cause).cause)
                 publishProcesses(force: true)
             }
             await refreshProcesses()
@@ -2707,6 +2882,19 @@ final class ConversationModel: Identifiable {
         processWatch?.cancel()
         processWatch = nil
         watchProcesses(lookingNow: true)
+    }
+
+    /// Nothing would be lost if the workspace let this chat go to keep its memory bounded
+    /// (`docs/chat.md` §3c): it isn't on screen, in an Inspector window or in a Talk call, no turn
+    /// runs or waits on an answer, nothing is queued or half-written, and no process of its own is
+    /// watched. It loads again from Hermes when it's opened.
+    var canEvictFromCache: Bool {
+        !isOnScreen && TalkCenter.shared.session?.conversation !== self
+            && !isWorking && !isFinishing && liveStorage == nil && pendingUser == nil
+            && pendingApproval == nil && queue.isEmpty && gatewayHeld.isEmpty && waitingOnGateway == 0
+            && !hasDraftText && attachments.isEmpty && files.isEmpty && skills.isEmpty
+            && !processTracker.processes.contains(where: \.isRunning)
+            && inspectorStore?.detachedTabs.isEmpty != false
     }
 
     private func watchProcesses(lookingNow: Bool = false) {
@@ -2867,8 +3055,13 @@ final class ConversationModel: Identifiable {
         goal = nil
         guard usesGateway, let roster = gatewayRoster else { return }
         Task {
-            guard let runtime = try? await ensureRuntime() else { return }
-            _ = try? await roster.request("slash.exec", ["session_id": .string(runtime), "command": .string("goal clear")])
+            do {
+                let runtime = try await ensureRuntime()
+                _ = try await roster.request("slash.exec", ["session_id": .string(runtime), "command": .string("goal clear")])
+            } catch {
+                // The bar is gone here but Hermes still has the goal: say so (`docs/errors.md` §15.2).
+                showBanner(Problem.goalNotCleared(gateway: gatewayName, cause: problem(error, .backend)).withoutButtons)
+            }
         }
     }
 
@@ -2919,7 +3112,9 @@ final class ConversationModel: Identifiable {
         sendOnLoad = text
     }
 
-    /// A new chat with this one's history up to a point (`session.branch` with `count`).
+    /// A new chat with this one's history up to a point: `session.branch` with `count` on an older
+    /// gateway, a `branch` change through the last row kept under the session authority
+    /// (`docs/chat.md` §4).
     func branch(at point: BranchPoint, thenSend text: String? = nil) {
         guard canBranchFromPoint, let roster = gatewayRoster else {
             branch()
@@ -2929,31 +3124,55 @@ final class ConversationModel: Identifiable {
             do {
                 // The count is from the start of the chat.
                 await loadAllEarlier()
-                guard let count = visibleCount(at: point) else { return }
                 let runtime = try await ensureRuntime()
-                let result = try await roster.request("session.branch", [
-                    "session_id": .string(runtime),
-                    "count": .number(Double(count)),
-                    "idempotency_key": .string(UUID().uuidString),
-                    "omit_messages": .bool(true),
-                ])
-                guard let stored = result["stored_session_id"]?.stringValue else { throw HermesError.invalidResponse("session.branch") }
+                let stored: String
+                let title: String?
+                if let mutation = try await roster.sessionMutation(profile: gatewayProfile) {
+                    guard let through = lastKeptMessageID(at: point) else {
+                        // Nothing before the first message: that's a new chat, with the words
+                        // ready to send.
+                        if let workspace {
+                            workspace.startNewChat()
+                            if let text { workspace.draft.draft = text }
+                        }
+                        return
+                    }
+                    let result = try await mutation.apply(sessionID: runtime, operation: "branch",
+                                                          payload: ["through_message_id": .number(Double(through))])
+                    guard let child = result["branched_session_id"]?.stringValue else { throw Problem.undecodable(method: "session.mutate") }
+                    (stored, title) = (child, nil)
+                } else {
+                    guard let count = visibleCount(at: point) else { return }
+                    let result = try await roster.request("session.branch", [
+                        "session_id": .string(runtime),
+                        "count": .number(Double(count)),
+                        "idempotency_key": .string(UUID().uuidString),
+                        "omit_messages": .bool(true),
+                    ])
+                    guard let child = result["stored_session_id"]?.stringValue else { throw Problem.undecodable(method: "session.branch") }
+                    (stored, title) = (child, result["title"]?.stringValue)
+                }
                 let parent = stableKey.flatMap { workspace?.session(forKey: $0) }
-                workspace?.openBranch(storedID: stored, title: result["title"]?.stringValue, from: parent, thenSend: text)
+                workspace?.openBranch(storedID: stored, title: title, from: parent, thenSend: text)
             } catch {
-                banner = (error as? GatewayRPCError).map { HermesError.invalidResponse($0.message) } ?? HermesError.botMode(error)
+                banner = branchBanner(error)
                 if let text { draft = text }
             }
         }
     }
 
-    /// How many stored user / assistant rows with text the branch keeps (what `session.branch`
-    /// counts).
-    private func visibleCount(at point: BranchPoint) -> Int? {
-        func rowID(_ index: Int) -> String { rawMessages[index].id.map { "m\($0)" } ?? "i\(index)" }
-        func isVisible(_ message: SessionMessage) -> Bool {
-            (message.role == "user" || message.role == "assistant") && !message.content.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    /// A branch Hermes refused keeps its reason in the app's words (`SessionMutation.Refusal`),
+    /// shown as the sentence it is; anything else gets its own row (`docs/errors.md` §8).
+    private func branchBanner(_ error: any Error) -> Problem {
+        if let refusal = error as? SessionMutation.Refusal {
+            return problem(HermesError.invalidResponse(refusal.localizedDescription), .backend)
         }
+        return problem(error, .backend)
+    }
+
+    /// Where the branch ends: the rows from the start of the chat through a point.
+    private func branchEnd(at point: BranchPoint) -> Int? {
+        func rowID(_ index: Int) -> String { rawMessages[index].id.map { "m\($0)" } ?? "i\(index)" }
         let target: String
         switch point {
         case .before(let id), .through(let id): target = id.hasPrefix("t") ? String(id.dropFirst()) : id
@@ -2965,7 +3184,24 @@ final class ConversationModel: Identifiable {
             end = start + 1
             while end < rawMessages.count, rawMessages[end].role != "user" || rawMessages[end].displayKind == "hidden" { end += 1 }
         }
+        return end
+    }
+
+    /// How many stored user / assistant rows with text the branch keeps (what `session.branch`
+    /// counts).
+    private func visibleCount(at point: BranchPoint) -> Int? {
+        func isVisible(_ message: SessionMessage) -> Bool {
+            (message.role == "user" || message.role == "assistant") && !message.content.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard let end = branchEnd(at: point) else { return nil }
         return rawMessages[..<end].filter(isVisible).count
+    }
+
+    /// The stored id of the last row the branch keeps (the authority's `through_message_id`), or
+    /// nil when it keeps none.
+    private func lastKeptMessageID(at point: BranchPoint) -> Int? {
+        guard let end = branchEnd(at: point) else { return nil }
+        return rawMessages[..<end].last(where: { $0.id != nil })?.id
     }
 
     /// Talk: a spoken message goes like a typed one, and steers a turn that's running. Over the
@@ -3085,15 +3321,17 @@ final class ConversationModel: Identifiable {
             id: editingQueued?.original.id ?? UUID(), text: parts.body, parts: parts.hasStructure ? parts : nil,
             skills: parts.skills, images: images, files: documents
         )
-        if let editing = editingQueued {
+        if editingQueued != nil {
             editingQueued = nil
             restoreStashedDraft()
             if picked == .sendNext {
-                queue.insert(item, at: min(editing.index, queue.count))
+                // Saved in its own place, so its number stays (§4b).
+                queue = UpNext.saving(item, in: queue)
                 drainQueueIfIdle()
                 return
             }
-            // Picked another mode while editing: it goes now, that way, instead.
+            // Picked another mode while editing: it goes now, that way, instead, and leaves Up Next.
+            queue.removeAll { $0.id == item.id }
         }
         switch picked {
         case .sendNext where route == .message(.approvalFirst):
@@ -3140,10 +3378,13 @@ final class ConversationModel: Identifiable {
                     settleSteer(record, .nextMessage, reason: sendsNextReason(for: nil))
                     return
                 }
+                let turnID = live?.turn.id
                 var result: JSONValue?
                 var failure: (any Error)?
                 do {
-                    result = try await roster.request("session.steer", ["session_id": .string(runtime), "text": .string(text)])
+                    result = try await roster.correct("session.steer", sessionID: runtime, profile: gatewayProfile, text: text) {
+                        try await self.correctionGeneration(for: turnID, runtime: runtime)
+                    }
                 } catch {
                     failure = error
                 }
@@ -3178,8 +3419,17 @@ final class ConversationModel: Identifiable {
             break // the next step after this one reads it
         case .unknown:
             // The answer was lost and Hermes may have read it: it stays waiting, and the stored
-            // turn says whether it was read (`settleSteers`). Never sent again by itself.
-            break
+            // turn says whether it was read (`settleSteers`). Never sent again by itself; after
+            // 30 seconds its caption says there's been no word (`docs/errors.md` §8.5).
+            steerNoWord[id]?.cancel()
+            steerNoWord[id] = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled, let self else { return }
+                steerNoWord[id] = nil
+                guard let index = followUps.firstIndex(where: { $0.id == id }),
+                      followUps[index].state == .steerWaiting else { return }
+                followUps[index].noWordFrom = gatewayName
+            }
         case .heldByHermes:
             guard let record = followUps.first(where: { $0.id == id }) else { return }
             animateRows {
@@ -3254,11 +3504,14 @@ final class ConversationModel: Identifiable {
             steer(text)
             return
         }
+        let turnID = live?.turn.id
         Task {
             var result: JSONValue?
             var failure: (any Error)?
             do {
-                result = try await roster.request("session.redirect", ["session_id": .string(runtime), "text": .string(text)])
+                result = try await roster.correct("session.redirect", sessionID: runtime, profile: gatewayProfile, text: text) {
+                    try await self.correctionGeneration(for: turnID, runtime: runtime)
+                }
             } catch {
                 failure = error
             }
@@ -3347,8 +3600,7 @@ final class ConversationModel: Identifiable {
                         gatewayHeld.release(item.line)
                         queue.append(held)
                     }
-                    let refusal = PromptSubmitContract.photoLimitRefusal
-                    refusedNotice = RefusedNotice(line: refusal.errorDescription ?? "", heldItemID: held.id, offersRetry: refusal.refusalOffersRetry)
+                    refusedNotice = RefusedNotice(problem: problem(PromptSubmitContract.photoLimitRefusal), heldItemID: held.id)
                     return
                 }
                 stagedOn = runtime
@@ -3393,11 +3645,14 @@ final class ConversationModel: Identifiable {
                 if let stagedOn, StagedImages.takeBack(after: error, promptSent: sent) {
                     await takeBack(staged, runtime: stagedOn, roster: roster)
                 }
-                // It stays on this device and goes when the reply is done.
+                // It stays on this device and goes when the reply is done, and its row says why
+                // (`docs/errors.md` §8.5 follow.holdSilent).
                 expectedFromGateway.removeAll { $0.text == item.line }
+                var kept = item
+                kept.note = .keptOnDevice(cause: Problem.shortCause(of: problem(error, .backend)))
                 animateRows {
                     gatewayHeld.release(item.line)
-                    queue.append(item)
+                    queue.append(kept)
                 }
             }
         }
@@ -3406,8 +3661,11 @@ final class ConversationModel: Identifiable {
     /// Takes back photos staged for a prompt Hermes didn't take (`image.detach`): Hermes keeps them
     /// for whichever prompt comes next.
     private func takeBack(_ staged: StagedImages, runtime: String, roster: BotRoster) async {
+        // Hermes 1.0's session authority has no `image.detach` (a call would come back "session not
+        // found"): photos it staged stay with this connection until its next message.
+        guard !staged.paths.isEmpty, (try? await roster.sessionAuthority()) != true else { return }
         for path in staged.paths {
-            _ = try? await roster.request("image.detach", mediaParams(runtime: runtime, ["path": .string(path)]))
+            _ = await quietRead(roster, "image.detach", mediaParams(runtime: runtime, ["path": .string(path)]))
         }
     }
 
@@ -3444,7 +3702,9 @@ final class ConversationModel: Identifiable {
                 let id = result["task_id"]?.stringValue ?? UUID().uuidString
                 asides.append(Aside(id: id, question: text, answer: nil))
             } catch {
-                banner = HermesError.botMode(error)
+                // The draft is back, so asking aside again is the retry; Try Again would send it
+                // as a plain message (`docs/errors.md` §8.5 follow.asideFailed).
+                showBanner(problem(error, .backend).withoutButtons)
                 restoreUnsent(text)
             }
         }
@@ -3469,7 +3729,7 @@ final class ConversationModel: Identifiable {
                 if let id = record.taskID { backgroundPrompts[id] = prompt }
             } catch {
                 followUps.removeAll { $0.id == record.id }
-                banner = HermesError.botMode(error)
+                showBanner(problem(error, .backend).withoutButtons)
                 restoreUnsent(prompt)
             }
         }
@@ -3596,14 +3856,37 @@ final class ConversationModel: Identifiable {
                                reachable: isReachable, paused: queuePaused, waitsForChat: waitsForChat,
                                expectsGatewayTurn: !expectedFromGateway.isEmpty, sendsOnLoad: sendOnLoad != nil,
                                opened: openedSinceLaunch || !(afterLoad || keptFromRelaunch))
-        guard let first = UpNext.next(in: queue, chat: chat, isHeld: \.isHeld) else { return }
+        guard let first = UpNext.next(in: queue, chat: chat, isHeld: \.isHeld, isEditing: isBeingEdited) else { return }
         sendQueued(first)
+    }
+
+    /// The queued message is in the field: the queue skips it until the edit ends.
+    func isBeingEdited(_ item: QueuedFollowUp) -> Bool {
+        editingQueued?.original.id == item.id
+    }
+
+    /// What a queued row offers: nothing while it's edited, Remove only while Stop pauses Up Next
+    /// (`UpNextRowActions`, `docs/follow-ups.md` §4b, §4c).
+    func rowActions(for item: QueuedFollowUp) -> UpNextRowActions {
+        UpNextRowActions.of(beingEdited: isBeingEdited(item), paused: queuePaused)
+    }
+
+    /// A queued message's number in the tray (`UpNext.number`); nil once it has left the queue.
+    func queuedNumber(of id: QueuedFollowUp.ID) -> Int? {
+        queue.firstIndex { $0.id == id }.map {
+            UpNext.number(at: $0, gatewayHeld: gatewayQueued.count, removedAt: removedQueued?.index)
+        }
+    }
+
+    /// The number a removed message had, for its place in the tray ("Message 2 removed").
+    func removedNumber(_ removal: UpNextRemoval<QueuedFollowUp>) -> Int {
+        UpNext.number(at: removal.index, gatewayHeld: gatewayQueued.count)
     }
 
     /// Sends a queued message now, as the next turn (`prompt.submit {queued: true}`: the gateway
     /// never makes it a steer).
     func sendQueued(_ item: QueuedFollowUp) {
-        guard !isWorking, !isFinishing, !isBotTurnOpen else { return }
+        guard !isWorking, !isFinishing, !isBotTurnOpen, !isBeingEdited(item) else { return }
         captionsByText[item.text] = .fromQueue
         // The tray gives up the message as it appears in the chat, in one movement.
         animateRows {
@@ -3614,32 +3897,87 @@ final class ConversationModel: Identifiable {
     }
 
     func moveQueued(fromOffsets source: IndexSet, toOffset destination: Int) {
+        guard !queuePaused, !source.contains(where: { queue.indices.contains($0) && isBeingEdited(queue[$0]) }) else { return }
         queue.move(fromOffsets: source, toOffset: destination)
     }
 
     /// VoiceOver's "Move up" / "Move down".
     func moveQueued(_ item: QueuedFollowUp, by offset: Int) {
-        guard let index = queue.firstIndex(where: { $0.id == item.id }) else { return }
+        guard rowActions(for: item).reorder, let index = queue.firstIndex(where: { $0.id == item.id }) else { return }
         let target = index + offset
         guard queue.indices.contains(target) else { return }
         queue.swapAt(index, target)
     }
 
     func moveQueuedToTop(_ item: QueuedFollowUp) {
-        guard let index = queue.firstIndex(where: { $0.id == item.id }), index > 0 else { return }
+        guard rowActions(for: item).reorder, let index = queue.firstIndex(where: { $0.id == item.id }), index > 0 else { return }
         queue.insert(queue.remove(at: index), at: 0)
     }
 
+    /// Remove on a queued row: it leaves at once, and its place offers Undo for a few seconds
+    /// (`docs/follow-ups.md` §4b). A message that already started sending is gone from the queue,
+    /// so there's nothing to remove or undo; the one being edited isn't offered Remove.
     func removeQueued(_ item: QueuedFollowUp) {
-        queue.removeAll { $0.id == item.id }
+        guard rowActions(for: item).remove else { return }
+        var left = queue
+        guard let removal = UpNextRemoval.remove(item.id, from: &left) else { return }
+        animateRows { queue = left }
+        removedQueued = removal
+        removedQueuedExpiry?.cancel()
+        removedQueuedExpiry = Task { [weak self] in
+            try? await Task.sleep(for: UpNext.undoWindow)
+            guard !Task.isCancelled, let self, self.removedQueued == removal else { return }
+            self.animateRows { self.endRemovedQueued() }
+        }
+    }
+
+    /// Undo on a removed message's place, or ⌘Z: it goes back where it was, if the queue hasn't
+    /// changed since.
+    func undoRemoveQueued() {
+        guard let removal = removedQueued else { return }
+        var restored = queue
+        guard removal.undo(in: &restored) else {
+            endRemovedQueued()
+            return
+        }
+        endRemovedQueued()
+        animateRows { queue = restored }
+    }
+
+    private func endRemovedQueued() {
+        removedQueued = nil
+        removedQueuedExpiry?.cancel()
+        removedQueuedExpiry = nil
     }
 
     func clearQueue() {
+        if editingQueued != nil { cancelEditingQueued() }
+        endRemovedQueued()
         queue = []
+    }
+
+    /// Resume on Up Next paused after Stop (§4c): the first message goes now, or, while the
+    /// stopped turn still settles, as soon as it has.
+    func resumeQueue() {
+        guard queuePaused else { return }
+        queuePaused = false
+        resumeFirst(turnHoldsChat: isWorking || isFinishing || isBotTurnOpen || isStopping)
+    }
+
+    /// Resume's one rule (`UpNext.resume`), when it's tapped and again when the stopped turn it
+    /// waited for ends: the first message goes as an empty-field Send would send it.
+    private func resumeFirst(turnHoldsChat: Bool) {
+        switch UpNext.resume(queue, turnHoldsChat: turnHoldsChat, reachable: isReachable, waitsForChat: waitsForChat,
+                             isEditing: isBeingEdited) {
+        case .send(let first): sendQueued(first)
+        case .whenTurnEnds: resumesAfterStop = true
+        case .lift: drainQueueIfIdle()
+        }
     }
 
     /// Steer Now: a queued message goes into the running turn as a steer.
     func steerNow(_ item: QueuedFollowUp) {
+        guard rowActions(for: item).sendNow else { return }
         guard isWorking else {
             sendQueued(item)
             return
@@ -3652,31 +3990,32 @@ final class ConversationModel: Identifiable {
         }
     }
 
-    /// Tapping a queued message puts it in the field; it leaves the queue until Send puts it back.
+    /// Edit on a queued row puts the message in the field; its row stays in its place, marked
+    /// Editing, and Send saves it there (§4b). Editing another row first puts this one back
+    /// unchanged. A message that already started sending is no longer in the queue to edit.
     func editQueued(_ item: QueuedFollowUp) {
+        guard rowActions(for: item).edit else { return }
         if editingQueued != nil { cancelEditingQueued() }
-        guard let index = queue.firstIndex(where: { $0.id == item.id }) else { return }
+        guard let current = queue.first(where: { $0.id == item.id }) else { return }
         if hasDraftText || !replyingTo.isEmpty { stashedDraft = (draft, draftReferences, replyingTo) }
-        queue.remove(at: index)
-        editingQueued = EditingQueued(original: item, index: index)
+        editingQueued = EditingQueued(original: current)
         draftCommand = nil
         // Its quotes go back in the bar and its own words in the field; Send puts them together
         // again.
-        let opened = openQuoted(item.text)
-        let shift = item.text.utf16.count - opened.message.utf16.count
+        let opened = openQuoted(current.text)
+        let shift = current.text.utf16.count - opened.message.utf16.count
         replyingTo = opened.draft
         draft = opened.message
-        draftReferences = MessageParts.valid((item.parts?.references ?? []).map { var moved = $0; moved.location -= shift; return moved }, in: opened.message)
-        attachments = item.images
-        files = item.files
-        skills = item.skills
+        draftReferences = MessageParts.valid((current.parts?.references ?? []).map { var moved = $0; moved.location -= shift; return moved }, in: opened.message)
+        attachments = current.images
+        files = current.files
+        skills = current.skills
     }
 
-    /// The strip's close button: the message goes back as it was.
+    /// The strip's ✕, or Escape: the message stays as it was, and the draft from before comes back.
     func cancelEditingQueued() {
-        guard let editing = editingQueued else { return }
+        guard editingQueued != nil else { return }
         editingQueued = nil
-        queue.insert(editing.original, at: min(editing.index, queue.count))
         draft = ""
         draftReferences = []
         replyingTo.removeAll()
@@ -3725,7 +4064,7 @@ final class ConversationModel: Identifiable {
     /// (`model.save_key`, Bot Mode), for this chat's Bot. The key is never kept or logged here.
     func saveProviderKey(_ key: String, for problem: ProviderProblem) async throws {
         guard let roster = gatewayRoster, roster.isConnected, let slug = problem.provider else {
-            throw HermesError.invalidResponse(String(localized: "Bot Mode isn't connected, so the key can't go to \(gatewayName) from here."))
+            throw Problem.noBotModeKey(gateway: gatewayName, signIn: false, provider: problem.provider)
         }
         var params: [String: JSONValue] = ["slug": .string(slug), "api_key": .string(key)]
         if let profile = gatewayProfile { params["profile"] = .string(profile) }
@@ -3737,7 +4076,7 @@ final class ConversationModel: Identifiable {
     /// does for Nous. True once Hermes says it's approved.
     func signInToProvider(_ problem: ProviderProblem) async throws -> Bool {
         guard let roster = gatewayRoster, roster.isConnected, let provider = problem.provider else {
-            throw HermesError.invalidResponse(String(localized: "Bot Mode isn't connected, so the sign-in can't start from here."))
+            throw Problem.noBotModeKey(gateway: gatewayName, signIn: true, provider: problem.provider)
         }
         let flow = try await roster.startProviderSignIn(provider: provider, profile: gatewayProfile)
         Task { @MainActor in _ = await BrowserSignIn.shared.open(flow.url) }
@@ -3780,6 +4119,7 @@ final class ConversationModel: Identifiable {
         banner = nil
         refusedNotice = nil
         turnError = nil
+        failureProblem = nil
         unconfirmed = nil
         lastUserText = text
         workspace?.widgets.noteEnteredTurn(text)
@@ -3800,6 +4140,7 @@ final class ConversationModel: Identifiable {
         armedSteers = []
         queuePaused = false
         sendsAfterStop = false
+        resumesAfterStop = false
         // A turn still being recovered is over, as far as Hermes stored it: one moving thing per place.
         if heldOver?.endUnheard == true {
             storedReplyWait?.cancel()
@@ -3828,12 +4169,12 @@ final class ConversationModel: Identifiable {
     }
 
     /// The API server has no upload: readable files go inline after the message.
-    private static func inlined(_ text: String, files: [FileAttachment]) throws -> String {
+    private static func inlined(_ text: String, files: [FileAttachment], gateway: String) throws -> String {
         guard !files.isEmpty else { return text }
         var parts = text.isEmpty ? [] : [text]
         for file in files {
             guard let contents = file.inlineText else {
-                throw HermesError.invalidResponse(String(localized: "“\(file.name)” isn't text. Turn on Bot Mode to send other files"))
+                throw Problem.notText(file: file.name, gateway: gateway)
             }
             parts.append(AttachedFiles.inline(name: file.name, contents: contents))
         }
@@ -3847,7 +4188,7 @@ final class ConversationModel: Identifiable {
 
         let input: String
         do {
-            input = try Self.inlined(text, files: files)
+            input = try Self.inlined(text, files: files, gateway: gatewayName)
         } catch {
             restoreDraft(text: text, images: images, files: files, error: error)
             return
@@ -3913,7 +4254,7 @@ final class ConversationModel: Identifiable {
                 // Stopped while a send that may have reached Hermes was being asked for again: it may
                 // run there under its key, so it isn't given back to send twice. The chat says how it went.
                 failureIsRetryable = false
-                live?.markFailed(String(localized: "Stopped before Hermes answered. It may still have this message: reload to see."))
+                fail(.stoppedEarly)
                 endDelivery()
                 await finishTurn { try await self.fetchLatest($0) }
                 return
@@ -3928,9 +4269,9 @@ final class ConversationModel: Identifiable {
             } else if live?.runID == nil {
                 // Hermes had a send with this key already: the chat says how it went, never a retry.
                 failureIsRetryable = false
-                live?.markFailed(String(localized: "Couldn't tell whether Hermes got this message. Reload to see."))
+                fail(.unconfirmed(cause: problem(error)))
             } else {
-                live?.markFailed((error as? HermesError)?.errorDescription ?? error.localizedDescription)
+                fail(problem(error))
             }
         }
         endDelivery() // a stream that ended with no event never said
@@ -4041,8 +4382,8 @@ final class ConversationModel: Identifiable {
     /// couldn't be looked up, no network).
     nonisolated static func neverReached(_ error: any Error) -> Bool {
         switch error {
-        case HermesError.unreachable(_, .cannotConnect), HermesError.unreachable(_, .nameNotFound),
-             HermesError.unreachable(_, .offline):
+        case HermesError.unreachable(_, .cannotConnect), HermesError.unreachable(_, .noRoute),
+             HermesError.unreachable(_, .nameNotFound), HermesError.unreachable(_, .offline):
             true
         case let error as URLError:
             [.cannotConnectToHost, .cannotFindHost, .notConnectedToInternet, .dnsLookupFailed].contains(error.code)
@@ -4152,7 +4493,9 @@ final class ConversationModel: Identifiable {
                 continue
             case .listen, .watchStatus:
                 if case .success(let running) = status {
-                    if let approval = running.approval, live?.approval == nil, !runApprovals.isSettled(approval.id) {
+                    if var approval = running.approval, live?.approval == nil, !runApprovals.isSettled(approval.id) {
+                        // Its status lists it without the run: this is the run its answer goes to.
+                        approval.runID = approval.runID ?? runID
                         apply(.approvalRequested(approval))
                     }
                     applyRunQuestions(running, runID: runID, readAt: readAt)
@@ -4221,7 +4564,7 @@ final class ConversationModel: Identifiable {
             applyTerminal(status)
         }
         if live?.isFinished == false {
-            live?.markFailed(String(localized: "The connection closed before Hermes finished."))
+            fail(.streamClosed(cause: nil))
         }
     }
 
@@ -4251,7 +4594,7 @@ final class ConversationModel: Identifiable {
         heldOver?.shown = Array(held.shown.dropLast()) + [.assistant(turn)]
         if let index = items.lastIndex(where: { $0.id == turn.id }) { items[index] = .assistant(turn) }
         failureIsRetryable = false
-        turnError = TurnFailure(message: message, canRetry: false)
+        turnError = TurnFailure(message: message, canRetry: false, problem: .heldNoReply, turnID: turn.id)
         recoverSoon()
     }
 
@@ -4333,7 +4676,7 @@ final class ConversationModel: Identifiable {
         heldOver?.shown = Array(held.shown.dropLast()) + [.assistant(lost)]
         animateRows { items[index] = .assistant(lost) }
         failureIsRetryable = false
-        turnError = TurnFailure(message: reason.line, canRetry: false)
+        turnError = TurnFailure(message: reason.line, canRetry: false, problem: .lost(reason), turnID: lost.id)
         announceSettledTurn(lost: true)
     }
 
@@ -4416,18 +4759,21 @@ final class ConversationModel: Identifiable {
     /// tenth of the Mac's main thread while it wrote (`docs/chat.md` §3). The new words fade in
     /// along the line either way. Anything else that changes the turn redraws it at once.
     private func applyToLive(_ event: SequencedTurnEvent) {
-        guard case .textDelta = event.event, liveStorage?.turn.state == .streaming else {
+        // Streamed words and reasoning change only the turn's text: they go in at once and the
+        // chat hears of them, mirrors included, once per frame or so (`docs/chat.md` §3). Anything
+        // else goes through `live`, which redraws and brings every mirror up to date at once.
+        guard liveStorage?.redrawsLater(for: event.event) == true else {
             live?.apply(event)
             return
         }
         liveStorage?.apply(event)
         liveVersion &+= 1
-        syncDerivedState()
         guard wordsRedraw == nil else { return }
         wordsRedraw = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(66))
             guard let self, !Task.isCancelled else { return }
             wordsRedraw = nil
+            syncDerivedState()
             withMutation(keyPath: \.live) {}
         }
     }
@@ -4458,8 +4804,13 @@ final class ConversationModel: Identifiable {
             sessionID = newID
         }
         if case .failed(let message) = finished.turn.state {
-            turnError = TurnFailure(message: message, canRetry: failureIsRetryable, provider: finished.turn.providerProblem)
+            let retryHelps = finished.turn.providerFailure?.retryHelps ?? true
+            turnError = TurnFailure(
+                message: message, canRetry: failureIsRetryable,
+                problem: failureProblem ?? .runFailed(message, canRetry: failureIsRetryable, retryHelps: retryHelps),
+                turnID: finished.turn.id, provider: finished.turn.providerProblem)
         }
+        failureProblem = nil
         let stoppedByUser = wasStopping || finished.turn.state == .stopped
         let waitsForReply = !stoppedByUser && finished.turn.endedEmpty
         heldOver = nil // a turn before this one that never got its stored rows: too late to match
@@ -4596,13 +4947,20 @@ final class ConversationModel: Identifiable {
         } else {
             workspace?.turnFinished(in: self)
         }
+        let resumes = resumesAfterStop
+        resumesAfterStop = false
         if !queue.isEmpty {
-            // Stop leaves the queue for a Send, unless one was pressed since.
-            if stoppedByUser { queuePaused = !sendsAfterStop }
+            // Stop leaves the queue for a Send, unless one was pressed since, or Resume.
+            if stoppedByUser { queuePaused = !(sendsAfterStop || resumes) }
             Task { @MainActor in
                 // After the gateway has settled the turn.
                 try? await Task.sleep(for: .milliseconds(300))
-                self.drainQueueIfIdle()
+                if resumes {
+                    let holds = self.isWorking || self.isFinishing || self.isBotTurnOpen || self.nextTurn.isHolding
+                    self.resumeFirst(turnHoldsChat: holds)
+                } else {
+                    self.drainQueueIfIdle()
+                }
             }
         }
     }
@@ -4880,7 +5238,15 @@ final class ConversationModel: Identifiable {
         saveOutbox()
     }
 
-    private func restoreDraft(text: String, images: [ImageAttachment], files: [FileAttachment], error: any Error) {
+    /// Ends the running turn with its row: the turn keeps the row's words, and the row shows under
+    /// it once the turn settles (`TurnFailure.problem`).
+    private func fail(_ problem: Problem) {
+        guard live?.isFinished == false else { return }
+        failureProblem = problem
+        live?.markFailed(problem.message)
+    }
+
+    private func restoreDraft(text: String, images: [ImageAttachment], files: [FileAttachment], error: any Error, place: Problem.Context.Place = .gateway) {
         endDelivery()
         pendingUser = nil
         live = nil
@@ -4902,11 +5268,13 @@ final class ConversationModel: Identifiable {
             animateRows { queue.insert(item, at: 0) }
         }
         // A stop pressed before the run started is not an error, and a refusal isn't a failure:
-        // it shows in Hermes's words, with Try Again (`refusedBanner`, `docs/chat.md` §4d).
-        if let refusal = error as? HermesError, refusal.isRefusal {
-            refusedNotice = RefusedNotice(line: refusal.errorDescription ?? "", heldItemID: heldID, offersRetry: refusal.refusalOffersRetry)
-        } else if !(error is CancellationError) {
-            banner = error as? HermesError ?? .invalidResponse(error.localizedDescription)
+        // it shows in Hermes's words, with Try Again where it helps (`refusalRow`, `docs/chat.md` §4d).
+        guard !(error is CancellationError) else { return }
+        let shown = problem(error, place)
+        if shown.tone == .refusal {
+            refusedNotice = RefusedNotice(problem: shown, heldItemID: heldID)
+        } else {
+            banner = shown
         }
     }
 
@@ -4927,6 +5295,30 @@ final class ConversationModel: Identifiable {
         }
     }
 
+    /// New Chat with This Message, on a chat Hermes no longer has (`refuse.chatGone`,
+    /// `docs/chat.md` §4d): the message, held in Up Next or back in the field, moves with its
+    /// photos and files to a new chat's field, to send from there.
+    func moveDraftToNewChat() {
+        guard let workspace else { return }
+        var message = QueuedFollowUp(text: draft, images: attachments, files: files)
+        if let id = refusedNotice?.heldItemID, let held = queue.first(where: { $0.id == id }) {
+            message = held
+            if isBeingEdited(held) { cancelEditingQueued() }
+            queue.removeAll { $0.id == held.id }
+        } else {
+            draft = ""
+            attachments = []
+            files = []
+        }
+        refusedNotice = nil
+        banner = nil
+        workspace.startNewChat()
+        let chat = workspace.draft!
+        chat.draft = message.text
+        chat.attachments = message.images
+        chat.files = message.files
+    }
+
     // MARK: - Control
 
     func stop() {
@@ -4934,6 +5326,7 @@ final class ConversationModel: Identifiable {
         isStopping = true
         queuePaused = true
         sendsAfterStop = false
+        resumesAfterStop = false
         // The prompt already left: it may be with Hermes, so the turn is stopped there; the bubble
         // no longer says it waits. (Before it left, Stop gives the message back: `restoreDraft`.)
         if turnGate.sent || live.runID != nil { endDelivery() }
@@ -4965,61 +5358,108 @@ final class ConversationModel: Identifiable {
         }
     }
 
-    func respond(to approval: ApprovalRequest, with choice: ApprovalChoice, quietly: Bool = false) {
+    /// `inBatch` runs instead of the receipt when Allow All answered it: the batch counts it.
+    /// `reported` hears what became of the answer, for a Needs You row that sent it
+    /// (`docs/inbox.md` §5a).
+    func respond(to approval: ApprovalRequest, with choice: ApprovalChoice, quietly: Bool = false,
+                 inBatch: (@MainActor () -> Void)? = nil, reported: (@MainActor (AnswerOutcome) -> Void)? = nil) {
         // A card fill is answered once or not at all: Hermes remembers nothing for cards, and no
         // card offers more (`docs/web.md` §4).
-        if approval.isPaymentFill, choice == .session || choice == .always { return }
+        if approval.isPaymentFill, choice == .session || choice == .always {
+            reported?(.failed)
+            return
+        }
         // Hermes stopped waiting on it (`approval.settled`): the answer would go nowhere.
         if approval.gatewayRequestID == nil, runApprovals.isSettled(approval.id) {
             addReceipt(String(localized: "Not sent · already answered on another device"), symbol: "info.circle")
+            reported?(.answeredElsewhere)
             return
         }
         WelcomeProgress.shared.mark(.runCommand)
+        // The receipt waits until Hermes has the answer (`docs/errors.md` §8.4 approve.apiFailed).
+        var landed = inBatch
+        if landed == nil, !quietly { landed = { [weak self] in self?.addApprovalReceipt(for: approval, choice: choice) } }
+        // Try Again answers it alone, with its own receipt.
+        let again: @MainActor () -> Void = { [weak self] in self?.respond(to: approval, with: choice, quietly: quietly) }
         // One behind the card, stepped to in the dock: answered by its id, and the card's stays.
         if let index = waitingApprovals.firstIndex(where: { $0.id == approval.id }), pendingApproval?.id != approval.id {
-            guard let roster = gatewayRoster, let requestID = approval.gatewayRequestID else { return }
+            guard let roster = gatewayRoster, let requestID = approval.gatewayRequestID else {
+                // `docs/errors.md` §8.4 approve.noRoster: the card stays in the dock to be answered.
+                showBanner(.answerNotSent(gateway: gatewayName))
+                reported?(.failed)
+                return
+            }
             waitingApprovals.remove(at: index)
-            if !quietly { addApprovalReceipt(for: approval, choice: choice) }
-            sendAnswer(.object(["choice": .string(choice.rawValue), "all": .bool(false)]), to: requestID, about: approval.summary, roster: roster)
+            sendAnswer(.object(["choice": .string(choice.rawValue), "all": .bool(false)]), to: requestID, about: approval.summary,
+                       roster: roster, landed: landed, again: again, reported: reported)
             return
         }
-        if !quietly { addApprovalReceipt(for: approval, choice: choice) }
         defer { showNextApproval() }
         if approval.gatewayRequestID != nil {
-            respondInBotChat(to: approval, with: choice)
+            respondInBotChat(to: approval, with: choice, landed: landed, again: again, reported: reported)
             return
         }
-        guard let runID = live?.runID, let client = workspace?.client else { return }
+        // The run that asked, as its event named it: a session stream's approval can come to a turn
+        // that never learned its run (`docs/chat.md` §2). Nothing goes without both, and the card
+        // stays up to be answered (`docs/errors.md` §8.4 approve.noRoster, approve.noRun).
+        guard let client = workspace?.client else {
+            showBanner(.answerNotSent(gateway: gatewayName))
+            reported?(.failed)
+            return
+        }
+        guard let runID = approval.answeringRun(turnRunID: live?.runID) else {
+            showBanner(.answerNoRun)
+            reported?(.failed)
+            return
+        }
         runApprovals.answer(approval.id)
         apply(.approvalResolved(requestID: approval.requestID))
-        sendRunAnswer(.approval(approval, choice: choice), runID: runID, client: client, about: approval.summary) { [weak self] in
-            guard let self, self.live?.runID == runID, self.isWorking, self.runApprovals.unanswer(approval.id) else { return }
+        sendRunAnswer(.approval(approval, choice: choice), runID: runID, client: client, about: approval.summary, landed: landed,
+                      reported: reported) { [weak self] cause in
+            guard let self else { return }
+            // The card comes back with the cause and Try Again; a turn that ended has no card to answer.
+            guard self.live?.isTurn(ofRun: runID) == true, self.isWorking, self.runApprovals.unanswer(approval.id) else {
+                self.showBanner(Problem.answerFailed(cause).withoutButtons)
+                return
+            }
             self.apply(.approvalRequested(approval))
+            self.showBanner(.answerFailed(cause), retry: again)
         }
     }
 
     /// Answers a `/v1/runs` turn's approval or question. A busy or unreachable gateway gets the
     /// answer when it can: asked again for up to four minutes (Hermes waits five for an approval).
     /// A repeat that lands after the first finds nothing waiting, which may be its own first
-    /// answer, so only the first says so. `failed` runs once the error is on the banner.
-    /// `question` is the request a question's answer goes to: its item says it wasn't sent.
+    /// answer, so only the first says so. `landed` runs once Hermes has the answer; `failed` gets
+    /// why it didn't go (`docs/errors.md` §8.4 approve.apiFailed). `question` is the request a
+    /// question's answer goes to: its item says it wasn't sent.
     private func sendRunAnswer(_ answer: RunPromptAnswer, runID: String, client: HermesClient, about summary: String,
-                               question: String? = nil, failed: @escaping @MainActor () -> Void) {
+                               question: String? = nil, landed: (@MainActor () -> Void)? = nil,
+                               reported: (@MainActor (AnswerOutcome) -> Void)? = nil,
+                               failed: @escaping @MainActor (Problem) -> Void) {
         Task {
             let began = Date.now
             for attempt in 0... {
                 do {
                     let outcome = try await client.answer(answer, runID: runID)
-                    if outcome == .notPending, attempt == 0, !(question.map { markNotSent($0, .stoppedWaiting) } ?? false) {
-                        // Answered on another device, timed out, or the turn ended.
-                        addReceipt(String(localized: "Hermes stopped waiting before your answer got there · \(summary)"), symbol: "clock")
+                    if outcome != .notPending || attempt > 0 {
+                        // A repeat that finds nothing waiting most likely found its own first answer.
+                        landed?()
+                        reported?(.landed)
+                    } else {
+                        if !(question.map { markNotSent($0, .stoppedWaiting) } ?? false) {
+                            // Answered on another device, timed out, or the turn ended.
+                            addReceipt(String(localized: "Hermes stopped waiting before your answer got there · \(summary)"), symbol: "clock")
+                        }
+                        reported?(.stoppedWaiting)
                     }
                     return
-                } catch let error as HermesError where error.isTransient && Date.now.timeIntervalSince(began) < 240 && self.live?.runID == runID {
+                } catch let error as HermesError where error.isTransient && Date.now.timeIntervalSince(began) < 240
+                            && self.live?.isTurn(ofRun: runID) == true {
                     try? await Task.sleep(for: .seconds(min(30, 2 << min(attempt, 4))))
                 } catch {
-                    banner = error as? HermesError
-                    failed()
+                    failed(problem(error))
+                    reported?(.failed)
                     return
                 }
             }
@@ -5028,14 +5468,28 @@ final class ConversationModel: Identifiable {
 
     /// Answers a question a `/v1/runs` turn asked (`RunQuestions`) with its card's result, over
     /// HTTP: the card goes, its receipt stays, and an answer that couldn't go brings it back.
-    private func answerRunQuestion(_ request: HermesRequest, with result: JSONValue, receipt: String?, symbol: String) {
-        guard let client = workspace?.client, let asked = runQuestions.answer(request.id) else { return }
+    private func answerRunQuestion(_ request: HermesRequest, with result: JSONValue, receipt: String?, symbol: String,
+                                   reported: (@MainActor (AnswerOutcome) -> Void)?) {
+        guard let client = workspace?.client, let asked = runQuestions.answer(request.id) else {
+            reported?(.failed)
+            return
+        }
         moveCards { requests.removeAll { $0.id == request.id } }
         if let receipt { addReceipt(receipt, symbol: symbol, question: SettledQuestion.local(request: request, result: result)) }
         let answer = RunPromptAnswer.clarify(request, result: result, generation: asked.generation)
-        sendRunAnswer(answer, runID: asked.runID, client: client, about: Self.title(of: request), question: request.id) { [weak self] in
-            guard let self, self.live?.runID == asked.runID, self.isWorking, let card = self.runQuestions.unanswer(request.id) else { return }
+        sendRunAnswer(answer, runID: asked.runID, client: client, about: Self.title(of: request), question: request.id,
+                      reported: reported) { [weak self] cause in
+            guard let self else { return }
+            // Its item says it wasn't sent, and why (`docs/errors.md` §8.4 approve.settledQuestion).
+            self.markNotSent(request.id, .failed(Problem.shortCause(of: cause)))
+            guard self.live?.runID == asked.runID, self.isWorking, let card = self.runQuestions.unanswer(request.id) else {
+                self.showBanner(Problem.answerFailed(cause).withoutButtons)
+                return
+            }
             self.receive(card)
+            self.showBanner(.answerFailed(cause)) { [weak self] in
+                self?.answer(card, with: result, receipt: receipt, symbol: symbol)
+            }
         }
     }
 
@@ -5102,6 +5556,11 @@ final class ConversationModel: Identifiable {
         runStatusWatch?.cancel()
         stopGiveBack?.cancel()
         droppedGiveBack?.cancel()
+        removedQueuedExpiry?.cancel()
+        steerNoWord.values.forEach { $0.cancel() }
+        steerNoWord = [:]
+        queuedCause.values.forEach { $0.cancel() }
+        queuedCause = [:]
         processesPublish?.cancel()
         justFinishedReset?.cancel()
         outputFlush?.cancel()
@@ -5209,9 +5668,9 @@ extension ConversationModel {
                 guard !Task.isCancelled, connected || roster.isConnected else { return }
                 if retriesQuietly(after: error) { return }
                 if items.isEmpty {
-                    loadState = .failed(HermesError.botMode(error))
+                    loadState = .failed(.loadFailed(problem(error, .backend)))
                 } else {
-                    banner = HermesError.botMode(error)
+                    banner = problem(error, .backend)
                 }
             }
         }
@@ -5231,7 +5690,7 @@ extension ConversationModel {
         // Without a socket the send waits for one and goes again (`runGatewayTurn`); one that's
         // there and keeps refusing gives the message back.
         guard gatewayRoster?.isConnected == true else { throw GatewaySocket.Failure.notConnected }
-        throw GatewayRPCError(code: -1, message: String(localized: "Hermes wouldn't open this chat just now. Try again in a moment."))
+        throw Problem.attach(gateway: gatewayName, cause: nil)
     }
 
     /// `session.resume`: registers this chat on the socket so its events reach us.
@@ -5243,12 +5702,19 @@ extension ConversationModel {
         guard let roster = gatewayRoster, let stored = sessionID else { return nil }
         var params: [String: JSONValue] = ["session_id": .string(stored), "omit_messages": .bool(true)]
         if let profile = gatewayProfile { params["profile"] = .string(profile) }
-        // As the desktop platform, so Hermes can open and use the Inspector (`desktop_ui`). The
-        // stored row keeps its own source; Bot chats keep theirs.
-        if !isBotChat { params["source"] = .string(PreviewBridge.sessionSource) }
+        let isBotChat = isBotChat
         do {
-            let snapshot = try await roster.request("session.resume", params, timeout: patient ? BotRoster.patientTimeout : .seconds(45))
+            let snapshot = try await roster.request(timeout: patient ? BotRoster.patientTimeout : .seconds(45)) { authority in
+                var params = params
+                // As the app's own platform (`desktop`, or `gui` under Hermes 1.0's authority), so
+                // Hermes can open and use the Inspector. The stored row keeps its own source; Bot
+                // chats keep theirs.
+                if !isBotChat { params["source"] = .string(SessionWire.chatSource(sessionAuthority: authority)) }
+                return SessionCall(method: "session.resume", params: params)
+            }
             guard let runtime = snapshot["session_id"]?.stringValue else { return nil }
+            // What `session.detach` names when this chat lets go of its session (Hermes 1.0).
+            attachedSubscriptionID = snapshot["subscription_id"]?.stringValue
             if runtime != runtimeSessionID {
                 replayCursor = ReplayCursor()
                 // The session runs on the model Hermes reports: it's set again only if the chat's differs.
@@ -5264,12 +5730,14 @@ extension ConversationModel {
             // Helpers that ran on while nobody watched (`subagent.list`).
             if !isBotChat { Task { await helpers.reconcile() } }
             let running = snapshot["running"]?.boolValue ?? false
+            // Only the time Hermes reports: without one, a lost send counts as taken (`LostPrompt`).
             attachedTurnStartedAt = running ? HermesDate.fromEpoch(snapshot["turn_started_at"]?.doubleValue) : nil
             let inflight = running ? InflightTurn(snapshot: snapshot) : nil
             if running, live == nil {
                 // Stored partway (Hermes stores as it goes): the stored part is this turn's when
                 // its message is, and carries on live.
-                beginRemoteTurn(startedAt: inflight?.startedAt, continuingStored: inflight?.isStored(in: items) ?? true)
+                let startedAt = LiveTurn.joinedStart(reported: inflight?.startedAt ?? attachedTurnStartedAt, items: items)
+                beginRemoteTurn(startedAt: startedAt, continuingStored: inflight?.isStored(in: items) ?? true)
             } else if !running, live == nil {
                 recoverStoredMidTurn()
             }
@@ -5351,7 +5819,7 @@ extension ConversationModel {
             "hidden": .bool(true), "follow_profile_config": .bool(true),
         ])
         guard let runtime = created["session_id"]?.stringValue else {
-            throw HermesError.invalidResponse("session.create")
+            throw Problem.undecodable(method: "session.create")
         }
         runtimeSessionID = runtime
         replayCursor = ReplayCursor()
@@ -5576,7 +6044,7 @@ extension ConversationModel {
                         // Its turn may still be running where this chat can't follow it: the card offers
                         // a reload, not a retry, and the chat reloads by itself until it's attached again.
                         failureIsRetryable = false
-                        live?.markFailed(String(localized: "Couldn't reconnect to this chat. Reload to see how it ended."))
+                        fail(.reattach(cause: nil))
                         await finishBotTurn()
                         recoverSoon()
                         return
@@ -5584,7 +6052,7 @@ extension ConversationModel {
                         // Hermes may still take it, so it isn't sent again by itself: the card says so
                         // and offers Send Again, and goes once the message shows up (`unconfirmed`).
                         failureIsRetryable = false
-                        live?.markFailed(String(localized: "Couldn't tell whether Hermes got this message. It may still show up; if it doesn't, send it again."))
+                        fail(.unconfirmed(cause: nil, mayResend: true))
                         await finishBotTurn()
                         unconfirmed = LostPrompt(knownNewestID: submitted.knownNewestID, sentAt: submitted.at)
                         turnError?.mayResend = true
@@ -5600,7 +6068,7 @@ extension ConversationModel {
                     endDelivery()
                     isBotTurnOpen = false
                     failureIsRetryable = false
-                    live?.markFailed(refusal.line)
+                    fail(Problem.refusal(refusal).offeringSendAgain)
                     await finishBotTurn()
                     unconfirmed = LostPrompt(knownNewestID: submitted.knownNewestID, sentAt: submitted.at)
                     turnError?.mayResend = true
@@ -5629,10 +6097,10 @@ extension ConversationModel {
                 }
                 if live?.runID == nil, !(live?.turn.steps.isEmpty == false) {
                     isBotTurnOpen = false
-                    restoreDraft(text: text, images: images, files: files, error: error is CancellationError ? error : HermesError.botMode(error))
+                    restoreDraft(text: text, images: images, files: files, error: error, place: .backend)
                     return
                 }
-                live?.markFailed(HermesError.botMode(error).errorDescription ?? "")
+                fail(problem(error, .backend))
                 endDelivery()
                 break sending
             }
@@ -5725,7 +6193,8 @@ extension ConversationModel {
 
     /// Uploads a file for the next prompt and returns what goes into the prompt for it: a PDF's
     /// pages go as images (`pdf.attach`, which needs pdftoppm on the gateway), anything else, or
-    /// a PDF the gateway can't render, as an `@file:` reference (`file.attach`).
+    /// a PDF the gateway can't render or Hermes 1.0 (no `pdf.attach`), as an `@file:` reference
+    /// (`file.attach`).
     private func attach(_ file: FileAttachment, runtime: String, roster: BotRoster, staged: inout StagedImages) async throws -> String {
         // The file goes whole in one socket frame, and a Hermes before 0.23.1 closes the socket on a
         // frame over 16 MiB: the message would never arrive, and a Bot Chat would try again forever.
@@ -5735,7 +6204,8 @@ extension ConversationModel {
                 throw FileRefusal.tooLargeForThisHermes(name: file.name)
             }
         }
-        if file.isPDF {
+        // Hermes 1.0's session authority has no `pdf.attach`: a PDF goes as a file there.
+        if file.isPDF, (try? await roster.sessionAuthority()) != true {
             do {
                 let result = try await roster.request("pdf.attach", mediaParams(runtime: runtime, [
                     "content_base64": .string(file.data.base64EncodedString()),
@@ -5751,6 +6221,9 @@ extension ConversationModel {
             } catch {
                 // No pdftoppm on the gateway, or a PDF over its 50 MB: it goes as a file instead.
             }
+            // Either way the PDF still goes, but its pages weren't read, so the person is told
+            // (`docs/errors.md` §10.1, `file.pdfAttach`).
+            attachProblems.append(.attachPDFText(name: file.name))
         }
         let result: JSONValue
         do {
@@ -5766,15 +6239,35 @@ extension ConversationModel {
         return result["ref_text"]?.stringValue ?? "@file:\(result["path"]?.stringValue ?? file.name)"
     }
 
-    /// Bot Chats never reset: `/new` compacts the conversation instead, like Desktop.
+    /// Bot Chats never reset: `/new` compacts the conversation instead, like Desktop. A gateway
+    /// with the session authority (Hermes 1.0) compacts only through `session.mutate` and answers
+    /// the old `session.compress` -32601; an older one keeps that call
+    /// (`docs/sessions-and-models.md` §3).
     private func compactBotChat(runtime: String, wasReset: Bool) async throws {
         guard let roster else { return }
         pendingUser = nil
         apply(.status(String(localized: "Compacting context…")))
-        let result = try await roster.request("session.compress", ["session_id": .string(runtime)], timeout: .seconds(300))
-        let headline = result["summary"]?["headline"]?.stringValue ?? String(localized: "Compacted the conversation.")
+        let result: JSONValue
+        do {
+            if let mutation = try await roster.sessionMutation(profile: gatewayProfile, timeout: .seconds(300)) {
+                result = try await mutation.apply(sessionID: runtime, operation: "compress", payload: [:])
+            } else {
+                result = try await roster.request("session.compress", ["session_id": .string(runtime)], timeout: .seconds(300))
+            }
+        } catch where error is GatewayRPCError || error is SessionMutation.Refusal {
+            // docs/errors.md §8.6 list.compact: Hermes answered and didn't compact. A socket that
+            // dropped goes back to the send, which waits for it.
+            live = nil
+            showBanner(.compactFailed(cause: branchBanner(error))) { [weak self] in
+                self?.start(text: "/compact", images: [], files: [])
+            }
+            return
+        }
+        let compaction = SessionMutation.Compaction(result: result)
+        let headline = compaction.text ?? String(localized: "Compacted the conversation.")
         live = nil
-        if let botName, let stored = sessionID, let transcript = try? await roster.transcript(storedSessionID: stored, profile: botName) {
+        // A compaction that removed nothing leaves the stored rows as they were.
+        if compaction.changed, let botName, let stored = sessionID, let transcript = try? await roster.transcript(storedSessionID: stored, profile: botName) {
             apply(transcript)
         }
         let note = wasReset
@@ -5826,26 +6319,18 @@ extension ConversationModel {
         if sessionID != nil {
             return try await attachForSend()
         }
-        var params: [String: JSONValue] = [
-            // The desktop platform: Hermes gets its Inspector tools (`docs/inspector.md` §2).
-            "source": .string(PreviewBridge.sessionSource),
-            // The same on every try: a create whose answer was lost gets the same chat back.
-            "idempotency_key": .string(newChatCreateKey),
-        ]
-        if let profile = gatewayProfile { params["profile"] = .string(profile) }
-        if let model {
-            params["model"] = .string(model.model)
-            params["provider"] = .string(model.provider)
-        }
-        if let reasoningEffort { params["reasoning_effort"] = .string(reasoningEffort.rawValue) }
         // A project's folder; without one the gateway uses its default (No Project).
         let placement = placement ?? workspace?.projects.defaultPlacement
-        if let placement, let cwd = try await workspace?.projects.resolveFolder(for: placement) {
-            params["cwd"] = .string(cwd)
-        }
-        let created = try await roster.request("session.create", params)
+        let cwd: String? = if let placement { try await workspace?.projects.resolveFolder(for: placement) } else { nil }
+        let chat = SessionWire.NewChat(
+            requestKey: newChatCreateKey, profile: gatewayProfile, model: model?.model, provider: model?.provider,
+            reasoningEffort: reasoningEffort?.rawValue, cwd: cwd, title: newChatTitle
+        )
+        // In the shape the socket's gateway takes (`docs/chat.md` §2): the old one on Hermes Agent
+        // 1.0 would turn the socket's prompts into requests a Bot's answer never reaches.
+        let created = try await roster.request { SessionCall(method: "session.create", params: SessionWire.create(chat, sessionAuthority: $0)) }
         guard let runtime = created["session_id"]?.stringValue, let stored = created["stored_session_id"]?.stringValue else {
-            throw HermesError.invalidResponse("session.create")
+            throw Problem.undecodable(method: "session.create")
         }
         runtimeSessionID = runtime
         replayCursor = ReplayCursor()
@@ -5860,7 +6345,7 @@ extension ConversationModel {
         sessionReported(created["info"])
         workspace?.projects.placed(storedID: stored, in: placement?.projectID)
         apply(.sessionChanged(stored))
-        workspace?.adopt(self, session: HermesSession(id: stored))
+        workspace?.adopt(self, session: HermesSession(id: stored, title: newChatTitle))
         return runtime
     }
 
@@ -5875,11 +6360,20 @@ extension ConversationModel {
         }
         let previous = appliedRunSettings
         var applied = wanted
+        // A switch the gateway didn't take leaves the chat with what it had, and says so: the
+        // message still goes (`docs/errors.md` §15.2).
+        var notApplied: [(setting: String, error: any Error)] = []
         if let model, model != previous?.model {
-            let result = try? await roster.request("config.set", [
-                "session_id": .string(runtime), "key": .string("model"),
-                "value": .string("\(model.model) --provider \(model.provider)"),
-            ])
+            var result: JSONValue?
+            do {
+                result = try await roster.request("config.set", [
+                    "session_id": .string(runtime), "key": .string("model"),
+                    "value": .string("\(model.model) --provider \(model.provider)"),
+                ])
+            } catch {
+                notApplied.append((model.shortName, error))
+                applied.model = previous?.model
+            }
             if result?["confirm_required"]?.boolValue == true {
                 // Hermes held the switch back (an expensive model): this message goes with the model
                 // the chat had, and the person decides about the new one.
@@ -5890,12 +6384,20 @@ extension ConversationModel {
             }
         }
         if let reasoningEffort, reasoningEffort != previous?.effort {
-            _ = try? await roster.request("config.set", [
-                "session_id": .string(runtime), "key": .string("reasoning"), "value": .string(reasoningEffort.rawValue),
-            ])
+            do {
+                _ = try await roster.request("config.set", [
+                    "session_id": .string(runtime), "key": .string("reasoning"), "value": .string(reasoningEffort.rawValue),
+                ])
+            } catch {
+                notApplied.append((String(localized: "\(reasoningEffort == .off ? "off" : reasoningEffort.rawValue) reasoning"), error))
+                applied.effort = previous?.effort
+            }
         }
         appliedRunSettings = applied
         modelFollow.sent(applied.model)
+        if let first = notApplied.first {
+            showBanner(Problem.runSettingNotApplied(first.setting, cause: problem(first.error, .backend)).withoutButtons)
+        }
     }
 
     /// The person picked the chat's model on this device: it wins over another device's pick for
@@ -5939,14 +6441,17 @@ extension ConversationModel {
         model = confirmation.selection
         guard let runtime = runtimeSessionID, let roster = gatewayRoster else { return }
         Task {
-            let result = try? await roster.request("config.set", [
-                "session_id": .string(runtime), "key": .string("model"),
-                "value": .string("\(confirmation.selection.model) --provider \(confirmation.selection.provider)"),
-                "confirm_expensive_model": .bool(true),
-            ])
-            if result != nil {
+            do {
+                _ = try await roster.request("config.set", [
+                    "session_id": .string(runtime), "key": .string("model"),
+                    "value": .string("\(confirmation.selection.model) --provider \(confirmation.selection.provider)"),
+                    "confirm_expensive_model": .bool(true),
+                ])
                 appliedRunSettings = RunSettings(model: confirmation.selection, effort: appliedRunSettings?.effort)
                 modelFollow.sent(confirmation.selection)
+            } catch {
+                // The next message asks again; say why this one didn't switch (`docs/errors.md` §15.2).
+                showBanner(Problem.runSettingNotApplied(confirmation.selection.shortName, cause: problem(error, .backend)).withoutButtons)
             }
         }
     }
@@ -6222,14 +6727,27 @@ extension ConversationModel {
 
 
     /// Turns "allow everything in this chat" on or off (`config.set yolo`, session scope).
+    /// The receipt shows once Hermes took the setting; otherwise it goes back as it was and the
+    /// banner says why (`docs/errors.md` §8.4 approve.yolo).
     func setAllowsEverything(_ on: Bool) {
+        let was = allowsEverything
         allowsEverything = on
-        guard let roster = gatewayRoster else { return }
-        Task {
-            guard let runtime = try? await ensureRuntime() else { return }
-            _ = try? await roster.request("config.set", ["key": .string("yolo"), "value": .string(on ? "on" : "off"), "session_id": .string(runtime), "scope": .string("session")])
+        let again: @MainActor () -> Void = { [weak self] in self?.setAllowsEverything(on) }
+        guard let roster = gatewayRoster else {
+            allowsEverything = was
+            showBanner(.allowAllFailed(on: on, cause: .answerNotSent(gateway: gatewayName)), retry: again)
+            return
         }
-        addReceipt(on ? String(localized: "Everything is allowed in this chat") : String(localized: "Commands ask again in this chat"), symbol: on ? "bolt.shield" : "shield")
+        Task {
+            do {
+                let runtime = try await ensureRuntime()
+                _ = try await roster.request("config.set", ["key": .string("yolo"), "value": .string(on ? "on" : "off"), "session_id": .string(runtime), "scope": .string("session")])
+                addReceipt(on ? String(localized: "Everything is allowed in this chat") : String(localized: "Commands ask again in this chat"), symbol: on ? "bolt.shield" : "shield")
+            } catch {
+                if allowsEverything == on { allowsEverything = was }
+                showBanner(.allowAllFailed(on: on, cause: problem(error, .backend)), retry: again)
+            }
+        }
     }
 
     /// Deny, then tell Hermes why (a Steer Now while the turn runs).
@@ -6361,17 +6879,37 @@ extension ConversationModel {
     }
 
     /// Sends the card's answer. `receipt` is the line left in the chat; never put a secret in it.
-    func answer(_ request: HermesRequest, with result: JSONValue, receipt: String?, symbol: String = "checkmark.circle") {
+    /// `reported` hears what became of a question's answer, for a Needs You row that sent it
+    /// (`docs/inbox.md` §5a).
+    func answer(_ request: HermesRequest, with result: JSONValue, receipt: String?, symbol: String = "checkmark.circle",
+                reported: (@MainActor (AnswerOutcome) -> Void)? = nil) {
         // A double tap answers once.
-        guard requests.contains(where: { $0.id == request.id }) else { return }
+        guard requests.contains(where: { $0.id == request.id }) else {
+            reported?(.failed)
+            return
+        }
         // A `/v1/runs` turn's question goes back over HTTP, whatever else this gateway talks.
         if runQuestions.owns(request.id) {
-            answerRunQuestion(request, with: result, receipt: receipt, symbol: symbol)
+            answerRunQuestion(request, with: result, receipt: receipt, symbol: symbol, reported: reported)
             return
         }
         guard let roster = gatewayRoster else {
-            // Nothing to send it on: the card stays to be answered.
-            banner = .invalidResponse(String(localized: "\(gatewayName) isn't connected, so that didn't go. Answer again when it's back."))
+            // A question's answer waits on this device and goes when Bot Mode is back, like any
+            // answer the socket couldn't take (`docs/errors.md` §8.4 approve.noRoster). Anything
+            // else stays on its card to be answered.
+            switch request.kind {
+            case .clarify, .choose: break
+            default:
+                showBanner(.answerNotSent(gateway: gatewayName))
+                reported?(.failed)
+                return
+            }
+            moveCards { requests.removeAll { $0.id == request.id } }
+            answers.record(id: request.id, result: result, summary: Self.title(of: request))
+            answers.finishSending(request.id, sent: false)
+            if let receipt { addReceipt(receipt, symbol: symbol, question: SettledQuestion.local(request: request, result: result)) }
+            addQueuedReceipt(for: request.id)
+            reported?(.queued)
             return
         }
         moveCards { requests.removeAll { $0.id == request.id } }
@@ -6383,7 +6921,7 @@ extension ConversationModel {
         switch request.kind {
         case .clarify, .choose:
             // Kept until Hermes has it, like an approval (`AnswerLedger`).
-            sendAnswer(result, to: request.id, about: Self.title(of: request), roster: roster)
+            sendAnswer(result, to: request.id, about: Self.title(of: request), roster: roster, reported: reported)
         case .secret, .sudo, .vaultUnlock, .vaultSaveLogin, .vaultCode:
             // A password or key is never kept for later: with no socket to take it now, the card
             // comes back to be answered again.
@@ -6398,17 +6936,64 @@ extension ConversationModel {
                     return
                 }
                 if !requests.contains(where: { $0.id == request.id }) { moveCards { requests.append(request) } }
-                banner = .invalidResponse(String(localized: "\(gatewayName) isn't connected, so that didn't go. Answer again when it's back."))
+                banner = .answerNotSent(gateway: gatewayName)
             }
         case .connection:
+            // The card left above; it comes back with the cause when Hermes didn't take the answer
+            // (`docs/errors.md` §8.4 approve.connectionCard).
+            let again: @MainActor () -> Void = { [weak self] in self?.answer(request, with: result, receipt: receipt, symbol: symbol) }
             Task {
-                guard let runtime = runtimeSessionID else { return }
-                _ = try? await roster.request("connection.respond", [
-                    "owner": .object(["type": .string("session"), "session_id": .string(runtime)]),
-                    "op_id": .string(request.id),
-                    "result": result,
-                ])
+                do {
+                    guard let runtime = runtimeSessionID else { throw GatewaySocket.Failure.notConnected }
+                    _ = try await roster.request("connection.respond", [
+                        "owner": .object(["type": .string("session"), "session_id": .string(runtime)]),
+                        "op_id": .string(request.id),
+                        "result": result,
+                    ])
+                } catch {
+                    if !requests.contains(where: { $0.id == request.id }) { moveCards { requests.append(request) } }
+                    showBanner(.connectionAnswerFailed(problem(error, .backend)), retry: again)
+                }
             }
+        }
+    }
+
+    /// The line an answer kept on this device leaves (`docs/errors.md` §8.4 approve.queued). If it
+    /// still waits two minutes later, the line adds why the gateway or Bot Mode is away, in the
+    /// words their own rows use (§5, §7.2).
+    private func addQueuedReceipt(for requestID: String) {
+        let notice = Notice(id: "receipt-\(UUID().uuidString)", kind: "receipt:clock",
+                            text: Problem.answerQueued(gateway: gatewayName).receiptLine)
+        addReceipt(notice)
+        queuedCause[requestID]?.cancel()
+        queuedCause[requestID] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(120))
+            guard !Task.isCancelled, let self else { return }
+            queuedCause[requestID] = nil
+            guard answers.holds(requestID),
+                  let cause = gatewayRoster?.state.problem ?? workspace?.problem else { return }
+            retextReceipt(notice.id, to: Problem.answerQueued(gateway: gatewayName, cause: cause).receiptLine)
+        }
+    }
+
+    /// Rewrites a receipt this chat added, wherever it sits now.
+    private func retextReceipt(_ id: String, to text: String) {
+        func retexted(_ item: TranscriptItem) -> TranscriptItem? {
+            guard case .notice(var notice) = item, notice.id == id, notice.text != text else { return nil }
+            notice.text = text
+            return .notice(notice)
+        }
+        for (index, item) in turnReceipts.enumerated() {
+            if let item = retexted(item) { turnReceipts[index] = item }
+        }
+        for (index, item) in heldReceipts.enumerated() {
+            if let item = retexted(item) { heldReceipts[index] = item }
+        }
+        for (index, local) in localItems.enumerated() {
+            if let item = retexted(local.item) { localItems[index].item = item }
+        }
+        for (index, item) in items.enumerated() {
+            if let item = retexted(item) { items[index] = item }
         }
     }
 
@@ -6422,13 +7007,20 @@ extension ConversationModel {
     }
 
     /// Answers a connection but keeps its card, which then follows `connection.update` (OAuth).
+    /// One that didn't go says why on the banner (`docs/errors.md` §8.4 approve.connectionCard).
     func respondToConnection(_ request: HermesRequest, targets: [String: (String, [String: JSONValue])]) async {
-        guard let roster = gatewayRoster, let runtime = runtimeSessionID else { return }
-        _ = try? await roster.request("connection.respond", [
-            "owner": .object(["type": .string("session"), "session_id": .string(runtime)]),
-            "op_id": .string(request.id),
-            "result": Self.connectionResult(targets),
-        ])
+        do {
+            guard let roster = gatewayRoster, let runtime = runtimeSessionID else { throw GatewaySocket.Failure.notConnected }
+            _ = try await roster.request("connection.respond", [
+                "owner": .object(["type": .string("session"), "session_id": .string(runtime)]),
+                "op_id": .string(request.id),
+                "result": Self.connectionResult(targets),
+            ])
+        } catch {
+            showBanner(.connectionAnswerFailed(problem(error, .backend))) { [weak self] in
+                Task { await self?.respondToConnection(request, targets: targets) }
+            }
+        }
     }
 
     /// Signs in through the browser for a connection card, then tells Hermes the browser came back
@@ -6436,11 +7028,17 @@ extension ConversationModel {
     /// following `connection.update`.
     func signIn(_ request: HermesRequest, at url: URL) async {
         let back = await BrowserSignIn.shared.open(url)
-        guard let roster = gatewayRoster, let runtime = runtimeSessionID else { return }
-        _ = try? await roster.request("connectors.operation.wake", [
-            "owner": .object(["type": .string("session"), "session_id": .string(runtime)]),
-            "op_id": .string(back?.connectionDoneOperation ?? request.id),
-        ])
+        do {
+            guard let roster = gatewayRoster, let runtime = runtimeSessionID else { throw GatewaySocket.Failure.notConnected }
+            _ = try await roster.request("connectors.operation.wake", [
+                "owner": .object(["type": .string("session"), "session_id": .string(runtime)]),
+                "op_id": .string(back?.connectionDoneOperation ?? request.id),
+            ])
+        } catch {
+            // The card keeps waiting on a sign-in Hermes never heard about (`docs/errors.md` §15.2);
+            // signing in again from the card is the retry, so the banner has no Try Again.
+            showBanner(Problem.connectionAnswerFailed(problem(error, .backend)).withoutButtons)
+        }
     }
 
     func skip(_ request: HermesRequest) {
@@ -6453,12 +7051,25 @@ extension ConversationModel {
     func respondToAll(with choice: ApprovalChoice, shown: [String]) {
         let all = approvalQueue.filter { shown.contains($0.id) }
         waitingApprovals.removeAll { shown.contains($0.id) }
+        // One receipt for the answers Hermes has, written half a second after the first lands. Each
+        // answer that doesn't go says so on the banner, with its card back (`docs/errors.md` §8.4).
+        let batch = ApprovalBatch()
         for approval in all {
-            respond(to: approval, with: choice, quietly: true)
+            respond(to: approval, with: choice, inBatch: { [weak self] in
+                guard batch.answers.land(approval) else { return }
+                Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(500))
+                    let landed = batch.answers.flush()
+                    guard let self, let first = landed.first else { return }
+                    self.addApprovalReceipt(for: first, choice: choice, count: landed.count)
+                }
+            })
         }
-        if let first = all.first {
-            addApprovalReceipt(for: first, choice: choice, count: all.count)
-        }
+    }
+
+    /// Allow All's answers, counted as they land (`LandedAnswers`).
+    private final class ApprovalBatch {
+        var answers = LandedAnswers<ApprovalRequest>()
     }
 
     private func showNextApproval() {
@@ -6554,15 +7165,25 @@ extension ConversationModel {
     /// reads), or nil when it can't be asked.
     private func openRequestIDs() async -> Set<String>? {
         guard let roster = gatewayRoster, let runtime = runtimeSessionID,
-              let result = try? await roster.request("session.events.since", replayCursor.sinceParams(sessionID: runtime))
+              let result = await quietly("session.events.since", { try await eventsSince(replayCursor, runtime: runtime, on: roster) })
         else { return nil }
         return RequestSync.openIDs(result["open_requests"])
+    }
+
+    /// `session.events.since` for this chat's live session. The session authority finds a Bot's
+    /// session only in its profile, so it's named there; older gateways never took it.
+    private func eventsSince(_ cursor: ReplayCursor, runtime: String, on roster: BotRoster) async throws -> JSONValue {
+        let profile = gatewayProfile
+        return try await roster.request {
+            SessionCall(method: "session.events.since", params: cursor.sinceParams(sessionID: runtime, profile: $0 ? profile : nil))
+        }
     }
 
     /// Whether Hermes still waits on request `id`; true when it can't be asked (the answer then
     /// goes as before, kept until an attach shows how it went).
     private func stillWaitsOn(_ id: String) async -> Bool {
-        guard let open = await openRequestIDs() else { return true }
+        // The list never names Hermes Agent 1.0's relay requests (`RequestSync.isListed`).
+        guard RequestSync.isListed(id), let open = await openRequestIDs() else { return true }
         if !open.contains(id) { takeDownEndedRequests(open: open) }
         return open.contains(id)
     }
@@ -6748,11 +7369,16 @@ extension ConversationModel {
 
     /// A turn started elsewhere while this chat was open: another device, a routine, another Bot.
     /// Its events carry no message, so the live session is asked for it (`session.activate`, which
-    /// keeps the other device attached too) and it shows at once (`docs/chat.md` §2).
+    /// keeps the other device attached too, or `session.resume` on a gateway with the session
+    /// authority, `SessionWire`) and it shows at once (`docs/chat.md` §2).
     private func readRemoteTurn() async {
         guard let roster = gatewayRoster, let runtime = runtimeSessionID, let turnID = live?.turn.id else { return }
-        let params: [String: JSONValue] = ["session_id": .string(runtime), "omit_messages": .bool(true)]
-        guard let snapshot = try? await roster.request("session.activate", params, timeout: .seconds(20)),
+        let profile = gatewayProfile
+        guard let snapshot = await quietly("session.activate", {
+                  try await roster.request(timeout: .seconds(20)) {
+                      SessionWire.readLiveTurn(sessionID: runtime, profile: profile, sessionAuthority: $0)
+                  }
+              }),
               live?.turn.id == turnID, let inflight = InflightTurn(snapshot: snapshot)
         else { return }
         adopt(inflight)
@@ -7030,13 +7656,13 @@ extension ConversationModel {
             case .refused(_, turnGoesOn: true):
                 guard sameSocket, self.live?.turn.id == turnID, self.isWorking else { return }
                 self.isStopping = false
-                banner = .server(status: 0, code: nil, message: String(localized: "\(gatewayName) didn't stop this. It's still running."))
+                banner = .stopFailed(gateway: gatewayName, reached: true)
                 return
             case .unanswered:
                 // The stop never got there, or its answer was lost: the turn may still be running,
                 // so it isn't shown as stopped (its events, or the next attach, say how it ends).
                 if self.live?.turn.id == turnID { self.isStopping = false }
-                banner = .server(status: 0, code: nil, message: String(localized: "Couldn't reach \(gatewayName) to stop this. It may still be running."))
+                banner = .stopFailed(gateway: gatewayName, reached: false)
                 return
             }
             try? await Task.sleep(for: .seconds(12))
@@ -7059,6 +7685,23 @@ extension ConversationModel {
         repeat {
             guard live?.turn.id == turnID, live?.isFinished == false, runtimeSessionID == runtime else {
                 if live?.turn.id == turnID { isStopping = false }
+                throw CancellationError()
+            }
+            if let generation = executionFence.generation(for: turnID) { return generation }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        throw GatewaySocket.Failure.missingExecutionGeneration
+    }
+
+    /// The execution a steer or a redirect names for `turnID` (`ExecutionFence`), asked only of the
+    /// session authority. Like Stop's, it waits up to 5 s for Hermes to name a turn that just
+    /// started; a turn that ended meanwhile, or one never named, can't take it, and it goes as the
+    /// next message (`SteerOutcome.failed`).
+    private func correctionGeneration(for turnID: String?, runtime: String) async throws -> Int {
+        guard let turnID else { throw GatewaySocket.Failure.missingExecutionGeneration }
+        let deadline = ContinuousClock.now + .seconds(5)
+        repeat {
+            guard live?.turn.id == turnID, live?.isFinished == false, runtimeSessionID == runtime else {
                 throw CancellationError()
             }
             if let generation = executionFence.generation(for: turnID) { return generation }
@@ -7138,20 +7781,31 @@ extension ConversationModel {
         }
     }
 
-    private func respondInBotChat(to approval: ApprovalRequest, with choice: ApprovalChoice) {
-        guard let roster = gatewayRoster, let requestID = approval.gatewayRequestID else { return }
+    private func respondInBotChat(to approval: ApprovalRequest, with choice: ApprovalChoice,
+                                  landed: (@MainActor () -> Void)?, again: (@MainActor () -> Void)?,
+                                  reported: (@MainActor (AnswerOutcome) -> Void)?) {
+        guard let roster = gatewayRoster, let requestID = approval.gatewayRequestID else {
+            // `docs/errors.md` §8.4 approve.noRoster: the card stays to be answered.
+            showBanner(.answerNotSent(gateway: gatewayName))
+            reported?(.failed)
+            return
+        }
         apply(.approvalResolved(requestID: approval.requestID))
         let result: JSONValue = .object(["choice": .string(choice.rawValue), "all": .bool(false)])
-        sendAnswer(result, to: requestID, about: approval.summary, roster: roster)
+        sendAnswer(result, to: requestID, about: approval.summary, roster: roster, landed: landed, again: again, reported: reported)
     }
 
     /// Sends the person's answer to request `id` and keeps it until an attach shows Hermes has it
     /// (`AnswerLedger`): with no socket to send it on, it goes as soon as the chat is attached again,
     /// to that request only, if Hermes still waits for it.
-    private func sendAnswer(_ result: JSONValue, to id: String, about summary: String, roster: BotRoster) {
+    /// `landed` runs once the answer went out; `again` is the banner's Try Again when it didn't.
+    /// `reported` hears what became of it, for a Needs You row that sent it.
+    private func sendAnswer(_ result: JSONValue, to id: String, about summary: String, roster: BotRoster,
+                            landed: (@MainActor () -> Void)? = nil, again: (@MainActor () -> Void)? = nil,
+                            reported: (@MainActor (AnswerOutcome) -> Void)? = nil) {
         // Asked as a session event: answered in the same shape, never as a server request's response.
         if sessionPrompts.owns(id) {
-            answerSessionPrompt(id, with: result, about: summary, roster: roster)
+            answerSessionPrompt(id, with: result, about: summary, roster: roster, landed: landed, again: again, reported: reported)
             return
         }
         answers.record(id: id, result: result, summary: summary)
@@ -7162,12 +7816,19 @@ extension ConversationModel {
                 if !markNotSent(id, .answeredElsewhere) {
                     addReceipt(String(localized: "Not sent · already answered on another device"), symbol: "info.circle")
                 }
+                reported?(.answeredElsewhere)
                 return
             }
             let sent = await roster.respond(to: id, result: result)
             answers.finishSending(id, sent: sent)
-            if !sent, answers.holds(id) {
-                addReceipt(String(localized: "Your answer goes to \(gatewayName) when it's back"), symbol: "clock")
+            if sent {
+                landed?()
+                reported?(.landed)
+            } else if answers.holds(id) {
+                addQueuedReceipt(for: id)
+                reported?(.queued)
+            } else {
+                reported?(.failed)
             }
         }
     }
@@ -7175,37 +7836,58 @@ extension ConversationModel {
     /// Answers a Hermes Agent 0.23 session prompt with `approval.respond` or `clarify.respond`, by
     /// its id and generation. Answered elsewhere or in an ended generation settles the card
     /// quietly; an answer Hermes refused or never got raises the card again to be answered.
-    private func answerSessionPrompt(_ id: String, with result: JSONValue, about summary: String, roster: BotRoster) {
-        // The banners show these sentences as written; `.invalidResponse` would wrap them as a reply
-        // the app doesn't understand.
-        let notConnected = String(localized: "\(gatewayName) isn't connected, so that didn't go. Answer again when it's back.")
-        guard let runtime = runtimeSessionID, let call = sessionPrompts.answer(id, result: result, sessionID: runtime) else {
-            banner = .server(status: 0, code: nil, message: notConnected)
+    private func answerSessionPrompt(_ id: String, with result: JSONValue, about summary: String, roster: BotRoster,
+                                     landed: (@MainActor () -> Void)?, again: (@MainActor () -> Void)?,
+                                     reported: (@MainActor (AnswerOutcome) -> Void)?) {
+        // A Bot's session is found by its profile; without it the answer comes back `not_found`.
+        guard let runtime = runtimeSessionID,
+              let call = sessionPrompts.answer(id, result: result, sessionID: runtime, profile: gatewayProfile) else {
+            showBanner(.answerNotSent(gateway: gatewayName))
+            reported?(.failed)
             return
         }
         Task {
             let outcome: SessionPromptOutcome
+            var failure: (any Error)?
             do {
                 outcome = SessionPrompts.outcome(result: try await roster.request(call.method, call.params))
             } catch {
+                failure = error
                 outcome = SessionPrompts.outcome(error: error)
             }
-            if let card = sessionPrompts.finish(call, outcome: outcome) { raise(card) }
+            let card = sessionPrompts.finish(call, outcome: outcome)
+            if let card { raise(card) }
             switch outcome {
             case .resolved:
-                break
+                landed?()
+                reported?(.landed)
             case .answeredElsewhere:
                 if !markNotSent(id, .answeredElsewhere) {
                     addReceipt(String(localized: "Not sent · already answered on another device"), symbol: "info.circle")
                 }
+                reported?(.answeredElsewhere)
             case .stoppedWaiting:
                 if !markNotSent(id, .stoppedWaiting) {
                     addReceipt(String(localized: "Hermes stopped waiting before your answer got there · \(summary)"), symbol: "clock")
                 }
+                reported?(.stoppedWaiting)
+            case .notWaiting:
+                // The session is gone or moved on: the card stays down rather than asking again.
+                if !markNotSent(id, .stoppedWaiting) {
+                    addReceipt(String(localized: "Hermes isn't waiting on this answer any more · \(summary)"), symbol: "clock")
+                }
+                reported?(.stoppedWaiting)
             case .refused(let message):
-                banner = .server(status: 0, code: nil, message: message)
+                // Hermes's own words, with invisible characters shown, never red (`docs/chat.md` §4d).
+                let shown = Problem.answerRefused(message)
+                if card != nil, let again { showBanner(shown, retry: again) } else { showBanner(shown.withoutButtons) }
+                reported?(.failed)
             case .notSent:
-                banner = .server(status: 0, code: nil, message: notConnected)
+                // The real cause, not always the connection (`docs/errors.md` §8.4 approve.blamedConnection).
+                let cause = failure.map { problem($0, .backend) } ?? .answerNotSent(gateway: gatewayName)
+                let shown = Problem.answerFailed(cause)
+                if card != nil, let again { showBanner(shown, retry: again) } else { showBanner(shown.withoutButtons) }
+                reported?(.failed)
             }
         }
     }
@@ -7292,7 +7974,7 @@ extension ConversationModel {
             replayRuntime = nil
             var replay: EventReplay?
             if live != nil, let roster = gatewayRoster, let runtime = runtimeSessionID, runtime == previous,
-               let result = try? await roster.request("session.events.since", cursor.sinceParams(sessionID: runtime)) {
+               let result = await quietly("session.events.since", { try await eventsSince(cursor, runtime: runtime, on: roster) }) {
                 replay = EventReplay(result, runtime: runtime, sentEpoch: cursor.epoch)
             }
             let held = catchUpBuffer ?? []
@@ -7315,7 +7997,7 @@ extension ConversationModel {
                 // message again could run it twice, so the card offers a reload, not a retry, and
                 // the chat reloads by itself until it shows how the turn ended.
                 failureIsRetryable = false
-                live?.markFailed(String(localized: "Couldn't reconnect to this chat. Reload to see how it ended."))
+                fail(.reattach(cause: nil))
                 settle()
                 recoverSoon()
             } else if running == false {
@@ -7471,7 +8153,7 @@ extension ConversationModel {
         }
         var replay: EventReplay?
         if running == true, let roster = gatewayRoster, let runtime = runtimeSessionID, runtime == previous,
-           let result = try? await roster.request("session.events.since", cursor.sinceParams(sessionID: runtime)) {
+           let result = await quietly("session.events.since", { try await eventsSince(cursor, runtime: runtime, on: roster) }) {
             replay = EventReplay(result, runtime: runtime, sentEpoch: cursor.epoch)
         }
         let held = catchUpBuffer ?? []
@@ -7566,6 +8248,10 @@ struct TurnFailure: Equatable {
     let message: String
     /// Whether sending the message again is safe (the failed run definitely stopped).
     let canRetry: Bool
+    /// The row under the turn (`runFailedRow`, `docs/chat.md` §2).
+    var problem: Problem
+    /// The turn it's about: its own footer leaves the failure to the row.
+    var turnID: String?
     /// The model provider's sign-in or key, or no provider at all (`docs/setup.md` §4.3).
     var provider: ProviderProblem?
     /// Hermes didn't confirm it got the message: the card offers Send Again, the person's choice
@@ -7616,6 +8302,20 @@ extension ConversationModel {
     /// A message can go now, or wait for the gateway.
     var canSendWidgetAnswer: Bool { isReachable }
 
+    /// Why a widget's answer can't go now (`docs/errors.md` §13.3 `widget.cantSend`): what keeps
+    /// Bot Mode or the gateway down, never "you're offline" for every reason.
+    var widgetNotSentLine: String {
+        let overBotMode = isBotChat || usesGateway
+        let context = workspace.map { Problem.Context($0.bot.baseURL, name: $0.bot.name, device: VoiceSetup.deviceKind) } ?? Problem.Context()
+        if overBotMode {
+            return Problem.widgetNotSent(gatewayRoster?.state.problem, botMode: true, in: context)
+        }
+        if case .failed(let error)? = workspace?.connection, let workspace {
+            return Problem.widgetNotSent(Problem.of(error, in: workspace.problemContext(for: error)), botMode: false, in: context)
+        }
+        return Problem.widgetNotSent(nil, botMode: false, in: context)
+    }
+
     /// Sends a widget's answer as Send Next, whatever the follow-up setting, and never through the
     /// composer: the draft stays as it was (§5). Offline it isn't sent at all (batches wait in the
     /// store instead).
@@ -7623,7 +8323,7 @@ extension ConversationModel {
         var answer = answer
         if answer.device == nil { answer.device = Self.widgetDevice }
         guard isReachable else {
-            workspace?.widgets.noteNotSent(answer)
+            workspace?.widgets.noteNotSent(answer, line: widgetNotSentLine)
             return
         }
         sendWidgetMessage(answer.message, answer: answer)
@@ -7633,7 +8333,7 @@ extension ConversationModel {
     func resendWidgetAnswer(_ text: String) {
         guard let answer = WidgetAnswer.parse(text) else { return }
         guard isReachable else {
-            workspace?.widgets.noteNotSent(answer)
+            workspace?.widgets.noteNotSent(answer, line: widgetNotSentLine)
             return
         }
         sendWidgetMessage(text, answer: answer)
@@ -7682,15 +8382,23 @@ extension ConversationModel {
     }
 
     /// Reads the chat's newest rows again for widget payloads, with the ones compression set aside.
-    func fetchWidgetRows(limit: Int = 30) async {
-        guard let sessionID else { return }
-        let page: SessionTranscript?
-        if botName == nil, let client = workspace?.client, !usesGateway {
-            page = try? await client.transcript(sessionID: sessionID, limit: limit, offset: 0, includeCompacted: true)
-        } else {
-            page = try? await fetchPage(sessionID, limit: limit, offset: 0)
+    /// Returns why the rows didn't read, for a widget that's still missing to say
+    /// (`docs/errors.md` §13.3 `widget.missing`); the other callers only refresh.
+    @discardableResult
+    func fetchWidgetRows(limit: Int = 30) async -> (any Error)? {
+        guard let sessionID else { return nil }
+        let page: SessionTranscript
+        do {
+            if botName == nil, let client = workspace?.client, !usesGateway {
+                page = try await client.transcript(sessionID: sessionID, limit: limit, offset: 0, includeCompacted: true)
+            } else {
+                page = try await fetchPage(sessionID, limit: limit, offset: 0)
+            }
+        } catch {
+            return error
         }
-        if let page { workspace?.widgets.ingest(messages: page.messages) }
+        workspace?.widgets.ingest(messages: page.messages)
+        return nil
     }
 
     /// Tells the plugin this chat is the app's, before its first prompt: Hermes builds a chat's

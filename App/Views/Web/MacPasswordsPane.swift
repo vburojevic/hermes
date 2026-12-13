@@ -20,6 +20,7 @@ struct MacPasswordsPane: View {
 
 private struct MacPasswordsContent: View {
     @State private var model: PasswordsModel
+    @Environment(WindowRouter.self) private var router: WindowRouter?
     @State private var selection: VaultItem.ID?
     @State private var adding: VaultItem.Kind?
     @State private var unlocking: VaultSource?
@@ -83,9 +84,15 @@ private struct MacPasswordsContent: View {
                 .padding(8)
             List(selection: $selection) {
                 if !model.hasLoaded {
-                    if let error = model.loadError {
-                        Text(error).foregroundStyle(Theme.secondaryText)
-                        Button("Try Again") { Task { await model.load() } }
+                    if let failure = model.loadFailure {
+                        HeldProblemCard(problem: failure.problem, context: failure.context) { action in
+                            if action.readsAgain {
+                                Task { await model.load() }
+                            } else if action.editsGateway {
+                                router?.sheet = .editGateway(model.workspace.bot)
+                            }
+                        }
+                        .accessibilityIdentifier("passwords.loadProblem")
                     } else {
                         SkeletonRows(count: 4)
                     }

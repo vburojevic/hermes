@@ -88,7 +88,9 @@ It sits on the steps rail where its `terminal` (or `message_agent`) call was, in
 call's step. A folded turn ("Worked for 1m 12s · 5 tools") keeps its process steps in view, on
 their rail, under the header. The step shows the name; the state with how long ("Running · 3 min",
 "Finished · 4 min", "Failed · exit 1", "Stopped · 12 min", "Stopping…"); the command (`$ …`) and
-the latest line.
+the latest line. A process that never ran says "Didn't start", one the gateway lost in a restart
+"Lost when <gateway> restarted", and a Stop that didn't go "Didn't stop · <cause>" with Stop Again
+(`docs/errors.md` §8.5).
 
 A message to another Bot (`message_agent`, `processStepMessage`) shows what it said instead of a
 command, with the speech bubbles on its node: its words, three lines with Show More (ink), and once

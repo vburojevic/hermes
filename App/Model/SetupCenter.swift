@@ -49,6 +49,8 @@ final class SetupCenter {
         var config: JSONValue?
         var gatewayRunning: Bool?
         var searchIndexRebuilding = false
+        var sessionRelay: SessionRelay?
+        var activeAgents = 0
         var providerConfigured: Bool?
         var memory: MemoryStatus?
         var curator: CuratorStatus?
@@ -86,6 +88,8 @@ final class SetupCenter {
         facts.config = reads.config
         facts.gatewayRunning = reads.gatewayRunning
         facts.searchIndexRebuilding = reads.searchIndexRebuilding
+        facts.sessionRelay = reads.sessionRelay
+        facts.device = .current
         facts.providerConfigured = reads.providerConfigured
         facts.defaultModel = workspace.defaultModelName
         facts.usableProviders = workspace.modelOptions.map { $0.usableProviders.count }
@@ -113,18 +117,10 @@ final class SetupCenter {
 
     private var botMode: GatewaySetupFacts.BotMode {
         guard let workspace, workspace.bot.backend != nil, let roster = workspace.roster else { return .notLinked }
-        // Bot Mode stopped trying (`docs/setup.md` §4.1): say why, whatever the socket's last state.
-        switch roster.stop {
-        case .refused?: return .refused(address: roster.link.displayAddress)
-        case .wrongServer?: return .wrongServer(address: roster.link.displayAddress)
-        case .tokenWithheld?, nil: break
-        }
-        switch roster.state {
-        case .online: return .online
-        case .idle, .connecting: return .connecting
-        case .signInRequired: return .signInNeeded
-        case .failed(let message): return .unreachable(message)
-        }
+        // Bot Mode's problem, the one its own views show (`docs/setup.md` §4.1,
+        // `docs/errors.md` §7.2): a sign-in, a refusal, the wrong server or no answer.
+        if let problem = roster.state.problem { return .stopped(problem) }
+        return roster.state.isOnline ? .online : .connecting
     }
 
     /// Hermes on the gateway, in the order the page lists them.
@@ -133,6 +129,7 @@ final class SetupCenter {
         return [
             GatewaySetup.access(facts),
             GatewaySetup.botMode(facts),
+            GatewaySetup.relay(facts),
             GatewaySetup.hermes(facts),
             GatewaySetup.priority(facts),
             GatewaySetup.models(facts),
@@ -154,6 +151,7 @@ final class SetupCenter {
             GatewaySetup.groupChats(facts),
             GatewaySetup.botReplies(facts),
             GatewaySetup.botScreen(facts),
+            GatewaySetup.skills(facts),
             GatewaySetup.learned(facts),
         ].compactMap { $0 }.map(shown)
     }
@@ -202,14 +200,25 @@ final class SetupCenter {
         #if os(iOS)
         let gateway = workspace?.bot.name ?? ""
         switch workspace.flatMap({ push.gatewayStates[$0.id] }) {
-        case .on(let relay?)?:
-            return SetupStatus(
-                id: Self.notificationsID, state: .limited, title: title,
-                detail: String(localized: "The relay isn't answering: \(relay)"),
-                fallback: String(localized: "Hermes reaches you while the app is open.")
-            )
-        case .on(nil)?:
+        case .on(let relay)?:
+            // A relay that's down, or that the plugin didn't report on, never reads as ready
+            // (`docs/errors.md` §13.1 push.relay).
+            if let problem = Problem.pushRelay(relay, gateway: gateway) {
+                return SetupStatus(
+                    id: Self.notificationsID, state: relay == .unknown ? .unknown : .limited, title: title,
+                    detail: [problem.message, problem.cause].compactMap(\.self).joined(separator: " "),
+                    fallback: problem.fallback
+                )
+            }
             if let partial = pluginGap(.push, title: title, id: Self.notificationsID) { return partial }
+            if push.timeSensitive == .disabled {
+                // Requests that pause Hermes wait out a Focus (`docs/errors.md` §13.1 push.timeSensitive).
+                let problem = Problem.pushTimeSensitive
+                return SetupStatus(
+                    id: Self.notificationsID, state: .limited, title: title, detail: problem.message,
+                    fallback: problem.cause, fix: .openSettings
+                )
+            }
             return SetupStatus(id: Self.notificationsID, state: .ready, title: title, detail: String(localized: "On for \(gateway)"))
         case .notInstalled?:
             return SetupStatus(
@@ -254,8 +263,8 @@ final class SetupCenter {
                 fallback: String(localized: "Hermes reaches you while the app is open."),
                 fix: SetupFix(title: String(localized: "Set Up…"))
             )
-        case .failed(let message)?:
-            return .unknown(id: Self.notificationsID, title: title, reason: message)
+        case .failed(let problem)?:
+            return .unknown(id: Self.notificationsID, title: title, reason: [problem.message, problem.cause].compactMap(\.self).joined(separator: " "))
         case .offline?:
             return .unknown(id: Self.notificationsID, title: title, reason: String(localized: "Can't reach \(gateway) to ask."))
         case .checking?, .unknown?, nil:
@@ -274,10 +283,24 @@ final class SetupCenter {
         guard let workspace else { return .checking(id: Self.widgetsID, title: title) }
         if workspace.widgets.isAvailable {
             if let partial = pluginGap(.widgets, title: title, id: Self.widgetsID) { return partial }
+            // An answer went with Face ID alone because this device's key couldn't sign
+            // (`docs/errors.md` §13.3 `widget.signer`).
+            if DeviceWidgetSigner.shared.signsWithoutKey {
+                let problem = Problem.widgetUnsigned
+                return SetupStatus(
+                    id: Self.widgetsID, state: .limited, title: title,
+                    detail: ([problem.message, problem.cause] + problem.fix).compactMap(\.self).joined(separator: " "),
+                    fallback: problem.fallback)
+            }
             return SetupStatus(id: Self.widgetsID, state: .ready, title: title, detail: String(localized: "Hermes can send cards the app draws."))
         }
         guard workspace.connection.isOnline else {
             return .unknown(id: Self.widgetsID, title: title, reason: String(localized: "Can't reach \(workspace.bot.name) to ask."))
+        }
+        // A tool list that didn't read says so with its cause: only a list that answered without
+        // the tool means the plugin is missing (`docs/errors.md` §13.3).
+        if let problem = workspace.widgets.checkFailure {
+            return .unknown(id: Self.widgetsID, title: title, reason: [problem.message, problem.cause].compactMap(\.self).joined(separator: " "))
         }
         return SetupStatus(
             id: Self.widgetsID, state: .limited, title: title,
@@ -291,7 +314,7 @@ final class SetupCenter {
 
     /// What's left when a plugin works for the gateway itself but not everywhere: missing or older
     /// in some Bots, turned off, or a restart to finish (`AppPluginStatus`, the plugins page's
-    /// words). Nil when it's current everywhere or Bot Mode can't tell.
+    /// words), or a check that failed. Nil when it's current everywhere or Bot Mode can't tell.
     private func pluginGap(_ plugin: AppPlugin, title: String, id: String) -> SetupStatus? {
         guard let model = workspace?.plugins else { return nil }
         let status = model.status(for: plugin)
@@ -315,7 +338,17 @@ final class SetupCenter {
                     : String(localized: "Where it's missing, Hermes sends lists and choices as text."),
                 docs: HermesDocs.page("user-guide/features/plugins")
             )
-        case .needsBotMode, .offline, .checking, .current, .failed:
+        case .failed(let line):
+            // A survey that couldn't be read, or a first check that didn't answer in 20 s, is
+            // Partly set up with its cause, never Ready (`docs/errors.md` §11 `plugin.gapFailed`).
+            return SetupStatus(
+                id: id, state: .limited, title: title, detail: line,
+                fallback: plugin == .push
+                    ? String(localized: "Where it's on, Hermes still reaches you.")
+                    : String(localized: "Where it's missing, Hermes sends lists and choices as text."),
+                docs: HermesDocs.page("user-guide/features/plugins")
+            )
+        case .needsBotMode, .offline, .checking, .current:
             return nil
         }
     }
@@ -327,12 +360,13 @@ final class SetupCenter {
     private(set) var pending: Set<Read> = []
 
     enum Read: Hashable {
-        case status, config, update, board, memory, curator, setup, groups, widgets, models, jobs, plugins, host, vault, screen
+        case status, relay, config, update, board, memory, curator, setup, groups, widgets, models, jobs, plugins, host, vault, screen
     }
 
     /// Statuses that wait on each read while it's out.
     private static let waiting: [Read: Set<String>] = [
-        .status: [GatewaySetup.ID.hermes, GatewaySetup.ID.tasks, GatewaySetup.ID.search, GatewaySetup.ID.board],
+        .status: [GatewaySetup.ID.hermes, GatewaySetup.ID.tasks, GatewaySetup.ID.search, GatewaySetup.ID.board, GatewaySetup.ID.relay],
+        .relay: [GatewaySetup.ID.relay],
         .config: [GatewaySetup.ID.checkpoints, GatewaySetup.ID.groupChats, GatewaySetup.ID.browser],
         .update: [GatewaySetup.ID.hermes],
         .host: [GatewaySetup.ID.priority],
@@ -378,6 +412,17 @@ final class SetupCenter {
         if checking == task { checking = nil }
     }
 
+    /// Check Again, as the person asks it anywhere in Setup: a stopped Bot Mode connects once
+    /// more first, which lifts a refused sign-in's stop, then everything is read again
+    /// (`docs/setup.md` §4.1). The checks the page runs by itself go through `check()` and never
+    /// lift the stop.
+    func checkAgain() async {
+        if let roster = workspace?.roster, botMode.checkAgainReconnects {
+            await roster.reconnectNow()
+        }
+        await check()
+    }
+
     /// Whether Bot Mode was connected when the last check started.
     @ObservationIgnored private var checkedConnected = false
 
@@ -397,7 +442,8 @@ final class SetupCenter {
         }
         let profile = workspace.bot.profileName
         let roster = workspace.roster?.isConnected == true ? workspace.roster : nil
-        pending = roster == nil ? [.models, .jobs] : Set(Self.waiting.keys)
+        let linked = workspace.roster
+        pending = roster == nil ? (linked == nil ? [.models, .jobs] : [.models, .jobs, .relay]) : Set(Self.waiting.keys).subtracting([.relay])
         let gateway = workspace.client
         var reads: [Task<Void, Never>] = [
             Task { await self.read(.models) { await workspace.loadModelOptions() } },
@@ -415,6 +461,7 @@ final class SetupCenter {
                     self.reads.version = status?.version
                     self.reads.gatewayRunning = status?.gatewayRunning
                     self.reads.searchIndexRebuilding = status?.searchIndexRebuilding ?? false
+                    self.landRelay(status)
                 },
                 Task {
                     self.reads.config = await self.read(.config) { try? await client.config(profile: profile) }
@@ -478,12 +525,44 @@ final class SetupCenter {
                     self.reads.botScreen = status.map(BotScreenStatus.init(json:))
                 },
             ]
+        } else if let linked {
+            // Bot Mode isn't connected, maybe because the gateway its chats run on isn't running
+            // (4513): `/api/status` still answers, and says where chats stand (`docs/setup.md`
+            // §4.25).
+            let client = linked.backendClient
+            reads.append(Task { self.landRelay(await self.read(.relay) { try? await client.status() }) })
         }
         // Voice keeps its own statuses (`docs/voice.md` §6.1), Can't check without Bot Mode.
         reads.append(Task { await workspace.voiceSetup.checkSetup() })
         for read in reads { await read.value }
         pending = []
         hasChecked = true
+    }
+
+    @ObservationIgnored private var relayWatch: Task<Void, Never>?
+
+    /// `/api/status` is back. While Hermes says its gateway is starting, the row reads it again
+    /// every 4 s until it isn't (`docs/setup.md` §4.25), up to `SessionRelay.rereadLimit` times.
+    private func landRelay(_ status: BackendStatus?) {
+        reads.sessionRelay = status?.sessionRelay
+        reads.activeAgents = status?.activeAgents ?? 0
+        guard status?.sessionRelay == .starting else {
+            relayWatch?.cancel()
+            relayWatch = nil
+            return
+        }
+        guard relayWatch == nil, let client = workspace?.roster?.backendClient else { return }
+        relayWatch = Task { [weak self] in
+            for _ in 0..<SessionRelay.rereadLimit {
+                try? await Task.sleep(for: SessionRelay.rereadEvery)
+                guard !Task.isCancelled, let status = try? await client.status() else { continue }
+                guard !Task.isCancelled, let self else { return }
+                self.reads.sessionRelay = status.sessionRelay
+                self.reads.activeAgents = status.activeAgents
+                if status.sessionRelay != .starting { break }
+            }
+            self?.relayWatch = nil
+        }
     }
 
     /// One read, cancelled after 20 s (its `try?` answers nil then), and taken off `pending`
@@ -860,8 +939,33 @@ final class SetupCenter {
         }
     }
 
-    /// Restarts the gateway (`hermes gateway restart`, which lets running chats and tasks
-    /// finish first), then follows its lines until it's back. A restart already running is the
+    /// Runs a restart, or hands back its warning when replies are running on the gateway
+    /// (`alertRestartRunning`, `docs/plugins.md` §2): every Restart Gateway goes through here, and
+    /// the view asks. `active_agents` is read fresh, waiting at most 3 s before it goes by the
+    /// last read.
+    func confirmingRestart(_ perform: @escaping @MainActor () async -> Void) async -> PendingRestart? {
+        guard let warning = RestartWarning(running: await runningReplies(), host: workspace?.bot.name ?? "") else {
+            await perform()
+            return nil
+        }
+        return PendingRestart(warning: warning, perform: perform)
+    }
+
+    private func runningReplies() async -> Int {
+        guard let client = workspace?.roster?.backendClient else { return reads.activeAgents }
+        let read = Task { try? await client.status() }
+        let timeout = Task {
+            try? await Task.sleep(for: RestartWarning.readTimeout)
+            read.cancel()
+        }
+        let status = await read.value
+        timeout.cancel()
+        if let status { reads.activeAgents = status.activeAgents }
+        return reads.activeAgents
+    }
+
+    /// Restarts the gateway (`hermes gateway restart`, which gives running chats and tasks a
+    /// short time to finish, then stops them), then follows its lines until it's back. A restart already running is the
     /// one returned. Nil without Bot Mode.
     @discardableResult
     func restartGateway() -> GatewayJob.Ref? {
@@ -930,6 +1034,8 @@ final class SetupCenter {
         restarting = nil
         priorityRead?.cancel()
         priorityRead = nil
+        relayWatch?.cancel()
+        relayWatch = nil
         checking?.cancel()
     }
 
@@ -946,4 +1052,11 @@ final class SetupCenter {
         }
         await check()
     }
+}
+
+/// A Restart Gateway waiting on the person's answer to its warning (`alertRestartRunning`).
+struct PendingRestart: Identifiable {
+    let id = UUID()
+    let warning: RestartWarning
+    let perform: @MainActor () async -> Void
 }

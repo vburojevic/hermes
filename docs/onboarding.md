@@ -214,10 +214,15 @@ Agent** (§2, as a sheet).
 - Before the key is read, the process listening on the port must be the one Hermes recorded in
   `~/.hermes/gateway.pid` (`LocalListener`, read through libproc, which only sees this user's
   processes). Anything can answer `/v1/health` on a free port, a sandboxed app that can't read
-  `~/.hermes` included, and the key runs commands on this Mac. Otherwise: "Something other than
-  Hermes Agent is answering on 127.0.0.1:8642. Quit it or restart Hermes Agent, then try again."
-- No key in the file: "Hermes Agent on this Mac has no API key yet. Set API_SERVER_KEY in
-  ~/.hermes/.env, restart it, then try again."
+  `~/.hermes` included, and the key runs commands on this Mac. Otherwise an alert titled "Another
+  app is using port 8642" says to quit it, or set API_SERVER_PORT to another port and restart
+  Hermes Agent, with Look Again (`conn.welcomeOther`, `docs/errors.md` §5.2).
+- No key in the file: "Hermes Agent on this Mac has no API key", with "Set API_SERVER_KEY in
+  Hermes's .env file, run `hermes gateway restart`, then Look Again." and Look Again
+  (`conn.welcomeNoKey`).
+- Any other failure: the alert's title is its cause's headline and its body the cause and fix,
+  from the same rows as everywhere else (`conn.welcomeAlert`), with Look Again where the row
+  has Check Again.
 - **Not running:** "Hermes Agent isn't running on this Mac", a line about `hermes gateway`, and
   **Look Again**.
 

@@ -484,6 +484,12 @@ final class InspectorModel {
     /// "Studio Mac": what the person calls the gateway.
     var gatewayMachineName: String { workspace?.bot.name ?? String(localized: "the gateway") }
 
+    /// What the Inspector's error cards are worded with: the gateway's name and its backend
+    /// (`docs/errors.md` §10.3).
+    var problemContext: Problem.Context {
+        Problem.Context(place: .backend, host: gatewayHost, port: backend?.baseURL.port, name: workspace?.bot.name, profile: profile)
+    }
+
     // MARK: What the + menu offers (only kinds with something behind them)
 
     struct Offer: Identifiable {
@@ -873,7 +879,15 @@ final class InspectorModel {
             if let roster = workspace?.roster, let runtime = conversation.runtimeSessionID {
                 var params: [String: JSONValue] = ["session_id": .string(runtime), "url": .string(url), "context": .string(context)]
                 if let cwd = workingFolder { params["cwd"] = .string(cwd) }
-                if (try? await roster.request("preview.restart", params, timeout: .seconds(20))) != nil { return }
+                do {
+                    _ = try await roster.request("preview.restart", params, timeout: .seconds(20))
+                    controller.restartProblem = nil
+                    return
+                } catch {
+                    // Hermes's helper refused or didn't answer: say why, then ask in the chat
+                    // instead (`docs/errors.md` §10.3).
+                    controller.restartProblem = Problem.previewRestart(error, in: problemContext)
+                }
             }
             conversation.sendMessage(String(localized: "\(controller.target.displayURL) doesn't load on \(device): the dev server only listens on localhost. Restart it on the same port listening on the network (0.0.0.0) so I can open it through \(host) over the tailnet. Don't open a tunnel."))
         }

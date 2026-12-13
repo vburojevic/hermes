@@ -324,6 +324,19 @@ struct RecorderReviewPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            // Why recording paused by itself: the 10-minute limit, or audio that couldn't be
+            // written (`docs/errors.md` §9.3). Keep recording is the way to try again.
+            if let note = recorder.note {
+                Label {
+                    Text([note.headline, note.cause ?? note.fallback].compactMap { $0 }.joined(separator: ". "))
+                } icon: {
+                    Image(systemName: note.id == "voice.messageLimit" ? "clock" : "exclamationmark.triangle.fill")
+                }
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Theme.warning)
+                .padding(.horizontal, 12)
+                .padding(.top, 2)
+            }
             HStack(alignment: .top, spacing: 6) {
                 TextField("No words heard. Type what you said.", text: transcript, axis: .vertical)
                     .font(.subheadline)

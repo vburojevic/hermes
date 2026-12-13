@@ -1,0 +1,215 @@
+# Hermes releases: iOS to TestFlight and the Public Beta, the Mac as a notarized DMG with its Sparkle
+# appcast, and the source tag, GitHub release and CHANGELOG. What a release does is
+# Scripts/release.sh's (docs/releasing.md); this workflow only readies a Mac and runs it.
+#
+# Started by hand only (Actions → Release → Run workflow), a dry run first. Never on a tag: the
+# release makes the tag itself at the end. Every release ships iOS and macOS together.
+#
+# Its secrets live in the `release` environment (names only; docs/releasing.md):
+#   ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY_B64                 the studio's App Store Connect key
+#   APPLE_DISTRIBUTION_CERT_BASE64 / _PASSWORD                     Apple Distribution identity
+#   DEVELOPER_ID_APPLICATION_CERT_BASE64 / _PASSWORD               Developer ID Application (G2) identity
+#   HERMES_SPARKLE_ED_PRIVATE_KEY                                  Sparkle's EdDSA key
+#   HERMES_GITHUB_TOKEN                                            releases, the tag and the CHANGELOG push (release only)
+# One step writes each into an owner-only file; release.sh reads them from there and nothing else
+# in the job sees them, so no secret sits in the environment xcodebuild prints.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Dry run signs, notarizes and packages and publishes nothing. Release ships TestFlight, the Public Beta, the Mac DMG and Sparkle, the tag and CHANGELOG.'
+        type: choice
+        options: [dry-run, release]
+        default: dry-run
+        required: true
+      build_number:
+        description: 'Build number to reuse (yyMMddHHmm); empty makes a new one'
+        type: string
+        required: false
+        default: ''
+
+# Reading the run's own record (its creation time) is all the job token can do besides the checkout.
+permissions:
+  contents: read
+  actions: read
+
+# One release at a time: App Store Connect refuses a build number twice and GitHub a tag twice.
+concurrency:
+  group: hermes-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release (iOS + Mac)
+    runs-on: xcode-27
+    environment: release
+    # Archives take about 30 minutes, each notarization up to 45 and the Public Beta wait up to 60.
+    timeout-minutes: 300
+    env:
+      XCODE_APP: /Applications/Xcode_27.2.app
+      XCODEGEN_VERSION: 2.49.1
+      XCODEGEN_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
+      ASC_VERSION: 5.10.0
+      ASC_SHA256: 65ec014b988fb9d2160cdbe60792a1470a7cba9572bccb240a0fcd81ae93ad1a
+    steps:
+      # Full history and tags: the release notes run from the previous tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: What to release
+        id: what
+        env:
+          MODE: ${{ inputs.mode }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$MODE" in
+            dry-run|release) ;;
+            *) echo "::error::Mode is '$MODE'; it's dry-run or release."; exit 2 ;;
+          esac
+          if [ -z "$BUILD_NUMBER" ]; then
+            # From the run's creation time, which a re-run keeps: a re-run ships under the same
+            # number, so App Store Connect and the tag refuse it rather than ship twice.
+            created="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)"
+            BUILD_NUMBER="$(python3 -I -c 'import sys, datetime; print(datetime.datetime.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ").strftime("%y%m%d%H%M"))' "$created")"
+          fi
+          [[ "$BUILD_NUMBER" =~ ^[0-9]{10}$ ]] || { echo "::error::The build number '$BUILD_NUMBER' isn't yyMMddHHmm."; exit 2; }
+          git fetch --quiet origin main
+          if [ "$MODE" = release ]; then
+            # A release ships only what main has: the tag and the CHANGELOG commit are made from it.
+            [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::A release builds main, not '$GITHUB_REF'. A dry run can build any branch."; exit 2; }
+            git merge-base --is-ancestor HEAD origin/main || { echo "::error::$(git rev-parse --short HEAD) isn't on origin/main."; exit 2; }
+          fi
+          echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "$MODE · iOS + macOS · build $BUILD_NUMBER · $GITHUB_REF_NAME at $GITHUB_SHA"
+
+      - name: Select Xcode 27.2
+        run: |
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          swift --version
+          df -h /
+
+      # Two archives, two exports, a DMG and the test run need room; the image's older Xcodes give it.
+      - name: Free disk space
+        run: |
+          free_gb() { df -g / | awk 'NR == 2 {print $4}'; }
+          echo "free: $(free_gb) GB"
+          if [ "$(free_gb)" -lt 30 ]; then
+            # Xcode 27.0 lives in Xcode_27.app (Xcode_27.0.app is a link to it); never the selected one.
+            keep="$(cd "$XCODE_APP" && pwd -P)"
+            for app in /Applications/Xcode_27.app /Applications/Xcode_27.1.app; do
+              [ -d "$app" ] && [ ! -L "$app" ] || continue
+              [ "$(cd "$app" && pwd -P)" != "$keep" ] || continue
+              sudo rm -rf "$app"
+              echo "removed $app"
+            done
+            echo "free: $(free_gb) GB"
+          fi
+
+      - name: Release tools
+        run: |
+          tools="$RUNNER_TEMP/release-tools"
+          mkdir -p "$tools"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          # The vendor's arm64 build of a pinned asc, checked against the SHA-256 its release
+          # publishes (asc_<version>_checksums.txt): the same pin as the studio's other releases.
+          curl -fsSL --retry 3 --max-time 300 -o "$tools/asc" \
+            "https://github.com/rudrankriyam/App-Store-Connect-CLI/releases/download/$ASC_VERSION/asc_${ASC_VERSION}_macOS_arm64"
+          echo "$ASC_SHA256  $tools/asc" | shasum -a 256 -c -
+          chmod 755 "$tools/asc"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+          echo "$tools" >> "$GITHUB_PATH"
+
+      - name: Check the tools
+        run: |
+          [ "$(command -v asc)" = "$RUNNER_TEMP/release-tools/asc" ] || { echo "::error::PATH finds asc at '$(command -v asc)', not the pinned copy."; exit 1; }
+          case "$(asc --version 2>&1 || true)" in
+            "$ASC_VERSION"*) echo "asc $ASC_VERSION (pinned, sum verified)" ;;
+            *) echo "::error::The pinned asc doesn't report $ASC_VERSION."; exit 1 ;;
+          esac
+          missing=()
+          for tool in xcodebuild xcrun xcodegen python3 jq gh curl git security codesign diskutil; do
+            command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+          done
+          [ -x /opt/homebrew/opt/openssl@3/bin/openssl ] || [ -x /opt/homebrew/bin/openssl ] || missing+=("openssl@3")
+          [ ${#missing[@]} -eq 0 ] || { echo "::error::This runner is missing: ${missing[*]}."; exit 1; }
+          echo "$(xcodegen --version) · $(gh --version | head -1) · $(jq --version)"
+
+      # Each secret into its own owner-only file in an owner-only folder; only that folder's path
+      # reaches release.sh, which masks every line it reads and shreds the folder when it exits.
+      - name: Prepare release secrets
+        env:
+          MODE: ${{ inputs.mode }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_B64: ${{ secrets.ASC_PRIVATE_KEY_B64 }}
+          APPLE_DISTRIBUTION_CERT_BASE64: ${{ secrets.APPLE_DISTRIBUTION_CERT_BASE64 }}
+          APPLE_DISTRIBUTION_CERT_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_CERT_PASSWORD }}
+          DEVELOPER_ID_APPLICATION_CERT_BASE64: ${{ secrets.DEVELOPER_ID_APPLICATION_CERT_BASE64 }}
+          DEVELOPER_ID_APPLICATION_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_APPLICATION_CERT_PASSWORD }}
+          HERMES_SPARKLE_ED_PRIVATE_KEY: ${{ secrets.HERMES_SPARKLE_ED_PRIVATE_KEY }}
+          HERMES_GITHUB_TOKEN: ${{ secrets.HERMES_GITHUB_TOKEN }}
+        run: |
+          dir="$RUNNER_TEMP/hermes-release-secrets"
+          rm -rf "$dir"
+          (umask 077 && mkdir "$dir")
+          names=(ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY_B64
+            APPLE_DISTRIBUTION_CERT_BASE64 APPLE_DISTRIBUTION_CERT_PASSWORD
+            DEVELOPER_ID_APPLICATION_CERT_BASE64 DEVELOPER_ID_APPLICATION_CERT_PASSWORD
+            HERMES_SPARKLE_ED_PRIVATE_KEY)
+          [ "$MODE" = release ] && names+=(HERMES_GITHUB_TOKEN)
+          missing=()
+          for name in "${names[@]}"; do
+            if [ -z "${!name}" ]; then missing+=("$name"); continue; fi
+            (umask 077 && printf '%s' "${!name}" > "$dir/$name")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::The release environment is missing: ${missing[*]} (docs/releasing.md)."
+            exit 1
+          fi
+          echo "HERMES_CI_SECRETS_DIR=$dir" >> "$GITHUB_ENV"
+          echo "${#names[@]} secrets ready"
+
+      - name: Scripts/release.sh
+        env:
+          MODE: ${{ inputs.mode }}
+          BUILD_NUMBER: ${{ steps.what.outputs.build_number }}
+        run: |
+          flags=(--build-number "$BUILD_NUMBER")
+          [ "$MODE" = dry-run ] && flags=(--dry-run "${flags[@]}")
+          echo "Scripts/release.sh ${flags[*]}"
+          exec Scripts/release.sh "${flags[@]}"
+
+      - name: Shred the release secrets
+        if: always()
+        run: |
+          dir="$RUNNER_TEMP/hermes-release-secrets"
+          [ -d "$dir" ] || exit 0
+          find "$dir" -type f -exec rm -P -f {} +
+          rm -rf "$dir"
+          echo "shredded"
+
+      # What the run said and made. Never the work folder, the export options or the archives.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: hermes-release-${{ steps.what.outputs.build_number || github.run_id }}
+          if-no-files-found: ignore
+          retention-days: 30
+          path: |
+            build/release/*/*.log
+            build/release/*/validate-iOS.json
+            build/release/*/notary-*.json
+            build/release/*/appcast.xml
+            build/release/*/whats-new.txt
+            build/release/*/release-notes.md
+            build/release/*/public-testflight.json
+            build/release/*/Hermes-*.dmg

@@ -15,21 +15,22 @@ final class ScreenController {
         case idle
         case connecting
         case live
-        /// Closed, and why (4000 control taken, 4001 desktop gone, a refusal).
-        case closed(String)
+        /// Closed, and why (4000 control taken, 4001 desktop gone, a refusal), as its
+        /// `docs/errors.md` §10.3 row.
+        case closed(Problem)
     }
 
     @ObservationIgnored private weak var inspector: InspectorModel?
     private(set) var status: BotScreenStatus?
     /// Starting the screen (`display.start`), and why it didn't.
     private(set) var isStarting = false
-    var startError: String?
+    var startError: Problem?
     private(set) var phase = Phase.idle
     private(set) var image: CGImage?
     private(set) var size = CGSize.zero
     private(set) var desktopName = ""
     private(set) var isChangingLease = false
-    var leaseError: String?
+    var leaseError: Problem?
 
     @ObservationIgnored private var viewerID: String?
     @ObservationIgnored private var socket: URLSessionWebSocketTask?
@@ -72,8 +73,12 @@ final class ScreenController {
 
     func refreshStatus() async {
         guard let roster = inspector?.workspace?.roster else { return }
-        guard let result = try? await roster.request("display.status", profileParams, timeout: .seconds(15)) else { return }
-        apply(status: result)
+        do {
+            apply(status: try await roster.request("display.status", profileParams, timeout: .seconds(15)))
+        } catch {
+            // The tab then tries to connect anyway, and that failure says why (`insp.screenSilent`).
+            ConnectionLog.logger.error("screen status: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
+        }
     }
 
     /// `display.lease`, broadcast to every client when control moves.
@@ -96,7 +101,7 @@ final class ScreenController {
             apply(status: result)
             startError = nil
         } catch {
-            startError = error.localizedDescription
+            startError = Problem.screenStart(error, in: problemContext)
             await refreshStatus()
             return
         }
@@ -123,7 +128,7 @@ final class ScreenController {
             leaseChanged(result)
             leaseError = nil
         } catch {
-            leaseError = error.localizedDescription
+            leaseError = Problem.screenLease(error, taking: true, in: problemContext)
         }
     }
 
@@ -139,8 +144,12 @@ final class ScreenController {
             leaseChanged(result)
             leaseError = nil
         } catch {
-            leaseError = error.localizedDescription
+            leaseError = Problem.screenLease(error, taking: false, in: problemContext)
         }
+    }
+
+    private var problemContext: Problem.Context {
+        inspector?.problemContext ?? Problem.Context(place: .backend)
     }
 
     // MARK: The stream
@@ -151,7 +160,11 @@ final class ScreenController {
 
     func connect() async {
         guard phase != .connecting, phase != .live else { return }
-        guard let roster = inspector?.workspace?.roster, let backend = inspector?.backend else { return }
+        guard let roster = inspector?.workspace?.roster, let backend = inspector?.backend else {
+            // Without Bot Mode there's no screen to open, and a spinner would wait forever.
+            phase = .closed(.screenWithoutBotMode(in: problemContext))
+            return
+        }
         attempts += 1
         let attempt = attempts
         phase = .connecting
@@ -161,7 +174,7 @@ final class ScreenController {
             let observed = try await roster.request("display.observe", params, timeout: .seconds(20))
             guard attempt == attempts else { return }
             guard let ticket = observed["ticket"]?.stringValue else {
-                phase = .closed(String(localized: "The gateway didn't open the screen."))
+                phase = .closed(.screenNotOpened(in: problemContext))
                 return
             }
             viewerID = observed["viewer_id"]?.stringValue ?? viewerID
@@ -174,7 +187,7 @@ final class ScreenController {
             open(socket)
         } catch {
             guard attempt == attempts else { return }
-            phase = .closed(error.localizedDescription)
+            phase = .closed(.screenClosed(error, in: problemContext))
             // Refused because it isn't running: the tab says so, with Start Screen.
             await refreshStatus()
         }
@@ -217,7 +230,7 @@ final class ScreenController {
             case .updateDone:
                 drew = true
             case .failed(let reason):
-                phase = .closed(reason)
+                phase = .closed(.screenClosed(reason: reason))
                 socket?.cancel(with: .normalClosure, reason: nil)
             default:
                 framebuffer.apply(event)
@@ -232,21 +245,21 @@ final class ScreenController {
         socket = nil
         switch code {
         case 4000:
-            phase = .closed(String(localized: "Someone else took control of the screen."))
+            phase = .closed(.screenCloseCode(code, in: problemContext))
         case 4001:
             // The tab shows Start Screen in its place.
             status?.running = false
-            phase = .closed(String(localized: "Hermes's screen stopped."))
+            phase = .closed(.screenCloseCode(code, in: problemContext))
         case 4401 where !retriedTicket:
             // The ticket expired on the way: ask for another once.
             retriedTicket = true
             phase = .idle
             Task { await connect() }
         case 4403:
-            phase = .closed(String(localized: "The gateway doesn't allow viewing its screen from here."))
+            phase = .closed(.screenCloseCode(code, in: problemContext))
         default:
             if case .closed = phase { return }
-            phase = .closed(String(localized: "The screen disconnected."))
+            phase = .closed(.screenCloseCode(code, in: problemContext))
         }
     }
 

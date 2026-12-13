@@ -86,7 +86,7 @@ private struct ProcessList: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(running) { process in
-                        ProcessRow(process: process, botName: { conversation.botTitle($0) }) {
+                        ProcessRow(process: process, botName: { conversation.botTitle($0) }, gateway: conversation.gatewayName) {
                             conversation.stopProcess(process.id)
                         } open: {
                             withAnimation(.smooth(duration: 0.25)) { inspector.terminalOpenRow = process.id }
@@ -118,7 +118,7 @@ private struct ProcessList: View {
                         .padding(.bottom, 2)
                         .accessibilityAddTraits(.isHeader)
                         ForEach(finished) { process in
-                            ProcessRow(process: process, botName: { conversation.botTitle($0) }, stop: {}) {
+                            ProcessRow(process: process, botName: { conversation.botTitle($0) }, gateway: conversation.gatewayName, stop: {}) {
                                 inspector.terminalPage = process.id
                             }
                             .onAppear { conversation.markProcessSeen(process.id) }
@@ -146,6 +146,8 @@ private struct ProcessList: View {
 private struct ProcessRow: View {
     let process: BackgroundProcess
     let botName: (String) -> String?
+    /// The gateway it ran on, for "Lost when Studio restarted".
+    var gateway: String?
     let stop: () -> Void
     let open: () -> Void
 
@@ -213,6 +215,8 @@ private struct ProcessRow: View {
         case .running:
             if process.isStopping {
                 parts.append(String(localized: "Stopping…"))
+            } else if process.stopFailure != nil {
+                parts.append(process.stateLabel(now: now))
             } else if let time = process.duration(now: now) {
                 parts.append(String(localized: "Running \(BackgroundProcess.durationText(time))"))
             } else {
@@ -224,7 +228,7 @@ private struct ProcessRow: View {
             parts.append(process.finishedAt.map { String(localized: "Finished \(Formatting.relativePhrase($0, now: now))") } ?? String(localized: "Finished"))
             if let latest = process.latestLine(botName: botName) { parts.append(latest) }
         case .failed:
-            parts.append(process.stateLabel(now: now))
+            parts.append(process.stateLabel(now: now, gateway: gateway))
             if let latest = process.latestLine(botName: botName) { parts.append(latest) }
         case .stopped:
             parts.append(process.finishedAt.map { String(localized: "Stopped \(Formatting.relativePhrase($0, now: now))") } ?? String(localized: "Stopped"))
@@ -291,7 +295,7 @@ private struct ProcessPage: View {
             .buttonStyle(.borderless)
             .foregroundStyle(Theme.secondaryText)
             if let process {
-                ProcessHeader(process: process) { conversation.stopProcess(process.id) }
+                ProcessHeader(process: process, gateway: conversation.gatewayName) { conversation.stopProcess(process.id) }
                 OutputView(lines: process.output.lastLines(400))
                     .layoutPriority(1)
                 HStack(spacing: 8) {
@@ -327,6 +331,7 @@ private struct ProcessPage: View {
 /// `processHeader`: the state, the name and command, how long, where, pid, and Stop.
 private struct ProcessHeader: View {
     let process: BackgroundProcess
+    var gateway: String?
     let stop: () -> Void
 
     var body: some View {
@@ -368,7 +373,7 @@ private struct ProcessHeader: View {
 
     /// "Running 12 min · ~/Code/hermes-site · pid 48213", "Finished 9 min ago · exit 0".
     private func detail(now: Date) -> String {
-        var parts = [process.stateLabel(now: now)]
+        var parts = [process.stateLabel(now: now, gateway: gateway)]
         if let cwd = process.cwd { parts.append(ProcessNaming.shortenPaths(cwd)) }
         if process.isRunning, let pid = process.pid { parts.append("pid \(pid)") }
         if process.state == .finished, let code = process.exitCode { parts.append("exit \(code)") }
@@ -421,11 +426,20 @@ struct ScreenTabView: View {
     var body: some View {
         Group {
             if let setup = shownSetup {
-                // Not running, not installed, or no screen on this host (`docs/setup.md` §4.21).
-                SetupMessage(status: setup, symbol: InspectorTab.Kind.screen.symbol,
-                             check: { await screen.refreshStatus(); await connectIfRunning() },
-                             fix: { Task { await screen.start() } })
-                    .background(Theme.canvas)
+                // Not running, not installed, or no screen on this host (`docs/setup.md` §4.21),
+                // under why Start Screen was refused when it was (`docs/errors.md` §10.3).
+                VStack(spacing: 0) {
+                    if let problem = screen.startError {
+                        HeldProblemCard(problem: problem, context: inspector.problemContext)
+                            .frame(maxWidth: 520)
+                            .padding([.horizontal, .top], 16)
+                            .accessibilityIdentifier("inspector.screenProblem")
+                    }
+                    SetupMessage(status: setup, symbol: InspectorTab.Kind.screen.symbol,
+                                 check: { await screen.refreshStatus(); await connectIfRunning() },
+                                 fix: { Task { await screen.start() } })
+                }
+                .background(Theme.canvas)
             } else {
                 live
             }
@@ -437,12 +451,11 @@ struct ScreenTabView: View {
         .onDisappear { screen.disconnect() }
     }
 
-    /// The setup in place of the screen while it doesn't run, with Hermes's words when Start
-    /// Screen was refused. Nothing while it starts, so the spinner shows.
+    /// The setup in place of the screen while it doesn't run. Nothing while it starts, so the
+    /// spinner shows.
     private var shownSetup: SetupStatus? {
-        guard !screen.isStarting, screen.phase != .live, var setup = screen.setup else { return nil }
-        if let error = screen.startError { setup.detail = error }
-        return setup
+        guard !screen.isStarting, screen.phase != .live else { return nil }
+        return screen.setup
     }
 
     /// Without a status (no answer), it tries anyway and shows why it couldn't.
@@ -474,7 +487,7 @@ struct ScreenTabView: View {
                 } else {
                     placeholder
                 }
-                // Closed over the last frame: why, and Reconnect.
+                // Closed over the last frame: why, and Try Again.
                 if screen.image != nil, case .closed = screen.phase {
                     Theme.mediaDim
                     placeholder
@@ -482,9 +495,17 @@ struct ScreenTabView: View {
                 LinearGradient(colors: [.clear, Theme.mediaDim], startPoint: .top, endPoint: .bottom)
                     .frame(height: 120)
                     .allowsHitTesting(false)
-                ScreenBar(screen: screen, typing: $typing)
-                    .padding(.bottom, 16)
-                    .padding(.horizontal, 16)
+                VStack(spacing: 10) {
+                    // Take Control or Hand Back refused, and why (`docs/errors.md` §10.3).
+                    if let problem = screen.leaseError {
+                        HeldProblemCard(problem: problem, context: inspector.problemContext)
+                            .frame(maxWidth: 420)
+                            .accessibilityIdentifier("inspector.screenLeaseProblem")
+                    }
+                    ScreenBar(screen: screen, typing: $typing)
+                }
+                .padding(.bottom, 16)
+                .padding(.horizontal, 16)
                 if screen.personInControl {
                     ScreenKeyInput(screen: screen, isActive: $typing)
                         .frame(width: 1, height: 1)
@@ -504,16 +525,18 @@ struct ScreenTabView: View {
     @ViewBuilder
     private var placeholder: some View {
         switch screen.phase {
-        case .closed(let reason):
-            VStack(spacing: 10) {
-                Text(reason)
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.85))
-                    .multilineTextAlignment(.center)
-                Button("Reconnect") { Task { await screen.connect() } }
-                    .glassButton()
+        case .closed(let problem):
+            // Why it closed, and Try Again where reconnecting can help (`docs/errors.md` §10.3).
+            ScrollView {
+                HeldProblemCard(problem: problem, context: inspector.problemContext) { action in
+                    if action == .tryAgain { Task { await screen.connect() } }
+                }
+                .frame(maxWidth: 420)
+                .padding(24)
+                .frame(maxWidth: .infinity)
             }
-            .padding(24)
+            .defaultScrollAnchor(.center)
+            .accessibilityIdentifier("inspector.screenProblem")
         default:
             Spinner(size: .regular).tint(.white)
         }
@@ -561,9 +584,6 @@ private struct ScreenBar: View {
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if let error = screen.leaseError {
-                Text(error).font(.caption).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
-            }
             Button {
                 Task {
                     if screen.personInControl { await screen.handBack() } else { await screen.takeControl(); typing = true }
@@ -596,7 +616,7 @@ private struct ScreenBar: View {
             return String(localized: "Live · Hermes is in control")
         case .connecting: return String(localized: "Connecting…")
         case .idle: return String(localized: "Not connected")
-        case .closed(let reason): return reason
+        case .closed(let problem): return problem.headline
         }
     }
 }

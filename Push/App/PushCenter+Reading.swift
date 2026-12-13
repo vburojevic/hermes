@@ -200,6 +200,8 @@ extension PushCenter {
     /// A gateway's waiting reads, kept on the device so a quit doesn't lose them.
     private func readQueue(_ id: UUID) -> PushReadQueue {
         if let queue = readQueues[id] { return queue }
+        // A queue an older build wrote in another shape starts empty: those reads are marked again
+        // the next time the chats are opened, and nothing a person sees depends on them.
         let kept = UserDefaults.standard.data(forKey: Self.readQueueKey(id)).flatMap { try? JSONDecoder().decode(PushReadQueue.self, from: $0) }
         let queue = kept ?? PushReadQueue()
         readQueues[id] = queue
@@ -212,6 +214,7 @@ extension PushCenter {
         if queue.isEmpty {
             UserDefaults.standard.removeObject(forKey: Self.readQueueKey(id))
         } else if let data = try? JSONEncoder().encode(queue) {
+            // Encoding plain Codable values doesn't fail; the queue in memory is what sends anyway.
             UserDefaults.standard.set(data, forKey: Self.readQueueKey(id))
         }
     }

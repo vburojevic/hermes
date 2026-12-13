@@ -16,11 +16,14 @@ final class ChangesModel {
     }
     private(set) var list: ReviewList?
     private(set) var isLoading = false
-    private(set) var loadError: String?
+    /// Why the list didn't load; never shown as "no changes" (`docs/errors.md` §10.3).
+    private(set) var loadProblem: Problem?
     var selectedFile: String? {
         didSet { if selectedFile != oldValue { Task { await loadDiff() } } }
     }
     private(set) var diff: String?
+    /// Why the selected file's diff didn't load (insp.changesDiff).
+    private(set) var diffProblem: Problem?
     private(set) var git: GitWorkingTree?
     private(set) var ship: ShipInfo?
     private(set) var gitHub: GitHubAuth?
@@ -29,7 +32,10 @@ final class ChangesModel {
     private(set) var isDrafting = false
     private(set) var draftedByHermes = false
     private(set) var isShipping = false
-    var shipError: String?
+    /// Why staging, drafting, committing or the pull request failed (insp.changesShip).
+    var shipProblem: Problem?
+    /// What to do before Hermes can draft the message: not a failure, so no card.
+    var shipNote: String?
     /// The pull request just made, to open.
     private(set) var pullRequestURL: URL?
     /// Files staged or unstaged here while the call runs.
@@ -104,14 +110,14 @@ final class ChangesModel {
             } else {
                 list = try await backend.reviewList(root, scope: scope, base: base)
             }
-            loadError = nil
+            loadProblem = nil
             if selectedFile == nil || !files.contains(where: { $0.path == selectedFile }) {
                 selectedFile = files.first?.path
             } else {
                 await loadDiff()
             }
         } catch {
-            loadError = FileEditorModel.describe(error)
+            loadProblem = Problem.changesLoad(error, in: context)
         }
         git = try? await backend.gitStatus(root)
         ship = try? await backend.shipInfo(root)
@@ -121,11 +127,23 @@ final class ChangesModel {
     private func loadDiff() async {
         guard let backend = inspector?.backend, let file = selectedFile else {
             diff = nil
+            diffProblem = nil
             return
         }
         let effective: ReviewScope = scope == .lastTurn && turnBase == nil ? .uncommitted : scope
-        diff = try? await backend.reviewDiff(root, file: file, scope: effective, base: effective == .lastTurn ? turnBase : nil)
+        do {
+            diff = try await backend.reviewDiff(root, file: file, scope: effective, base: effective == .lastTurn ? turnBase : nil)
+            diffProblem = nil
+        } catch {
+            diff = nil
+            diffProblem = Problem.changesDiff(error, in: context)
+        }
     }
+
+    /// Try Again on the diff's card.
+    func reloadDiff() async { await loadDiff() }
+
+    private var context: Problem.Context { inspector?.problemContext ?? Problem.Context(place: .backend) }
 
     func toggleStaged(_ file: ReviewFile) async {
         guard let backend = inspector?.backend else { return }
@@ -137,9 +155,10 @@ final class ChangesModel {
             } else {
                 try await backend.stage(root, file: file.path)
             }
-            shipError = nil
+            shipProblem = nil
         } catch {
-            shipError = FileEditorModel.describe(error)
+            shipProblem = Problem.changesShip(
+                error, verb: file.staged ? String(localized: "unstage \(ProjectPath.lastComponent(file.path))") : String(localized: "stage \(ProjectPath.lastComponent(file.path))"), in: context)
         }
         await refresh()
     }
@@ -155,7 +174,7 @@ final class ChangesModel {
         do {
             let context = try await backend.commitContext(root)
             guard !context.diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                shipError = String(localized: "Stage a file first: Hermes drafts the message from what's staged.")
+                shipNote = String(localized: "Stage a file first: Hermes drafts the message from what's staged.")
                 return
             }
             var params: [String: JSONValue] = [
@@ -168,10 +187,11 @@ final class ChangesModel {
             if let text = result["text"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
                 message = text
                 draftedByHermes = true
-                shipError = nil
+                shipProblem = nil
+                shipNote = nil
             }
         } catch {
-            shipError = FileEditorModel.describe(error)
+            shipProblem = Problem.changesShip(error, verb: String(localized: "draft the message"), in: context)
         }
     }
 
@@ -179,7 +199,7 @@ final class ChangesModel {
 
     /// Commit and Push.
     func commitAndPush() async {
-        await shipping { backend in
+        await shipping(String(localized: "commit and push")) { backend in
             try await backend.commit(self.root, message: self.message, push: true)
             self.message = ""
             self.draftedByHermes = false
@@ -193,7 +213,7 @@ final class ChangesModel {
             pullRequestURL = url
             return
         }
-        await shipping { backend in
+        await shipping(String(localized: "create the pull request")) { backend in
             if !self.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, self.stagedCount > 0 {
                 try await backend.commit(self.root, message: self.message, push: false)
                 self.message = ""
@@ -221,15 +241,17 @@ final class ChangesModel {
         stagedCount > 0 && !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isShipping
     }
 
-    private func shipping(_ work: @escaping (BackendClient) async throws -> Void) async {
+    /// `verb` is what was asked, for the card's headline: "Couldn't commit and push".
+    private func shipping(_ verb: String, _ work: @escaping (BackendClient) async throws -> Void) async {
         guard let backend = inspector?.backend else { return }
         isShipping = true
         defer { isShipping = false }
         do {
             try await work(backend)
-            shipError = nil
+            shipProblem = nil
+            shipNote = nil
         } catch {
-            shipError = FileEditorModel.describe(error)
+            shipProblem = Problem.changesShip(error, verb: verb, in: context)
         }
         await refresh()
     }

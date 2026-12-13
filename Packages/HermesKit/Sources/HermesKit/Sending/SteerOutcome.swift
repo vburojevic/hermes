@@ -61,7 +61,10 @@ public enum SteerOutcome: Sendable, Equatable {
     /// An RPC Hermes answered with a refusal never took it; a lost answer may have.
     static func failed(_ error: any Error) -> SteerOutcome {
         switch error {
-        case is GatewayRPCError, GatewaySocket.Failure.notConnected, is CancellationError:
+        // A correction the session authority's turn couldn't be named for never went
+        // (`SessionWire.correction`).
+        case is GatewayRPCError, GatewaySocket.Failure.notConnected, GatewaySocket.Failure.missingExecutionGeneration,
+             is CancellationError:
             .nextMessage
         default:
             .unknown

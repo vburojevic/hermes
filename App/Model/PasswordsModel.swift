@@ -16,7 +16,8 @@ final class PasswordsModel {
     private(set) var items: [VaultItem] = []
     private(set) var hasLoaded = false
     private(set) var isLoading = false
-    private(set) var loadError: String?
+    /// Why the first read failed (`docs/errors.md` §14.6), with where it happened.
+    private(set) var loadFailure: (problem: Problem, context: Problem.Context)?
     /// `vault.*` answered "unknown method": a Hermes from before Passwords.
     private(set) var needsNewerHermes = false
     /// Sources with a lock or switch on its way, for their rows' spinners.
@@ -103,7 +104,7 @@ final class PasswordsModel {
         do {
             self.sources = try await sources
             self.items = try await items
-            loadError = nil
+            loadFailure = nil
             needsNewerHermes = false
             hasLoaded = true
         } catch {
@@ -111,7 +112,8 @@ final class PasswordsModel {
                 needsNewerHermes = true
                 hasLoaded = true
             } else {
-                loadError = String(localized: "Couldn't read Passwords from \(gatewayName).")
+                let context = workspace.problemContext(for: error)
+                loadFailure = (Problem.passwordsLoad(error, gateway: gatewayName, in: context), context)
             }
         }
     }
@@ -143,7 +145,8 @@ final class PasswordsModel {
         do {
             try await client.unlock(source.name, masterPassword: masterPassword)
         } catch {
-            return VaultCopy.unlockFailure(error, manager: source.displayName, gatewayName: gatewayName)
+            return VaultCopy.unlockFailure(
+                error, manager: source.displayName, gatewayName: gatewayName, in: workspace.problemContext(for: error))
         }
         await load()
         return nil
@@ -156,7 +159,8 @@ final class PasswordsModel {
         do {
             try await work(client)
         } catch {
-            message = String(localized: "\(source.displayName) didn't change: \(error.localizedDescription)")
+            let cause = Problem.changeCause(error, in: workspace.problemContext(for: error))
+            message = String(localized: "\(source.displayName) didn't change: \(cause)")
         }
         await load()
     }

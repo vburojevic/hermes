@@ -10,8 +10,13 @@ struct ServersTabSections: View {
 
     var body: some View {
         Section {
-            if let error = model.serversError, model.servers.isEmpty {
-                Text(error).foregroundStyle(Theme.secondaryText)
+            // `mcp.listFailed`: shown over a stale list too, which it says is what Hermes had last.
+            if let problem = model.serversError ?? model.presetsError {
+                PluginProblemCard(problem: problem, gateway: model.gatewayName, workspace: model.workspace) { action in
+                    if action == .checkAgain { Task { await model.load() } }
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
             }
             if !addOnly {
                 ForEach(model.servers) { server in
@@ -115,12 +120,12 @@ struct ServerDetailView: View {
                 .listRowBackground(Color.clear)
                 .accessibilityElement(children: .combine)
             }
-            if server.enabled, server.status == .failed || test?.ok == false {
+            if server.enabled, server.status == .failed || test?.failed == true, test?.answered != false {
                 Section {
                     AttentionCard(
                         tone: .danger,
                         title: String(localized: "Couldn't connect"),
-                        detail: test.map { _ in "" } ?? String(localized: "Testing to find out why…"),
+                        detail: test.map { $0.cause(gateway: model.gatewayName) } ?? String(localized: "Testing to find out why…"),
                         mono: test?.error.map { "\($0)\n(last tried \(test.map { $0.testedAt.formatted(.relative(presentation: .named)) } ?? ""))" }
                     ) {
                         if server.isFromPlugin {
@@ -146,6 +151,13 @@ struct ServerDetailView: View {
             } else if let test, test.ok {
                 Section {
                     TestResultRow(result: test, gateway: model.gatewayName)
+                }
+            } else if let test, !test.answered {
+                // Hermes didn't say whether it connected: Unknown, and a way to ask again.
+                Section {
+                    TestResultRow(result: test, gateway: model.gatewayName)
+                    Button("Test Again") { Task { await model.test(server.name) } }
+                        .disabled(model.isBusy("server:\(server.name)"))
                 }
             }
             Section {
@@ -223,30 +235,47 @@ struct TestResultRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: result.ok ? "checkmark" : "xmark")
+            Image(systemName: !result.answered ? "questionmark" : (result.ok ? "checkmark" : "xmark"))
                 .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(result.ok ? Theme.success : Theme.danger)
+                .foregroundStyle(tint)
                 .frame(width: 30, height: 30)
-                .background(result.ok ? Theme.successTint : Theme.dangerTint, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-                Text(result.ok
-                     ? (result.tools.count == 1 ? String(localized: "Connected · 1 tool") : String(localized: "Connected · \(result.tools.count) tools"))
-                     : String(localized: "Couldn't connect"))
+                Text(title)
                     .foregroundStyle(Theme.primaryText)
+                if !result.answered {
+                    Text("\(gateway) didn't say whether it connected. Test again to find out.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                } else if result.failed {
+                    Text(result.cause(gateway: gateway))
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                }
                 TimelineView(.periodic(from: .now, by: 30)) { _ in
                     Text("Tested on \(gateway) \(result.testedAt.formatted(.relative(presentation: .named)))")
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryText)
                 }
-                if !result.ok, let error = result.error {
+                if result.failed, let error = result.error {
                     Text(error)
                         .font(.caption.monospaced())
                         .foregroundStyle(Theme.danger)
+                        .textSelection(.enabled)
                 }
             }
         }
         .accessibilityElement(children: .combine)
     }
+
+    private var title: String {
+        if !result.answered { return String(localized: "Unknown") }
+        guard result.ok else { return String(localized: "Couldn't connect") }
+        return result.tools.count == 1 ? String(localized: "Connected · 1 tool") : String(localized: "Connected · \(result.tools.count) tools")
+    }
+
+    private var tint: Color { !result.answered ? Theme.warning : (result.ok ? Theme.success : Theme.danger) }
+    private var background: Color { !result.answered ? Theme.warningTint : (result.ok ? Theme.successTint : Theme.dangerTint) }
 }
 
 /// Replaces a server's key. Write-only: the field starts empty and nothing is read back.
@@ -381,6 +410,16 @@ struct AddServerSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                // `mcp.addFailed`: the add didn't go through; the sheet stays open with what was typed.
+                if let problem = model.addProblem {
+                    Section {
+                        PluginProblemCard(problem: problem, gateway: model.gatewayName, workspace: model.workspace) { action in
+                            if action == .tryAgain || action == .checkAgain { Task { await test() } }
+                        }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                    }
+                }
                 if preset == nil {
                     Section {
                         ForEach(suggestions.prefix(query.isEmpty ? 3 : 20)) { preset in
@@ -480,6 +519,7 @@ struct AddServerSheet: View {
             .searchable(text: $query, prompt: "Search the catalog")
             #endif
             .navigationTitle("Add MCP Server")
+            .onDisappear { model.addProblem = nil }
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -511,6 +551,7 @@ struct AddServerSheet: View {
         self.preset = preset
         keys = [:]
         result = nil
+        model.addProblem = nil
         // No keys to ask for: test at once.
         if preset.requires.isEmpty { Task { await test() } }
     }
@@ -519,6 +560,7 @@ struct AddServerSheet: View {
         preset = nil
         keys = [:]
         result = nil
+        model.addProblem = nil
     }
 
     private func test() async {
@@ -538,7 +580,11 @@ struct AddServerSheet: View {
         let typed = keys
         // The values leave the sheet once written; a second test needs no re-typing.
         keys = keys.mapValues { _ in "" }
-        guard let outcome = await model.addAndTest(name: serverName, preset: preset?.name, config: config, keys: typed, alreadyAdded: addedName != nil) else { return }
+        guard let outcome = await model.addAndTest(name: serverName, preset: preset?.name, config: config, keys: typed, alreadyAdded: addedName != nil) else {
+            // Nothing was added, so the keys go back in their fields for the next try.
+            keys = typed
+            return
+        }
         addedName = serverName
         result = outcome
     }

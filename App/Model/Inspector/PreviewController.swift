@@ -16,7 +16,8 @@ final class PreviewController: NSObject {
         case unreachable(host: String)
         /// A page on this device's own network (a router, a NAS): it opens once the person says so.
         case asks(host: String)
-        case failed(String)
+        /// The page didn't load, and why (`docs/errors.md` §10.3).
+        case failed(Problem)
     }
 
     @ObservationIgnored private weak var inspector: InspectorModel?
@@ -31,6 +32,9 @@ final class PreviewController: NSObject {
     private(set) var isLoading = false
     /// The URL actually loaded, after a localhost rewrite.
     private(set) var loadedURL: URL?
+    /// Why Hermes's helper couldn't restart the dev server, when Share It on the Tailnet fell
+    /// back to asking in the chat (`docs/errors.md` §10.3).
+    var restartProblem: Problem?
     /// "on Studio Mac": where a localhost page runs.
     var hostNote: String? {
         guard target.isLocalhost else { return nil }
@@ -149,7 +153,7 @@ final class PreviewController: NSObject {
         reach = .loading
         loadGeneration += 1
         guard let url = urlToLoad() else {
-            reach = .failed(String(localized: "This address can't be opened."))
+            reach = .failed(.previewBadAddress())
             return
         }
         let generation = loadGeneration
@@ -232,7 +236,7 @@ final class PreviewController: NSObject {
     private var reachNote: String {
         switch reach {
         case .unreachable(let host): "The page isn't reachable from this device: \(target.displayURL) only listens on \(host)."
-        case .failed(let message): message
+        case .failed(let problem): [problem.headline, problem.cause].compactMap(\.self).joined(separator: ": ")
         default: "The page has not finished loading. Retry in a moment."
         }
     }
@@ -392,12 +396,14 @@ extension PreviewController: WKNavigationDelegate {
         syncState(webView, loading: false)
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
-        if target.isLocalhost, nsError.domain == NSURLErrorDomain,
-           [NSURLErrorCannotConnectToHost, NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorCannotFindHost, NSURLErrorNotConnectedToInternet].contains(nsError.code) {
+        // Only a refused connection means localhost listens on the gateway machine alone.
+        // Offline, a timeout and a name that can't be found keep their own cause (§10.3).
+        if target.isLocalhost, nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCannotConnectToHost {
             reach = .unreachable(host: inspector?.gatewayMachineName ?? String(localized: "the gateway"))
             return
         }
-        reach = .failed(nsError.localizedDescription)
+        let host = (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.host() ?? loadedURL?.host()
+        reach = .failed(Problem.previewLoad(error, host: host, in: inspector?.problemContext ?? Problem.Context(place: .gateway)))
     }
 
     private func syncState(_ webView: WKWebView, loading: Bool) {

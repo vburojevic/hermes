@@ -2,6 +2,7 @@ import Foundation
 import HermesKit
 import HermesPush
 import Observation
+import os
 #if os(iOS)
 import UIKit
 #else
@@ -93,6 +94,14 @@ final class GroupRooms {
     /// service that started late (or stopped) shows (`docs/setup.md` §4.12).
     func connected() {
         availability.connected()
+        for chat in chats.values { chat.connected() }
+    }
+
+    /// Asks the gateway again which Bots it can seat (`seatable_profiles`), after Hermes refused
+    /// one that Manage Members offered.
+    func recheckCapabilities() async {
+        availability.connected()
+        await refresh()
     }
 
     /// Reads `dashboard.turn_isolation` (`GET /api/config`): on first load, and as a room opens.
@@ -297,8 +306,7 @@ final class GroupRooms {
 final class GroupChatModel {
     struct PendingApproval: Equatable {
         var memberID: String
-        var taskID: String
-        var executionGeneration: JSONValue
+        var attempt: RoomAttempt
         var requestID: String
         var request: ApprovalRequest
     }
@@ -311,7 +319,20 @@ final class GroupChatModel {
     private(set) var hasReadLog = false
     private(set) var isWorking = false
     private(set) var pendingApproval: PendingApproval?
-    private(set) var retryTask: String?
+    /// A member's turn that didn't finish, which Retry runs again.
+    private(set) var retryTask: RoomAttempt?
+    /// A member's turn that stopped partway, which Discard drops (`groups.discard`, Hermes 1.0).
+    private(set) var discardTask: RoomAttempt?
+    /// Hermes refused to discard that attempt, in its words (`groupDiscardRefused`). The tray
+    /// then offers Retry alone for it.
+    private(set) var discardRefusal: (taskID: String, message: String)?
+    /// The tools each member's reply used, by its row id (`turn.tools`, Hermes 1.0).
+    private(set) var tools: [String: RoomTools] = [:]
+    /// What each member asked its teammates and still waits on, by member id
+    /// (`bot_delivery.list`, Hermes 1.0), read while the room works.
+    private(set) var deliveries: [String: [BotDelivery]] = [:]
+    /// This Hermes has no `bot_delivery.list`: it isn't asked again until Bot Mode reconnects.
+    @ObservationIgnored private var deliveriesMissing = false
     private(set) var error: String?
     var draft = "" {
         didSet {
@@ -411,9 +432,12 @@ final class GroupChatModel {
     }
     var currentRound: Int { RoomTranscript.currentRound(events) }
 
+    /// A member of the room, or one that has left it (named in its member changes), so what a Bot
+    /// said before it left keeps its name and face.
     func member(_ id: String) -> GroupRoom.Member? {
-        room.members.first { $0.memberID == id }
+        room.members.first { $0.memberID == id } ?? formerMembers[id]
     }
+    private var formerMembers: [String: GroupRoom.Member] { RoomTranscript.formerMembers(events) }
 
     // MARK: Polling
 
@@ -464,6 +488,9 @@ final class GroupChatModel {
             if !fresh.isEmpty {
                 events += fresh
                 items = RoomTranscript.build(events)
+                if fresh.contains(where: { $0.kind == "turn.tools" || $0.kind == "message.member" }) {
+                    tools = RoomTranscript.tools(events)
+                }
                 #if DEBUG
                 if UserDefaults.standard.bool(forKey: "HERMES_SCROLL_LOG") {
                     print("GROUPLOG \(Int(Date().timeIntervalSince1970 * 1000) % 100_000)ms model \(room.id) events=\(events.count) items=\(items.count) shown=\(shownItems.count) working=\(isWorking) last=\(String(describing: items.last).prefix(60))")
@@ -485,6 +512,13 @@ final class GroupChatModel {
                     await refreshAnsweredWidgets()
                 }
                 if let name = fresh.last(where: { $0.kind == "room.renamed" })?.payload["name"]?.stringValue { room.name = name }
+                // Members changed here or on another device: the room takes Hermes's new roster,
+                // and the revision a later edit has to name.
+                if let change = fresh.last(where: { $0.kind == "room.members_changed" }) {
+                    let members = GroupRoom.members(change.payload["members"])
+                    if !members.isEmpty { room.members = members }
+                    room.revision = max(room.revision, (change.payload["expected_revision"]?.truncatedIntValue ?? room.revision - 1) + 1)
+                }
                 room.updatedAt = fresh.last?.createdAt ?? room.updatedAt
                 rooms?.touched(room)
                 rooms?.noteLine(RoomRowLine.newest(in: fresh), room: room.id, readTo: lastSeq)
@@ -492,7 +526,9 @@ final class GroupChatModel {
                 if Self.isInFront, roster.workspace?.unread.openKey == UnreadStore.groupKey(room.id) { rooms?.markRead(room.id) }
             }
             let state = try await roster.request("groups.state", ["room_id": .string(room.id)])
+            if let revision = state["room"]?["revision"]?.truncatedIntValue { room.revision = revision }
             readDriverStatus(state["driver_status"])
+            await readDeliveries()
             error = nil
         } catch {
             self.error = (error as? GatewayRPCError)?.message ?? error.localizedDescription
@@ -502,20 +538,23 @@ final class GroupChatModel {
     private func readDriverStatus(_ status: JSONValue?) {
         isWorking = (status?["working"]?.boolValue ?? false) || !RoomTranscript.isSettled(events) || pendingPosts.contains { !$0.isTaken }
         var approval: PendingApproval?
-        var retry: String?
+        var retry: RoomAttempt?
+        var discard: RoomAttempt?
         if case .array(let actions)? = status?["pending_actions"] {
             for action in actions {
                 switch action["kind"]?.stringValue {
                 case "approval":
-                    guard let taskID = action["task_id"]?.stringValue, let requestID = action["request_id"]?.stringValue,
-                          let memberID = action["member_id"]?.stringValue, let details = action["approval"],
+                    guard let attempt = RoomAttempt(action: action), let requestID = action["request_id"]?.stringValue,
+                          let memberID = attempt.memberID, let details = action["approval"],
                           let data = try? JSONEncoder().encode(details),
                           var request = try? JSONDecoder().decode(ApprovalRequest.self, from: data) else { continue }
                     // Rooms take once or deny.
                     request.choices = [.once, .deny]
-                    approval = PendingApproval(memberID: memberID, taskID: taskID, executionGeneration: action["execution_generation"] ?? .number(0), requestID: requestID, request: request)
+                    approval = PendingApproval(memberID: memberID, attempt: attempt, requestID: requestID, request: request)
                 case "retry":
-                    retry = action["task_id"]?.stringValue
+                    retry = RoomAttempt(action: action)
+                case "discard":
+                    discard = RoomAttempt(action: action)
                 default:
                     break
                 }
@@ -523,6 +562,62 @@ final class GroupChatModel {
         }
         if approval != pendingApproval { pendingApproval = approval }
         if retry != retryTask { retryTask = retry }
+        if discard != discardTask { discardTask = discard }
+        if let refused = discardRefusal?.taskID, discard?.taskID != refused, retry?.taskID != refused { discardRefusal = nil }
+    }
+
+    /// What the members at work asked their teammates (`botWaitingLine`, `deliveryRow`): read
+    /// with each quick poll while the room works, and emptied once it's quiet.
+    /// Bot Mode came back: Hermes may have been updated meanwhile, so ask it about teammates again.
+    func connected() {
+        deliveriesMissing = false
+    }
+
+    private func readDeliveries() async {
+        guard let roster, !deliveriesMissing else { return }
+        let asking = Set(thinkingMemberIDs + (activeMemberID.map { [$0] } ?? []))
+        guard isWorking, !asking.isEmpty else {
+            if !deliveries.isEmpty { deliveries = [:] }
+            return
+        }
+        var next: [String: [BotDelivery]] = [:]
+        for memberID in asking {
+            guard let member = member(memberID), !member.isPeer else { continue }
+            do {
+                let answer = try await roster.request("bot_delivery.list", ["profile": .string(member.profile)])
+                let open = BotDelivery.list(answer)
+                if !open.isEmpty { next[memberID] = open }
+            } catch let error where HermesVersionGap.isMissing(error) {
+                deliveriesMissing = true
+                return
+            } catch {
+                // A read that fails keeps what was shown until the next poll.
+                if let shown = deliveries[memberID] { next[memberID] = shown }
+            }
+        }
+        if next != deliveries { deliveries = next }
+    }
+
+    /// A teammate's name for a delivery line: the room's member, else the gateway's Bot.
+    func teammateName(_ delivery: BotDelivery) -> String {
+        room.members.first { $0.profile == delivery.target && !$0.isPeer }?.name
+            ?? roster?.profiles.first { $0.name == delivery.target }?.title
+            ?? delivery.targetHandle
+    }
+
+    /// The tray over the composer when a member's turn stopped: Retry, and Discard where the room's
+    /// pending actions offer it and Hermes hasn't refused this attempt (`failedTurnTray`).
+    var turnTray: RoomTurnTray? {
+        let refused = discardRefusal?.taskID
+        let canDiscard = refused == nil || discardTask?.taskID != refused
+        return RoomTurnTray(retry: retryTask, discard: discardTask, memberName: { [room] id in
+            room.members.first { $0.memberID == id }?.name
+        }, canDiscard: canDiscard)
+    }
+
+    /// Hermes edits members only when nothing runs or waits in the room (`membersBusyNote`).
+    var isBusyForMembers: Bool {
+        isWorking || pendingApproval != nil || retryTask != nil || discardTask != nil
     }
 
     // MARK: Widgets (`docs/widgets.md` §7)
@@ -563,6 +658,12 @@ final class GroupChatModel {
 
     var canSendWidgetAnswer: Bool { roster?.isConnected == true }
 
+    /// Why an answer can't go to the room now (`docs/errors.md` §13.3 `widget.cantSend`).
+    var widgetNotSentLine: String {
+        let context = roster.map { Problem.Context($0.link.url, place: .backend, device: VoiceSetup.deviceKind) } ?? Problem.Context()
+        return Problem.widgetNotSent(roster?.state.problem, botMode: true, in: context)
+    }
+
     func sendWidgetAnswer(_ answer: WidgetAnswer) {
         roster?.workspace?.widgets.noteSent(answer, queued: false)
         sendWidgetText(answer.message)
@@ -581,7 +682,10 @@ final class GroupChatModel {
                 ], timeout: .seconds(30))
                 await poll()
             } catch {
-                if let answer = WidgetAnswer.parse(text) { roster.workspace?.widgets.noteNotSent(answer) }
+                if let answer = WidgetAnswer.parse(text), let workspace = roster.workspace {
+                    let line = Problem.widgetNotSent(Problem.of(error, in: workspace.problemContext(for: error)), botMode: true, in: workspace.problemContext(for: error))
+                    workspace.widgets.noteNotSent(answer, line: line)
+                }
                 self.error = (error as? GatewayRPCError)?.message ?? error.localizedDescription
                 isWorking = false
             }
@@ -707,26 +811,72 @@ final class GroupChatModel {
         guard let roster, let approval = pendingApproval, approval.requestID == requestID else { return }
         pendingApproval = nil
         Task {
-            _ = try? await roster.request("groups.approve", [
-                "room_id": .string(room.id),
-                "member_id": .string(approval.memberID),
-                "task_id": .string(approval.taskID),
-                "execution_generation": approval.executionGeneration,
-                "choice": .string(choice == .deny ? "deny" : "once"),
-                "request_id": .string(approval.requestID),
-            ])
+            var params = approval.attempt.params(roomID: room.id)
+            params["choice"] = .string(choice == .deny ? "deny" : "once")
+            params["request_id"] = .string(approval.requestID)
+            _ = try? await roster.request("groups.approve", params)
             await poll()
         }
     }
 
     func retry() {
-        guard let roster, let task = retryTask else { return }
+        guard let roster, let attempt = retryTask else { return }
         retryTask = nil
         Task {
-            _ = try? await roster.request("groups.retry", ["room_id": .string(room.id), "task_id": .string(task)])
+            var refusal: String?
+            do {
+                _ = try await roster.request("groups.retry", attempt.params(roomID: room.id))
+            } catch {
+                refusal = (error as? GatewayRPCError).map { RoomAttempt.retryRefusal($0.message) } ?? error.localizedDescription
+            }
             await poll()
+            // Refused (it finished, or was retried on another device): said after the read, which
+            // shows whether Retry still applies and would otherwise clear the note.
+            if let refusal { self.error = String(localized: "Hermes didn't retry that turn: \(refusal)") }
         }
     }
+
+    /// Discard, after the person confirmed: Hermes won't run that attempt again
+    /// (`groups.discard`, fenced on the exact attempt like Retry).
+    func discard() {
+        guard let roster, let attempt = discardTask else { return }
+        discardTask = nil
+        Task {
+            var refusal: String?
+            do {
+                _ = try await roster.request("groups.discard", attempt.params(roomID: room.id))
+            } catch {
+                refusal = (error as? GatewayRPCError).map(RoomTurnTray.refusal) ?? error.localizedDescription
+                Self.log.error("groups.discard refused: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
+            }
+            await poll()
+            if let refusal { discardRefusal = (attempt.taskID, refusal) }
+        }
+    }
+
+    /// Manage Members' Save: the whole roster at the revision this chat read
+    /// (`groups.members.update`). The room takes Hermes's answer; a refusal comes back in words.
+    func updateMembers(_ edit: MembersEdit) async -> MembersRefusal? {
+        guard let roster else { return .other }
+        do {
+            let answer = try await roster.request("groups.members.update", edit.params(room: room, eventID: UUID().uuidString), timeout: .seconds(30))
+            if let updated = answer["room"].flatMap(GroupRoom.parse) {
+                room.members = updated.members
+                room.revision = updated.revision
+                rooms?.touched(room)
+            }
+            await poll()
+            return nil
+        } catch {
+            Self.log.error("groups.members.update refused: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
+            let refusal = (error as? GatewayRPCError).map(MembersRefusal.init) ?? .other
+            if refusal.reloadsMembers { await poll() }
+            if refusal.rereadsSeatable { await rooms?.recheckCapabilities() }
+            return refusal
+        }
+    }
+
+    private static let log = Logger(subsystem: "co.caffeinatedcode.hermes", category: "groups")
 }
 
 extension GroupChatModel: WidgetAnswerSender {}

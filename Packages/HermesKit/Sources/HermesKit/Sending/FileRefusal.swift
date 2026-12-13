@@ -1,4 +1,5 @@
 import Foundation
+import HermesPush
 
 /// Why Hermes didn't take a file attached to a message, in plain words (`docs/composer.md` §2).
 /// The message goes back to the person with the file, so they can send it again or without it.
@@ -80,21 +81,23 @@ public struct FileRefusal: Error, Sendable, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch reason {
         case .notSupported:
-            "This Hermes can't take files. Update Hermes on its computer to send “\(name)”."
+            return String(localized: "This Hermes can't take files. Update Hermes on its computer to send “\(name)”.")
         case .tooLarge(let cap?):
-            "“\(name)” is larger than Hermes takes. Files can be up to \(cap)."
+            return String(localized: "“\(name)” is larger than Hermes takes. Files can be up to \(cap).")
         case .tooLarge(nil):
-            "“\(name)” is larger than Hermes takes."
+            return String(localized: "“\(name)” is larger than Hermes takes.")
         case .tooLargeForThisHermes:
-            "“\(name)” is larger than this Hermes takes. Files can be up to \(FileUpload.olderHermesLimitText) until Hermes on its computer is updated."
+            return String(localized: "“\(name)” is larger than this Hermes takes. Files can be up to \(FileUpload.olderHermesLimitText) until Hermes on its computer is updated.")
         case .diskFull:
-            "Hermes couldn't save “\(name)”: its computer is out of disk space."
+            return String(localized: "Hermes couldn't save “\(name)”: its computer is out of disk space.")
         case .noPermission:
-            "Hermes couldn't save “\(name)”: it isn't allowed to write to this chat's folder."
+            return String(localized: "Hermes couldn't save “\(name)”: it isn't allowed to write to this chat's folder.")
         case .damaged:
-            "“\(name)” didn't reach Hermes whole. Send it again."
+            return String(localized: "“\(name)” didn't reach Hermes whole. Send it again.")
         case .other:
-            "Hermes couldn't take “\(name)”: \(Self.firstLine(of: message) ?? "it gave no reason.")"
+            // Hermes's words, with invisible and reordering characters shown (`VisibleText`).
+            let said = VisibleText.of(Self.firstLine(of: message)) ?? String(localized: "it gave no reason.")
+            return String(localized: "Hermes couldn't take “\(name)”: \(said)")
         }
     }
 

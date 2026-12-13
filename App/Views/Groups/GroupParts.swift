@@ -150,6 +150,8 @@ struct MemberMessageRow: View {
     var isLead = false
     var date: Date?
     let text: String
+    /// The tools the reply used, under it (`memberToolsSummary`).
+    var tools: RoomTools?
 
     @Environment(\.widgetHost) private var widgetHost
 
@@ -180,6 +182,9 @@ struct MemberMessageRow: View {
                 // Members' widgets come as inline blocks the plugin wrote (`docs/widgets.md` §7).
                 ReplyBody(text: text, inlineWidgets: widgetHost != nil)
                     .equatable()
+                if let tools {
+                    MemberToolsDisclosure(tools: tools, name: name)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -226,9 +231,12 @@ struct RoundDivider: View {
 struct MemberStatusRow: View {
     enum Status: Equatable {
         case replied, passed, replying, paused, waiting
+        /// Its turn waits on messages it sent teammates (`bot_delivery.list`).
+        case waitingOn(Int)
 
         var tag: (String, String, TagLabel.Style) {
             switch self {
+            case .waitingOn(let count): (BotDelivery.waitingTag(count), "hourglass", .neutral)
             case .replied: (String(localized: "Replied"), "checkmark", .success)
             case .passed: (String(localized: "Passed"), "minus", .neutral)
             case .replying: (String(localized: "Replying…"), "ellipsis", .warning)
@@ -272,13 +280,19 @@ struct MemberStatusRow: View {
     }
 }
 
-/// Pick a member (`memberPickRow`): checkbox circle, face, name, @handle and role.
+/// Pick a member (`memberPickRow`): checkbox circle, face, name, @handle and role. Manage
+/// Members dims a Bot that can't be picked (`memberPickRowUnavailable`) and keeps the check, in
+/// grey, on a seat that can't be cleared (`memberPickRowKept`); both say why in the caption.
 struct MemberPickRow: View {
     let appearance: BotAppearance
     let name: String
     let handle: String
     var role: String?
     let isOn: Bool
+    /// The line under the name, when it says more than the handle and role.
+    var caption: String?
+    var isDimmed = false
+    var isKept = false
     let action: () -> Void
 
     var body: some View {
@@ -286,17 +300,18 @@ struct MemberPickRow: View {
             HStack(spacing: 12) {
                 Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 20))
-                    .foregroundStyle(isOn ? Theme.primaryText : Theme.placeholderText)
+                    .foregroundStyle(isKept ? Theme.tertiaryText : isOn ? Theme.primaryText : Theme.placeholderText)
                     .contentTransition(.symbolEffect(.replace))
                 BotFace(appearance: appearance, size: 30)
+                    .opacity(isDimmed ? 0.5 : 1)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(name)
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(Theme.primaryText)
-                    Text([("@" + handle), role].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                        .foregroundStyle(isDimmed ? Theme.tertiaryText : Theme.primaryText)
+                    Text(caption ?? [("@" + handle), role].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.caption)
-                        .foregroundStyle(Theme.secondaryText)
-                        .lineLimit(1)
+                        .foregroundStyle(isDimmed ? Theme.tertiaryText : Theme.secondaryText)
+                        .lineLimit(caption == nil ? 1 : nil)
                 }
                 Spacer(minLength: 0)
             }
@@ -304,6 +319,7 @@ struct MemberPickRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(isDimmed || isKept)
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
@@ -320,5 +336,245 @@ struct MemberStack: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// A member that asked teammates and waits on them (`botWaitingLine`): the face thinking and
+/// "Ada is waiting on Ops and Research Buddy", shimmering. It takes the place of the member's
+/// thinking line, so the chat still has one moving thing.
+struct BotWaitingLine: View {
+    let appearance: BotAppearance?
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let appearance {
+                BotFace(appearance: appearance, size: 18, mood: .thinking)
+            }
+            ShimmerText(text: text)
+        }
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The tools a member's reply used (`memberToolsSummary`, `memberToolsList`, Hermes 1.0
+/// `turn.tools`): "Used 3 tools · 1 failed" under the reply, which opens to one row per tool.
+/// Display only: Hermes keeps no arguments or results, so nothing here opens further.
+struct MemberToolsDisclosure: View {
+    let tools: RoomTools
+    let name: String
+
+    @State private var isOpen = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Button {
+                isOpen.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "wrench.and.screwdriver")
+                        .font(.system(size: 12))
+                    Text(tools.summary)
+                        .font(.footnote.weight(.medium))
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                }
+                .foregroundStyle(Theme.tertiaryText)
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(tools.spokenSummary(name: name))
+            .accessibilityHint("Shows the tools")
+            .accessibilityValue(isOpen ? Text("Open") : Text(verbatim: ""))
+            if isOpen {
+                ForEach(tools.calls) { call in
+                    MemberToolRow(call: call)
+                }
+                if let omitted = tools.omittedText {
+                    Text(omitted)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.tertiaryText)
+                        .padding(.vertical, 3)
+                        .accessibilityLabel(tools.spokenOmitted ?? omitted)
+                }
+            }
+        }
+        .padding(.top, 4)
+    }
+}
+
+/// One tool in a reply's list (`memberToolRow`, `memberToolRowFailed`): its glyph in a small
+/// circle, the step's title and how long it took. A failed one is red, as a failed step is in a
+/// chat.
+struct MemberToolRow: View {
+    let call: RoomTools.Call
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ZStack {
+                Circle().fill(call.failed ? Theme.dangerTint : Theme.surface)
+                Circle().strokeBorder(Theme.hairline, lineWidth: 1)
+                Image(systemName: call.failed ? "xmark" : call.symbol)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(call.failed ? Theme.danger : Theme.secondaryText)
+            }
+            .frame(width: 22, height: 22)
+            Text(call.title)
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let detail = call.detail {
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundStyle(call.failed ? Theme.danger : Theme.tertiaryText)
+            }
+        }
+        .padding(.vertical, 3)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(call.spokenText)
+    }
+}
+
+/// A message a member sent a teammate and waits on, under the sender in Activity
+/// (`deliveryRow`): the teammate, what was asked, and its state. Still: the chat has the one
+/// moving line.
+struct DeliveryRow: View {
+    let delivery: BotDelivery
+    let appearance: BotAppearance?
+    let name: String
+    let now: Date
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Group {
+                if let appearance {
+                    BotFace(appearance: appearance, size: 22)
+                } else {
+                    Circle().fill(Theme.surfaceRaised).frame(width: 22, height: 22)
+                }
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                if !delivery.preview.isEmpty {
+                    Text(delivery.preview)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(2)
+                }
+                if let note = delivery.note(targetName: name) {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(noteColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            tag
+        }
+        .padding(EdgeInsets(top: 6, leading: 56, bottom: 6, trailing: 14))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+    }
+
+    private var noteColor: Color {
+        switch delivery.look {
+        case .failed: Theme.danger
+        case .mayHaveActed: Theme.caution
+        default: Theme.tertiaryText
+        }
+    }
+
+    @ViewBuilder
+    private var tag: some View {
+        let status = delivery.status(now: now)
+        switch delivery.look {
+        case .working: TagLabel(title: status, symbol: "clock")
+        case .queued: TagLabel(title: status)
+        case .needsYou: TagLabel(title: status, symbol: "hand.raised.fill", style: .warning)
+        case .failed: TagLabel(title: status, style: .danger)
+        case .mayHaveActed:
+            // TagLabel has no caution style; this is its shape in caution colours.
+            Text(status)
+                .font(.caption2.weight(.semibold))
+                .lineLimit(1)
+                .foregroundStyle(Theme.caution)
+                .padding(.horizontal, 7)
+                .frame(minHeight: 20)
+                .background(Theme.cautionTint, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+    }
+
+    /// "Ops, asked: Can you confirm the backup window?, working for 2 minutes".
+    private var spoken: String {
+        var parts = [name]
+        if !delivery.preview.isEmpty { parts.append(String(localized: "asked: \(delivery.preview)")) }
+        parts.append(delivery.spokenText(targetName: name, now: now))
+        if let note = delivery.note(targetName: name) { parts.append(note) }
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// A refusal in words (Elyx `refusalRow`, no actions): a quiet card with a raised hand, the title,
+/// then the reason with a bar beside it. Hermes's own words read as "Hermes said: …" to
+/// VoiceOver; the app's own copy reads as itself.
+struct HermesRefusalCard: View {
+    let title: String
+    let message: String
+    var isHermesWords = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+            } icon: {
+                Image(systemName: "hand.raised")
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .top, spacing: 10) {
+                Capsule()
+                    .fill(Theme.hairline)
+                    .frame(width: 3)
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(isHermesWords ? String(localized: "Hermes said: \(message)") : message)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                .strokeBorder(Theme.hairline, lineWidth: 1)
+        }
+    }
+}
+
+/// Manage Members while Bots reply (`membersBusyNote`): Save stays off and this says why.
+struct MembersBusyNote: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "hourglass")
+                .font(.system(size: 17))
+                .foregroundStyle(Theme.secondaryText)
+            Text("Bots are replying. You can change members when the group chat is quiet.")
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 14)
+        .padding(.horizontal, 16)
+        .background(Theme.sheetCell, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 }

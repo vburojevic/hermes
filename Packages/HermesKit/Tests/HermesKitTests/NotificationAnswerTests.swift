@@ -191,7 +191,8 @@ struct NotificationAnswerTests {
         }
         #expect(SessionPrompts.outcome(error: refusal("already_resolved")) == .answeredElsewhere)
         #expect(SessionPrompts.outcome(error: refusal("stale_generation")) == .stoppedWaiting)
-        #expect(SessionPrompts.outcome(error: refusal("not_found")) == .refused("not_found"))
+        // The session is gone or isn't this profile's: the card clears rather than offering the answer again.
+        #expect(SessionPrompts.outcome(error: refusal("not_found")) == .notWaiting)
         #expect(SessionPrompts.outcome(error: GatewayRPCError(code: 4001, message: "Session busy elsewhere")) == .refused("Session busy elsewhere"))
         let call = try call(NotificationAnswer.approval(requestID: "apr_1", choice: .once, sessionID: Self.stored,
                                                         snapshot: Self.snapshot(prompts: [Self.approvalPrompt("apr_1")])))

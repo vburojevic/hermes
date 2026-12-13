@@ -50,6 +50,8 @@ struct BotEditorView: View {
     /// The fields hold the saved gateway already. Coming back from the Access page appears the
     /// form again, and filling it again would drop what was changed there, a new sign-in included.
     @State private var populated = false
+    /// Whether a VPN is up, for the words of a name that didn't resolve (`conn.dns`).
+    @State private var route: RouteWatcher?
     @FocusState private var focusedField: Field?
 
     enum Field { case name, address, key, backend, backendSecret }
@@ -57,7 +59,9 @@ struct BotEditorView: View {
     enum Phase: Equatable {
         case idle
         case checking
-        case failed(String, suggestion: String?)
+        /// What went wrong, as its row from `docs/errors.md`; `botMode` when it was Bot Mode's
+        /// check, so Check Again runs Save again rather than the gateway's ladder.
+        case failed(Problem, botMode: Bool = false)
         case connected(String)
     }
 
@@ -269,22 +273,33 @@ struct BotEditorView: View {
         #endif
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") {
+                Button {
                     submitTask?.cancel()
                     onDone()
+                } label: {
+                    BarItemLabel("Cancel", systemImage: "xmark")
                 }
             }
             ToolbarItem(placement: .confirmationAction) {
                 if phase == .checking {
                     Spinner()
                 } else {
-                    Button(editingBot == nil ? "Connect" : "Save", action: submit)
-                        .disabled(!canSubmit)
+                    Button(action: submit) {
+                        BarItemLabel(editingBot == nil ? "Connect" : "Save", systemImage: "checkmark")
+                    }
+                    .disabled(!canSubmit)
                 }
             }
         }
-        .onAppear(perform: populate)
-        .onDisappear { submitTask?.cancel() }
+        .onAppear {
+            populate()
+            if route == nil { route = RouteWatcher(label: "hermes.editor.network") { _ in } }
+        }
+        .onDisappear {
+            submitTask?.cancel()
+            route?.cancel()
+            route = nil
+        }
         .onChange(of: address) { if case .failed = phase { phase = .idle } }
         .onChange(of: apiKey) { if case .failed = phase { phase = .idle } }
         .onChange(of: backendAddress) { if case .failed = phase { phase = .idle } }
@@ -560,18 +575,11 @@ struct BotEditorView: View {
                 )
             }
             #endif
-        case .failed(let message, let suggestion):
+        case .failed(let problem, let botMode):
             Section {
-                VStack(alignment: .leading, spacing: 6) {
-                    Label(message, systemImage: "xmark.octagon.fill")
-                        .foregroundStyle(Theme.danger)
-                    if let suggestion {
-                        Text(suggestion)
-                            .font(.footnote)
-                            .foregroundStyle(Theme.secondaryText)
-                    }
+                ProblemHost(problem: problem, make: { presenter(for: $0, botMode: botMode) }) {
+                    ProblemCard(presenter: $0)
                 }
-                .padding(.vertical, 2)
             }
         case .connected(let detail):
             Section {
@@ -579,6 +587,53 @@ struct BotEditorView: View {
                     .foregroundStyle(Theme.success)
             }
         }
+    }
+
+    /// This gateway, as typed, for the words of its problems.
+    private func context(_ url: URL, place: Problem.Context.Place = .gateway) -> Problem.Context {
+        var context = Problem.Context(url, place: place, name: name.trimmingCharacters(in: .whitespaces), device: .current)
+        context.vpnUp = route?.vpnUp ?? false
+        if place == .backend { context.signIn = signIn }
+        return context
+    }
+
+    /// The key a check sends: the typed one, or the saved one when none was typed.
+    private var checkedKey: String {
+        let typedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        return typedKey.isEmpty ? (editingBot.flatMap { app.apiKey(for: $0) } ?? "") : typedKey
+    }
+
+    /// The status card's presenter (`docs/errors.md` §6, `editor.noDiagnosis`): Check Again walks
+    /// the ladder against the address and key on screen, and a ladder that finds nothing wrong
+    /// saves as Save would. Bot Mode's Check Again runs Save again.
+    private func presenter(for problem: Problem, botMode: Bool) -> ProblemPresenter {
+        guard !botMode, let url = normalizedURL else {
+            let place = backendURL.map { context($0, place: .backend) } ?? Problem.Context(device: .current)
+            return ProblemPresenter(problem: problem, context: place, onAction: { action in
+                switch action {
+                case .checkAgain, .retry, .tryAgain: submit()
+                default: break
+                }
+            })
+        }
+        return ProblemPresenter(
+            problem: problem, url: url, context: context(url), environment: .gateway(url, apiKey: checkedKey),
+            onAction: { action in
+                if action == .tryAgain || action == .retry { submit() }
+            },
+            onRecovered: submit)
+    }
+
+    /// A failure of the gateway's check, as the form shows it.
+    private func gatewayFailure(_ error: any Error, at url: URL) async -> Phase {
+        if let failure = error as? KeychainStore.Failure {
+            return .failed(Problem.keychainWrite(failure, what: String(localized: "the key"), in: context(url)))
+        }
+        // A plain-http refusal of a name that doesn't exist reads as the name, not as HTTPS.
+        let error = await (error as? HermesError)?.checkingName() ?? error
+        // A gateway at a local address that can't be reached may be one Local Network is off for (§5).
+        let explained = await LocalNetworkAccess.explaining(error, reaching: url)
+        return .failed(Problem.of(explained, in: context(url)).inForm(botMode: false))
     }
 
     private func populate() {
@@ -628,8 +683,7 @@ struct BotEditorView: View {
     /// Check Again on the Access status card: checks the settings on screen, saving nothing.
     private func checkAccess() async {
         guard let url = normalizedURL else { return }
-        let typedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let key = typedKey.isEmpty ? (editingBot.flatMap { app.apiKey(for: $0) } ?? "") : typedKey
+        let key = checkedKey
         let trial = accessTrial(gateway: url)
         do {
             _ = try await GatewayAccessRegistry.shared.trying(trial.credentials, at: trial.addresses) {
@@ -639,9 +693,7 @@ struct BotEditorView: View {
             if case .failed = phase { phase = .idle }
         } catch {
             noteAccess(error)
-            if accessCheck == nil, let error = error as? HermesError {
-                phase = .failed(error.errorDescription ?? "Couldn't connect.", suggestion: error.recoverySuggestion)
-            }
+            if accessCheck == nil { phase = await gatewayFailure(error, at: url) }
         }
     }
 
@@ -653,7 +705,7 @@ struct BotEditorView: View {
         let trial = accessTrial(gateway: url)
         if access.method == .serviceToken, trial.credentials == nil {
             let problem = access.problem(savedSecret: savedAccessSecret)
-            phase = .failed(problem ?? String(localized: "Check the service token in Access."), suggestion: nil)
+            phase = .failed(Problem.accessDraft(problem ?? String(localized: "Check the service token in Access.")))
             return
         }
         phase = .checking
@@ -700,12 +752,11 @@ struct BotEditorView: View {
                         } catch where Self.refusesSignIn(error) {
                             save = BotModeSave(link: typed, typedToken: backendToken, check: check, signInRefused: true)
                         } catch {
-                            // A withheld token's steps are the whole fix: `hermes serve` is beside the point.
-                            let withheld = if case HermesError.server(_, BotModeStop.tokenWithheldCode?, _) = error { true } else { false }
-                            phase = .failed(
-                                String(localized: "Bot Mode: \(BotRoster.describe(error))"),
-                                suggestion: withheld ? nil : String(localized: "Check that `hermes serve` (or Hermes Desktop) is running and reachable at \(backendURL.absoluteString).")
-                            )
+                            // Bot Mode's own row, naming the backend's host (`editor.botMode`): a
+                            // withheld token gets its token steps, a backend that's down the
+                            // `hermes serve` line.
+                            let problem = Problem.of(error, in: context(backendURL, place: .backend))
+                            phase = .failed(problem.inForm(botMode: true), botMode: true)
                             return
                         }
                     }
@@ -744,14 +795,12 @@ struct BotEditorView: View {
                 } else {
                     onDone()
                 }
-            } catch let error as HermesError {
-                guard !Task.isCancelled else { return }
-                noteAccess(error)
-                phase = .failed(error.errorDescription ?? "Couldn't connect.", suggestion: error.recoverySuggestion)
             } catch {
                 guard !Task.isCancelled else { return }
                 noteAccess(error)
-                phase = .failed(error.localizedDescription, suggestion: nil)
+                let failed = await gatewayFailure(error, at: url)
+                guard !Task.isCancelled else { return }
+                phase = failed
             }
         }
     }
@@ -759,7 +808,7 @@ struct BotEditorView: View {
     /// The backend turned down the sign-in itself, rather than failing to answer.
     private static func refusesSignIn(_ error: any Error) -> Bool {
         if let failure = error as? BackendClient.Failure { return failure == .signInRequired || failure == .invalidCredentials }
-        if case GatewaySocket.Failure.closed(let reason)? = error as? GatewaySocket.Failure { return reason.contains("sign-in") }
+        if (error as? GatewaySocket.Failure)?.closeKind == .signInRefused { return true }
         return false
     }
 

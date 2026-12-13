@@ -14,26 +14,31 @@ struct BotRosterSections: View {
         workspace.searchText.trimmingCharacters(in: .whitespaces)
     }
 
-    static func matches(_ bot: BotProfile, _ query: String) -> Bool {
-        guard !query.isEmpty else { return true }
-        return bot.title.localizedCaseInsensitiveContains(query)
-            || bot.handle.localizedCaseInsensitiveContains(query)
-            || (bot.role?.localizedCaseInsensitiveContains(query) ?? false)
-    }
-
     var body: some View {
-        let visible = roster.visibleBots.filter { Self.matches($0, query) }
-        let hidden = roster.hiddenBots.filter { Self.matches($0, query) }
+        // A filter narrows the list to the Bots and group chats it matches; hidden Bots show only
+        // under All (`docs/inbox.md` §5a).
+        let filter = workspace.botInboxFilter
+        let visible = workspace.inboxBots.filter { $0.matchesInboxQuery(query) }
+        let hidden = filter == .all ? roster.hiddenBots.filter { $0.matchesInboxQuery(query) } : []
         Group {
-            let rooms = roster.groupRooms.rooms.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+            // Bots already listed stay; one quiet line above them says why they may be old.
+            if let problem = roster.staleProblem {
+                BotRefreshLine(roster: roster, problem: problem)
+            }
+            let rooms = workspace.inboxGroups.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
             if !visible.isEmpty || !rooms.isEmpty {
-                SidebarSectionTitle(title: String(localized: "Your Bots"))
+                if filter == .all {
+                    SidebarSectionTitle(title: String(localized: "Your Bots"))
+                }
                 ForEach(rooms) { room in
                     groupRow(room)
                 }
                 ForEach(visible) { bot in
                     botRow(bot)
                 }
+            }
+            if filter != .all, visible.isEmpty, rooms.isEmpty, roster.state.isOnline {
+                filteredEmpty(filter)
             }
             if !hidden.isEmpty {
                 hiddenToggle(count: hidden.count)
@@ -59,10 +64,20 @@ struct BotRosterSections: View {
         let isSelected = workspace.selection == item
         let isUnread = workspace.unread.badge(for: key).isUnread
         let muted = workspace.unread.isMuted(key)
-        return SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight) {
-            workspace.pick(item)
-        } label: {
-            BotInboxRow(roster: roster, bot: bot, workspace: workspace)
+        return Group {
+            if workspace.botInboxFilter == .needsYou {
+                // Under Needs You a row opens what the Bot is asking (`docs/inbox.md` §5a).
+                InboxRequestRow(key: key, conversation: roster.botConversations[bot.name], workspace: workspace,
+                                asker: bot.title, isSelected: isSelected, openChat: { workspace.pick(item) }) {
+                    BotInboxRow(roster: roster, bot: bot, workspace: workspace)
+                }
+            } else {
+                SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight) {
+                    workspace.pick(item)
+                } label: {
+                    BotInboxRow(roster: roster, bot: bot, workspace: workspace)
+                }
+            }
         }
         .contextMenu { BotActions(roster: roster, bot: bot, onError: { actionError = $0 }) }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -116,6 +131,24 @@ struct BotRosterSections: View {
             MuteMenu(unread: workspace.unread, key: key)
         }
         .accessibilityAction(named: muted ? Text("Unmute") : Text("Mute")) { toggleMute(key, muted: muted) }
+    }
+
+    /// A filter that matches nothing: what it looks for, or the search that missed, and a way
+    /// back to every Bot (`docs/inbox.md` §5a).
+    @ViewBuilder
+    private func filteredEmpty(_ filter: InboxFilter) -> some View {
+        Group {
+            if query.isEmpty {
+                CaughtUpState(filter: filter, bots: true) { workspace.botInboxFilter = .all }
+            } else {
+                CaughtUpState(searchMiss: query, filter: filter) { workspace.botInboxFilter = .all }
+            }
+        }
+        .padding(.vertical, 24)
+        .listRowInsets(EdgeInsets())
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .accessibilityIdentifier("bots.filter.empty")
     }
 
     /// "Hidden · 2": folds the hidden Bots away.
@@ -195,48 +228,69 @@ struct BotActions: View {
     }
 }
 
-/// Why Bot Mode isn't available right now, with the way out.
+/// Why Bot Mode isn't available right now, over a Bot's chat: the banner names it and offers
+/// its one fix, and Details opens the card with what Hermes checked (`docs/errors.md` §7.2).
 struct BotModeProblem: View {
     let roster: BotRoster
-    let message: String?
-    let needsSignIn: Bool
+    let problem: Problem
 
-    @Environment(AppModel.self) private var app
     @Environment(WindowRouter.self) private var router: WindowRouter?
-    #if os(macOS)
-    @Environment(\.openSettings) private var openSettings
-    #endif
+    @State private var opened = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(needsSignIn ? "Sign in to see your Bots" : "Bots are offline", systemImage: needsSignIn ? "person.badge.key" : "bolt.horizontal.circle")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Theme.primaryText)
-            if let message, !message.isEmpty {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                if needsSignIn {
-                    Button("Sign In…") {
-                        if let bot = app.bots.first(where: { $0.id == roster.botID }) {
-                            router?.sheet = .editGateway(bot)
-                        }
-                    }
-                } else {
-                    Button("Retry") {
-                        Task { await roster.reconnectNow() }
-                    }
+        ProblemHost(problem: problem, make: { problem in
+            roster.problemPresenter(for: problem) { action in
+                if let workspace = roster.workspace {
+                    router?.perform(action, for: workspace, botMode: true)
                 }
             }
-            .glassButton()
+        }) { presenter in
+            ProblemBanner(presenter: presenter) { opened = true }
+                .sheet(isPresented: $opened) {
+                    // Done (and Escape on Mac, where a sheet has no other way out) closes it.
+                    NavigationStack {
+                        ScrollView {
+                            ProblemCard(presenter: presenter).padding(20)
+                        }
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { opened = false }
+                                    .keyboardShortcut(.cancelAction)
+                            }
+                        }
+                    }
+                    #if os(macOS)
+                    .frame(minWidth: 480, minHeight: 420)
+                    #endif
+                    .presentationDetents([.large])
+                }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+/// The quiet line above Bots already listed when Bot Mode can't refresh them: the Bots stay, the
+/// line says why they may be old, and Retry reads them again (`docs/errors.md` §7.2
+/// `bot.refreshSilent`, `bot.loadedHidden`).
+struct BotRefreshLine: View {
+    let roster: BotRoster
+    let problem: Problem
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(Problem.botRefreshLine(problem))
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(Problem.Action.retry.title) {
+                Task { await roster.reconnectNow() }
+            }
+            .font(.footnote.weight(.semibold))
+            .cardButton()
             .controlSize(.small)
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
-        .padding(.vertical, 4)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
     }
 }

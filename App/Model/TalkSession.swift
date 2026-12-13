@@ -44,6 +44,9 @@ final class TalkSession: Identifiable, TalkDisplay {
     private(set) var engine: Engine = .hermesVoice
     private(set) var phase: Phase = .connecting
     private(set) var startedAt: Date?
+    /// Why the gateway lost the last turn's words (`voice.transcribeLost`); its audio is kept for
+    /// Try Again, and nothing empty is sent.
+    private(set) var lostWords: String?
     /// A short note above the caption ("Switched to Hermes Voice"), for 6 s.
     private(set) var notice: String? {
         didSet {
@@ -109,6 +112,11 @@ final class TalkSession: Identifiable, TalkDisplay {
     @ObservationIgnored private var ended = false
     /// Realtime's delegation being worked on, and how much of its reply has gone back.
     @ObservationIgnored private var delegation: (id: String, turnID: String?, sent: Int, lastTool: String?)?
+    /// The quiet working sound's timing, and the loop that drives it while Hermes works.
+    @ObservationIgnored private var workingCue = WorkingCue()
+    @ObservationIgnored private var workingLoop: Task<Void, Never>?
+    /// The person said goodbye: the call is waiting to end, unless more words call it off.
+    @ObservationIgnored private var closing = EndCallTracker()
 
     init(conversation: ConversationModel, workspace: BotWorkspace) {
         self.conversation = conversation
@@ -194,10 +202,42 @@ final class TalkSession: Identifiable, TalkDisplay {
         case .question: return String(localized: "Question")
         case .needsTyping: return String(localized: "Needs you to type")
         case .onHold: return String(localized: "On hold")
-        case .offline: return String(localized: "Can't reach \(workspace.bot.name)")
-        case .noMicrophone: return String(localized: "Microphone is off")
-        case .failed: return String(localized: "Talk stopped")
+        // The card under the face says what failed; the state's name stays a word.
+        case .offline: return problem?.status ?? String(localized: "Offline")
+        case .noMicrophone: return String(localized: "Microphone off")
+        case .failed: return String(localized: "Stopped")
         }
+    }
+
+    /// What stopped the call, shown on its card (`docs/errors.md` §9.1). "Can't reach" only when
+    /// the cause is the connection; a refused key or sign-in says so instead.
+    var problem: Problem? {
+        switch phase {
+        case .offline: Problem.talkOffline(cause: offlineCause, bot: workspace.bot.name)
+        case .noMicrophone: Problem.talkNoMicrophone(speaker: speakerName, path: DeviceSetup.settingsPath(for: .microphone))
+        case .failed(let cause): Problem.talkStopped(cause: cause)
+        default: lostWords.map { Problem.transcribeLost(reason: $0) }
+        }
+    }
+
+    /// Why the gateway or Bot Mode isn't there, when the app knows; nil when it only knows it
+    /// isn't connected.
+    private var offlineCause: Problem? {
+        let device = VoiceSetup.deviceKind
+        if conversation.isBotChat {
+            guard let roster = workspace.roster, let backend = workspace.bot.backend else { return nil }
+            let context = Problem.Context(backend.url, place: .backend, name: workspace.bot.name, device: device)
+            switch roster.stop {
+            case .refused?: return Problem.of(BackendClient.Failure.signInRequired, in: context)
+            case .tokenWithheld?: return Problem.of(BackendClient.Failure.tokenNotFound, in: context)
+            case .wrongServer?: return Problem.of(BackendClient.Failure.notHermes, in: context)
+            case nil: break
+            }
+            if case .signInRequired = roster.state { return Problem.of(BackendClient.Failure.signInRequired, in: context) }
+            return nil
+        }
+        guard case .failed(let error) = workspace.connection else { return nil }
+        return Problem.of(error, in: Problem.Context(workspace.bot.baseURL, name: workspace.bot.name, device: device))
     }
 
     /// The big words: settled, then still changing (lighter). While speaking, the sentence being
@@ -229,12 +269,9 @@ final class TalkSession: Identifiable, TalkDisplay {
             return (String(localized: "I need you to type that. It's on the card below."), "")
         case .onHold:
             return ("", String(localized: "The call carries on when the other audio ends."))
-        case .offline:
-            return ("", String(localized: "Talk needs a connection to your gateway. What you said is kept as a draft."))
-        case .noMicrophone:
-            return ("", String(localized: "\(speakerName) needs the microphone to hear you. Speech is turned into text on this device."))
-        case .failed(let message):
-            return ("", message)
+        case .offline, .noMicrophone, .failed:
+            // Their card says what happened and how to fix it.
+            return nil
         }
     }
 
@@ -360,6 +397,7 @@ final class TalkSession: Identifiable, TalkDisplay {
             guard let self else { return }
             VoiceSetup.of(self.workspace).noteSpeechFailure(why, profile: self.conversation.botName)
         }
+        voice.onTranscriptionLost = { [weak self] why in self?.lostWords = why }
         voice.onTranscriptionFellBack = { [weak self] why in
             guard let self else { return }
             self.transcribesOnDevice = true
@@ -415,6 +453,9 @@ final class TalkSession: Identifiable, TalkDisplay {
         ended = true
         watchers.forEach { $0.cancel() }
         watchers = []
+        workingLoop?.cancel()
+        workingLoop = nil
+        voice.stopWorking()
         stepNote?.cancel()
         announcement?.cancel()
         reply = nil
@@ -449,6 +490,12 @@ final class TalkSession: Identifiable, TalkDisplay {
 
     /// Offline or failed → Try Again; no microphone after the person fixed Settings.
     func retry() {
+        if problem?.id == "voice.transcribeLost" {
+            // The card comes back with the new reason if the gateway fails again.
+            lostWords = nil
+            voice.retryLostTurn()
+            return
+        }
         Task {
             if let roster = workspace.roster, conversation.isBotChat || !workspace.connection.isOnline {
                 await roster.reconnectNow()
@@ -544,6 +591,8 @@ final class TalkSession: Identifiable, TalkDisplay {
         let realtime = RealtimeTalk()
         realtime.onDelegation = { [weak self] id, prompt, context in self?.delegated(id, prompt: prompt, context: context) }
         realtime.onEnded = { [weak self] reason in self?.realtimeEnded(reason) }
+        realtime.onPersonTurn = { [weak self] words, overBot in _ = self?.endsByVoice(words, overBot: overBot) }
+        realtime.onPersonWords = { [weak self] words in self?.closing.transcribed(words) }
         self.realtime = realtime
         engine = .realtime
         do {
@@ -601,6 +650,13 @@ final class TalkSession: Identifiable, TalkDisplay {
     /// GPT-Live asked Hermes to act: what the person said becomes a turn (a newer request
     /// supersedes one still running), and its progress and reply go back to the voice.
     private func delegated(_ id: String, prompt: String, context: String) {
+        // The request carries the person's whole turn: a goodbye followed by a request goes ahead.
+        if closing.isEnding {
+            if closing.another(prompt) { return }
+            endingCalledOff()
+        } else if endsByVoice(prompt, overBot: realtime?.heardOverBot ?? false) {
+            return
+        }
         if TalkEars.isStopPhrase(prompt), prompt.split(separator: " ").count <= 2 {
             TalkCenter.shared.end()
             return
@@ -677,6 +733,19 @@ final class TalkSession: Identifiable, TalkDisplay {
     private func deliver(_ words: String, endedAt: TimeInterval) {
         // Noise the transcriber wrote down as "." is nobody's turn.
         guard SpokenAnswers.hasWords(words) else { return }
+        // Said while the call is ending: another goodbye is dropped, anything else carries on.
+        if closing.isEnding {
+            if closing.another(words) { return }
+            endingCalledOff()
+        }
+        // Words arrived (said again, or the lost turn tried again): the lost turn is settled.
+        if lostWords != nil {
+            lostWords = nil
+            voice.forgetLostTurn()
+        }
+        // A closing ends the call, and isn't sent. Never while the Bot speaks: what's heard
+        // then may be its own words.
+        if endsByVoice(words, overBot: isSpeaking) { return }
         noteShownApproval()
         if let approval = conversation.pendingApproval {
             answer(approval, with: words)
@@ -749,6 +818,105 @@ final class TalkSession: Identifiable, TalkDisplay {
         // After a real phone call the call carries on with a tone.
         if !began { voice.cue(.start) }
         updatePhase()
+    }
+
+    /// “Hang up”, “bye for now”: the call ends after a moment to show why, with the end tone,
+    /// and the words aren't sent (`docs/voice.md` §4.7). `EndCallTracker` decides which words
+    /// count and what calls the ending off.
+    private func endsByVoice(_ words: String, overBot: Bool) -> Bool {
+        guard !ended else { return false }
+        closing.names = [speakerName]
+        guard closing.settled(words, overBot: overBot, enabled: TalkPreferences.endByVoice) else { return false }
+        let generation = closing.generation
+        TalkCenter.logger.info("the person ended the call by voice")
+        notice = String(localized: "Ending the call")
+        followWorking()
+        // Realtime's transcript of the turn may still be arriving: give it longer to finish.
+        let settle = realtime == nil ? 600 : 1200
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(settle))
+            // Realtime may be saying goodbye back: let it finish, briefly.
+            var waited = 0
+            while self?.isSpeaking == true, waited < 25 {
+                try? await Task.sleep(for: .milliseconds(100))
+                waited += 1
+            }
+            guard let self, !self.ended, TalkCenter.shared.session === self else { return }
+            let stillWaiting = self.closing.isEnding && self.closing.generation == generation
+            guard self.closing.confirm(generation) else {
+                // The rest of the turn wasn't a goodbye.
+                if stillWaiting { self.endingCalledOff() }
+                return
+            }
+            TalkCenter.shared.end()
+        }
+        return true
+    }
+
+    /// More words called the ending off: the call carries on.
+    private func endingCalledOff() {
+        TalkCenter.logger.info("the call carries on: more was said after the goodbye")
+        if notice == String(localized: "Ending the call") { notice = nil }
+        followWorking()
+    }
+
+    // MARK: The working sound
+
+    /// The tool step running now, by its call id.
+    private var runningStepID: String? {
+        guard let turn = conversation.liveTurn else { return nil }
+        for step in turn.steps.reversed() {
+            if case .tool(let tool) = step, tool.status == .running { return tool.id }
+        }
+        return nil
+    }
+
+    /// On the Mac, Realtime runs on WebRTC's own audio, whose echo canceller never hears the
+    /// working sound, so GPT-Live would: it stays quiet there (`docs/voice.md` §4.2).
+    private var workingSoundStaysOffMic: Bool {
+        #if os(macOS)
+        realtime == nil
+        #else
+        true
+        #endif
+    }
+
+    private var workingMoment: WorkingCue.Moment {
+        WorkingCue.Moment(
+            isEnabled: TalkPreferences.workingSound && workingSoundStaysOffMic,
+            isWorking: phase == .working && !closing.isEnding && !ended,
+            isBotSpeaking: isSpeaking,
+            isPersonSpeaking: isHearingSpeech || !(realtime?.heard.isEmpty ?? true),
+            isMuted: isMuted,
+            step: runningStepID
+        )
+    }
+
+    /// Plays the quiet working sound while Hermes works (`docs/voice.md` §4.2), checked on every
+    /// change of state and five times a second while it can sound; it stops at once when anyone
+    /// speaks, the call is muted, the work ends or the setting is off.
+    private func followWorking() {
+        let moment = workingMoment
+        guard WorkingCue.isActive(moment) else {
+            workingCue.reset()
+            voice.stopWorking()
+            workingLoop?.cancel()
+            workingLoop = nil
+            return
+        }
+        if moment.isBotSpeaking || moment.isPersonSpeaking || moment.isMuted { voice.stopWorking() }
+        if let sound = workingCue.update(moment, at: ProcessInfo.processInfo.systemUptime) {
+            TalkCenter.logger.debug("working sound: \(String(describing: sound), privacy: .public)")
+            voice.playWorking(sound)
+        }
+        guard workingLoop == nil else { return }
+        workingLoop = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self, !Task.isCancelled else { return }
+                self.followWorking()
+            }
+        }
     }
 
     // MARK: Following the chat
@@ -978,6 +1146,7 @@ final class TalkSession: Identifiable, TalkDisplay {
     }
 
     private func updatePhase() {
+        defer { followWorking() }
         noteShownApproval()
         let next: Phase
         switch voice.state {
@@ -1078,6 +1247,8 @@ protocol TalkDisplay: AnyObject, Observable {
     var caption: (settled: String, lighter: String)? { get }
     var hint: String? { get }
     var notice: String? { get }
+    /// What stopped the call, with its fix, on a card in place of the caption.
+    var problem: Problem? { get }
     /// The room is as loud as the person: offer Voice Isolation.
     var isLoudRoom: Bool { get }
     /// Why the call can't use the gateway's voice, with how to set it up (`docs/voice.md` §6.1).

@@ -90,6 +90,7 @@ def iso(timestamp):
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 PROFILES = {}      # name -> profile dict
+GONE_PROFILES = {}  # name -> profile dict, taken off the list by /api/mock/profile-gone
 # stored session id -> {profile, title, hidden, source, started_at, last_active, messages}. `last_active` is
 # Hermes' `last_activity_at`: the turn heartbeat (any API call, tool, compaction), not the newest message.
 STORED = {}
@@ -165,6 +166,65 @@ ROTATION = {"blips": 0, "refuse": False, "log": False}
 TICKETS = {}       # ws ticket -> expiry
 SESSIONS_AUTH = {} # access cookie -> username
 STATUS_EXTRA = {}  # fields setup.py adds to /api/status (gateway_running, fts_rebuild)
+COLD_START = {"until": 0.0}  # --cold-start: when the relayed gateway is up
+# `POST /api/mock/relay {state, reason, close}` (`--relay-state`): the relayed gateway as Hermes Agent 1.0
+# reports it, over --cold-start. `unavailable` and `starting` refuse new sockets with 4513 and the
+# reason (web_server_session_relay.py@v1.0.0 `_serve_relay`); `local` runs them here; `{}` is ready.
+RELAY = {"state": None, "reason": None, "since": 0.0}
+RELAY_REASONS = {"unavailable": "gateway_inaccessible:runtime_exited", "starting": "gateway_starting:not_ready",
+                 "local": "gateway_absent:attach_only_disabled"}
+# `/api/status.active_agents`: the turns running here, or `POST /api/mock/active-agents {count}`'s.
+ACTIVE = {"agents": None}
+STATUS_READS = {"count": 0}  # each read is logged with its number, so Check Again and re-reads can be counted
+
+
+def relay_snapshot():
+    """`/api/status.session_relay` (web_server_session_relay.py@v1.0.0 `SessionRelay.snapshot`): `starting`
+    until the keeper reaches the gateway, then `ready`, unless `/api/mock/relay` says otherwise. Bounded
+    codes only, never the detail."""
+    if RELAY["state"]:
+        local = RELAY["state"] == "local"
+        return {"mode": "local" if local else "gateway", "state": "ready" if local else RELAY["state"],
+                "reason": RELAY["reason"], "since": RELAY["since"], "local_sockets": 0}
+    starting = time.time() < COLD_START["until"]
+    return {"mode": "gateway", "state": "starting" if starting else "ready", "reason": None,
+            "since": NOW if starting else COLD_START["until"] or NOW, "local_sockets": 0}
+
+
+def relay_refusal():
+    """The 4513 close a new socket gets while the relayed gateway can't take it, or None."""
+    if RELAY["state"] in ("unavailable", "starting"):
+        return f"gateway_unavailable: {RELAY['reason'] or RELAY_REASONS[RELAY['state']]}"
+    return None
+
+
+def set_relay(body):
+    """`POST /api/mock/relay`: `{state: unavailable|starting|local|ready, reason, close}`; `{}` is ready.
+    The state shows as Hermes 1.0 sends it: `starting` is `unavailable` with a `gateway_starting:` reason,
+    the way a socket finds it. `close: true` also closes every open socket with 4513 now."""
+    state = body.get("state") or None
+    if state == "ready":
+        state = None
+    if state not in (None, "unavailable", "starting", "local"):
+        return 400, {"detail": "state is one of unavailable, starting, local, ready"}
+    reason = body.get("reason") or (RELAY_REASONS[state] if state else None)
+    with LOCK:
+        RELAY.update(state="unavailable" if state == "starting" else state, reason=reason, since=time.time())
+        refusal = relay_refusal()
+        peers = list(CLIENTS) if refusal and body.get("close") else []
+    for peer in peers:
+        peer.close(4513, refusal)
+    print(f"[backend] relay {state or 'ready'}" + (f" ({reason})" if reason else "")
+          + (f", {len(peers)} sockets closed 4513" if peers else ""), flush=True)
+    return 200, {"ok": True, "session_relay": relay_snapshot()}
+
+
+def active_agents():
+    """Turns running on this backend, or the count `/api/mock/active-agents` set."""
+    if ACTIVE["agents"] is not None:
+        return ACTIVE["agents"]
+    with LOCK:
+        return sum(1 for runtime in RUNTIME.values() if runtime.get("running") and not runtime.get("dead"))
 HTTP_ROUTES = {}   # (method, path) -> fn(query, body) -> (status, json): REST added by modules (projects.py)
 PUBLIC_ROUTES = {}  # path -> fn(query) -> (status, content_type, bytes): pages a browser opens without the token
 PATTERN_ROUTES = []  # (method, compiled regex, fn(match, query, body) -> (status, json)): REST with ids in the path (kanban.py)
@@ -193,6 +253,39 @@ def rotate_token(body):
         return {"ok": True, "blips": ROTATION["blips"], "refuse": ROTATION["refuse"]}
 
 
+# `POST /api/mock/fail {status, reason, message, page, slow, close, path, seconds}`: the backend
+# answers every request (or those under `path`) with the failure the error catalog names
+# (docs/errors.md §17.1), until `seconds` pass (none: until the next `{}`). `/api/mock/*` always
+# answers. See `failure_answer`.
+FAIL = {"status": 0, "reason": None, "message": None, "page": False, "slow": 0.0, "close": 0, "path": None,
+        "until": 0.0}
+CLOSE_REASONS = {4401: "unauthorized", 4403: "forbidden", 1011: "internal error", 1001: "going away"}
+
+
+def configure_failure(body):
+    """`POST /api/mock/fail`'s body; `{}` clears it. A `close` code also closes every open socket
+    with it now."""
+    seconds = float(body.get("seconds") or 0)
+    with LOCK:
+        FAIL.update(status=int(body.get("status") or 0), reason=body.get("reason"), message=body.get("message"),
+                    page=bool(body.get("page")), slow=float(body.get("slow") or 0),
+                    close=int(body.get("close") or 0), path=body.get("path") or None,
+                    until=time.time() + seconds if seconds else float("inf"))
+        if not FAIL["status"] and not FAIL["slow"] and not FAIL["close"]:
+            FAIL["until"] = 0.0
+        peers = list(CLIENTS) if FAIL["close"] else []
+        answer = {key: value for key, value in FAIL.items() if key != "until"}
+    for peer in peers:
+        peer.close(FAIL["close"], str(body.get("reason") or CLOSE_REASONS.get(FAIL["close"], "")))
+    return answer
+
+
+def current_failure():
+    """The switched-on failure, or None once it has run out."""
+    with LOCK:
+        return dict(FAIL) if time.time() < FAIL["until"] else None
+
+
 def ws_max_bytes():
     """The largest socket message Hermes reads: uvicorn's 16 MiB default before 0.23.1, then 384 MiB
     (hermes-agent `hermes_cli/web_server_boundary.py`, `_DESKTOP_ATTACHMENT_WS_MAX_BYTES`)."""
@@ -209,12 +302,12 @@ GATEWAY = []  # server.py itself, when it runs alongside: the default profile's 
 
 
 # Mock-only: shared with server.py when it runs alongside (`/api/mock/fail-reads`).
-FAILED_READS = {"count": 0}
+FAILED_READS = {"count": 0, "unread": False}
 
 
-def take_failed_read() -> bool:
+def take_failed_read(unread: bool = False) -> bool:
     target = GATEWAY[0].FAILED_READS if GATEWAY else FAILED_READS
-    if target["count"] <= 0:
+    if target["count"] <= 0 or (unread and not target.get("unread")):
         return False
     target["count"] -= 1
     return True
@@ -515,6 +608,10 @@ class Peer:
         self.write_lock = threading.Lock()
         self.alive = True
         self.answers_requests = False
+        # --session-relay: the socket sent a request shape the relay rewrites, so its prompts go to it as
+        # server requests (`OldPromptWire.mark_old`), and which of those it was sent and hasn't answered.
+        self.relay_old = False
+        self.relay_asked = set()
         # /api/mock/freeze-sockets: the connection stays up but nothing comes back (no answers, no
         # events, no pongs), like a socket left half-open by a suspended app or a sleeping Mac.
         self.frozen = False
@@ -672,7 +769,11 @@ def emit(sid, kind, payload):
         # Like the real gateway: session events go to the transports attached to the session.
         peers = [p for p in runtime["peers"] if p in CLIENTS]
     for peer in peers:
-        peer.send({"jsonrpc": "2.0", "method": "event", "params": event})
+        frame = {"jsonrpc": "2.0", "method": "event", "params": event}
+        if peer.relay_old:
+            frame = relay_to_client(peer, frame)
+        if frame is not None:
+            peer.send(frame)
 
 
 def server_request(sid, method, params, timeout=300):
@@ -759,6 +860,8 @@ def prompt_request(sid, method, params, timeout=300):
         answer = ask_prompt(sid, "approval", prompt, timeout)
         return None if answer is None else {"choice": answer}
     answers = {}
+    if CONFIG.get("session_relay"):
+        timeout = 90  # tools/clarify_gateway.py@v1.0.0: a question waits 90 s, and says so (`timeout_s`)
     for question in params.get("questions") or []:
         multi = bool(question.get("multi_select"))
         prompt = {"kind": "clarify", "prompt_id": f"clr_{uuid.uuid4().hex[:12]}", "execution_generation": generation,
@@ -785,6 +888,7 @@ def authority_respond(params, kind):
     session_authority.py `respond` check them, in order: the exact keys, a subscriber, the turn's
     generation, the prompt id, then the prompt itself (pending_controls `respond`)."""
     field = "choice" if kind == "approval" else "answer"
+    relay_profile(params)
     params = {k: v for k, v in params.items() if k != "profile"}  # _PROFILE_IMPLICIT: our own home
     keys = {"session_id", "execution_generation", "prompt_id", field}
     stamp = time.strftime("%H:%M:%S", time.gmtime())
@@ -831,6 +935,139 @@ def authority_respond(params, kind):
 
 def method_approval_respond(params):
     return authority_respond(params, "approval")
+
+
+# --session-relay: Hermes Agent 1.0.0, where `hermes serve` relays the socket to the gateway
+# (hermes_cli/web_server_session_relay.py@v1.0.0). Its `fix_up_old_shape` rewrites four request shapes the
+# gateway refuses and then treats the whole socket as an older client (`mark_old`): from then on every
+# prompt reaches it as a `relay-prompt-<prompt_id>` server request, its `*.settled` as `request.cancel`,
+# and its response frame or `clarify.lock` goes back as the gateway's respond call, without the profile,
+# its refusal only logged (web_server_session_relay_prompts.py `OldPromptWire`). The gateway routes a call
+# by its `profile`, so a Bot's session named without one is `not_found` (session_controls.py `dispatch`).
+RELAY_PROMPT = "relay-prompt-"
+RELAY_CREATE_OLD = {"close_on_disconnect", "cols", "reasoning_effort", "fast", "room_plumbing", "idempotency_key"}
+RELAY_SOURCES = {"cli", "tui", "gui", "acp", "tool", "oneshot"}  # CanonicalCreateParams `source`
+
+
+def relay_fix_up(method, params):
+    """`fix_up_old_shape`: the params the relay sends on, or None when it leaves the frame alone."""
+    if method == "prompt.submit" and not params.get("submission_id") and not params.get("input_id"):
+        return {**params, "submission_id": f"relay-{uuid.uuid4()}"}
+    if method == "session.create" and (RELAY_CREATE_OLD & set(params) or params.get("source") == "desktop"):
+        fixed = {k: v for k, v in params.items() if k not in RELAY_CREATE_OLD}
+        if params.get("reasoning_effort") and "reasoning" not in fixed:
+            fixed["reasoning"] = params["reasoning_effort"]
+        if params.get("idempotency_key") and "request_id" not in fixed:
+            fixed["request_id"] = params["idempotency_key"]
+        if fixed.get("source") == "desktop":
+            fixed["source"] = "gui"
+        return fixed
+    if method == "session.resume" and "lazy" in params:
+        return {**{k: v for k, v in params.items() if k != "lazy"}, "omit_messages": False}
+    if method == "session.activate":
+        return dict(params)  # the relay sends it as `session.resume`; here it keeps its own handler
+    return None
+
+
+def relay_profile(params):
+    """The gateway's routing: a call names its session's profile, or it reaches the main profile's
+    authority, which doesn't have that session."""
+    if not CONFIG.get("session_relay"):
+        return
+    runtime = RUNTIME.get(params.get("session_id") or "")
+    wanted = params.get("profile") or "default"
+    if runtime is not None and (runtime.get("profile") or "default") != wanted:
+        print(f"[backend] relay: not_found (session of {runtime.get('profile') or 'default'}, "
+              f"profile {wanted})", flush=True)
+        raise RPCError(4001, "not_found", {"reason": "not_found"})
+
+
+def relay_to_client(peer, frame):
+    """`OldPromptWire.to_client` for a socket marked old: a prompt as a server request, its settling as
+    `request.cancel` (only for one this socket was asked), anything else unchanged."""
+    event = frame["params"]
+    payload = event.get("payload") or {}
+    prompt_id = payload.get("prompt_id")
+    kind = {"approval.request": "approval", "clarify.request": "clarify"}.get(event.get("type"))
+    if not prompt_id:
+        return frame
+    if kind == "approval":
+        peer.relay_asked.add(prompt_id)
+        return {"jsonrpc": "2.0", "id": RELAY_PROMPT + prompt_id, "method": "approval", "params": {
+            "session_id": event.get("session_id"), "request_id": prompt_id,
+            **{k: payload[k] for k in ("command", "description", "choices", "timeout_s", "edit") if k in payload}}}
+    if kind == "clarify":
+        peer.relay_asked.add(prompt_id)
+        return {"jsonrpc": "2.0", "id": RELAY_PROMPT + prompt_id, "method": "clarify", "params": {
+            "session_id": event.get("session_id"), "questions": [{
+                "qid": prompt_id, "question": payload.get("question", ""), "choices": payload.get("choices") or None,
+                "multi_select": bool(payload.get("multi_select"))}]}}
+    if event.get("type") in ("approval.settled", "clarify.settled"):
+        if prompt_id not in peer.relay_asked:
+            return None
+        peer.relay_asked.discard(prompt_id)
+        return {"jsonrpc": "2.0", "method": "event", "params": {
+            "type": "request.cancel", "session_id": event.get("session_id"),
+            "payload": {"id": RELAY_PROMPT + prompt_id, "method": event["type"].split(".", 1)[0], "reason": "resolved"}}}
+    return frame
+
+
+def relay_text(value):
+    """`_text`: a skip (null) is the empty answer; anything not a string goes as its JSON."""
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+def relay_answer(peer, prompt_id, value):
+    """`OldPromptWire._respond`: the gateway's respond call for a relay prompt, with no profile. False when
+    the prompt already settled or this socket answered it once; the gateway's refusal is only logged."""
+    with LOCK:
+        entry = PROMPTS.get(prompt_id)
+    if entry is None or prompt_id not in peer.relay_asked:
+        return False
+    peer.relay_asked.discard(prompt_id)
+    field = "choice" if entry["kind"] == "approval" else "answer"
+    params = {"session_id": entry["sid"], "execution_generation": entry["generation"], "prompt_id": prompt_id,
+              field: relay_text(value)}
+    CURRENT.peer = peer
+    try:
+        authority_respond(params, entry["kind"])
+    except RPCError as error:
+        print(f"[backend] relay: an older client's prompt answer was refused: {error}", flush=True)
+    return True
+
+
+def relay_from_client(peer, frame):
+    """`OldPromptWire.to_gateway` for what a client sends about a relay prompt: True when it was handled
+    here. A respond without `prompt_id` (older still) is filled in, on any socket, without its profile."""
+    rid, method = frame.get("id"), frame.get("method")
+    params = frame.get("params") if isinstance(frame.get("params"), dict) else {}
+    if method is None and isinstance(rid, str) and rid.startswith(RELAY_PROMPT):
+        prompt_id, result = rid[len(RELAY_PROMPT):], frame.get("result")
+        if "error" in frame or not isinstance(result, dict):
+            return True  # declined: the prompt stays open for other viewers, then times out
+        with LOCK:
+            entry = PROMPTS.get(prompt_id)
+        if entry is None or entry["kind"] == "approval":
+            relay_answer(peer, prompt_id, result.get("choice") or "deny")
+        else:
+            answers = result.get("answers")
+            relay_answer(peer, prompt_id, answers.get(prompt_id) if isinstance(answers, dict) else None)
+        return True
+    if method == "clarify.lock" and str(params.get("request_id") or "").startswith(RELAY_PROMPT):
+        taken = relay_answer(peer, str(params["request_id"])[len(RELAY_PROMPT):], params.get("answer"))
+        peer.send(ok(rid, {"status": "ok", "remaining": []} if taken else {"status": "expired"}))
+        return True
+    if method in ("approval.respond", "clarify.respond") and "prompt_id" not in params:
+        with LOCK:
+            entry = PROMPTS.get(str(params.get("request_id") or ""))
+        if entry is not None:
+            answer = ({"choice": params.get("choice") or "deny"} if method == "approval.respond"
+                      else {"answer": relay_text(params.get("answer"))})
+            frame["params"] = {"session_id": entry["sid"], "execution_generation": entry["generation"],
+                               "prompt_id": params["request_id"], **answer}
+    return False
 
 
 def method_clarify_respond(params):
@@ -1106,7 +1343,44 @@ def after_turn(sid, runner):
     start_turn(sid, nxt["text"], runner)
 
 
+def relay_correction(params, verb):
+    """Hermes 1.0's `session.steer` and `session.redirect` (gateway/session_busy_controls.py `correct`):
+    exactly `{session_id, profile?, text, execution_generation}` with a whole-number generation, else
+    `invalid_params`; taken only into the turn that generation names, else `stale_generation`. Before its
+    agent is built a steer latches for it (`queued`) and a redirect has nothing to queue behind
+    (`rejected`, `delivered: false`). Answers carry the generation and the authority's epoch, or None when
+    this isn't the 1.0 mode and the older handlers answer."""
+    if not CONFIG.get("session_relay"):
+        return None
+    def refuse(reason):
+        print(f"[backend] session.{verb} refused {reason}", flush=True)
+        raise RPCError(4001, reason, {"reason": reason})
+    text = params.get("text")
+    generation = params.get("execution_generation")
+    if (set(params) - {"session_id", "profile", "text", "execution_generation"}
+            or not isinstance(text, str) or not text.strip() or type(generation) is not int):
+        refuse("invalid_params")
+    sid, runtime = runtime_for(params)
+    text = text.strip()
+    with LOCK:
+        if not runtime["running"] or generation != runtime.get("generation", 0):
+            refuse("stale_generation")
+        fence = {"text": text, "execution_generation": generation, "authority_epoch": 1}
+        if time.time() - runtime.get("turn_started", 0) < runtime.get("agent_build_s", 0.5):
+            if verb == "steer":
+                runtime.setdefault("steers", []).append(text)
+                return {"status": "queued", **fence}
+            return {"status": "rejected", **fence, "delivered": False}
+        if verb == "steer":
+            runtime.setdefault("steers", []).append(text)
+            return {"status": "queued", **fence}
+        redirect_or_steer(runtime, text)
+        return {"status": "redirected", **fence}
+
+
 def method_session_redirect(params):
+    if (answer := relay_correction(params, "redirect")) is not None:
+        return answer
     sid, runtime = runtime_for(params)
     text = (params.get("text") or "").strip()
     with LOCK:
@@ -1132,6 +1406,8 @@ def redirect_or_steer(runtime, text):
 
 
 def method_session_steer(params):
+    if (answer := relay_correction(params, "steer")) is not None:
+        return answer
     sid, runtime = runtime_for(params)
     text = (params.get("text") or "").strip()
     if not text:
@@ -2503,7 +2779,9 @@ def method_session_create(params):
     profile = (params.get("profile") or "default").strip() or "default"
     if profile not in PROFILES:
         raise RPCError(4064, f"unknown profile: {profile}")
-    key = params.get("idempotency_key") or None
+    if CONFIG.get("session_relay") and "source" in params and params["source"] not in RELAY_SOURCES:
+        raise RPCError(4001, "invalid_params", {"reason": "invalid_params"})  # CanonicalCreateParams
+    key = params.get("idempotency_key") or params.get("request_id") or None
     with LOCK:
         # As Hermes: a retried create under the same key (its answer lost) gets the same chat back
         # while that chat is open, for five minutes.
@@ -2563,7 +2841,9 @@ def queue_snapshot(runtime):
         running = [runtime.get("inflight") or {}] if runtime.get("running") else []
         return {"pending": [{"status": "started", "text": entry.get("user", ""), "steering": False}
                             for entry in running]
-                + [{"status": "queued", "text": entry["text"], "steering": False} for entry in queue]}
+                + [{"status": "queued", "text": entry["text"], "steering": False,
+                    **({"display_kind": entry["display_kind"]} if entry.get("display_kind") else {})}
+                   for entry in queue]}
     return {"queued": {"user": queue[0]["text"]} if queue else None}
 
 
@@ -2996,6 +3276,7 @@ def method_session_compress(params):
 
 
 def method_events_since(params):
+    relay_profile(params)
     sid, runtime = runtime_for(params)
     if CONFIG.get("session_authority"):
         return authority_events_since(sid, runtime, params)
@@ -3146,6 +3427,9 @@ def method_cron_manage(params):
             del jobs[job["job_id"]]
             return {"success": True, "message": f"Cron job '{job['name']}' removed.",
                     "removed_job": {"id": job["job_id"], "name": job["name"], "schedule": job["schedule"]}}
+        if action == "pause" and "finished" in job["name"].lower():
+            # cron/jobs.py pause_job: a finished job has nothing to pause (the tool's error).
+            return {"success": False, "error": f"Cannot pause '{job['name']}': it has finished and has no scheduled runs left."}
         if action in ("pause", "resume"):
             job["enabled"] = action == "resume"
             job["state"] = "scheduled" if job["enabled"] else "paused"
@@ -3299,6 +3583,9 @@ class Handler(BaseHTTPRequestHandler):
             print("[backend] cookies sent:", " ".join(names), flush=True)
 
     def authorized(self, query=None):
+        fail = current_failure()
+        if fail and fail["status"] == 401 and not fail["page"]:
+            return False  # `POST /api/mock/fail {"status": 401}`: the session token or sign-in refused
         if CONFIG["password"]:
             self.note_cookie_names()
             if WEBAPP["gateway"] and self.webapp_refusal() is None:
@@ -3319,11 +3606,63 @@ class Handler(BaseHTTPRequestHandler):
             print("[backend] refused a signed-in call:", self.command, urlparse(self.path).path, flush=True)
         return not refused and token == CONFIG["token"]
 
+    def failure_answer(self, path):
+        """Answers with the switched-on failure, if any (`POST /api/mock/fail`), and says whether it did.
+        Called once the request's body has been read.
+
+        - 401: the refusal a wrong session token or sign-in gets, through `authorized`, so the
+          socket closes 4401 as Hermes closes it. `/api/status`, which needs no sign-in, still answers.
+        - Any other status: `{"detail": message or reason}` when there's one (503 with a reason is
+          Hermes's own refusal); without one, 404 is FastAPI's `{"detail": "Not Found"}` (a Hermes
+          without the route) and the rest have no body (a proxy that gave up).
+        - `page`: a web server's or proxy's HTML page instead, on every path: something other than
+          Hermes on the port.
+        - `slow`: every answer waits this long first; with no status, then answers as usual.
+        - `path`: only the requests under it fail (`/api/plugins/kanban/` for the Board alone).
+        - `close`: sockets close with this code (4401, 4403, 1011…) right after they open, and the
+          open ones close when it's switched on. Sockets are left to `close` and `authorized`.
+        """
+        fail = current_failure()
+        if not fail or path.startswith("/api/mock/") or (fail["path"] and not path.startswith(fail["path"])):
+            return False
+        if fail["slow"]:
+            time.sleep(fail["slow"])
+        status = fail["status"]
+        if not status or path == "/api/ws" or path in WS_ROUTES:
+            return False
+        if fail["page"]:
+            phrase = self.responses.get(status, ("Error",))[0]
+            data = (f"<html>\r\n<head><title>{status} {phrase}</title></head>\r\n<body>\r\n<center><h1>"
+                    f"{status} {phrase}</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n").encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return True
+        if status == 401:
+            if path == "/api/status":
+                return False
+            self.send_json(401, {"detail": "Unauthorized"})
+            return True
+        if fail["reason"] or fail["message"]:
+            self.send_json(status, {"detail": fail["message"] or fail["reason"]})
+            return True
+        if status == 404:
+            self.send_json(404, {"detail": "Not Found"})
+            return True
+        self.send_response(status)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return True
+
     def do_HEAD(self):
         # Hermes's file routes answer HEAD as GET without the body (`/api/files/stream`,
         # `/api/fs/download`): the app reads a picture's size before reading it.
         url = urlparse(self.path)
         query = parse_qs(url.query)
+        if self.failure_answer(url.path):
+            return
         if not self.authorized():
             return self.send_json(401, {"detail": "Unauthorized"})
         if url.path == "/api/files/stream" and "FILE_STREAM" in globals():
@@ -3343,6 +3682,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer_as_api_server(url)
         query = parse_qs(url.query)
         wait_out_stall()
+        if self.failure_answer(url.path):
+            return
         if url.path == "/api/ws":
             return self.websocket(query)
         if url.path in WS_ROUTES:
@@ -3360,9 +3701,19 @@ class Handler(BaseHTTPRequestHandler):
                     self.end_headers()
                     return self.wfile.write(data)
             providers = CONFIG.get("auth_providers") or (["basic"] if CONFIG["password"] else [])
+            extra = {"session_relay": relay_snapshot()} if CONFIG.get("session_relay") else {}
+            if CONFIG.get("session_relay"):
+                extra["active_agents"] = active_agents()
+                with LOCK:
+                    STATUS_READS["count"] += 1
+                    count = STATUS_READS["count"]
+                print(f"[backend] status read {count}: session_relay {extra['session_relay']['state']}"
+                      f"{' (' + extra['session_relay']['reason'] + ')' if extra['session_relay']['reason'] else ''}"
+                      f", active_agents {extra['active_agents']}", flush=True)
             return self.send_json(200, {"version": CONFIG["hermes_version"], "auth_required": bool(providers),
                                         "auth_providers": providers,
-                                        "install_id": "mock-install-0001", "gateway_running": True, **STATUS_EXTRA})
+                                        "install_id": "mock-install-0001", "gateway_running": True,
+                                        **extra, **STATUS_EXTRA})
         if url.path == "/api/health":
             return self.send_json(200, {"ok": True})
         public = PUBLIC_ROUTES.get(url.path)
@@ -3472,6 +3823,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer_as_api_server(url)
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+        if self.failure_answer(url.path):
+            return
         if not self.authorized():
             return self.send_json(401, {"detail": "Unauthorized"})
         route = HTTP_ROUTES.get(("PUT", url.path))
@@ -3487,6 +3840,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer_as_api_server(url)
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+        if self.failure_answer(url.path):
+            return
         if not self.authorized():
             return self.send_json(401, {"detail": "Unauthorized"})
         route = HTTP_ROUTES.get(("DELETE", url.path))
@@ -3502,12 +3857,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer_as_api_server(url)
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+        if self.failure_answer(url.path):
+            return
         if not self.authorized():
             return self.send_json(401, {"detail": "Unauthorized"})
         if self.pattern_route("PATCH", url.path, parse_qs(url.query), body):
             return
         match = re.fullmatch(r"/api/sessions/([^/]+)", url.path)
-        if match and body.get("unread") is False and take_failed_read():
+        if match and isinstance(body.get("unread"), bool) and take_failed_read(body["unread"]):
             return self.send_json(503, {"detail": "Gateway busy"})
         if not match:
             return self.send_json(404, {"detail": "Not Found"})
@@ -3561,7 +3918,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, STARVE.configure(body))
         if url.path == "/api/mock/rotate-token":
             return self.send_json(200, rotate_token(body))
+        if url.path == "/api/mock/fail":
+            return self.send_json(200, configure_failure(body))
+        if url.path == "/api/mock/relay":
+            return self.send_json(*set_relay(body))
+        if url.path == "/api/mock/active-agents":
+            count = body.get("count")
+            ACTIVE["agents"] = None if count is None else max(0, int(count))
+            print(f"[backend] active_agents {ACTIVE['agents'] if count is not None else 'from running turns'}", flush=True)
+            return self.send_json(200, {"ok": True, "active_agents": active_agents()})
         wait_out_stall()
+        if self.failure_answer(url.path):
+            return
         if url.path.startswith("/mock-provider/") and "MOCK_PROVIDER" in globals():
             # audio.py: the speech provider client-direct voice-config points at, so voice
             # previews never reach a real one. It takes the provider key, not the session.
@@ -3725,6 +4093,15 @@ class Handler(BaseHTTPRequestHandler):
             if not running:
                 return self.send_json(404, {"detail": "Nothing running"})
             answer = busy_submit(running[0], body.get("text") or "queued after Stop", True)
+            if body.get("hidden"):
+                # Model-facing text (a widget intent, a goal control) that Hermes lists with
+                # `display_kind: hidden` and no client shows as the person's message.
+                with LOCK:
+                    held = RUNTIME[running[0]].get("queue") or []
+                    if held:
+                        held[-1]["display_kind"] = "hidden"
+                        if held[-1].get("row"):
+                            held[-1]["row"]["display_kind"] = "hidden"
             print(f"[backend] queue-elsewhere {RUNTIME[running[0]]['stored']} ({profile}): {answer['status']}, "
                   f"{len(RUNTIME[running[0]].get('queue', []))} held", flush=True)
             return self.send_json(200, {"ok": True, **answer})
@@ -3795,10 +4172,12 @@ class Handler(BaseHTTPRequestHandler):
                 peer.frozen = True
             return self.send_json(200, {"ok": True, "frozen": len(peers)})
         if url.path == "/api/mock/fail-reads":
-            # Mock-only: the next N read marks are refused with 503 (a busy gateway), on both servers.
+            # Mock-only: the next N read marks are refused with 503 (a busy gateway), on both servers;
+            # `unread: true` refuses Mark as Unread too.
             target = GATEWAY[0].FAILED_READS if GATEWAY else FAILED_READS
             target["count"] = max(0, int(body.get("count") or 0))
-            return self.send_json(200, {"ok": True, "count": target["count"]})
+            target["unread"] = body.get("unread") is True
+            return self.send_json(200, {"ok": True, "count": target["count"], "unread": target["unread"]})
         if url.path == "/api/mock/message-agent":
             # Mock-only: another Bot's `message_agent`, delivered off-socket like Hermes' one-shot CLI.
             if body.get("from") not in PROFILES or body.get("to") not in PROFILES:
@@ -3851,6 +4230,18 @@ class Handler(BaseHTTPRequestHandler):
             done = bool(stored) and own_chat(stored, body.get("mode") or "forward", float(body.get("seconds") or 20),
                                              float(body.get("ack") or 0))
             return self.send_json(200 if done else 404, {"ok": done})
+        if url.path == "/api/mock/profile-gone":
+            # Mock-only: a Bot deleted elsewhere (`hermes profile delete` on the host) leaves
+            # `profiles.list`; `gone: false` puts it back as it was.
+            name = body.get("profile") or "researcher"
+            with LOCK:
+                if body.get("gone", True) is not False:
+                    if name in PROFILES:
+                        GONE_PROFILES[name] = PROFILES.pop(name)
+                elif name in GONE_PROFILES:
+                    PROFILES[name] = GONE_PROFILES.pop(name)
+                listed = name in PROFILES
+            return self.send_json(200, {"ok": True, "listed": listed})
         if url.path == "/api/mock/refuse-photos":
             # Mock-only: the next `count` photos are refused 4001 `invalid_params`, as Hermes refuses one too
             # large or of another type, which the app (a JPEG of at most 1600 px) never sends itself.
@@ -3871,6 +4262,15 @@ class Handler(BaseHTTPRequestHandler):
             job = CRON.get(profile, {}).get(match.group(1))
             if job is None:
                 return self.send_json(404, {"detail": "Job not found"})
+            # Run Now's refusals (hermes_cli/web_server_cron.py _run_cron_job_on_gateway and
+            # web_routers/cron.py _trigger_cron_job_sync), by words in the routine's name.
+            name = job["name"].lower()
+            if "gateway down" in name:
+                return self.send_json(503, {"detail": "gateway_unavailable: gateway_stopped:not_ready"})
+            if "no answer" in name:
+                return self.send_json(503, {"detail": "gateway_unavailable: control_socket_no_answer"})
+            if "already running" in name:
+                return self.send_json(409, {"detail": "Job is already running or was claimed by another scheduler"})
             job["last_run_at"] = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
             job["last_status"] = "ok"
             if job["deliver"].startswith("bot-chat"):
@@ -3903,6 +4303,16 @@ class Handler(BaseHTTPRequestHandler):
             return peer.close(4401, "unauthorized")
         if time.time() < DROP["refuse_until"]:
             return peer.cut()
+        fail = current_failure()
+        if fail and fail["close"]:
+            return peer.close(fail["close"], str(fail["reason"] or CLOSE_REASONS.get(fail["close"], "")))
+        if refusal := relay_refusal():
+            print(f"[backend] socket refused 4513 ({refusal})", flush=True)
+            return peer.close(4513, refusal)
+        # Hermes Agent 1.0 holds a new socket until the gateway it relays to is up
+        # (web_server_session_relay.py `_resolve_gateway`, up to `_SETTLE_S`).
+        if (cold := COLD_START["until"] - time.time()) > 0:
+            time.sleep(cold)
         with LOCK:
             CLIENTS.add(peer)
         ready = {"heartbeat": True, "replay_epoch": EPOCH}
@@ -3934,6 +4344,15 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return
         rid, method = frame.get("id"), frame.get("method")
+        if CONFIG.get("session_relay"):
+            if relay_from_client(peer, frame):
+                return
+            fixed = relay_fix_up(method, frame.get("params") or {}) if method else None
+            if fixed is not None:
+                if not peer.relay_old:
+                    print(f"[backend] relay: old shape {method}, socket marked old", flush=True)
+                peer.relay_old = True
+                frame["params"] = fixed
         if method is None and rid is not None:
             with LOCK:
                 entry = PENDING.get(rid)
@@ -4031,6 +4450,22 @@ def main():
     parser.add_argument("--session-authority", action="store_true",
                         help="with --hermes-version 0.23.3 or newer: the socket is served by the session authority, "
                              "which takes a message only with a submission_id")
+    parser.add_argument("--session-relay", action="store_true",
+                        help="Hermes Agent 1.0.0: the socket is relayed to the gateway, which rewrites old request "
+                             "shapes, then asks that socket's prompts as relay-prompt- server requests; implies "
+                             "--session-authority and --hermes-version 1.0.0")
+    parser.add_argument("--cold-start", type=float, default=0, metavar="SECONDS",
+                        help="with --session-relay: the gateway takes this long to come up after the backend starts; "
+                             "/api/status says session_relay starting and new sockets wait for it")
+    parser.add_argument("--relay-state", choices=["ready", "unavailable", "starting", "local"], default="ready",
+                        help="with --session-relay: the relayed gateway's state at start, as POST /api/mock/relay "
+                             "sets it later (unavailable and starting refuse sockets with 4513)")
+    parser.add_argument("--relay-reason", default=None, metavar="REASON",
+                        help="with --relay-state: Hermes's reason code (gateway_inaccessible:runtime_exited, "
+                             "gateway_starting:deadline, gateway_draining:update_paused…)")
+    parser.add_argument("--active-agents", type=int, default=None, metavar="COUNT",
+                        help="with --session-relay: what /api/status says for active_agents, instead of the turns "
+                             "running here (the restart warning's count)")
     parser.add_argument("--prompt-shape", choices=["auto", "events", "server-request"], default="auto",
                         help="how a turn asks for approvals and answers: events (approval.request and clarify.request, "
                              "Hermes 0.23.4's session authority), server-request (the older JSON-RPC request), or auto "
@@ -4042,6 +4477,9 @@ def main():
                         help="also serve the API-server mock (server.py) on this port, sharing its sessions with "
                              "the socket, like the real gateway and backend share one database (chats.py)")
     parser.add_argument("--gateway-key", default="dev-key-0123456789abcdef")
+    parser.add_argument("--skills-500", action="store_true",
+                        help="with --gateway-port: the gateway's GET /v1/skills fails with 500, as some Hermes "
+                             "before 0.23.6 does; /api/skills here still lists them (skills.py)")
     parser.add_argument("--bandwidth", type=int, default=0, metavar="KBPS",
                         help="answer HTTP like a phone over the network at this many kbit/s (0: localhost speed)")
     parser.add_argument("--long-chat", action="store_true", help="seed 'Homelab rebuild', a chat as big as a long real one, and the chats "
@@ -4103,11 +4541,15 @@ def main():
     parser.add_argument("--push-relay", default="simctl",
                         help="where push notices go (push.py): simctl (the simulator that registered), a relay URL, "
                              "or none (no plugin)")
-    parser.add_argument("--app-plugins", choices=["current", "missing", "partial", "old", "widened", "off", "failing"],
+    parser.add_argument("--push-version", metavar="VERSION",
+                        help="the push plugin version push.py plays (default: Tools/hermes-app-push's); 1.4.11 has no "
+                             "Board work Live Activity or helper count (docs/notifications.md §4.3)")
+    parser.add_argument("--app-plugins", choices=["current", "missing", "partial", "old", "widened", "off", "failing", "unreadable", "gone"],
                         help="the app's own plugins per profile (app_plugins.py): current (the default), missing (the "
                              "default with --push-relay none), partial (Ada and Scout lack them), old (the previous "
                              "versions, same access), widened (widgets 1.1.0: the pin adds a hook), off (push off in the "
-                             "root) or failing (missing, and installs can't reach GitHub)")
+                             "root), failing (missing, and installs can't reach GitHub), unreadable (Ada's list fails) or "
+                             "gone (missing, and the pinned commit is no longer on GitHub)")
     parser.add_argument("--plugin-catalog", choices=["feed", "none"], default="feed",
                         help="the catalog feed at /docs/api/plugin-catalog.json (plugin_hub.py): served (the default) or 404")
     parser.add_argument("--setup", metavar="STATES",
@@ -4118,7 +4560,7 @@ def main():
                              "a 199-event room (chats.py)")
     parser.add_argument("--no-widgets", action="store_true",
                         help="a gateway without the hermes-app-widgets plugin (widgets.py)")
-    parser.add_argument("--widgets-version", choices=["1.6.0", "1.5.0"], default="1.6.0",
+    parser.add_argument("--widgets-version", choices=["1.6.1", "1.6.0", "1.5.0"], default="1.6.1",
                         help="the widgets plugin's version: 1.5.0 has no `/app-widgets client` (widgets.py)")
     args = parser.parse_args()
     CONFIG["password"] = args.password
@@ -4130,6 +4572,18 @@ def main():
     CONFIG["gateway_key"] = args.gateway_key
     if args.auth_providers:
         CONFIG["auth_providers"] = [name.strip() for name in args.auth_providers.split(",") if name.strip()]
+    if args.session_relay:
+        args.session_authority = True
+        if args.hermes_version == parser.get_default("hermes_version"):
+            args.hermes_version = "1.0.0"
+        CONFIG["session_relay"] = True
+        COLD_START["until"] = NOW + args.cold_start if args.cold_start > 0 else 0.0
+        status, answer = set_relay({"state": args.relay_state, "reason": args.relay_reason})
+        if status != 200:
+            parser.error(answer["detail"])
+        ACTIVE["agents"] = args.active_agents
+    elif args.cold_start or args.relay_state != "ready" or args.relay_reason or args.active_agents is not None:
+        parser.error("--cold-start, --relay-state, --relay-reason and --active-agents need --session-relay")
     CONFIG["hermes_version"] = args.hermes_version
     if args.session_authority:
         version = [int("".join(itertools.takewhile(str.isdigit, part)) or 0)
@@ -4253,6 +4707,13 @@ def main():
         setup = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(setup)
         setup.install(globals(), gateway, states=[s for s in (args.setup or "").split(",") if s])
+        if CONFIG.get("session_authority"):
+            # The authority's session.mutate and session.detach (docs/development.md): after every module
+            # whose session.resume, branch, undo or move it replaces.
+            spec = importlib.util.spec_from_file_location("mock_mutations", here / "mutations.py")
+            mutations = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mutations)
+            mutations.install(globals(), gateway, chats, projects)
         if args.running_task:
             gateway.start_job_run(gateway.JOBS["job_brief"], seconds=None, started=time.time() - 20)
         print(f"[mock-backend] API server on http://{args.host}:{args.gateway_port}, sharing chats with the socket", flush=True)
@@ -4263,6 +4724,14 @@ def main():
     _processes = _util.module_from_spec(_spec)
     _spec.loader.exec_module(_processes)
     _processes.install(globals(), gateway if args.gateway_port else None, chats if args.gateway_port else None)
+    # Skills on the backend (docs/bots-groups-skills.md §3): /api/skills and the on/off switch, and the
+    # gateway's /v1/skills from the same list.
+    _spec = _util.spec_from_file_location("mock_skills", _pathlib.Path(__file__).resolve().parent / "skills.py")
+    _skills = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(_skills)
+    _skills.install(globals(), gateway if args.gateway_port else None)
+    if args.skills_500 and args.gateway_port:
+        gateway.SKILLS_FAIL["on"] = True
     # Passwords (docs/web.md §3): the vault.* methods on the socket.
     _spec = _util.spec_from_file_location("mock_vault", _pathlib.Path(__file__).resolve().parent / "vault.py")
     _vault = _util.module_from_spec(_spec)
@@ -4290,6 +4759,8 @@ def main():
     _spec = _util.spec_from_file_location("mock_push", _pathlib.Path(__file__).resolve().parent / "push.py")
     _push = _util.module_from_spec(_spec)
     _spec.loader.exec_module(_push)
+    if args.push_version:
+        _push.VERSION = args.push_version
     if args.push_relay != "none":  # `none`: a gateway without the plugin (Set Up Push)
         _push.install(globals(), gateway if args.gateway_port else None, relay_mode=args.push_relay,
                       chats_module=chats if args.gateway_port else None)

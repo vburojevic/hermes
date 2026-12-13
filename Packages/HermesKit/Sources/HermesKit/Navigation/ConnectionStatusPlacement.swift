@@ -26,3 +26,26 @@ public enum ConnectionStatusPlacement: Equatable, Sendable {
     /// Whether the list leads with the status row.
     public var showsRow: Bool { self == .row }
 }
+
+/// Where the iPad and iPhone Duo sidebar shows its footer, the connection line and Settings
+/// (`docs/inbox.md` §6). At the accessibility text sizes the wrapped line and the gear under it
+/// grow taller than a short sidebar can spare: on the Duo's unfolded display the pinned header and
+/// footer took 654 of its 669 points and the list showed through the footer. So from AX1 up the
+/// footer is the list's last row, as the connection line on iPhone becomes a row there; below AX1
+/// it stays pinned under the list. The Mac has no accessibility text sizes, so it always pins.
+public enum SidebarFooterPlacement: Equatable, Sendable {
+    /// Pinned under the list, which scrolls beneath it.
+    case pinned
+    /// The list's last row, scrolling with it.
+    case lastRow
+
+    public init(isAccessibilitySize: Bool) {
+        self = isAccessibilitySize ? .lastRow : .pinned
+    }
+
+    /// Whether the sidebar's states (can't reach, connecting, no chats, caught up) are list rows
+    /// above the footer rather than drawn over the list. Centered over the list, they are placed
+    /// below rows of the default height; from AX1 up the rows grow taller, so a state covered
+    /// them, and the footer row under the rows sat beneath it too.
+    public var showsStatesInList: Bool { self == .lastRow }
+}

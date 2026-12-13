@@ -30,6 +30,8 @@ final class MediaPage: Identifiable {
     let item: MediaViewerItem
     private(set) var source: Source
     private(set) var content = Content.loading
+    /// The error behind a failed picture, so the state names its real cause (`docs/errors.md` §10.2).
+    private(set) var failure: (any Error)?
     /// The picture's bytes, kept only while the page is near the one shown, for Save and Share.
     private(set) var data: Data?
     /// A video page's player; nil for a picture.
@@ -127,7 +129,7 @@ final class MediaPage: Identifiable {
                     return
                 }
                 try Task.checkCancellation()
-                guard let image = await MediaDecoder.image(bytes) else { throw MediaPageUndecodable() }
+                guard let image = await MediaDecoder.image(bytes) else { throw MediaUndecodable() }
                 try Task.checkCancellation()
                 self?.data = bytes
                 self?.content = .shown(image)
@@ -140,6 +142,7 @@ final class MediaPage: Identifiable {
                 } else {
                     Self.log.error("viewer picture failed: \(String(describing: type(of: error)), privacy: .public)")
                 }
+                self?.failure = error
                 self?.content = .failed(MediaProblem.of(error, video: false))
             }
             self?.task = nil
@@ -163,6 +166,7 @@ final class MediaPage: Identifiable {
         task = nil
         data = nil
         content = .loading
+        failure = nil
         video?.stop()
     }
 
@@ -172,7 +176,6 @@ final class MediaPage: Identifiable {
 }
 
 private struct MediaPageNeedsBotMode: Error {}
-private struct MediaPageUndecodable: Error {}
 
 /// Decodes a picture off the main actor, fitted to a size a full screen needs.
 nonisolated enum MediaDecoder {
@@ -338,7 +341,7 @@ struct MediaPageView: View {
             case .shown(let image):
                 ZoomablePicture(image: image, page: page, model: model, isCurrent: isCurrent)
             case .failed(let problem):
-                MediaStateView(problem: problem, fileName: page.fileName, video: false,
+                MediaStateView(problem: problem, error: page.failure, fileName: page.fileName, video: false,
                                references: model.request.references, host: page.webHost) { page.retry() }
             }
         }
@@ -386,7 +389,7 @@ struct VideoPage: View {
                     .accessibilityLabel(page.item.media.alt)
             }
         case .failed(let problem):
-            MediaStateView(problem: problem, fileName: page.fileName, video: true,
+            MediaStateView(problem: problem, error: video.failure, fileName: page.fileName, video: true,
                            references: model.request.references, host: page.webHost) { page.retry() }
         case .idle, .loading:
             switch page.source {

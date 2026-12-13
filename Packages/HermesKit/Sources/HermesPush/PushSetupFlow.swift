@@ -26,9 +26,13 @@ public struct PushSetupFlow: Sendable, Equatable {
         case needsBotMode
         /// The check mark.
         case done
-        /// The sheet closes, and the row shows the gateway's state.
-        case close
+        /// Why push isn't on yet, with Check Again: the check ended without push, or the gateway
+        /// didn't answer for a minute (`docs/errors.md` §13.1 push.sheetClosed).
+        case problem
     }
+
+    /// How long the sheet waits for a gateway that keeps checking before it says so.
+    public static let giveUpAfter: Duration = .seconds(60)
 
     /// A check said the plugin is missing while the sheet was open. The review then stays, so a
     /// later poll that passes through checking doesn't take it away.
@@ -37,6 +41,9 @@ public struct PushSetupFlow: Sendable, Equatable {
     /// A check after the one the sheet opened with ended without push. Waiting longer would show
     /// a spinner the gateway never ends.
     public private(set) var checkEnded = false
+
+    /// The sheet waited a minute and the gateway never answered either way.
+    public private(set) var gaveUp = false
 
     private var sawOpening = false
 
@@ -49,10 +56,21 @@ public struct PushSetupFlow: Sendable, Equatable {
         sawOpening = true
     }
 
+    /// The minute ran out. Only a wait gives up: the review and the commands wait on the person.
+    public mutating func giveUp(_ check: Check, hasRoster: Bool) {
+        if page(check, hasRoster: hasRoster, isDone: false) == .waiting { gaveUp = true }
+    }
+
+    /// Check Again on the problem page: wait for the next check, and another minute.
+    public mutating func checkAgain() {
+        checkEnded = false
+        gaveUp = false
+    }
+
     public func page(_ check: Check, hasRoster: Bool, isDone: Bool) -> Page {
         if isDone { return .done }
         if check == .needsBotMode || !hasRoster { return .needsBotMode }
         if pluginMissing || check == .missing { return .review }
-        return checkEnded ? .close : .waiting
+        return checkEnded || gaveUp ? .problem : .waiting
     }
 }

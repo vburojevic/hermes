@@ -60,6 +60,8 @@ final class UnreadStore {
     /// Reads that didn't reach the gateway (busy, offline): they go when it answers (`ReadOutbox`).
     @ObservationIgnored private lazy var outbox: ReadOutbox = {
         guard let data = UserDefaults.standard.data(forKey: outboxKey) else { return ReadOutbox() }
+        // An outbox an older build wrote in another shape starts empty: those reads are sent again
+        // the next time the chats are opened.
         return (try? JSONDecoder().decode(ReadOutbox.self, from: data)) ?? ReadOutbox()
     }()
     @ObservationIgnored private var outboxFlush: Task<Void, Never>?
@@ -73,6 +75,7 @@ final class UnreadStore {
             UserDefaults.standard.removeObject(forKey: Self.cacheKey(gatewayID))
         }
         #endif
+        // A cache an older build wrote in another shape starts empty and fills from the gateway.
         let cache = (UserDefaults.standard.data(forKey: Self.cacheKey(gatewayID))).flatMap { try? JSONDecoder().decode(Cache.self, from: $0) } ?? Cache()
         self.cache = cache
         var mutes = cache.mutes
@@ -289,6 +292,7 @@ final class UnreadStore {
         counting.insert(key)
         countedAt[key] = .now
         Task { [weak self] in
+            // A count that fails keeps the last one shown; the next change to the lists counts again.
             let result = try? await count()
             guard let self else { return }
             self.counting.remove(key)
@@ -598,14 +602,28 @@ final class UnreadStore {
         Task { await self.setUnread(false, session: session) }
     }
 
-    /// Mark as Unread (`docs/inbox.md` §4): the dot on every device, until opened.
+    /// A Mark as Unread that didn't reach Hermes: the dot is gone again, and this says why
+    /// (`docs/errors.md` §14.6 `inbox.sync`).
+    var refusal: RefusedChange?
+
+    /// Mark as Unread (`docs/inbox.md` §4): the dot on every device, until opened. One that
+    /// doesn't reach Hermes is put back and says why: a dot only this device shows would go
+    /// at the next sync anyway.
     func markUnread(_ key: String) {
         if key.hasPrefix("bot:") {
             let name = String(key.dropFirst(4))
-            Task { try? await self.workspace?.roster?.markUnread(name) }
+            Task {
+                do {
+                    try await self.workspace?.roster?.markUnread(name)
+                } catch {
+                    // The roster has taken its dot back already.
+                    self.unreadRefused(error)
+                }
+            }
             return
         }
         guard let session = workspace?.session(forKey: key) else { return }
+        let before = cache.watermarks[key]
         if hasGatewayMarks {
             pending[key] = (.markedUnread, .now)
         } else {
@@ -613,7 +631,23 @@ final class UnreadStore {
             scheduleSave()
         }
         update()
-        Task { await self.setUnread(true, session: session) }
+        Task {
+            guard let error = await self.setUnread(true, session: session) else { return }
+            if self.pending[key]?.mark == .markedUnread { self.pending[key] = nil }
+            if !self.hasGatewayMarks, self.cache.watermarks[key] == 0 {
+                self.cache.watermarks[key] = before
+                self.scheduleSave()
+            }
+            self.update()
+            self.unreadRefused(error)
+        }
+    }
+
+    private func unreadRefused(_ error: any Error) {
+        let failure = error as NSError
+        ConnectionLog.logger.notice("inbox: couldn't mark a chat unread (\(failure.domain, privacy: .public) \(failure.code, privacy: .public))")
+        guard let workspace else { return }
+        refusal = RefusedChange(String(localized: "Couldn't mark it unread"), error: error, in: workspace.problemContext(for: error))
     }
 
     /// Mark All as Read: every badge clears at once; the gateway hears of them 4 calls at a time.
@@ -646,7 +680,10 @@ final class UnreadStore {
     /// The gateway's API server takes `unread` (Hermes 0.22); an older one refuses the field and
     /// the dashboard takes it instead.
     /// - Parameter counted: `markAllRead` has counted it in `sending` already.
-    private func setUnread(_ unread: Bool, session: HermesSession, counted: Bool = false) async {
+    /// - Returns: why it didn't reach Hermes. A read waits in the outbox instead; Mark as Unread
+    ///   is put back by its caller.
+    @discardableResult
+    private func setUnread(_ unread: Bool, session: HermesSession, counted: Bool = false) async -> (any Error)? {
         let key = session.stableID
         if !counted { sending[key, default: 0] += 1 }
         defer {
@@ -655,14 +692,20 @@ final class UnreadStore {
             // The 10 s a mark holds start now.
             if pending[key] != nil { pending[key]?.at = .now }
         }
-        guard let workspace else { return }
+        guard let workspace else { return nil }
         let through = session.lastActive ?? .now
         do {
-            guard let client = workspace.client else { return }
+            guard let client = workspace.client else { return nil }
             _ = try await client.setSessionFlags(id: session.id, unread: unread)
             if !unread { readSent(key, through: through) }
+            return nil
         } catch HermesError.server(status: 400, _, _) {
-            guard let backend = workspace.roster?.boardClient else { return }
+            // An older gateway refuses the field; without Bot Mode nothing else takes the mark, so
+            // it stays a dot only this device shows, as it always has there.
+            guard let backend = workspace.roster?.boardClient else {
+                ConnectionLog.logger.notice("inbox: this gateway keeps no read marks; the mark stays on this device")
+                return nil
+            }
             do {
                 if unread {
                     try await backend.markUnread(storedSessionID: session.id, profile: workspace.bot.profileName)
@@ -670,13 +713,16 @@ final class UnreadStore {
                     try await backend.markRead(storedSessionID: session.id, profile: workspace.bot.profileName)
                     readSent(key, through: through)
                 }
+                return nil
             } catch {
                 ConnectionLog.logger.notice("inbox: couldn't share a read mark: \(String(describing: type(of: error)), privacy: .public)")
                 if !unread { readFailed(key, through: through) }
+                return error
             }
         } catch {
             ConnectionLog.logger.notice("inbox: couldn't share a read mark: \(String(describing: type(of: error)), privacy: .public)")
             if !unread { readFailed(key, through: through) }
+            return error
         }
     }
 
@@ -750,6 +796,7 @@ final class UnreadStore {
         if outbox.isEmpty {
             UserDefaults.standard.removeObject(forKey: outboxKey)
         } else if let data = try? JSONEncoder().encode(outbox) {
+            // Encoding plain Codable values doesn't fail; the outbox in memory is what sends anyway.
             UserDefaults.standard.set(data, forKey: outboxKey)
         }
     }
@@ -795,8 +842,14 @@ final class UnreadStore {
         if now { refreshListSoon() }
         Task { [weak self] in
             defer { self?.recheck.answered("chats") }
-            guard let rows = try? await backend.recentSessions(limit: 100, profile: workspace.bot.profileName) else { return }
-            self?.adopt(rows)
+            do {
+                let rows = try await backend.recentSessions(limit: 100, profile: workspace.bot.profileName)
+                self?.adopt(rows)
+            } catch {
+                // The marks already shown stay, and the next recheck asks again; the gateway's own
+                // state shows on its card when it is down, so this read adds nothing to show.
+                Self.logMarksFailure(error)
+            }
         }
     }
 
@@ -804,9 +857,19 @@ final class UnreadStore {
     /// counts from them, never from the marks it left with, or a chat read on another device while it
     /// slept would go back on the icon (`docs/notifications.md` §2 Badge).
     func catchUpMarks() async {
-        guard let workspace, let backend = workspace.roster?.boardClient,
-              let rows = try? await backend.recentSessions(limit: 100, profile: workspace.bot.profileName) else { return }
-        adopt(rows)
+        guard let workspace, let backend = workspace.roster?.boardClient else { return }
+        do {
+            adopt(try await backend.recentSessions(limit: 100, profile: workspace.bot.profileName))
+        } catch {
+            // A background wake has no one to tell: the badge keeps its count until the app opens
+            // and reads the marks again.
+            Self.logMarksFailure(error)
+        }
+    }
+
+    private static func logMarksFailure(_ error: any Error) {
+        let failure = error as NSError
+        ConnectionLog.logger.notice("inbox: couldn't read the read marks (\(failure.domain, privacy: .public) \(failure.code, privacy: .public))")
     }
 
     private func adopt(_ rows: [HermesSession]) {
@@ -989,6 +1052,7 @@ final class UnreadStore {
             cache.scroll = cache.scroll.filter { keep($0.key) }
         }
         if let data = try? JSONEncoder().encode(cache) {
+            // Encoding plain Codable values doesn't fail; the cache in memory is what shows anyway.
             UserDefaults.standard.set(data, forKey: Self.cacheKey(gatewayID))
         }
     }

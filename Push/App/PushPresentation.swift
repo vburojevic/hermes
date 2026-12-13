@@ -30,6 +30,16 @@ struct PushPresentation: ViewModifier {
             }
             #if DEBUG
             .task { await openDebugSheet() }
+            // The posted notice's own title and body, as its banner shows them.
+            .alert(
+                push.debugPosted?.title ?? "",
+                isPresented: Binding(get: { push.debugPosted != nil }, set: { if !$0 { push.debugPosted = nil } }),
+                presenting: push.debugPosted
+            ) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { posted in
+                Text(verbatim: posted.body)
+            }
             #endif
     }
 
@@ -43,9 +53,23 @@ struct PushPresentation: ViewModifier {
     /// notice as a tap would, `botchat:` a reply's in that chat with no profile, as the primary
     /// Bot's arrive, `botreply:` a Bot's reply after 20 s, time to deliver it off the socket, and
     /// `chatreply:` a reply's in that chat tagged with that profile after 8 s, through what a click
-    /// on the Mac's own notification runs there).
+    /// on the Mac's own notification runs there). `answer:<session>` denies an approval in that chat
+    /// after 8 s, as Deny on its notification would, so a failing mock shows the notice that the
+    /// answer didn't go out (`docs/errors.md` §13.2), posted and shown in the app as an alert.
     private func openDebugSheet() async {
         let flag = UserDefaults.standard.string(forKey: "HERMES_PUSH_OPEN") ?? ""
+        if flag.hasPrefix("answer:") {
+            try? await Task.sleep(for: .seconds(8))
+            guard let model = push.model, let gateway = model.selectedBotID, let workspace = model.workspaces[gateway] else { return }
+            // The relay registration this device would have made for the gateway.
+            push.shared.remember(installationID: "debug-installation", appID: gateway, name: workspace.bot.name)
+            let notice = PushNotice(
+                kind: .approval, id: "approval-debug", body: "Run `rm -rf build`?", sessionID: String(flag.dropFirst("answer:".count)),
+                requestID: "ap-debug", gateway: .init(id: "debug-installation", name: workspace.bot.name), command: "rm -rf build",
+                answer: .init(via: "socket"))
+            await push.handle(.init(action: NotificationCatalog.Action.deny, notice: notice, shownBody: notice.body))
+            return
+        }
         if flag.hasPrefix("chatreply:") {
             let parts = flag.dropFirst("chatreply:".count).split(separator: ":", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { return }

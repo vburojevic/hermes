@@ -29,7 +29,10 @@ def test_the_widgets_toolset_is_on_both_tool_lists(hermes):
 
 
 def test_widget_results_are_never_spilled_to_a_file(hermes):
-    from tools.budget_config import DEFAULT_BUDGET, budget_for_context_window
+    try:
+        from tools.results import DEFAULT_BUDGET, budget_for_context_window
+    except ImportError:  # Hermes before 1.0.0
+        from tools.budget_config import DEFAULT_BUDGET, budget_for_context_window
     assert DEFAULT_BUDGET.resolve_threshold("widget") == float("inf")
     assert budget_for_context_window(16_000).resolve_threshold("widget") == float("inf")  # a small model too
 

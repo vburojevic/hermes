@@ -12,7 +12,7 @@ import HermesPush
 /// `-HERMES_MAC_DRIVE "wait 9; press Developer; wait 3; tap 150 190; wait 3; click top-button"`.
 /// Steps: `wait <seconds>`; `press <label>` (a toolbar item); `tap <x> <y>` (points from the
 /// Settings window's top left: a screenshot's pixels halved; `maintap <x> <y>` the same in the
-/// main window); `click top-button` (the topmost AppKit button, which on a pushed page is its
+/// main window, `sheettap <x> <y>` in a sheet over it); `click top-button` (the topmost AppKit button, which on a pushed page is its
 /// back button); `key cmd+[`, `key return` (a sheet's default button); `tabs` (Settings tabs
 /// shown and clipped; `maintabs` the chats window's toolbar items); `frame <width> <height>`
 /// (resizes the chats window, top left kept, which a locked screen refuses from outside);
@@ -80,6 +80,8 @@ enum MacDebugDriver {
                 result = tap(argument)
             case "maintap":
                 result = tap(argument, in: mainWindow)
+            case "sheettap":
+                result = tap(argument, in: mainWindow?.attachedSheet)
             case "tabs":
                 result = tabs()
             case "frame":
@@ -678,7 +680,9 @@ enum MacDebugDriver {
         guard combo == "esc" || combo == "cmd+r" else { return "only esc, cmd+r, tab, up, down, left, right and return are supported" }
         let (flags, characters, code): (NSEvent.ModifierFlags, String, UInt16) =
             combo == "esc" ? ([], "\u{1b}", 53) : (.command, "r", 15)
-        guard let window = mainWindow, let event = keyEvent(characters, code: code, flags: flags, in: window) else {
+        // Esc goes to a sheet over the chats window when there is one, as it would typed.
+        let target = combo == "esc" ? (mainWindow?.attachedSheet ?? mainWindow) : mainWindow
+        guard let window = target, let event = keyEvent(characters, code: code, flags: flags, in: window) else {
             return "no chats window"
         }
         if window.performKeyEquivalent(with: event) { return "handled" }

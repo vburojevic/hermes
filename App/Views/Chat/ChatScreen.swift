@@ -6,6 +6,10 @@ import UniformTypeIdentifiers
 struct ChatScreen: View {
     @Bindable var conversation: ConversationModel
     let workspace: BotWorkspace
+    /// False while the Mac keeps the screen warm behind another route (Bots, Tasks, Skills): its
+    /// toolbar and Inspector step out and the chat counts as off screen (`docs/chat.md` §3c).
+    /// Always true on iPhone and iPad, where a route change replaces the screen.
+    var isActive = true
 
     @Environment(AppModel.self) private var app
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -44,6 +48,8 @@ struct ChatScreen: View {
     /// Whether the chat's bar runs down the side, on the iPhone Duo (`docs/chat.md` §4).
     @State private var barIsVertical = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// The window's width, measured around the split view's columns; 0 outside a window's root.
+    @Environment(\.windowWidth) private var windowWidth
     /// Where the bottom bar begins in the window: the Bot's open cards end 12 pt above it.
     @State private var barTop: CGFloat?
     /// The cards pill and the chat's layer in the window, for laying the open panel over the pill.
@@ -62,13 +68,16 @@ struct ChatScreen: View {
 
     /// The Inspector sits beside the chat on the Mac, and on iPad and the iPhone Duo's inner
     /// display where the window is wider than tall; elsewhere it opens as a sheet. The window's
-    /// size decides, never the device (`docs/inspector.md` §1, `WindowLayout.inspectorPlacement`).
+    /// size decides, never the device (`docs/inspector.md` §1, `WindowLayout.inspectorPlacement`),
+    /// and never the chat's own width: the sidebar steps aside while the column shows, so a chat
+    /// beside the sidebar (661 pt on the Duo's inner display) still gets the column.
     private var usesInspectorPanel: Bool {
         #if os(macOS)
-        true
+        // Behind another route the column closes; the Mac has no sheet for it to fall back to.
+        isActive
         #else
         WindowLayout.inspectorPlacement(
-            width: screenSize.width, height: screenSize.height,
+            width: windowWidth > 0 ? windowWidth : screenSize.width, height: screenSize.height,
             isRegularWidth: horizontalSizeClass == .regular,
             isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
         ) == .column
@@ -117,11 +126,15 @@ struct ChatScreen: View {
         ZStack {
             Theme.canvas.ignoresSafeArea()
             CeilingMarker(ceiling: $ceiling)
+                // Here rather than on the screen's long modifier chain, which is at the type
+                // checker's limit.
+                .modifier(ComposerFocusRequest(workspace: workspace, conversation: conversation, isActive: isActive, focused: $composerFocused))
             // The screen stays as chats change (switching is a data change, not a rebuild of
             // the toolbar and composer); the chat's own content starts fresh for each one.
             content
                 .id(ObjectIdentifier(conversation))
-            if let botCards {
+            // Behind another route the Bot's cards stop being read, as when the chat closes.
+            if let botCards, isActive {
                 BotCardsLifetime(model: botCards)
                     .id(botCards.profile)
             }
@@ -134,15 +147,23 @@ struct ChatScreen: View {
                     .accessibilityHidden(true)
             }
         }
+        // The Mac never opens the cards' panel (`BotCardsPlacement`), so it skips the global
+        // frames the panel is placed by: each changed on every frame of a sidebar or Inspector
+        // animation and redrew the whole screen (`docs/chat.md` §3c).
+        #if !os(macOS)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { chatLayerFrame = $0 }
         .animation(reduceMotion ? .easeOut(duration: 0.2) : .snappy(duration: 0.3), value: botCardsPanelIsOpen)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0; refitLift() }
+        #endif
+        // Whole points: a fraction from an animating column is no reason to redraw.
+        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { contentHeight = $0; refitLift() }
         // Clear of the iPhone Duo's fold: in book the composer moves into one half, in tabletop
         // it stays below the fold (`docs/chat.md` §5).
         .bottomBarClearOfFold(ceiling: ceiling) {
             bottomBar
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0; refitLift() }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { barHeight = $0; refitLift() }
+                #if !os(macOS)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { barTop = $0 }
+                #endif
         }
         .safeAreaBar(edge: .top) {
             VStack(spacing: 8) {
@@ -175,13 +196,18 @@ struct ChatScreen: View {
         // push the composer down, which would give the list more room. It lies over the bars
         // too, not in the content under them: the top bar draws its edge effect for a scroll
         // view below it, which with Increase Contrast was a grey band above the open list.
+        #if !os(macOS)
         .overlay { botCardsLayer }
+        #endif
         .onChange(of: conversation.draft) { closeBotCardsPanel() }
         .onChange(of: composerFocused) { _, focused in
             if focused { closeBotCardsPanel() }
         }
         #if os(macOS)
-        .toolbar { toolbar }
+        // Behind another route the window's toolbar is that route's alone.
+        .toolbar {
+            if isActive { toolbar }
+        }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         #endif
         .environment(\.helperNavigator, helperNavigator)
@@ -230,13 +256,38 @@ struct ChatScreen: View {
         } message: { confirmation in
             Text(confirmation.message.isEmpty ? String(localized: "Hermes asks before switching to this model.") : confirmation.message)
         }
+        // /restart while replies run on the gateway asks first (`alertRestartRunning`).
+        .restartWarning($conversation.pendingRestart)
+        #if os(macOS)
+        // The Mac reads the chat's size only at the cards' breakpoints (`BotCardsPlacement`), so
+        // it keeps just those: the exact size changed on every frame of a sidebar or Inspector
+        // animation (`docs/chat.md` §3c).
+        .onGeometryChange(for: CGFloat.self) {
+            LayoutBucket.breakpoint($0.size.width, among: [824, 948])
+        } action: { screenSize = CGSize(width: $0, height: 0) }
+        #else
         .onGeometryChange(for: CGSize.self) { $0.size } action: { screenSize = $0 }
+        #endif
         // Steer from the inspector: the chat's composer takes the note.
         .onChange(of: conversation.helperSteerTarget) { _, target in
             if target != nil, isWide { composerFocused = true }
         }
+        #if os(macOS)
+        // Behind another route the chat sets no title at all, so the window shows that route's:
+        // an empty title from here still won over it. The title rides on a view that exists
+        // only while the chat is shown, so the screen itself keeps its identity.
+        .background {
+            if isActive {
+                Color.clear
+                    .navigationTitle(navigationTitle)
+                    .toolbarTitleDisplayMode(.inline)
+            }
+        }
+        #else
         .navigationTitle(navigationTitle)
         .toolbarTitleDisplayMode(.inline)
+        #endif
+        .keepsTopBarShown()
         .task(id: conversation.id) {
             conversation.loadIfNeeded()
         }
@@ -265,10 +316,14 @@ struct ChatScreen: View {
             composerFocused = false
             showsPermissions = false
         }
+        // A screen kept warm behind another route gives up the keyboard to it.
+        .onChange(of: isActive) { _, active in
+            if !active { composerFocused = false }
+        }
         .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
-            // A chat that can't send pictures doesn't take them (the composer's own drop says so).
-            guard conversation.supportsImages else { return false }
-            AttachmentLoader.load(providers) { conversation.attachments.append($0) }
+            // Every drop is taken, and what this chat can't send is said in the composer's
+            // "Can't Attach" alert, never refused silently (`docs/errors.md` §10.1).
+            AttachmentLoader.load(providers, into: conversation)
             return true
         }
         #if DEBUG
@@ -284,7 +339,9 @@ struct ChatScreen: View {
         }
         #endif
         // ⌥⌘V (Chat → Talk): start a call here; the menu ends one.
-        .onChange(of: workspace.voiceToggleRequests) { startTalk() }
+        .onChange(of: workspace.voiceToggleRequests) {
+            if isActive { startTalk() }
+        }
         // Type, in the call: the cursor goes to this chat's field.
         .onChange(of: TalkCenter.shared.typeRequests) {
             guard TalkCenter.shared.session?.conversation === conversation else { return }
@@ -310,8 +367,10 @@ struct ChatScreen: View {
         }
         .animation(.snappy(duration: 0.25), value: TalkCenter.shared.isExpanded)
         // While this chat is on screen its Inspector keeps its previews; switching away or
-        // leaving cancels the task, and they're let go a while later.
-        .task(id: conversation.id) {
+        // leaving cancels the task, and they're let go a while later. Another route over a warm
+        // screen (Mac) counts as leaving: its polling stops until the chat is back.
+        .task(id: "\(conversation.id)-\(isActive)") {
+            guard isActive else { return }
             let inspector = conversation.inspector
             let shown = conversation
             inspector.chatOnScreen()
@@ -328,8 +387,8 @@ struct ChatScreen: View {
             guard roster?.isConnected == true else { return }
             await conversation.inspector.screenController().refreshStatus()
         }
-        .task(id: conversation.id) {
-            guard workspace.voiceModeRequested else { return }
+        .task(id: "\(conversation.id)-\(isActive)") {
+            guard isActive, workspace.voiceModeRequested else { return }
             workspace.voiceModeRequested = false
             try? await Task.sleep(for: .milliseconds(350))
             startTalk()
@@ -498,14 +557,8 @@ struct ChatScreen: View {
             // An existing chat on its way: no greeting, no centred composer, and the chat's shape
             // if it takes a moment.
             ChatSkeleton()
-        case .failed(let error) where conversation.isEmpty:
-            StateMessage(
-                symbol: "exclamationmark.bubble",
-                title: String(localized: "Couldn't load this chat"),
-                message: error.errorDescription,
-                actionTitle: String(localized: "Try Again"),
-                action: conversation.reload
-            )
+        case .failed(let problem) where conversation.isEmpty:
+            ChatLoadProblem(problem: problem, conversation: conversation)
         default:
             if conversation.isEmpty, let roster, let name = conversation.botName {
                 if roster.hasLoaded || roster.state.isOnline {
@@ -586,11 +639,11 @@ struct ChatScreen: View {
             GlassEffectContainer(spacing: 10) {
                 VStack(spacing: 10) {
                     if let notice = conversation.refusedNotice {
-                        RefusedBanner(notice: notice, onRetry: conversation.retryRefused) { conversation.refusedNotice = nil }
+                        ChatRefusalNotice(notice: notice, conversation: conversation)
                             .glassEffectID("refused", in: bottomGlass)
                             .transition(ComposerView.rowAppears)
                     } else if let banner = conversation.banner {
-                        ErrorBanner(error: banner) { conversation.banner = nil }
+                        ChatProblemBanner(problem: banner, conversation: conversation)
                             .glassEffectID("banner", in: bottomGlass)
                             .transition(ComposerView.rowAppears)
                     }
@@ -656,12 +709,10 @@ struct ChatScreen: View {
             BotCardsToolbarButton(model: botCards, groups: botCardsToolbarGroups ?? 3)
         }
         .hidden(botCardsToolbarGroups == nil)
-        if !windowIsNarrow {
-            ToolbarItem(placement: .primaryAction) {
-                routinesButton
-            }
-            .hidden(!isBotChat)
+        ToolbarItem(placement: .primaryAction) {
+            routinesButton
         }
+        .hidden(!isBotChat || windowIsNarrow)
         ToolbarItem(placement: .primaryAction) {
             newChatButton
         }
@@ -893,6 +944,25 @@ struct ChatScreen: View {
     }
 }
 
+/// "Message <Bot>" from the Home Screen (`docs/bots-groups-skills.md` §1.1): the composer takes
+/// focus once this is the chat on screen. The task runs after the update that switched chats, so
+/// after `onChange(of: conversation.id)` has reset the focus.
+private struct ComposerFocusRequest: ViewModifier {
+    let workspace: BotWorkspace
+    let conversation: ConversationModel
+    /// A screen kept warm behind another route (Mac) leaves the request for when it shows.
+    let isActive: Bool
+    @Binding var focused: Bool
+
+    func body(content: Content) -> some View {
+        content.task(id: isActive && workspace.composerFocusRequest == conversation.id) {
+            guard isActive, workspace.composerFocusRequest == conversation.id else { return }
+            workspace.composerFocusRequest = nil
+            focused = true
+        }
+    }
+}
+
 /// Sent, finished and needs-you taps. Changes within one chat count, not a switch to another chat
 /// with other counts (the screen stays as chats change).
 private struct ChatHaptics: ViewModifier {
@@ -986,12 +1056,8 @@ private struct BotModeBanner: View {
 
     var body: some View {
         switch roster.state {
-        case .failed(let message):
-            BotModeProblem(roster: roster, message: message, needsSignIn: false)
-                .padding(.horizontal, 12)
-                .frame(maxWidth: Theme.readableWidth + 40)
-        case .signInRequired(let message):
-            BotModeProblem(roster: roster, message: message, needsSignIn: true)
+        case .failed(let problem), .signInRequired(let problem):
+            BotModeProblem(roster: roster, problem: problem)
                 .padding(.horizontal, 12)
                 .frame(maxWidth: Theme.readableWidth + 40)
         default:
@@ -1014,41 +1080,37 @@ struct ConnectionBanner: View {
         if case .failed(let error) = workspace.connection, let refusal = error.accessRefusal {
             accessBanner(refusal)
         } else if case .failed(let error) = workspace.connection {
+            let problem = Problem.of(error, in: workspace.problemContext)
+            // Hermes's own words stay as it gave them; the app's own line names the gateway.
+            let headline = error.errorDescription == error.problem.message ? problem.message : error.errorDescription ?? problem.message
+            let action = problem.bannerAction
             HStack(spacing: 10) {
                 Image(systemName: "bolt.horizontal.circle")
                     .foregroundStyle(Theme.warning)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(error.errorDescription ?? "")
+                    Text(headline)
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Theme.primaryText)
-                    if let suggestion = error.recoverySuggestion {
-                        Text(suggestion)
+                    if let suggestion = error.recoverySuggestion(in: workspace.problemContext) {
+                        Text(problemCopy: suggestion)
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                     }
                 }
                 Spacer(minLength: 8)
-                if error == .missingAPIKey || error == .unauthorized {
-                    Button("Edit Gateway") {
-                        router?.sheet = .editGateway(workspace.bot)
-                    }
+                Button(action.title) { perform(action) }
                     .cardButton()
                     .controlSize(.small)
-                } else if Self.isDeviceSetting(error) {
-                    // A setting on this device is in the way (`docs/setup.md` §4.15).
-                    Button("Open Settings") { DeviceSetup.openSettings(.localNetwork) }
-                        .cardButton()
-                        .controlSize(.small)
-                } else {
-                    Button("Retry") {
-                        Task { await workspace.connect() }
-                    }
-                    .cardButton()
-                    .controlSize(.small)
-                }
             }
             .padding(12)
             .glassEffect(.regular, in: .rect(cornerRadius: 16))
+            // The banner has room for one button, so the error's domain and code are a long press
+            // or a right-click away (`docs/errors.md` §5).
+            .contextMenu {
+                if let detail = problem.detail {
+                    Button("Copy Details", systemImage: "doc.on.doc") { Pasteboard.copy(detail.text) }
+                }
+            }
             .padding(.horizontal, 12)
             .padding(.top, 4)
             .frame(maxWidth: Theme.readableWidth + 40)
@@ -1106,89 +1168,14 @@ struct ConnectionBanner: View {
         }
     }
 
-    /// Local Network, Wi-Fi or Mobile Data turned off for Hermes.
-    static func isDeviceSetting(_ error: HermesError) -> Bool {
-        guard case .unreachable(_, let reason) = error else { return false }
-        return reason == .localNetworkDenied || reason == .mobileDataOff || reason == .wifiOff
-    }
-}
-
-/// Hermes refused a message for a reason the app can't wait out (`refusedBanner`,
-/// `docs/chat.md` §4d): its words, never red, Try Again where sending again can help, and Dismiss.
-struct RefusedBanner: View {
-    let notice: RefusedNotice
-    let onRetry: () -> Void
-    let onDismiss: () -> Void
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "hand.raised")
-                .foregroundStyle(Theme.secondaryText)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Hermes didn't take this message")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.primaryText)
-                Text(notice.line)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            // Not where sending again can't help now (`refusedBannerSettle`).
-            if notice.offersRetry {
-                Button("Try Again", action: onRetry)
-                    .prominentGlassButton()
-                    .controlSize(.small)
-            }
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(Theme.secondaryText)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                    .padding(.vertical, -14)
-                    .padding(.trailing, -10)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss")
+    /// The banner's button (`docs/errors.md` §2): Edit Gateway for a key, the Settings pane for
+    /// the cause it shows (`docs/setup.md` §4.15), otherwise one more connect.
+    private func perform(_ action: Problem.Action) {
+        switch action {
+        case .editGateway: router?.sheet = .editGateway(workspace.bot)
+        case .openSettings(let page): DeviceSetup.openSettings(page == .localNetwork ? .localNetwork : .app)
+        default: Task { await workspace.connect() }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .glassEffect(.regular, in: .rect(cornerRadius: 16))
-    }
-}
-
-/// A dismissible error above the composer.
-struct ErrorBanner: View {
-    let error: HermesError
-    let onDismiss: () -> Void
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "exclamationmark.circle.fill")
-                .foregroundStyle(Theme.danger)
-            Text(error.errorDescription ?? "")
-                .font(.footnote)
-                .foregroundStyle(Theme.primaryText)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(Theme.secondaryText)
-                    // 44pt to hit, without making the banner taller.
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                    .padding(.vertical, -14)
-                    .padding(.trailing, -10)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .glassEffect(.regular, in: .rect(cornerRadius: 16))
     }
 }
 

@@ -554,6 +554,14 @@ struct InboxTests {
         #expect(entries.count > 60 && entries.count < 70)
     }
 
+    @Test func spokenTimeSaysOneMinuteNotOneMinutes() {
+        let english = Locale(identifier: "en_US")
+        #expect(SpokenTime.minutes(1, locale: english) == "1 minute")
+        #expect(SpokenTime.minutes(6, locale: english) == "6 minutes")
+        #expect(SpokenTime.hours(1, locale: english) == "1 hour")
+        #expect(SpokenTime.hours(3, locale: english) == "3 hours")
+    }
+
     // MARK: The time a row shows and sorts by
 
     private static func line(_ text: String, at seconds: Double) -> LastLine {

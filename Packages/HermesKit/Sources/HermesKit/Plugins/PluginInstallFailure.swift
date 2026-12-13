@@ -52,6 +52,16 @@ public struct PluginInstallFailure: Sendable, Hashable {
         }
     }
 
+    /// The card's buttons. A pin that's gone from GitHub installs only from a newer app, so the
+    /// Mac app offers its own update check first (`docs/errors.md` §11 `plugin.revisionGone`);
+    /// the iPhone and iPad app updates from TestFlight, which the words point to.
+    public var actions: [Problem.Action] {
+        #if os(macOS)
+        if reason == .revisionGone { return [.checkForUpdates, .tryAgain, .copyDetails] }
+        #endif
+        return [.tryAgain, .copyDetails]
+    }
+
     static func detail(of message: String) -> String {
         if let range = message.range(of: "\nDetails: ") {
             return String(message[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)

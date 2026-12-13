@@ -100,10 +100,10 @@ enum BoardCopy {
         case .running(let since):
             guard let since else { return String(localized: "Running") }
             let minutes = max(1, Int(now.timeIntervalSince(since) / 60))
-            return minutes == 1 ? String(localized: "Running for 1 minute") : String(localized: "Running for \(minutes) minutes")
+            return String(localized: "Running for \(SpokenTime.minutes(minutes))")
         case .stale(let since):
             let minutes = max(1, Int(now.timeIntervalSince(since) / 60))
-            return String(localized: "Running, no word for \(minutes) minutes")
+            return String(localized: "Running, no word for \(SpokenTime.minutes(minutes))")
         case .parent(let done, let total):
             return String(localized: "\(done) of \(total) sub-cards done")
         default:
@@ -171,13 +171,13 @@ enum BoardCopy {
             if seconds < 60 { return String(localized: "Done just now") }
             if seconds < 3600 {
                 let minutes = Int(seconds / 60)
-                return minutes == 1 ? String(localized: "Done 1 minute ago") : String(localized: "Done \(minutes) minutes ago")
+                return String(localized: "Done \(SpokenTime.minutes(minutes)) ago")
             }
             let hours = Int(seconds / 3600)
-            return hours == 1 ? String(localized: "Done 1 hour ago") : String(localized: "Done \(hours) hours ago")
+            return String(localized: "Done \(SpokenTime.hours(hours)) ago")
         case .stale(let since):
             let minutes = max(1, Int(now.timeIntervalSince(since) / 60))
-            return String(localized: "No word for \(minutes) minutes")
+            return String(localized: "No word for \(SpokenTime.minutes(minutes))")
         case .running, .parent:
             return spoken(item.state, checks: nil, now: now) ?? badge(for: item, now: now).title
         default:

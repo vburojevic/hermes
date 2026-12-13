@@ -166,6 +166,8 @@ public struct TalkEars: Sendable {
     /// told from it, so talking over the Bot may not stop it. Known once a turn has been heard.
     public private(set) var isLoud = false
     public var isBotSpeaking: Bool { botSince != nil }
+    /// Words heard are the person's turn (said while the Bot was quiet, or the words that stopped it).
+    public var hasTurnWords: Bool { turnHasWords }
 
     private var vad = VoiceActivityDetector()
     private var frames: [Frame] = []

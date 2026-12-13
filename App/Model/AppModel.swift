@@ -83,6 +83,21 @@ final class AppModel {
         selectedBotID.flatMap { workspaces[$0] }
     }
 
+    #if os(iOS)
+    /// The Home Screen's "Message <Bot>" quick actions (`docs/bots-groups-skills.md` §1.1): the
+    /// last-used gateway's Bots first, in roster order, then the other gateways'. A gateway's
+    /// device copy counts, so the menu keeps its Bots while the gateway is offline.
+    var botMessageShortcuts: [BotMessageShortcut] {
+        let order = bots.filter { $0.id == selectedBotID } + bots.filter { $0.id != selectedBotID }
+        let sources = order.compactMap { bot -> BotMessageShortcut.Source? in
+            guard let roster = workspaces[bot.id]?.roster, roster.hasLoaded else { return nil }
+            return .init(gatewayID: bot.id, gatewayName: bot.name,
+                         bots: roster.visibleBots.map { (profile: $0.name, title: $0.title) })
+        }
+        return BotMessageShortcut.items(from: sources)
+    }
+    #endif
+
     /// An app-wide switch (a notification, a link, a new gateway): the window that was active
     /// last shows the gateway.
     func select(_ botID: UUID) {
@@ -249,12 +264,17 @@ final class AppModel {
     }
 
     /// Nothing is read for a Bot whose addresses the Keychain can't confirm yet; addresses
-    /// bots.json changed under the app go back to the saved ones here too.
+    /// bots.json changed under the app go back to the saved ones here too. A read the Keychain
+    /// refused gives nil as well, and the store remembers it, so the secret isn't taken for one
+    /// that isn't saved (`BotStore.foundNone`) and is read again (`retryUnreadBots`).
     private func readSecret<Secret>(of bot: BotConfiguration, _ read: (BotConfiguration) throws -> Secret?) -> Secret? {
         do {
             return try read(bot)
         } catch BotStore.Refusal.putBack(let saved) {
             putBack(saved)
+            return nil
+        } catch KeychainStore.Failure.unexpectedStatus(let status) {
+            ConnectionLog.logger.notice("keychain: a saved secret couldn't be read (OSStatus \(status, privacy: .public))")
             return nil
         } catch {
             return nil
@@ -273,10 +293,11 @@ final class AppModel {
         workspaces[bot.id]?.update(bot: bot, apiKey: apiKey(for: bot), keyChanged: true)
     }
 
-    /// A Bot loaded while the Keychain was locked has no key or sign-in yet
-    /// (`BotStore.isVerified`): it connects again, and reads them once its addresses check out.
-    private func retryUnverifiedBots() {
-        for workspace in workspaces.values where !store.isVerified(workspace.bot) {
+    /// A Bot loaded while the Keychain was locked, or whose secrets it refused to read since, has
+    /// no key or sign-in yet (`BotStore.needsAnotherRead`): it connects again, and reads them once
+    /// its addresses check out and the Keychain answers.
+    private func retryUnreadBots() {
+        for workspace in workspaces.values where store.needsAnotherRead(workspace.bot) {
             registerAccess(workspace.bot)
             if windows.keptConnected.contains(workspace.id) {
                 Task { await workspace.connect() }
@@ -290,7 +311,7 @@ final class AppModel {
     /// The Keychain opens with the device's first unlock.
     private func watchProtectedData() {
         NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.retryUnverifiedBots() }
+            MainActor.assumeIsolated { self?.retryUnreadBots() }
         }
     }
     #endif
@@ -650,6 +671,10 @@ final class AppModel {
         backgroundedAt = nil
         let shown = shownWorkspaces
         keptConnected = Set(shown.map(\.id))
+        #if os(iOS)
+        // A key read at a locked wake in the background can be refused; in front it can be read.
+        retryUnreadBots()
+        #endif
         for workspace in workspaces.values where !keptConnected.contains(workspace.id) {
             workspace.roster?.resume()
         }
@@ -758,7 +783,7 @@ final class AppModel {
     private func watchActivation() {
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.retryUnverifiedBots()
+                self?.retryUnreadBots()
                 for workspace in self?.shownWorkspaces ?? [] { workspace.cameToFront() }
             }
         }
@@ -804,12 +829,9 @@ final class AppModel {
             if status.authRequired {
                 throw HermesError.server(status: 401, code: nil, message: String(localized: "This backend needs a sign-in. Choose “Username & password”."))
             }
-            do {
-                _ = try await client.discoverSessionToken()
-            } catch BackendClient.Failure.tokenNotFound {
-                // A gateway's Webapp keeps its token to itself (`docs/setup.md` §4.1).
-                throw HermesError.server(status: 401, code: BotModeStop.tokenWithheldCode, message: BotModeStop.tokenWithheldSteps)
-            }
+            // A gateway's Webapp keeps its token to itself: `tokenNotFound` goes up as it is, and
+            // reads as `bot.tokenWithheld` with the token steps (`docs/setup.md` §4.1).
+            _ = try await client.discoverSessionToken()
         case .token:
             if !token.isEmpty {
                 await client.useSessionToken(token)

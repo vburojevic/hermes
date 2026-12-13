@@ -75,7 +75,8 @@ follows its behaviour where this doc is silent.
   window's size and size class, never the device or its orientation):
   - In a regular-width window wider than tall and at least 700 pt wide (landscape), the panel sits
     beside the chat with the same widths as on the Mac, and the sidebar hides while it's open (the
-    toolbar's sidebar button brings it back).
+    toolbar's sidebar button brings it back). The window's width decides, not the chat's: a chat
+    beside the sidebar on the Duo's inner display is only 661 pt wide and still gets the column.
   - A column narrower than 585 pt (the Duo's inner display in landscape, where 60% of the window
     gives it 570 pt) moves + from the tab row into the strip's … menu as New Tab, which opens the
     same `openMenu` (`duoInnerInspector`). An iPad's column keeps its 600 pt and its +. The Mac
@@ -147,7 +148,10 @@ A file a reply names opens only here, in that chat's File tab, read through the 
 through the system or another app, since the reply may quote a page or email Hermes read. The
 gateway refuses `.env` files, credential stores (`auth.json`, `config.yaml`, `credentials`…) and
 anything under `mcp-tokens/` or `pairing/` (`hermes_cli/web_routers/files.py`), and the tab says
-so.
+so: "Couldn't open this file", "Hermes keeps this file private.", and to open it on the gateway's
+computer instead, with no Try Again. A file that's gone, too big or not text, a folder in Files
+that didn't list and a failed Save each say why in a card the same way, with Try Again where trying
+again can help ([errors.md](errors.md) §10.3).
 
 Not built yet: Revert in Changes (`POST /api/git/review/revert`), and opening links from replies in
 the Preview (⌥-click on the Mac).
@@ -245,7 +249,11 @@ the whole disk.
   Request**.
 - When `gh` is missing or signed out on the gateway, the bar says "Install the GitHub CLI (gh) on
   Studio Mac…" or "Sign in to GitHub on Studio Mac" (the gateway's name) and Create Pull Request is
-  off. Errors show inline in git's or gh's words.
+  off.
+- A failed step shows a card above the bar ("Couldn't commit and push", "Couldn't stage
+  index.html", "Couldn't draft the message") with git's or gh's words and Copy Details. A list or a
+  diff that didn't load says so with Try Again, never as "no changes" ([errors.md](errors.md)
+  §10.3).
 
 ### 2.6 The Bot Screen
 
@@ -259,7 +267,7 @@ the whole disk.
   §4.21): stopped, Start Screen (`display.start {profile}`, which answers the new status, then the
   tab connects); without TigerVNC and Xfce, the install line Hermes reports (`install_command`),
   with Check Again; a `blocker` (too little memory, a sandbox image without the desktop) in
-  Hermes's words. A refused start shows Hermes's reason there. The socket closing with 4001 brings
+  Hermes's words. A refused start shows "The screen didn't start" with Hermes's reason there. The socket closing with 4001 brings
   the same setup back.
 - `display.status {profile}` says whether the gateway can run Hermes's own desktop and whether it
   runs, and who holds the lease (`holder: agent | human`, `viewer_hash`).
@@ -269,7 +277,8 @@ the whole disk.
 - **Take Control** is `display.lease.acquire {viewer_id, reason}`, **Hand Back**
   `display.lease.release {viewer_id}`. `display.lease`, broadcast to every client, moves the
   controls on every device ("Live · Someone else is in control"). Taps, drags and keys reach the
-  screen only while this device holds the lease.
+  screen only while this device holds the lease. A Take Control or Hand Back that fails says
+  "Couldn't take control" or "Couldn't hand it back" with the cause.
 - **Keys** during Take Control (`ScreenKeyInput`, `ScreenKeyboard`): Take Control and a tap on the
   screen bring up the keyboard. What's typed goes to the screen as X11 keysyms, each pressed and
   released (RFB KeyEvent): text as typed, Backspace as BackSpace (also with nothing typed yet, so
@@ -279,8 +288,10 @@ the whole disk.
   screen until it comes up, so the screen repeats it; on the Mac each repeat is sent. ⌘ shortcuts stay the app's. Nothing is corrected
   on the way: no autocorrect, capitals, smart quotes or dashes, or predictions.
 - Close codes: 4000 someone else took control, 4001 the desktop stopped, 4401 the ticket expired
-  (the app asks for another once), 4403 viewing isn't allowed from here. Each closed state offers
-  Reconnect. The socket closes when the tab leaves the screen.
+  (the app asks for another once), 4403 viewing isn't allowed from here. Each closed state is a
+  card with what happened and Reconnect; 4403 has no Reconnect and gives the fix instead (run
+  `hermes serve --host 0.0.0.0`, or allow this device's address). A socket that didn't open says
+  "Couldn't show the screen" with the cause. The socket closes when the tab leaves the screen.
 
 ### 2.7 Changed Files
 
@@ -318,9 +329,9 @@ File tab does, and from a media card's Open action (`references.openWidgetFile`)
   a megabyte at a time, with the key in headers. Both go through the chat's Bot profile.
 - Nothing is written to disk: the picture and the video's reads are let go when the tab closes,
   and read again when it opens.
-- The states are the viewer's ([widgets.md](widgets.md) §9.2): gone, too big (a picture over
-  50 MB; videos have no cap), not allowed (a file the gateway keeps private), couldn't load or
-  play with Try Again, and Bot Mode isn't linked with its fix.
+- The states are the viewer's ([widgets.md](widgets.md) §9.2), in the same card: gone, too big
+  (a picture over 50 MB; videos have no cap), not allowed (a file the gateway keeps private),
+  couldn't load or play with Try Again, and Bot Mode isn't linked with its fix.
 
 ## 3. Reaching localhost
 
@@ -332,12 +343,15 @@ File tab does, and from a media card's Open action (`references.openWidgetFile`)
   machine's name.
 - **Another device:** rewrites the host to the backend's host (usually its tailnet name) and tries
   once. The URL bar still says `localhost:5173`, with "on Studio Mac" when there's room.
-  - If that can't connect, the tab shows `reachNote`: "localhost:5173 is on Studio Mac", and why.
+  - If the connection is refused, the tab shows `reachNote`: "localhost:5173 is on Studio Mac", and
+    why. Any other failure (offline, a timeout, a name that can't be found) shows "This page didn't
+    load" with its own cause (`docs/errors.md` §5).
   - **Ask Hermes to Share It on the Tailnet** calls `preview.restart {session_id, url, cwd,
     context}`, which starts Hermes's hidden restart agent on the gateway; the context asks it to
     restart the server on the same port listening on all interfaces and to open no tunnels or other
     ports. `preview.restart.complete` reloads the page. If the call fails (an older gateway), the
-    same request goes to Hermes as a chat message.
+    same request goes to Hermes as a chat message, and the tab says "Couldn't restart the preview,
+    so Hermes was asked to".
   - **Show a Screenshot Instead** asks Hermes in the chat for a screenshot with its browser tool.
   - **Try Again** reloads.
 - Nothing opens a port or a tunnel without being asked.
@@ -441,8 +455,11 @@ rebinding) isn't caught.
   Open on a "widget media" card opens the same tabs; from "widget media refused", the private
   video says Hermes doesn't share it and the missing one that it's gone. Without Bot Mode the tab
   says Bot Mode isn't linked.
-- Changes stages files, commits with the message, pushes and creates a pull request, with errors
-  shown inline.
+- Changes stages files, commits with the message, pushes and creates a pull request, with a
+  failure shown as a card in git's or gh's words.
+- In a Bot Mode chat in the mock's Hermes Site project, "unreadable" answers with a link to the
+  project's `config.yaml`: it opens in a File tab that says Hermes keeps it private ([errors.md](errors.md)
+  §17.1).
 - Terminal streams live output and Stop ends the process.
 - Screen shows the live desktop, and Take Control / Hand Back move the lease (the mock's `POST
   /api/mock/inspector/screen` with `evict` and `stop` shows 4000 and 4001).

@@ -173,6 +173,11 @@ public enum VoiceSetupRules {
         let title = String(localized: "Hey Hermes")
         let fallback = String(localized: "Start a call with Talk instead.")
         guard let state = facts.wake else {
+            // Only a missing method blames the version (`docs/errors.md` §9.4); any other failure
+            // says what happened.
+            if let failure = facts.wakeReadFailure {
+                return .unknown(id: id, title: title, reason: String(localized: "Couldn't read whether the gateway listens for “Hey Hermes”. \(failure)"), docs: talkDocs)
+            }
             return .unknown(id: id, title: title, reason: String(localized: "The gateway didn't say whether it can listen for “Hey Hermes”. It may need a newer Hermes Agent."), docs: talkDocs)
         }
         guard state.available else {
@@ -200,6 +205,13 @@ public enum VoiceSetupRules {
         }
         if let pause = facts.wakePause {
             return SetupStatus(id: id, state: .limited, title: title, detail: pause, fallback: fallback)
+        }
+        // It's set up but didn't start here (`docs/errors.md` §9.4): the cause, then the same
+        // Try Again its switch has, through Check Again.
+        if let failure = facts.wakeFailure, state.enabled {
+            return SetupStatus(
+                id: id, state: .limited, title: title,
+                detail: failure, fallback: fallback, docs: talkDocs)
         }
         guard state.enabled else {
             return SetupStatus(

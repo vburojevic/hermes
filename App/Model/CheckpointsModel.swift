@@ -49,7 +49,9 @@ final class CheckpointsModel {
     var sheet: Sheet?
     private(set) var list: CheckpointList?
     private(set) var isLoading = false
-    private(set) var loadFailure: String?
+    /// Why the list didn't load (`docs/errors.md` §14.5 `ckpt.load`): what Hermes said, or the
+    /// short cause, on the shared card.
+    private(set) var loadFailure: (problem: Problem, context: Problem.Context)?
     /// Diffs by `stableKey`, since hashes change when Hermes prunes.
     private(set) var diffs: [String: CheckpointDiff] = [:]
     private(set) var diffFailures: [String: String] = [:]
@@ -65,6 +67,9 @@ final class CheckpointsModel {
     /// Turn On couldn't reach the setting: show the command to run on the gateway.
     private(set) var turnOnFailed = false
     var alert: String?
+    /// What the alert's Try Again does: a restore that didn't reach Hermes or that Hermes gave no
+    /// reason for (`docs/errors.md` §14.5 `ckpt.restore`). A refusal or a busy chat has none.
+    @ObservationIgnored private(set) var alertRetry: (@MainActor () async -> Void)?
 
     @ObservationIgnored private var lastLoaded: Date?
     @ObservationIgnored private var reattachWhenIdle = false
@@ -242,7 +247,8 @@ final class CheckpointsModel {
                 if fresh.checkpoints.isEmpty { await readTerminalBackend() }
             }
         } catch {
-            loadFailure = CheckpointFailure(error: error).map(Self.sentence) ?? error.localizedDescription
+            let context = workspace?.problemContext(for: error) ?? Problem.Context(name: gatewayName)
+            loadFailure = (Problem.checkpointsLoad(error, in: context), context)
         }
     }
 
@@ -326,16 +332,27 @@ final class CheckpointsModel {
             guard result.success else {
                 if let error = result.error { refusal = error }
                 alert = result.error ?? String(localized: "Hermes couldn't put the files back.")
+                if result.error == nil { alertRetry = { [weak self] in await self?.restoreAll(target) } }
                 return
             }
-            // The gateway dropped the newest turn; the rest go one by one.
+            // The gateway dropped the newest turn; the rest go one by one, or in one rewind on a
+            // gateway with the session authority, which has no `session.undo` (§2).
             var dropped = removed.isEmpty ? 0 : 1
-            for _ in removed.dropFirst() {
-                do {
-                    try await client.dropLastTurn(sessionID: runtime)
-                    dropped += 1
-                } catch {
-                    break
+            if removed.count > 1, let mutation = try? await conversation.gatewayRosterForCheckpoints?
+                .sessionMutation(profile: conversation.gatewayProfileForCheckpoints) {
+                if let oldest = removed.first.flatMap({ SessionMutation.storedMessageID(rowID: $0.userID) }),
+                   (try? await mutation.apply(sessionID: runtime, operation: "rewind",
+                                              payload: ["target_message_id": .number(Double(oldest))])) != nil {
+                    dropped = removed.count
+                }
+            } else {
+                for _ in removed.dropFirst() {
+                    do {
+                        try await client.dropLastTurn(sessionID: runtime)
+                        dropped += 1
+                    } catch {
+                        break
+                    }
                 }
             }
             let first = removed.count - dropped
@@ -354,7 +371,8 @@ final class CheckpointsModel {
                 if case .refused(let reason) = failure { refusal = reason }
                 alert = Self.sentence(failure)
             } else {
-                alert = error.localizedDescription
+                alert = restoreFailed(String(localized: "Hermes couldn't put the files back."), error)
+                alertRetry = { [weak self] in await self?.restoreAll(target) }
             }
         }
     }
@@ -372,6 +390,7 @@ final class CheckpointsModel {
             let result = try await client.restore(sessionID: runtime, hash: hash, filePath: file.path)
             guard result.success else {
                 alert = result.error ?? String(localized: "Hermes couldn't restore \(file.fileName).")
+                if result.error == nil { alertRetry = { [weak self] in await self?.restoreFile(file, from: checkpoint) } }
                 return
             }
             let restored = "\(Self.stableKey(checkpoint)):\(file.path)"
@@ -381,8 +400,25 @@ final class CheckpointsModel {
             await refresh(force: true)
             await loadDiff(checkpoint, force: true)
         } catch {
-            alert = CheckpointFailure(error: error).map(Self.sentence) ?? error.localizedDescription
+            if let failure = CheckpointFailure(error: error) {
+                alert = Self.sentence(failure)
+            } else {
+                alert = restoreFailed(String(localized: "Hermes couldn't restore \(file.fileName)."), error)
+                alertRetry = { [weak self] in await self?.restoreFile(file, from: checkpoint) }
+            }
         }
+    }
+
+    /// The alert has gone: its Try Again goes with it.
+    func dismissAlert() {
+        alert = nil
+        alertRetry = nil
+    }
+
+    /// What didn't happen, then the error's short cause, never a system error's text.
+    private func restoreFailed(_ what: String, _ error: any Error) -> String {
+        let context = workspace?.problemContext(for: error) ?? Problem.Context(name: gatewayName)
+        return "\(what) \(Problem.changeCause(error, in: context))"
     }
 
     /// Turn On Checkpoints: the profile's config, then this chat reattached so its agent reads it.

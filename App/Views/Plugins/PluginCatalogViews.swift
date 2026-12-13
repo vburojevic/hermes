@@ -103,7 +103,13 @@ struct PluginsCatalogView: View {
                 if let catalog = hub.catalog {
                     Text("\(catalog.entries.count) plugins, each pinned to a commit a person reviewed. Check what one can do before you install it.")
                 } else if hub.catalogChecked {
-                    Text("The catalog couldn’t be read just now. Check Again later; links to a plugin still open its install.")
+                    // `docs/errors.md` §11 plugin.catalogUnread: what didn't happen, why, the fix.
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("The catalog couldn’t be read. \(hub.catalogFailure?.cause ?? String(localized: "The catalog couldn't be reached.")) Links to a plugin still open its install.")
+                        Button("Check Again") { Task { await hub.checkCatalogAgain() } }
+                            .buttonStyle(.borderless)
+                            .disabled(hub.checkingCatalog)
+                    }
                 }
             }
         }
@@ -216,16 +222,29 @@ struct PluginKeysSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var values: [String: String] = [:]
     @State private var saving = false
-    @State private var error: String?
+    @State private var problem: Problem?
+    /// The keys saved but Hermes didn't reload them: the sheet stays to say so, with Done.
+    @State private var saved = false
 
     var body: some View {
         NavigationStack {
-            PluginKeysForm(hub: hub, title: title, envs: envs, values: $values, error: error)
+            PluginKeysForm(hub: hub, title: title, envs: envs, values: $values, problem: problem) { action in
+                guard saved, action == .tryAgain else { return }
+                Task {
+                    problem = await hub.reloadKeys()
+                    if problem == nil { dismiss() }
+                }
+            }
                 .safeAreaBar(edge: .bottom) {
-                    InstallBar(title: String(localized: "Save Keys"), busy: saving ? String(localized: "Saving…") : nil,
-                               caption: String(localized: "\(title) starts from the next turn."),
-                               isEnabled: envs.allSatisfy { !(values[$0] ?? "").isEmpty }) { save() }
-                        .frame(maxWidth: 560)
+                    if saved {
+                        InstallBar(title: String(localized: "Done"), caption: "") { dismiss() }
+                            .frame(maxWidth: 560)
+                    } else {
+                        InstallBar(title: String(localized: "Save Keys"), busy: saving ? String(localized: "Saving…") : nil,
+                                   caption: String(localized: "\(title) starts from the next turn."),
+                                   isEnabled: envs.allSatisfy { !(values[$0] ?? "").isEmpty }) { save() }
+                            .frame(maxWidth: 560)
+                    }
                 }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -247,11 +266,13 @@ struct PluginKeysSheet: View {
         saving = true
         Task {
             do {
-                try await hub.saveKeys(secrets, into: profiles)
-                dismiss()
+                problem = try await hub.saveKeys(secrets, into: profiles)
+                if problem == nil { dismiss() } else { saved = true }
             } catch {
-                // Hermes's words; the value itself is never in them.
-                self.error = error.localizedDescription
+                // The values were cleared, so they're typed again rather than retried. Hermes's
+                // words never carry the value itself.
+                problem = Problem.pluginSecret(error, key: CatalogPluginReviewView.keyWords(secrets.keys), gateway: hub.gatewayName)
+                    .without(.tryAgain)
             }
             saving = false
         }
@@ -264,7 +285,8 @@ struct PluginKeysForm: View {
     let title: String
     let envs: [String]
     @Binding var values: [String: String]
-    var error: String?
+    var problem: Problem?
+    var onAction: (Problem.Action) -> Void = { _ in }
 
     var body: some View {
         ScrollView {
@@ -288,8 +310,8 @@ struct PluginKeysForm: View {
                             .frame(minHeight: 52)
                     }
                 }
-                if let error {
-                    Text(error).font(.footnote).foregroundStyle(Theme.danger)
+                if let problem {
+                    PluginProblemCard(problem: problem, gateway: hub.gatewayName, workspace: hub.workspace, onAction: onAction)
                 }
             }
             .padding(.horizontal, 16)

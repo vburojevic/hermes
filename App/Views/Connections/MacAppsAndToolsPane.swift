@@ -102,13 +102,8 @@ private struct MacAppsAndToolsContent: View {
         selection = .suggested
         for _ in 0..<40 where !model.hasLoaded { try? await Task.sleep(for: .milliseconds(250)) }
         guard !Task.isCancelled else { return }
-        let found = await model.workspace?.pluginHub.lookUp(name)
+        await model.openReview(ofCatalogPlugin: name)
         guard !Task.isCancelled else { return }
-        if let found {
-            model.route = .review(.catalog(found))
-        } else {
-            model.message = String(localized: "\(name) isn't in the Hermes catalog.")
-        }
         if model.installRequest == name { model.installRequest = nil }
     }
 
@@ -261,7 +256,7 @@ private struct MacAppsAndToolsContent: View {
     }
 
     private func appDetail(_ app: AppsAndToolsModel.ConnectedApp) -> String {
-        if app.needsAttention { return String(localized: "Sign-in expired") }
+        if app.needsAttention { return app.attentionStatus?.attentionTag ?? String(localized: "Signed out") }
         var parts: [String] = []
         if app.accounts.count > 1 { parts.append(String(localized: "\(app.accounts.count) accounts")) }
         if let count = app.toolCount { parts.append(count == 1 ? String(localized: "1 tool") : String(localized: "\(count) tools")) }

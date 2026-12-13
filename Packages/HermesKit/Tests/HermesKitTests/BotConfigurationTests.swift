@@ -180,10 +180,118 @@ struct BotConfigurationTests {
 
         fixture.fail { _, _ in errSecInteractionNotAllowed }
         #expect(throws: BotStore.Refusal.unverified) { try store.apiKey(for: bot) }
-        #expect(store.missingKey(for: bot) == .keychainUnavailable)
-        #expect(HermesError.keychainUnavailable.isTransient)
+        #expect(store.missingKey(for: bot) == .keychainUnavailable(status: errSecInteractionNotAllowed))
+        #expect(HermesError.keychainUnavailable().isTransient)
         #expect(!HermesError.missingAPIKey.isTransient)
-        #expect(BotStore.Refusal.unverified.errorDescription == HermesError.keychainUnavailable.errorDescription)
+        #expect(BotStore.Refusal.unverified.errorDescription == HermesError.keychainUnavailable().errorDescription)
+    }
+
+    /// The addresses check out but the key's own read is refused (an item that needs the device
+    /// unlocked, read at a locked wake; or the Keychain failing for a moment): the saved key isn't
+    /// called missing, the Bot keeps trying, and it reads the key once the Keychain answers.
+    @Test(arguments: [errSecInteractionNotAllowed, errSecMissingEntitlement, errSecNotAvailable])
+    func aSavedKeyTheKeychainWontReadYetIsntCalledMissing(status: OSStatus) throws {
+        let fixture = KeychainFixture(inMemory: true)
+        let bot = BotConfiguration(
+            name: "Home", baseURL: URL(string: "http://mac-mini.local:8642")!, accent: "gold",
+            backend: BackendLink(url: URL(string: "http://mac-mini.local:9119")!, signIn: .token)
+        )
+        defer { fixture.tearDown([bot]) }
+        let store = fixture.store
+        try store.save([bot], edited: bot)
+        try store.setAPIKey("gateway-key", for: bot.id)
+        try store.setBackendCredential(.sessionToken("session-token"), for: bot.id)
+        try store.setAccessSecret("access-secret", for: bot.id)
+
+        fixture.fail { account, writing in writing || account.hasSuffix(".destinations") ? nil : status }
+        #expect(throws: KeychainStore.Failure.unexpectedStatus(status)) { try store.apiKey(for: bot) }
+        #expect(store.isVerified(bot))
+        #expect(store.missingKey(for: bot) == .keychainUnavailable(status: status))
+        #expect(store.missingKey(for: bot).keepsChecking)
+        #expect(throws: KeychainStore.Failure.unexpectedStatus(status)) { try store.backendCredential(for: bot) }
+        #expect(!store.foundNone(.backendCredential, for: bot))
+        #expect(throws: KeychainStore.Failure.unexpectedStatus(status)) { try store.accessSecret(for: bot) }
+        #expect(store.needsAnotherRead(bot))
+
+        fixture.fail(nil)
+        #expect(try store.apiKey(for: bot) == "gateway-key")
+        #expect(try store.backendCredential(for: bot) == .sessionToken("session-token"))
+        #expect(store.needsAnotherRead(bot)) // until the access secret is read again too
+        #expect(try store.accessSecret(for: bot) == "access-secret")
+        #expect(!store.needsAnotherRead(bot))
+    }
+
+    /// A locked device refuses the pin's read before the key is read: the status it refused with
+    /// still reaches the row, so the banner says to unlock, and any other status keeps the
+    /// Keychain's own words. Bot Mode's sign-in carries its refusal the same way.
+    @Test(arguments: [(errSecInteractionNotAllowed, "Unlock this iPhone to connect"), (OSStatus(-34018), "Hermes couldn't read Home's key")])
+    func anUnreadableKeyCarriesTheStatusTheKeychainGave(status: OSStatus, headline: String) throws {
+        let fixture = KeychainFixture(inMemory: true)
+        let bot = BotConfiguration(
+            name: "Home", baseURL: URL(string: "http://mac-mini.local:8642")!, accent: "gold",
+            backend: BackendLink(url: URL(string: "http://mac-mini.local:9119")!, signIn: .token)
+        )
+        defer { fixture.tearDown([bot]) }
+        let store = fixture.store
+        try store.save([bot], edited: bot)
+        try store.setAPIKey("gateway-key", for: bot.id)
+        try store.setBackendCredential(.sessionToken("session-token"), for: bot.id)
+        let context = Problem.Context(name: "Home", device: .iphone)
+
+        // The pin's read is refused first, so the key is never read.
+        fixture.fail { _, writing in writing ? nil : status }
+        #expect(throws: BotStore.Refusal.unverified) { try store.apiKey(for: bot) }
+        #expect(store.missingKey(for: bot) == .keychainUnavailable(status: status))
+        #expect(Problem.of(store.missingKey(for: bot), in: context).headline == headline)
+        #expect(store.refusedStatus(.backendCredential, for: bot) == status)
+
+        // The pin reads, the secrets don't.
+        fixture.fail { account, writing in writing || account.hasSuffix(".destinations") ? nil : status }
+        #expect(throws: KeychainStore.Failure.unexpectedStatus(status)) { try store.apiKey(for: bot) }
+        #expect(store.missingKey(for: bot) == .keychainUnavailable(status: status))
+        #expect(Problem.of(store.missingKey(for: bot), in: context).headline == headline)
+        #expect(throws: KeychainStore.Failure.unexpectedStatus(status)) { try store.backendCredential(for: bot) }
+        #expect(store.refusedStatus(.backendCredential, for: bot) == status)
+        let signIn = Problem.of(
+            HermesError.keychainUnavailable(status: store.refusedStatus(.backendCredential, for: bot)),
+            in: Problem.Context(place: .backend, device: .iphone))
+        #expect(signIn.id == "bot.keychain")
+        #expect((signIn.fix == ["Hermes connects when you unlock."]) == (status == errSecInteractionNotAllowed))
+
+        // Unlocked: nothing refused is left, and the key reads.
+        fixture.fail(nil)
+        #expect(try store.apiKey(for: bot) == "gateway-key")
+        #expect(try store.backendCredential(for: bot) == .sessionToken("session-token"))
+        #expect(store.refusedStatus(.apiKey, for: bot) == nil)
+        #expect(store.refusedStatus(.backendCredential, for: bot) == nil)
+        #expect(!store.needsAnotherRead(bot))
+    }
+
+    /// A key that isn't saved is still called missing, with the way to add it, once the Keychain
+    /// answers: before a refused read and after one.
+    @Test func aKeyThatIsntSavedIsStillCalledMissing() throws {
+        let fixture = KeychainFixture(inMemory: true)
+        let bot = BotConfiguration(
+            name: "Home", baseURL: URL(string: "http://mac-mini.local:8642")!, accent: "gold",
+            backend: BackendLink(url: URL(string: "http://mac-mini.local:9119")!, signIn: .token)
+        )
+        defer { fixture.tearDown([bot]) }
+        let store = fixture.store
+        try store.save([bot], edited: bot)
+        #expect(try store.apiKey(for: bot) == nil)
+        #expect(store.missingKey(for: bot) == .missingAPIKey)
+        #expect(try store.backendCredential(for: bot) == nil)
+        #expect(store.foundNone(.backendCredential, for: bot))
+        #expect(!store.needsAnotherRead(bot))
+
+        fixture.fail { account, writing in writing || account.hasSuffix(".destinations") ? nil : errSecInteractionNotAllowed }
+        #expect(throws: KeychainStore.Failure.unexpectedStatus(errSecInteractionNotAllowed)) { try store.apiKey(for: bot) }
+        #expect(store.missingKey(for: bot) == .keychainUnavailable(status: errSecInteractionNotAllowed))
+
+        fixture.fail(nil)
+        #expect(try store.apiKey(for: bot) == nil)
+        #expect(store.missingKey(for: bot) == .missingAPIKey)
+        #expect(!store.needsAnotherRead(bot))
     }
 
     /// The person moves a Bot to a new address with a new key, and the new address can't be
@@ -288,7 +396,7 @@ struct BotConfigurationTests {
 
 /// A Bot store on a Keychain whose reads and writes a test can make fail, as a locked or refusing
 /// one does. What the rule lets through reaches the real Keychain, so its tests carry
-/// `.realKeychain`.
+/// `.realKeychain`, unless the fixture keeps its items in memory.
 private struct KeychainFixture {
     typealias Rule = @Sendable (_ account: String, _ writing: Bool) -> OSStatus?
 
@@ -301,11 +409,13 @@ private struct KeychainFixture {
     let keychain: KeychainStore
     let store: BotStore
 
-    init() {
+    init(inMemory: Bool = false) {
         let faults = faults
-        keychain = KeychainStore(service: "co.caffeinatedcode.hermes.tests.\(UUID().uuidString)") { account, writing in
-            faults.rule.withLock { $0 }?(account, writing)
-        }
+        let service = "co.caffeinatedcode.hermes.tests.\(UUID().uuidString)"
+        let fault: Rule = { account, writing in faults.rule.withLock { $0 }?(account, writing) }
+        keychain = inMemory
+            ? KeychainStore(service: service, macFallback: .legacyKeychain, calls: .inMemory(), fault: fault)
+            : KeychainStore(service: service, fault: fault)
         store = BotStore(fileURL: directory.appending(path: "bots.json"), keychain: keychain)
     }
 
@@ -328,6 +438,41 @@ private struct KeychainFixture {
             try? store.removeAPIKey(for: bot.id)
         }
         try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+private extension KeychainStore.Calls {
+    /// A Keychain that keeps its items in a table, by keychain and account.
+    static func inMemory() -> Self {
+        let table = MemoryTable()
+        return Self(
+            copyMatching: { query in
+                table.items.withLock { $0[MemoryTable.key(query)] }.map { (errSecSuccess, $0) } ?? (errSecItemNotFound, nil)
+            },
+            update: { query, attributes in
+                table.items.withLock { items in
+                    guard items[MemoryTable.key(query)] != nil else { return errSecItemNotFound }
+                    if let data = attributes[kSecValueData as String] as? Data { items[MemoryTable.key(query)] = data }
+                    return errSecSuccess
+                }
+            },
+            add: { item in
+                table.items.withLock { $0[MemoryTable.key(item)] = item[kSecValueData as String] as? Data }
+                return errSecSuccess
+            },
+            delete: { query in
+                table.items.withLock { $0.removeValue(forKey: MemoryTable.key(query)) } == nil ? errSecItemNotFound : errSecSuccess
+            }
+        )
+    }
+}
+
+private final class MemoryTable: Sendable {
+    let items = Mutex<[String: Data]>([:])
+
+    static func key(_ query: [String: Any]) -> String {
+        let dataProtection = query[kSecUseDataProtectionKeychain as String] as? Bool ?? false
+        return "\(dataProtection)/\(query[kSecAttrAccount as String] as? String ?? "")"
     }
 }
 
@@ -408,8 +553,6 @@ struct BackendCheckTests {
         // Only where signing in by itself was on offer; the gateway's API server stays wrongServer.
         #expect(BotModeStop.after(.backend(signIns: [.password], version: nil), signInRefused: false, tokenNotFound: true) == nil)
         #expect(BotModeStop.after(.apiServer, signInRefused: false, tokenNotFound: true) == .wrongServer)
-        #expect(BotModeStop.tokenWithheldSteps.contains("webapp/session-token"))
-        #expect(BotModeStop.tokenWithheldSteps.contains("Session token"))
     }
 
     @Test func showsTheBackendAddressAsTyped() throws {

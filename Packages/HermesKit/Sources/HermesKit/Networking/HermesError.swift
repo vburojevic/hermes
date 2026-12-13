@@ -1,10 +1,13 @@
 import Foundation
+import Security
 
 /// Everything that can go wrong talking to a gateway, phrased for people.
 public enum HermesError: Error, Sendable, Equatable, LocalizedError {
     case missingAPIKey
-    /// The Keychain can't confirm yet where the key may go (`BotStore.isVerified`), so it isn't read.
-    case keychainUnavailable
+    /// The Keychain can't confirm yet where the key may go (`BotStore.isVerified`), so it isn't read,
+    /// or it refused the key's own read. `status` is the `OSStatus` it refused with, when one was
+    /// recorded, so a locked device can say so (`docs/errors.md` §6.2 `key.keychainRead`).
+    case keychainUnavailable(status: OSStatus? = nil)
     case unauthorized
     case notFound(message: String?)
     case rateLimited
@@ -19,7 +22,19 @@ public enum HermesError: Error, Sendable, Equatable, LocalizedError {
     case accessRefused(host: String, AccessRefusal)
 
     public enum Reason: Sendable, Equatable {
-        case cannotConnect, timedOut, offline, connectionLost, insecure, tls, other(String)
+        /// Nothing accepted the connection on the port (ECONNREFUSED): the computer was found.
+        case cannotConnect
+        /// No route to the host (EHOSTUNREACH, ENETUNREACH): a network or a firewall is in the way.
+        case noRoute
+        case timedOut, offline, connectionLost, insecure
+        /// The secure connection failed for a reason other than the certificate.
+        case tls
+        /// The server's certificate isn't one this device trusts.
+        case certificate(Certificate)
+        /// Something answered that doesn't speak HTTP: the port belongs to another service.
+        case badResponse
+        /// Anything else, by its `URLError` code (`docs/errors.md` §5.2 `conn.other`).
+        case other(code: Int)
         /// The host's name couldn't be looked up on this device, so nothing was tried: a typo, or
         /// a resolver that isn't there (Tailscale connected without its MagicDNS resolver).
         case nameNotFound
@@ -27,52 +42,58 @@ public enum HermesError: Error, Sendable, Equatable, LocalizedError {
         case mobileDataOff, wifiOff, localNetworkDenied
     }
 
-    public var errorDescription: String? {
-        switch self {
-        case .missingAPIKey:
-            "No API key is saved for this gateway on this device."
-        case .keychainUnavailable:
-            "Hermes can't read this gateway's key from the Keychain right now. Try again in a moment."
-        case .unauthorized:
-            "Hermes rejected the API key. Check API_SERVER_KEY in the gateway's .env file."
-        case .notFound(let message):
-            message ?? "Hermes doesn't recognise this request."
-        case .rateLimited:
-            "Hermes is busy with other runs. Try again in a moment."
-        case .gatewayRestarting:
-            "Hermes is restarting. Try again in a moment."
-        case .requestTooLarge:
-            "That message is too large for Hermes (10 MB limit). Try fewer or smaller images."
-        case .server(_, let code, let message):
-            // The API server's store refusals carry their bare reason as the message.
-            code.flatMap { message == $0 ? Self.storeRefusals[$0] : nil } ?? message ?? "Hermes ran into a problem."
-        case .unreachable(let host, let reason):
-            switch reason {
-            case .offline: "You're offline."
-            case .timedOut: "\(host) took too long to respond."
-            case .connectionLost: "The connection to \(host) was lost."
-            case .insecure: "This connection must use HTTPS."
-            case .tls: "A secure connection to \(host) couldn't be established. Check its TLS certificate."
-            case .nameNotFound: "This device can't find \(host)."
-            case .cannotConnect, .other: "Can't reach Hermes at \(host)."
-            case .mobileDataOff: "Mobile Data is off for Hermes."
-            case .wifiOff: "Wi-Fi is off for Hermes."
-            case .localNetworkDenied: "Hermes isn't allowed on your local network."
-            }
-        case .invalidResponse(let detail):
-            "Hermes sent a response this app doesn't understand (\(detail))."
-        case .unsupportedServer:
-            "This Hermes gateway is too old for the app. Run `hermes update`, then restart the gateway."
-        case .accessRefused(let host, let refusal):
-            switch refusal {
-            case .signInNeeded: "An access gateway at \(host) answered, not Hermes."
-            case .signInExpired: "Your sign-in to the access gateway at \(host) expired."
-            case .tokenRejected: "The access gateway at \(host) refused the service token."
-            case .certificateNeeded: "The proxy at \(host) asks for a client certificate."
-            case .certificateRejected: "The proxy at \(host) refused the client certificate."
-            case .certificateExpired: "The proxy at \(host) refused the client certificate, which has expired."
+    /// What's wrong with a server's certificate.
+    public enum Certificate: Sendable, Equatable {
+        case untrusted, expired, notYetValid
+
+        /// A TLS failure's status, as the three the app tells apart: Secure Transport's handshake
+        /// codes (`SecureTransport.h`) and the trust evaluation's (`SecBase.h`). Nil for a
+        /// failure that isn't the certificate's.
+        init?(status: OSStatus) {
+            switch status {
+            case -9814, errSecCertificateExpired: self = .expired // errSSLCertExpired
+            case -9815, errSecCertificateNotValidYet: self = .notYetValid // errSSLCertNotYetValid
+            // errSSLXCertChainInvalid, BadCert, UnknownRootCert, NoRootCert, and a name mismatch.
+            case -9807, -9808, -9812, -9813, errSecHostNameMismatch, errSecNotTrusted: self = .untrusted
+            default: return nil
             }
         }
+    }
+
+    /// The failure as one sentence, from the error catalog (`Problem`), so a banner and an
+    /// error's own text never drift apart. Hermes's own words stay where it gave them.
+    public var errorDescription: String? {
+        switch self {
+        case .server(_, let code, let message?):
+            // The API server's store refusals carry their bare reason as the message.
+            if let code, message == code, let words = Self.storeRefusals[code] { return words }
+            if isRefusal || !Problem.looksLikePage(message) { return message }
+        case .notFound(let message?) where !Problem.looksLikePage(message) && message != "404: Not Found":
+            return message
+        default:
+            break
+        }
+        return problem.message
+    }
+
+    /// The cause and the fix from the same catalog row, or nil when it has neither. A cause that
+    /// is already the description (Hermes's own words) isn't said twice.
+    public var recoverySuggestion: String? {
+        recoverySuggestion(in: Problem.Context())
+    }
+
+    /// The same, in the words of one gateway on this device, so a banner says what the sidebar's
+    /// card says (a Tailscale name that can't be found reads differently with Tailscale up).
+    public func recoverySuggestion(in context: Problem.Context) -> String? {
+        let problem = Problem.of(self, in: context)
+        let cause = problem.cause == errorDescription ? nil : problem.cause
+        let parts = [cause].compactMap { $0 } + problem.fix
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// The catalog row for this error, named for the host it carries.
+    public var problem: Problem {
+        Problem.of(self, in: Problem.Context())
     }
 
     /// The access gateway's or proxy's refusal, when that's what this is.
@@ -95,7 +116,7 @@ public enum HermesError: Error, Sendable, Equatable, LocalizedError {
 
     /// Whether sending it again right away can help: not for a chat Hermes no longer has, one only
     /// the gateway's own connection can take, or a message with more photos than Hermes takes
-    /// (`refusedBanner` then has no Try Again).
+    /// (`refusalRow` then has no Try Again).
     public var refusalOffersRetry: Bool {
         guard case .server(_, let code, _) = self else { return false }
         return code != "not_found" && code != "permission_denied" && code != Self.photoLimitCode
@@ -105,48 +126,19 @@ public enum HermesError: Error, Sendable, Equatable, LocalizedError {
     static let photoLimitCode = "photo_limit"
 
     /// The API server's refusals that come with only their reason (hermes-agent
-    /// `gateway/platforms/api_server_authority_runs.py`), in words.
+    /// `gateway/platforms/api_server_authority_runs.py`), in words. Hermes answers the last three
+    /// with a 503 and `Retry-After: 1`: its storage was busy, its runtime is retiring (a
+    /// restart, or a profile it parked), or the chat changed between looking it up and taking
+    /// the message. Sending again helps with each.
     static let storeRefusals: [String: String] = [
         "permission_denied": "This chat belongs to the gateway's own chats, so it can't take a message over the API server. Send it again when the connection to the gateway is back.",
         "queue_full": "Hermes already has as many messages waiting in this chat as it takes. Send it again when some have run.",
         "admission_conflict": "Hermes is settling another message in this chat. Send it again in a moment.",
         "not_found": "Hermes doesn't have this chat any more.",
+        "storage_unavailable": "Hermes couldn't save this chat just now. Send it again in a moment.",
+        "runtime_draining": "Hermes isn't taking new messages right now, usually because it's restarting. Send it again in a moment.",
+        "chain_moved": "This chat changed while Hermes was taking your message. Send it again.",
     ]
-
-    public var recoverySuggestion: String? {
-        switch self {
-        case .unreachable(let host, .cannotConnect), .unreachable(let host, .timedOut), .unreachable(let host, .other):
-            Self.isTailnet(host)
-                ? "This is a Tailscale address: turn on Tailscale on this device, and check that the computer running Hermes is awake."
-                : "Make sure `hermes gateway` is running with API_SERVER_ENABLED=true, and that API_SERVER_HOST allows connections from this device."
-        case .unreachable(let host, .nameNotFound):
-            Self.isTailnet(host)
-                ? "Tailscale can't look up tailnet names on this device. In the Tailscale menu, turn Use Tailscale DNS settings off and on again, or reconnect Tailscale."
-                : "Check the spelling of the address, and that this device's network can look up names."
-        case .unreachable(_, .mobileDataOff):
-            "Turn on Mobile Data for Hermes in Settings, or join Wi-Fi."
-        case .unreachable(_, .wifiOff):
-            "Allow Wi-Fi for Hermes in Settings, or use Mobile Data."
-        case .unreachable(let host, .localNetworkDenied):
-            "\(host) is on your local network. Turn on Local Network for Hermes in Settings → Privacy & Security → Local Network."
-        case .unauthorized:
-            "Profile URLs (/p/<name>) need that profile's own key."
-        case .missingAPIKey:
-            "Add the key in Settings → Hermes Gateways."
-        case .accessRefused(_, .signInNeeded):
-            "Set up a service token for this gateway in Edit Gateway → Access."
-        case .accessRefused(_, .signInExpired):
-            "Sign in again in Edit Gateway → Access."
-        case .accessRefused(_, .tokenRejected):
-            "Check the client ID and secret, and that the token is allowed for this gateway and hasn't expired."
-        case .accessRefused(_, .certificateNeeded):
-            "Import the client certificate in Edit Gateway → Access."
-        case .accessRefused(_, .certificateRejected), .accessRefused(_, .certificateExpired):
-            "Replace the client certificate in Edit Gateway → Access."
-        default:
-            nil
-        }
-    }
 
     /// An address on a local network (private IPv4 ranges, link-local, `.local` names), which
     /// needs local network access (TN3179). Tailnet addresses aren't: they go over the VPN.
@@ -214,19 +206,64 @@ public enum HermesError: Error, Sendable, Equatable, LocalizedError {
     /// recently that origin asked for a certificate.
     public static func from(urlError: URLError, host: String, afterAnswer: Bool = false) -> HermesError {
         if !afterAnswer, let refusal = AccessRefusal.classify(urlError) { return .accessRefused(host: host, refusal) }
-        let reason: Reason = switch urlError.code {
+        return .unreachable(host: host, reason: reason(of: urlError))
+    }
+
+    /// The reason a `URLError` stands for. A connect that failed is told apart by its POSIX code:
+    /// refused (the computer was found) isn't the same as no route to it (`docs/errors.md` §3.2).
+    static func reason(of urlError: URLError) -> Reason {
+        switch urlError.code {
         case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff: .offline
         case .timedOut: .timedOut
         case .networkConnectionLost: .connectionLost
         case .appTransportSecurityRequiresSecureConnection: .insecure
-        case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
-             .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot:
-            .tls
+        case .secureConnectionFailed: certificate(of: urlError).map(Reason.certificate) ?? .tls
+        case .serverCertificateUntrusted, .serverCertificateHasUnknownRoot: .certificate(.untrusted)
+        case .serverCertificateHasBadDate: .certificate(.expired)
+        case .serverCertificateNotYetValid: .certificate(.notYetValid)
         case .cannotFindHost, .dnsLookupFailed: .nameNotFound
-        case .cannotConnectToHost, .badServerResponse: .cannotConnect
-        default: .other(urlError.localizedDescription)
+        case .cannotConnectToHost:
+            [EHOSTUNREACH, ENETUNREACH].contains(posixCode(of: urlError)) ? .noRoute : .cannotConnect
+        case .badServerResponse: .badResponse
+        default: .other(code: urlError.code.rawValue)
         }
-        return .unreachable(host: host, reason: reason)
+    }
+
+    /// What's wrong with the certificate behind a failed handshake (`docs/errors.md` §3.2
+    /// `chk.tls`): the handshake's own code when it carries one, else the server's trust
+    /// evaluated again. Nil when the certificate checks out, or there's nothing to read.
+    static func certificate(of urlError: URLError) -> Certificate? {
+        if let status = streamCode(of: urlError, domain: 3), let certificate = Certificate(status: OSStatus(status)) {
+            return certificate
+        }
+        guard let value = urlError.userInfo[NSURLErrorFailingURLPeerTrustErrorKey],
+              CFGetTypeID(value as CFTypeRef) == SecTrustGetTypeID() else { return nil }
+        let trust = value as! SecTrust
+        var failure: CFError?
+        guard !SecTrustEvaluateWithError(trust, &failure), let failure else { return nil }
+        return Certificate(status: OSStatus(CFErrorGetCode(failure))) ?? .untrusted
+    }
+
+    /// The code a `URLError`'s stream error carries in a domain (1 POSIX, 3 SSL), on the error
+    /// itself or on its underlying error.
+    static func streamCode(of urlError: URLError, domain: Int) -> Int? {
+        for info in [urlError.userInfo, (urlError.userInfo[NSUnderlyingErrorKey] as? NSError)?.userInfo ?? [:]] {
+            if info["_kCFStreamErrorDomainKey"] as? Int == domain, let code = info["_kCFStreamErrorCodeKey"] as? Int {
+                return code
+            }
+        }
+        return nil
+    }
+
+    /// The POSIX error under a `URLError`, from its stream error or its underlying error.
+    static func posixCode(of urlError: URLError) -> Int32? {
+        if urlError.userInfo["_kCFStreamErrorDomainKey"] as? Int == 1, let code = urlError.userInfo["_kCFStreamErrorCodeKey"] as? Int {
+            return Int32(code)
+        }
+        if let underlying = urlError.userInfo[NSUnderlyingErrorKey] as? NSError, underlying.domain == NSPOSIXErrorDomain {
+            return Int32(underlying.code)
+        }
+        return streamCode(of: urlError, domain: 1).map(Int32.init)
     }
 
     /// Maps an HTTP error response to a request to `url`: an access gateway's refusal first

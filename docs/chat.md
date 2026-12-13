@@ -82,7 +82,7 @@ The app keeps its own copy of each photo it sent and shows it in their place (`S
 `SentImageStore`), or "1 image" when this device has no copy.
 
 Things that belong to the chat rather than to one turn come after the last row: side answers
-(`asideCard`), mid-turn messages still settling, and the error card of a turn that failed.
+(`asideCard`), mid-turn messages still settling, and the failure row of a turn that failed (`runFailedRow`).
 Background processes stay in the turn that started them ([background-processes.md](background-processes.md)).
 
 ## 2. Event to component
@@ -143,9 +143,9 @@ marked missed while Hermes answered it ([follow-ups.md](follow-ups.md) §2).
 | `status.update` with a model switch ("⚠️ Model fallback: …", "↻ Switched to fallback: …", "✅ Primary model restored: …") | A fallback is a warning line once per switch; a restore is never shown (model switches, below) | `TurnWarnings` |
 | `message.complete` | The header turns into its finished form; actions appear; `usage` is kept for the footer, and `persisted_turn` (the turn's stored rows: `user_row_id`, `row_ids`, `final_assistant_row_id`) to find its stored copy by (one turn, one place, below) | `turnHeader`, `replyActions` |
 | `message.complete` with `status: interrupted` | "Stopped" badge under the partial reply, with the actions | footer |
-| `message.complete` with `status: error` | A warning-coloured line with `error` (or `failure_reason`) under the reply, and the error card after the chat with Try Again (or Reload when the outcome is unknown) and Dismiss | footer, `TurnErrorRow` |
+| `message.complete` with `status: error` | The failure row after the chat (`ProblemRow`, `docs/errors.md` §8.2 `run.failed`): "Hermes couldn't finish this reply" with Hermes's reason (`error`, else the text in the reply's place, else `error_surface`; never a bare "unknown", [errors.md](errors.md) §8.2), or "Hermes didn't say why", said once (the reply's own footer line gives way to the row), Try Again (or Reload when the outcome is unknown; neither when `error_surface` says `retryable: false`), Details when there's more, and Dismiss | `runFailedRow` |
 | `message.complete` with `warning` | A warning line above the work | `TurnWarnings` |
-| `error` during a turn | Fails the turn with its `message` | footer, `TurnErrorRow` |
+| `error` during a turn | Fails the turn with its `message` | `runFailedRow` |
 | `session.info` with `running: false` | The turn has settled on the backend; the app then fetches the stored transcript, which replaces the live rows in place. It counts only once Hermes has taken the prompt (its submit answered, or an event of its turn came): Hermes says the session is idle while it builds a chat's agent, before it takes the prompt, and ending the turn then emptied it (`TurnSettleGate`). A turn on screen never just vanishes: one that ended with nothing in it and no stored reply yet stays a turn still working (its shimmering live line, in a Bot Chat too: no typing bubble or dots, §4a), the chat read again every 5 s until the reply takes its place, and after 3 minutes it says "Hermes hasn't answered this here yet" with Reload (`AssistantTurn.endedEmpty`). One that never heard its end keeps its last state while the app finds out how it ended, by itself (`TurnRecovery`, one turn, one place, below). Only that fetch hands a turn on screen over to its stored rows: until it has, no other reload (the Bots' roster noticing the chat moved, a reconnect) redraws the chat, and the turn's rows are matched from the newest stored message from before it, taken as it started. When the socket died with the reply, a reload redrew the stored turn under the live one and the turn then took its own rows for history, so it showed twice (`TranscriptBuilder.newestBeforeTurn`) | |
 | `session.info` with `yolo`, folder, branch or project | Updates "allow everything" ([quick-actions.md](quick-actions.md) §3) and where the chat runs ([projects.md](projects.md)) | |
 
@@ -212,7 +212,7 @@ stored after the newest row from before the turn. Never by words, and never by b
     hearing it), while a call heard to its end stays as it was (`AssistantTurn.endedPartway`,
     `LiveTurn.cutOff`). Should the rest be stored later after all, the stored rows still take over;
   - only when no look could read the chat, or Hermes says the chat is gone (404), does the header
-    say so in still words, with Reload beside them (`turnHeaderLost`; no error card under the
+    say so in still words, with Reload beside them (`turnHeaderLost`; no failure row under the
     chat):
 
     | Why | Header |
@@ -232,7 +232,10 @@ stored after the newest row from before the turn. Never by words, and never by b
   held as lost, or as not reconnected, that turns out to be running carries on in its place. A turn
   never appears below a still-live copy of itself.
 - Its time is the run's own: a turn starts when its message does, live (`turn_started_at` when
-  joined) and stored, so the count while it thinks and the final "Worked for" agree.
+  joined) and stored, so the count while it thinks and the final "Worked for" agree. Hermes 1.0's
+  `session.resume` carries no `turn_started_at`, so a joined turn counts from the time of the
+  last stored message or notice it answers (`LiveTurn.joinedStart`), never from when this device
+  joined.
 
 Mock: `--late-store 20` with "upgrade" in a Bot Chat (the turn behind this rule, with its review),
 `POST /api/mock/drop-sockets` and `POST /api/mock/restart-gateway` during it.
@@ -492,7 +495,7 @@ that opens to them, and consecutive subagents share one row.
 | A message another Bot sent (`message_agent`), a routine's, a webhook's or a script's delivery | Their own rows, never the person's bubble (§2a) | `botMessageCard` (`AgentMessageRow`), `RoutineDeliveryRow` ([bots-groups-skills.md](bots-groups-skills.md)) |
 | Stored notices (`model_switch`, `auto_continue`, `failed_turn`…) | One quiet centred line; a failed turn shows its whole sentence | `NoticeRow`, `FailedTurnRow` |
 | `process_complete`, `async_delegation_complete` | A line saying which and how, that opens to each (§2a) | `finishedNotice` (`FinishedWorkRow`) |
-| Approvals and other requests | A docked card above the composer, and a receipt in the chat once settled. Hermes Agent 0.23 asks for an approval or a question as a session event (`approval.request`, `clarify.request`, with its `prompt_id` and the turn's `execution_generation`), answered with `approval.respond` or `clarify.respond` `{session_id, execution_generation, prompt_id, choice}` (`answer` for a question), exactly those keys; `<kind>.settled` takes the card down, and `session.resume` lists the ones still waiting as `prompts`. Older gateways ask with a server request (`srq-…`), answered as its JSON-RPC response. A card is answered in the shape it came in, never both (`SessionPrompts`). An answer Hermes calls `already_resolved` settles the card quietly ("Not sent · already answered on another device"), and one it refuses as `stale_generation`, because the turn ended or moved on, settles it with "Hermes stopped waiting before your answer got there"; any other refusal says why and raises the card again, as does an answer that didn't go | [quick-actions.md](quick-actions.md) |
+| Approvals and other requests | A docked card above the composer, and a receipt in the chat once settled. Hermes Agent 0.23 asks for an approval or a question as a session event (`approval.request`, `clarify.request`, with its `prompt_id` and the turn's `execution_generation`), answered with `approval.respond` or `clarify.respond` `{session_id, execution_generation, prompt_id, choice}` (`answer` for a question), exactly those keys; `<kind>.settled` takes the card down, and `session.resume` lists the ones still waiting as `prompts`. Older gateways ask with a server request (`srq-…`), answered as its JSON-RPC response. A card is answered in the shape it came in, never both (`SessionPrompts`). A Bot's answer, and its `session.events.since`, name the Bot's `profile`: the gateway finds a session by its profile, and without it a Bot's answer comes back 4001 `not_found`. Hermes Agent 1.0.0 relays the socket to its gateway (`hermes serve`), which rewrites a few older request shapes (`session.activate`, a `session.create` with `idempotency_key`, `reasoning_effort` or source `desktop`, a `session.resume` with `lazy`, a `prompt.submit` without `submission_id`) and from then on asks that socket's prompts as `relay-prompt-<prompt_id>` server requests, answered without the profile. So under the session authority the app sends only the gateway's own shapes (`SessionWire`: a live turn is read with `session.resume` and `omit_messages`, a new chat is created with `request_id`, `reasoning` and source `gui`), and a `relay-prompt-` card it still gets is answered as its JSON-RPC response and never judged by `open_requests`, which doesn't list it. An answer Hermes calls `already_resolved` settles the card quietly ("Not sent · already answered on another device"), one it refuses as `stale_generation`, because the turn ended or moved on, settles it with "Hermes stopped waiting before your answer got there", and one it refuses as `not_found`, because the session is gone or isn't waiting, settles it with "Hermes isn't waiting on this answer any more", never raising the card again; a question that outlived its `timeout_s` (90 s on Hermes Agent 1.0.0) reads that it stopped waiting. Any other refusal says why and raises the card again, as does an answer that didn't go | [quick-actions.md](quick-actions.md) |
 
 ### Over the API server
 
@@ -511,8 +514,13 @@ that opens to them, and consecutive subagents share one row.
 The multimodal session stream sends `run.started`, `assistant.delta`, `assistant.commentary`,
 `tool.started`, `tool.completed`, `tool.failed`, `approval.request`, `assistant.completed` and
 `run.completed`; a dropped connection there ends the turn unless the run's status says it already
-finished. A run whose status Hermes no longer has (404: kept for an hour, and not over a restart)
-ended unheard, and the stored chat says how (`TurnRecovery`, above).
+finished. Its `approval.request` names its run (Hermes 1.0.0: `run_id`, `request_id`, `choices`,
+`timeout_s`, no `execution_generation`), and the answer goes to that run as `{choice, request_id}`
+with `POST /v1/runs/{run_id}/approval`, even when the turn never learned its run from
+`run.started`. With no run named or known, or no gateway connected, nothing goes and no receipt
+shows: the card stays up and a banner says why (`approve.noRun`, `approve.noRoster` in
+[errors.md](errors.md) §8.4). A run whose status Hermes no longer has (404: kept for an hour, and
+not over a restart) ended unheard, and the stored chat says how (`TurnRecovery`, above).
 
 Hermes keeps a run's events only while something listens: 300 s after the run was created, with
 no subscriber, it sweeps them, even while the run goes on, and drops the run's later events; the
@@ -746,6 +754,56 @@ code with syntax colours, a language label and Copy, horizontal rules, and image
   long press opens the message menu (§4).
 - **The person's own messages** are plain text, as in Hermes Desktop (§2a). A routine's, a
   webhook's or an automation's delivery is Markdown like a reply.
+- **Resizing** a window or sliding a panel lays a finished reply out again at most ten times a
+  second, and once more, exactly, when the width holds still (§3c).
+
+## 3c. Keeping the Mac quick
+
+What a chat does so resizing the window, showing a panel, switching places and a reply writing
+stay smooth, and so memory stays bounded however many chats a session opens. None of it changes
+what a chat shows: each point says what it does instead of the work it once did on every frame.
+
+1. **A reply follows the window's edge without laying out every frame.** A finished reply's text
+   view on the Mac (`ReplyTextView`) no longer lays its text out at every width a live resize or a
+   sliding Inspector or sidebar passes through: that was a whole layout of every reply on screen
+   per frame. While the width moves it lays out at most every 0.1 s, and keeps its last lines in
+   between (`ReplyRelayout`); when the resize ends, or the width holds still for 0.1 s, it lays out
+   at the final width and takes that height, so no reply ends up clipped or with a gap below it.
+   A jump of 160 pt or more outside a live resize (a window snapped, a panel shown at once) lays
+   out at once. Selection, the right-click menu, links and Listen work on the settled text as
+   before (§3).
+2. **The chat stays built while another place is shown (Mac).** Going from a chat to Bots,
+   Tasks, Skills or another place in the sidebar and back no longer builds the chat, its
+   transcript and its replies again: the last chat shown stays under the other place, hidden,
+   for as long as it stays loaded (§3c.5). While it's hidden it steps out:
+   - its toolbar, its window title and its Inspector go, so the place shown has its own;
+   - it counts as off screen (`screenChanged(shown: false)`), so it polls as a chat in the
+     background does, and its Inspector stops reading the chat's files and processes;
+   - it takes no clicks or keys (Return on an approval card, Cmd-Return, Escape), no focus, and
+     VoiceOver doesn't reach it;
+   - a Bot's cards stop updating, and Talk or a voice request waits for the chat to be shown.
+   Coming back shows it as it was left, scrolled where it was. iPhone and iPad build the chat
+   for each visit, as before.
+3. **Sizes the layout reads only where they matter.** The window's width reaches the views as
+   32 pt steps on the Mac (the split view itself still follows every point), the chat's own width
+   as the two widths that move Bot cards into the toolbar (824 and 948 pt), the composer's as
+   48 pt steps, and the transcript's and composer bar's heights as whole points. Read point by
+   point, each one redrew the chat, its toolbar or the composer on every frame of a resize. The
+   Mac skips what only iPhone and iPad use (the cards panel under the bar and its measurements).
+   iPhone and iPad keep exact widths: the iPad's Inspector placement compares the window's width
+   with the sidebar's.
+4. **A writing reply redraws the turn, not the chat.** The words of a reply, and the thinking
+   that comes before it, go into the turn as they arrive and redraw it at most 15 times a second
+   (§3); the rows and receipts around it are worked out again only when something other than the
+   words changed (a tool, a status, an approval, the end). A status line clearing, a new thinking
+   step, a tool or the end still show at once, and the settled reply is the whole text.
+5. **A dozen opened chats stay loaded.** Each gateway keeps the twelve chats opened most recently
+   (`ConversationCacheEviction`); opening a thirteenth lets the least recently opened one go, and
+   it loads again from Hermes when it's opened. A chat never goes while it's open, shown, the last
+   one shown, or has anything under way (`ConversationModel.canEvictFromCache`): a Talk call in
+   it, a turn running or finishing, an approval or a question waiting, queued or held messages, a half-written draft
+   or attachments, a running process, or an Inspector window of its own. Bots' chats waiting for
+   their first message stay too.
 
 ## 4. Interaction
 
@@ -890,6 +948,13 @@ code with syntax colours, a language label and Copy, horizontal rules, and image
 - **Branch from Here** makes a new chat with the history through the end of that exchange
   (`session.branch`). Without the gateway protocol it forks the whole chat instead
   (`POST /api/sessions/{id}/fork`). Bot Chats are one conversation and can't branch.
+- On Hermes 1.0 (the session authority) both branch through `session.mutate {session_id,
+  operation: "branch", payload: {through_message_id}, expected_revision, expected_generation,
+  request_id}`: the stored id of the last row kept, and the fences a transcript-free
+  `session.resume` read first (`SessionMutation`). The new chat is `branched_session_id`. A change
+  that lost a race (`revision_conflict`, `stale_generation`) is sent once more with the refusal's
+  fresh fences and the same `request_id`, so Hermes applies it at most once; `session_busy` says
+  "Hermes is still writing a reply in this chat. Branch it when the reply is done."
 - **Try Again** sends the last message sent from this device again as a new turn; **Try Again
   with…** first switches the chat's model.
 - **Listen** reads the reply in the Bot's own voice (the device's when the gateway has none),
@@ -930,12 +995,12 @@ code with syntax colours, a language label and Copy, horizontal rules, and image
   a chat opens don't redraw every reply.
 - **Switching chats keeps the toolbar.** A chat and a Bot's chat share one set of toolbar items
   (the title or model picker, the Inspector, Routines, then ··· or New Chat), and only what's in
-  them changes; on the Mac, Routines is hidden outside a Bot's chat rather than left out. With a
-  set for each, a switch between the two rebuilt the window's whole toolbar and laid it out
-  again, much of the switch's time on the Mac. The Mac also replaces an item whose views change
-  kind, so there each item keeps one: the title switches between the model picker and the Bot's
-  title inside one stack, and Routines, ··· and New Chat are always in the toolbar, each hidden
-  where it doesn't belong.
+  them changes; on the Mac, Routines is hidden outside a Bot's chat and in a narrow window rather
+  than left out. With a set for each, a switch between the two rebuilt the window's whole toolbar
+  and laid it out again, much of the switch's time on the Mac. The Mac also replaces an item whose
+  views change kind, so there each item keeps one: the title switches between the model picker
+  and the Bot's title inside one stack, and Routines, ··· and New Chat are always in the toolbar,
+  each hidden where it doesn't belong.
 - **Haptics** (Settings → Haptics): a light tap when a message is sent, a success tap when a reply
   finishes, and a warning tap when an approval arrives; none per token.
 - **Sizes.** The transcript is at most 760 pt wide (`Theme.readableWidth`), centred on iPad and
@@ -978,8 +1043,8 @@ code with syntax colours, a language label and Copy, horizontal rules, and image
     and the chat's centred title steps aside so no toolbar draws over its glass. Growing the window
     past 700 pt brings the sidebar back beside the chat, unless the person hid it there.
   - Under 840 pt the Inspector opens over the chat, under the toolbar (`docs/inspector.md` §1).
-  - The toolbar keeps what fits (`macNarrowToolbar`): a Bot Chat drops Routines, which stays in
-    its ··· menu.
+  - The toolbar keeps what fits (`macNarrowToolbar`): a Bot Chat hides Routines, which stays in
+    its ··· menu. The item stays in the toolbar, so crossing 700 pt doesn't rebuild it.
   - The transcript keeps its 20 pt margins; code blocks and tables scroll sideways inside
     themselves. Question picks are full-width rows whose words wrap, and an approval's command
     wraps inside its box, so Allow stays on offer with its answers two by two.
@@ -999,7 +1064,7 @@ typing bubbles, no waving dots and no spinners for agent work.
 | A chat, while the reply streams | Nothing: the words arriving are the sign. The header goes still ("Working · 3 tools") | The composer's Stop button says it's still running |
 | A Bot chat's toolbar | The face's mood (eyes up while thinking, a glance while working). No dots | The subtitle keeps the handle while the Bot works. Never "Thinking…" or a step. Orange only when the Bot needs you ([bots-groups-skills.md](bots-groups-skills.md) §1.1) |
 | A group chat, before a Bot's first words | `botThinkingLine`: the Bot's face thinking, no dots, and "Ada is thinking…" shimmering. One line per Bot, at most two, then "+1 more" | – |
-| Rows: chats, Bots, groups, the Mac sidebar | The activity line's words shimmer (`activityLine`) | A still ink dot before a running chat's title. Faces show the mood, without dots. While a reply streams, its newest words switch in place: only a new step cross-fades ([inbox.md](inbox.md) §3) |
+| Rows: chats, Bots, groups, the Mac sidebar | The activity line's words shimmer (`activityLine`) | A still ink rail at a running chat's leading edge. Faces show the mood, without dots. While a reply streams, its newest words switch in place: only a new step cross-fades ([inbox.md](inbox.md) §3) |
 | The jump pill | "Hermes is writing…" (or the running step) shimmers (`newMessagesPillLive`) | – |
 | Live Activity, Dynamic Island, notifications, widgets | Static words (the system can't shimmer) | The face shows its dots only where it stands alone (the compact Island) |
 | Waiting for you, or stopped | Nothing: solid orange or red words ("Waiting for your approval", "Waiting for your answer" while a question or other request waits on its card). A Bot chat's toolbar says it in the Bot row's words, "Waiting for your approval", "Has a question" or "Needs a key", in orange, and its face goes idle | The card says what's waiting; the line above it doesn't shimmer the tool that asked |
@@ -1164,7 +1229,7 @@ message is always in one of these states:
   turn says whether it was read (`SteerOutcome`).
 - **Delivered**: its own turn started, or Hermes sent it as one.
 - **Refused**, with Hermes's reason and its one action (§4d).
-- **Failed**: the turn's card, with Try Again only where a second copy can't run.
+- **Failed**: the failure row under the turn (`runFailedRow`, §2), with Try Again only where a second copy can't run.
 
 Nothing is sent twice. Up Next keeps its order: Send Again, Talk, Send as Message and Try Again wait
 behind a running turn, a held chat and what already waits (`UpNext.goesNow`), with their skills,
@@ -1203,23 +1268,33 @@ never another reason's words.
 | `data.reason` | What the person reads | What happens to the message |
 |---|---|---|
 | `SESSION_NOT_OWNED` (another Hermes process) | What holds the chat, from its stored rows: a Bot answering another Bot, a routine, a terminal | Waits at the top of Up Next and goes once the chat is free (`waitForChat`) |
-| `SESSION_NOT_OWNED` (the gateway's queue, "durable queue") | "The gateway has unfinished work in this chat it couldn't confirm. Open the chat where the gateway runs … Nothing was sent." in `refusedBannerSettle` (no Try Again: sending again is refused again); its row says "Not sent: only the gateway can settle this chat" | Waits at the top of Up Next, Not sent, under "Send sends the first": only the person sends it again, with the row's Send |
+| `SESSION_NOT_OWNED` (the gateway's queue, "durable queue") | "The gateway has unfinished work in this chat it couldn't confirm. Open the chat where the gateway runs … Nothing was sent." in `refusalRow` (no Try Again: sending again is refused again); its row says "Not sent: only the gateway can settle this chat" | Waits at the top of Up Next, Not sent, under "Send sends the first": only the person sends it again, with the row's Send |
 | `SESSION_OWNER_BUSY` | "The gateway is running a turn in this chat. Your message sends when that turn ends." (with its photo, when Hermes took the photo off) | Waits at the top of Up Next and goes when that turn ends |
 | `SESSION_OWNER_UNCONFIRMED` | Hermes's sentence: "… It may already be queued there: check the chat before sending it again." | Like a lost answer (`LostPrompt`, §2): the card offers Reload, and Send Again only as the person's choice; never Try Again, never sent again by itself or over the API server, and it settles once the stored chat shows it |
 | `MAX_CONCURRENT_SESSIONS` | "Hermes is running as many chats at once as it's set to allow (n of m). Your message sends when one finishes." | Waits at the top of Up Next and goes when a chat finishes |
-| `SESSION_COORDINATION_UNAVAILABLE`, none, or one the app doesn't know | Hermes's own first line, under "Hermes didn't take this message" (`refusedBanner`) | Back in the field; Try Again sends it |
+| `SESSION_COORDINATION_UNAVAILABLE`, none, or one the app doesn't know | Hermes's own first line, under "Hermes didn't take this message" (`refusalRow`) | Back in the field; Try Again sends it |
 
-A refusal is never the red error banner. One the app waits out shows in Up Next (its header and
-the hold note); one it can't shows `refusedBanner` above the composer: a raised hand, "Hermes
-didn't take this message", Hermes's words, Try Again and Dismiss. The API server's refusals (409,
-429, its bare store reasons, `HermesError.isRefusal`) show the same way, and so does a message with
-more photos than the session authority takes, which the app keeps from going (docs/composer.md §2).
-Where sending again can't help now (the durable queue above, `not_found`, `permission_denied`, too
-many photos: `refusalOffersRetry`) the banner has no Try Again (`refusedBannerSettle`).
+A refusal is never red. One the app waits out shows in Up Next (its header and the hold note);
+one it can't shows `refusalRow` above the composer, the shared `ProblemRow` in its refusal style: a
+raised hand, "Hermes didn't take this message", Hermes's words through `VisibleText`, the one action
+that can help, and Dismiss. The API server's refusals (409, 429, its bare store reasons,
+`HermesError.isRefusal`) show the same way, and so do a message with more photos than the session
+authority takes, which the app keeps from going, and a file Hermes didn't take (docs/composer.md §2).
+Where sending again can't help now (the durable queue above, `permission_denied`, too many photos:
+`refusalOffersRetry`) the row has no Try Again; `not_found` offers New Chat with This Message
+instead, and a refused file offers Try Again only when it arrived broken (`docs/errors.md` §8.3, §10.1).
 
 Hermes sends `MAX_CONCURRENT_SESSIONS` only when `max_concurrent_sessions` is set on the gateway.
 A message that waits for the chat goes again after 30 s, 1 and 2 minutes, then every 5, and at
 once when the chat's stored rows show the other turn ending.
+
+The rest of a chat fails the same way (`Problem+ChatRest`, `docs/errors.md` §8.4–§8.6). An answer
+to an approval or a question gets its receipt only once Hermes has it; until then the card comes
+back with "Hermes didn't get your answer" and the short cause, and Try Again answers that request
+by its id. A command that didn't run says "/name didn't run" with Hermes's words or the cause, never
+an empty card. A model or reasoning switch the gateway didn't take keeps what the chat had. A Stop
+on a helper or a background process that didn't go says why, and a note that didn't reach a helper
+says so instead of "finished". Hermes's own refusals keep its words and are never red.
 
 ## 5. Accessibility
 

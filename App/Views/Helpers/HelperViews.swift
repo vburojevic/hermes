@@ -51,16 +51,17 @@ enum HelperFormat {
         return (helper.finishedAt ?? now).timeIntervalSince(start)
     }
 
-    /// "Timed out after 10 min", "Failed: …", "Stopped".
+    /// "Timed out after 10 min", "Failed · " and Hermes's first line, "Stopped"
+    /// (`docs/errors.md` §8.5 helper.failed).
     static func failureLine(_ helper: Helper) -> String {
         switch helper.status {
         case .timeout:
             if let seconds = helper.durationSeconds { return String(localized: "Timed out after \(span(seconds))") }
-            return helper.failureText ?? String(localized: "Timed out")
+            return helper.failureFirstLine ?? String(localized: "Timed out")
         case .interrupted:
             return String(localized: "Stopped")
         default:
-            return helper.failureText ?? String(localized: "Failed")
+            return helper.failureFirstLine.map { String(localized: "Failed · \($0)") } ?? String(localized: "Failed")
         }
     }
 
@@ -496,7 +497,7 @@ struct HelperCard: View {
 
     @ViewBuilder
     private var missedNotes: some View {
-        ForEach((store.notes[helper.id] ?? []).filter { $0.state == .missed }) { note in
+        ForEach((store.notes[helper.id] ?? []).filter(\.isSettled)) { note in
             HelperMissedNoteCard(note: note, number: team.number(of: helper), store: store, helperID: helper.id)
         }
     }
@@ -636,7 +637,8 @@ private struct TreeLine: View {
 }
 
 /// A note the helper never read (`steerMissed`): "Helper 1 finished before reading your note",
-/// with Send to Hermes (a steer to the parent) and Discard.
+/// with Send to Hermes (a steer to the parent) and Discard. One that never reached Hermes says
+/// why instead and offers Try Again (`docs/errors.md` §8.5 helper.steerMissed).
 struct HelperMissedNoteCard: View {
     let note: HelperStore.HelperNote
     let number: String
@@ -644,13 +646,41 @@ struct HelperMissedNoteCard: View {
     let helperID: String
 
     var body: some View {
-        SteerMissedCard(
-            text: note.text,
-            title: String(localized: "Helper \(number) finished before reading your note"),
-            sendTitle: String(localized: "Send to Hermes"),
-            alignment: .leading,
-            onDiscard: { store.discardNote(note, of: helperID) },
-            onSend: { store.sendNoteToHermes(note, of: helperID) }
-        )
+        if case .notSent(let problem) = note.state {
+            SteerMissedCard(
+                text: note.text,
+                title: problem.headline,
+                cause: problem.cause,
+                sendTitle: String(localized: "Try Again"),
+                alignment: .leading,
+                onDiscard: { store.discardNote(note, of: helperID) },
+                onSend: { store.retryNote(note, of: helperID) }
+            )
+        } else {
+            SteerMissedCard(
+                text: note.text,
+                title: String(localized: "Helper \(number) finished before reading your note"),
+                sendTitle: String(localized: "Send to Hermes"),
+                alignment: .leading,
+                onDiscard: { store.discardNote(note, of: helperID) },
+                onSend: { store.sendNoteToHermes(note, of: helperID) }
+            )
+        }
+    }
+}
+
+extension View {
+    /// A helper's Stop that didn't go: the title names the helper, the message the cause in short
+    /// (`docs/errors.md` §8.5 helper.stopAlert).
+    func helperStopAlert(_ store: HelperStore) -> some View {
+        alert(
+            store.stopProblem?.headline ?? "",
+            isPresented: Binding(get: { store.stopProblem != nil }, set: { if !$0 { store.stopProblem = nil } }),
+            presenting: store.stopProblem
+        ) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { problem in
+            Text(problem.cause ?? "")
+        }
     }
 }

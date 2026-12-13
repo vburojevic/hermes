@@ -19,6 +19,8 @@ struct RoutinesView: View {
     @State private var draft: RoutineDraft?
     @State private var removing: BotRoutine?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(AppModel.self) private var app: AppModel?
+    @Environment(WindowRouter.self) private var router: WindowRouter?
 
     init(roster: BotRoster, botName: String, focus: String? = nil, gatewayProfile: String? = nil,
          openRun: ((CronRun, String) -> Void)? = nil, onDone: @escaping () -> Void) {
@@ -100,14 +102,20 @@ struct RoutinesView: View {
             SkeletonRows()
                 .padding()
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        case .failed(let message) where routines.isEmpty:
-            StateMessage(
-                symbol: "exclamationmark.triangle",
-                title: String(localized: "Couldn't load routines"),
-                message: message,
-                actionTitle: String(localized: "Try Again"),
-                action: { Task { await model.load() } }
-            )
+        case .failed(let problem, let context) where routines.isEmpty:
+            ScrollView {
+                HeldProblemCard(problem: problem, context: context, size: .screen) { action in
+                    if action.readsAgain {
+                        Task { await model.load() }
+                    } else if action.editsGateway, let bot = app?.workspaces[roster.botID]?.bot {
+                        router?.sheet = .editGateway(bot)
+                    }
+                }
+                .frame(maxWidth: 520)
+                .padding(16)
+                .frame(maxWidth: .infinity)
+            }
+            .accessibilityIdentifier("routines.loadProblem")
         default:
             #if os(macOS)
             VStack(spacing: 0) {

@@ -13,6 +13,7 @@ Watch every step it takes, hand it real work, and give each profile a face, a me
 [![iOS, iPadOS and macOS 26 or later](https://img.shields.io/badge/iOS_%C2%B7_iPadOS_%C2%B7_macOS-26%2B-111111?logo=apple)](#install)
 [![Latest build](https://img.shields.io/github/v/release/vburojevic/hermes-releases?label=latest%20build&color=0A84FF)](https://github.com/vburojevic/hermes-releases/releases/latest)
 [![Swift 6](https://img.shields.io/badge/Swift_6-SwiftUI-F05138?logo=swift&logoColor=white)](#architecture)
+[![CI](https://github.com/vburojevic/hermes/actions/workflows/ci.yml/badge.svg)](https://github.com/vburojevic/hermes/actions/workflows/ci.yml)
 [![MIT License](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
 <br>
@@ -243,32 +244,31 @@ Hermes can run commands on your computer, so the app treats that seriously.
 
 ## Build from source
 
-You need Xcode 27 and [XcodeGen](https://github.com/yonaskolb/XcodeGen):
+You need Xcode 27 and [XcodeGen](https://github.com/yonaskolb/XcodeGen). From a fresh clone to the
+app talking to a mock Hermes takes about two minutes:
 
 ```sh
 brew install xcodegen
 xcodegen generate
-open Hermes.xcodeproj
-```
-
-Pick the **Hermes** scheme and an iPhone or iPad simulator, or My Mac. Simulator builds need no signing;
-for your own devices, set your team in `project.yml` ([docs/development.md](docs/development.md#build)).
-
-**No Hermes Agent or paid model needed.** The bundled mocks play the gateway and its backend:
-
-```sh
 python3 -I Tools/mock-hermes/backend.py --port 19119 --gateway-port 18642
 ```
 
-Launch the Debug build ("Hermes Dev") with these arguments and it connects to them:
+**No Hermes Agent or paid model needed:** the bundled mocks play the gateway and its backend. Open
+`Hermes.xcodeproj`, pick the **Hermes** scheme and an iPhone or iPad simulator, or My Mac, and run
+the Debug build ("Hermes Dev") with these arguments (Edit Scheme → Arguments):
 
 ```
 -HERMES_BOOTSTRAP_URL http://127.0.0.1:18642 -HERMES_BOOTSTRAP_KEY dev-key-0123456789abcdef
 -HERMES_BOOTSTRAP_BACKEND http://127.0.0.1:19119
 ```
 
-Words in a message drive the scenarios ("approve", "slow", "fail",
-"helpers"…), and `-HERMES_*` launch flags open any screen in any state.
+On the Mac, start Hermes Dev from Terminal with `CFFIXED_USER_HOME` set to a new empty folder, so
+the run keeps its data and settings apart from the Hermes Dev you already use
+([how](docs/development.md#before-and-after-screenshots)). Simulator builds need no signing; for
+your own devices, set your team in `project.yml` ([docs/development.md](docs/development.md#build)).
+
+Words in a message drive the scenarios ("approve", "slow", "fail", "helpers"…), and `-HERMES_*`
+launch flags open any screen in any state.
 
 <details>
 <summary><b>Tests</b></summary>
@@ -276,17 +276,20 @@ Words in a message drive the scenarios ("approve", "slow", "fail",
 <br>
 
 ```sh
-(cd Packages/HermesKit && swift test)    # unit tests, no simulator needed
-(cd Relay && npm ci && npm test)         # the push relay
+(cd Packages/HermesKit && swift test)                         # unit tests, no simulator needed
+(cd Relay && npm ci && npm run typecheck && npm test)         # the push relay
+python3 -I -m unittest discover -s Tools/mock-hermes/tests    # the mocks
 xcodebuild -project Hermes.xcodeproj -scheme HermesUITests \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test   # UI tests, with the mock running
 ```
 
-The plugins' tests run against a Hermes Agent checkout; see [docs/plugins.md](docs/plugins.md).
+The plugins' tests run against a Hermes Agent checkout.
+[CONTRIBUTING.md](CONTRIBUTING.md#running-the-tests) has every suite's command.
 
 </details>
 
-[docs/development.md](docs/development.md) lists every mock scenario and launch flag.
+[docs/development.md](docs/development.md) lists every mock scenario and launch flag, and how CI
+checks each pull request.
 
 ## Architecture
 
@@ -317,10 +320,20 @@ issues and land on the roadmap.
 
 ## Contributing
 
-Pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to propose a change, and
-[AGENTS.md](AGENTS.md) holds the rules the code keeps (worth reading even if you're not an AI).
+Pull requests are welcome, and you don't need a Mac to send one: every pull request, forks
+included, runs the Swift tests, the iPhone and Mac builds and the relay, mock and plugin tests on
+GitHub Actions at no cost to you.
+
+- [CONTRIBUTING.md](CONTRIBUTING.md): where to start for each part of the project, the test
+  commands, and how to capture the before and after screenshots a visible change needs.
+- [docs/development.md](docs/development.md): setup, the mocks, launch flags and CI.
+- [docs/](docs/README.md): one document per area of the app; read the one you're changing.
+- [AGENTS.md](AGENTS.md): the rules the code keeps (worth reading even if you're not an AI).
+
 Looking for a place to start? Try a
-[good first issue](https://github.com/vburojevic/hermes/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22).
+[good first issue](https://github.com/vburojevic/hermes/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22)
+or one marked
+[help wanted](https://github.com/vburojevic/hermes/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22help%20wanted%22).
 
 Bugs go in [issues](https://github.com/vburojevic/hermes/issues). Problems with Hermes Agent itself
 belong with [Nous Research](https://github.com/NousResearch/hermes-agent/issues).

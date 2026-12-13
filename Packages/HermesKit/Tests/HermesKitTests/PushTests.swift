@@ -219,6 +219,39 @@ import Testing
         #expect(!notice.answersInBanner)
     }
 
+    /// The push plugin marks a preview that isn't the command itself (redacted, whitespace changed,
+    /// clipped) `command_is_exact: false`: no Allow or Save on the notification, even without a "…".
+    /// Plugins before 1.4.11 send no flag, and their whole commands keep their actions.
+    @Test(arguments: [(#", "command_is_exact": false"#, false as Bool?), (#", "command_is_exact": true"#, true), ("", nil)])
+    func anInexactCommandOpensTheApp(flag: String, exact: Bool?) throws {
+        func decode(_ fields: String) throws -> PushNotice {
+            let json = #"{"v": 1, "kind": "approval", "id": "r1", "request_id": "r1", "title": "Hermes needs your OK", "body": "Run it?", "#
+                + fields + flag + "}"
+            return try JSONDecoder().decode(PushNotice.self, from: Data(json.utf8))
+        }
+        let approval = try decode(#""category": "APPROVAL", "command": "git status", "choices": ["once", "deny"]"#)
+        #expect(approval.commandIsExact == exact)
+        #expect(approval.answersInBanner == (exact != false))
+        #expect(NoticePresentation.category(for: approval) == (exact == false ? .open : .approval))
+        let memory = try decode(#""category": "MEMORY", "command": "Vegetarian.", "description": "Save to memory: add to user profile""#)
+        #expect(memory.isMemorySave)
+        #expect(memory.savesInBanner == (exact != false))
+        #expect(NoticePresentation.category(for: memory) == (exact == false ? .open : .memory))
+        // The extension hands the notice on re-encoded: the flag survives the trip.
+        let again = try JSONDecoder().decode(PushNotice.self, from: JSONEncoder().encode(approval))
+        #expect(again.commandIsExact == exact && again.answersInBanner == approval.answersInBanner)
+    }
+
+    /// A "…" still refuses Allow when the flag says exact: older and newer signals both have to agree.
+    @Test func anExactFlagNeverOverridesAClippedCommand() throws {
+        var notice = PushNotice(kind: .approval, id: "r1", title: "Hermes needs your OK", body: "Open Hermes to answer.")
+        notice.command = "rm -rf ./build…"
+        notice.commandIsExact = true
+        #expect(!notice.answersInBanner)
+        notice.command = ""
+        #expect(!notice.answersInBanner)
+    }
+
     /// A notice opens with the key of the gateway it's from, which it can't then claim to be
     /// another; a removed gateway's notices don't open at all (security scan F32, F34).
     @Test func aNoticeIsFromTheGatewayWhoseKeyOpensIt() throws {
@@ -293,7 +326,7 @@ import Testing
         let device = AppPushClient.Device(id: "dev-1", token: "ab12", topic: "co.caffeinatedcode.hermes.dev", environment: "development",
                                           publicKey: "B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=", platform: "ios", name: "iPhone", appVersion: "1.0")
         let registration = try await client.register(device, preferences: PushPreferences())
-        #expect(registration == .init(installationID: "inst_x", gatewayName: "mac", relay: "ok", version: "1.0.0"))
+        #expect(registration == .init(installationID: "inst_x", gatewayName: "mac", relay: .ok, version: "1.0.0"))
         let status = try await client.status(deviceID: "dev-1")
         #expect(status.registered && status.open == 3 && status.installationID == "inst_x")
         let sent = await calls.all

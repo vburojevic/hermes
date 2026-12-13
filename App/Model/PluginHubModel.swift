@@ -17,7 +17,8 @@ final class PluginHubModel {
         let profiles: [String]
         /// The profile being installed into, by index; nil once it's done.
         var current: Int?
-        var failures: [String: String] = [:]
+        /// Profiles where the install didn't go through, and why (`docs/errors.md` §11.1).
+        var failures: [String: PluginFailure] = [:]
         /// The root's answer (or the first profile's), for the result screen.
         var result: PluginActionResult?
 
@@ -31,7 +32,22 @@ final class PluginHubModel {
     private(set) var catalog: PluginCatalog?
     /// The feed was asked for at least once (nil catalog after that: it couldn't be read).
     private(set) var catalogChecked = false
+    /// Why the feed couldn't be read, when it couldn't (`docs/errors.md` §11 plugin.catalogUnread).
+    private(set) var catalogFailure: PluginCatalogFailure?
+    private(set) var checkingCatalog = false
     private(set) var system: GatewaySystem?
+    /// The gateway's system couldn't be read, so suggestions can't be checked against it
+    /// (`docs/errors.md` §15.4 `plugin.hubUnread`).
+    private(set) var systemProblem: Problem?
+    /// A catalog entry's state on the gateway couldn't be read, by name.
+    private(set) var presenceProblems: [String: Problem] = [:]
+    /// The gateway couldn't be asked whether a name is in the catalog, by name: never shown as
+    /// "Not in the Catalog".
+    private(set) var lookUpProblems: [String: Problem] = [:]
+    /// From 10 s without Bot Mode during an install, what the bar says it's waiting for
+    /// (`docs/errors.md` §11 plugin.socketWait).
+    private(set) var installWait: String?
+    @ObservationIgnored private var installWatch: Task<Void, Never>?
     /// `answers.hidden` mirrors the names `hiddenStore` keeps hidden now (`docs/plugins.md` §9.3).
     private(set) var answers: PluginAnswers
     private(set) var runs: [String: Run] = [:]
@@ -64,7 +80,8 @@ final class PluginHubModel {
         let session = URLSession(configuration: .ephemeral)
         return PluginCatalogStore(url: url, cacheFile: file) { url in
             let (data, response) = try await session.data(from: url)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else { throw PluginCatalogFailure.status(status) }
             return data
         }
     }()
@@ -111,15 +128,39 @@ final class PluginHubModel {
     func load() async {
         async let feed = Self.catalogStore.catalog()
         if system == nil, let backend = roster?.backendClient, isOnline {
-            system = try? await backend.system()
+            do {
+                system = try await backend.system()
+                systemProblem = nil
+            } catch {
+                Self.log.error("plugins: system read failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code, privacy: .public)")
+                systemProblem = .pluginHubUnread(
+                    error, what: String(localized: "\(gatewayName)’s system"), gateway: gatewayName,
+                    fallback: String(localized: "Suggestions aren’t checked against its system or Hermes version until then."))
+            }
             if Self.syncsHidden, system != nil {
                 applyHidden(Self.hiddenStore.suggestions(for: hiddenGateway))
                 observeHidden()
             }
         }
         catalog = await feed
+        catalogFailure = await Self.catalogStore.failure
         catalogChecked = true
         if let catalog { newNames = answers.unseen(in: catalog.entries.map(\.name)); save() }
+    }
+
+    /// Check Again on the catalog's footer: asks the feed now, even within the minute after a
+    /// failure.
+    func checkCatalogAgain() async {
+        guard !checkingCatalog else { return }
+        checkingCatalog = true
+        defer { checkingCatalog = false }
+        let fresh = await Self.catalogStore.catalog(refresh: true)
+        catalogFailure = await Self.catalogStore.failure
+        if let fresh {
+            catalog = fresh
+            newNames = answers.unseen(in: fresh.entries.map(\.name))
+            save()
+        }
     }
 
     /// The hub went away: what it showed as new has been seen.
@@ -256,7 +297,16 @@ final class PluginHubModel {
     func lookUp(_ name: String) async -> String? {
         if catalog == nil, !catalogChecked { await load() }
         if let known = catalog?.entry(named: name) { return known.name }
-        guard let client = client(profile: nil), case .found(let found, let repo) = try? await client.lookupPlugin(name) else { return nil }
+        lookUpProblems[name] = nil
+        guard let client = client(profile: nil) else { return nil }
+        let answer: PluginLookup
+        do {
+            answer = try await client.lookupPlugin(name)
+        } catch {
+            lookUpProblems[name] = .catalogLookUp(error, name: name, gateway: gatewayName)
+            return nil
+        }
+        guard case .found(let found, let repo) = answer else { return nil }
         if catalog?.entry(named: found) == nil {
             lookedUp[found] = PluginCatalogEntry(name: found, title: found, repo: repo, capabilitiesKnown: false)
         }
@@ -267,9 +317,18 @@ final class PluginHubModel {
 
     /// The entry's app on the gateway and the catalog's disclosure, for its review.
     func readPresence(_ name: String) async {
-        guard let client = client(profile: nil),
-              let row = try? await client.presence(of: [name]).first else { return }
-        presence[name] = row
+        guard let client = client(profile: nil) else { return }
+        do {
+            presenceProblems[name] = nil
+            if let row = try await client.presence(of: [name]).first { presence[name] = row }
+        } catch let error as GatewayRPCError where error.code == -32601 {
+            // A Hermes without the presence action: there's nothing to check, which isn't a failure.
+            return
+        } catch {
+            presenceProblems[name] = .pluginHubUnread(
+                error, what: String(localized: "\(name) on \(gatewayName)"), gateway: gatewayName,
+                fallback: String(localized: "Whether its app is there isn’t shown until then."))
+        }
     }
 
     // MARK: Installing
@@ -288,19 +347,25 @@ final class PluginHubModel {
         let ordered = chosen.sorted { ($0 == "default" ? 0 : 1, profiles.firstIndex(of: $0) ?? 0) < ($1 == "default" ? 0 : 1, profiles.firstIndex(of: $1) ?? 0) }
         var run = Run(name: entry.name, profiles: ordered, current: 0)
         runs[entry.name] = run
+        watchConnection()
+        defer { stopWatchingConnection() }
         for (index, profile) in ordered.enumerated() {
             run.current = index
             runs[entry.name] = run
+            // A missing connection is a lost one, never Hermes's refusal (`plugin.notConnectedWrap`).
+            guard let client = client(profile: profile) else {
+                run.failures[profile] = .notConnected(gateway: gatewayName)
+                continue
+            }
             do {
-                guard let client = client(profile: profile) else { throw HermesError.invalidResponse(String(localized: "\(gatewayName) isn't connected.")) }
                 let result = try await client.installPlugin(catalogName: entry.name)
-                if result.ok {
-                    if run.result == nil || profile == "default" { run.result = result }
-                } else {
-                    run.failures[profile] = result.error ?? String(localized: "Hermes didn't install it.")
+                if let failure = result.failure {
+                    run.failures[profile] = failure
+                } else if run.result == nil || profile == "default" {
+                    run.result = result
                 }
             } catch {
-                run.failures[profile] = error.localizedDescription
+                run.failures[profile] = .of(error, gateway: gatewayName)
             }
         }
         run.current = nil
@@ -311,17 +376,64 @@ final class PluginHubModel {
 
     func clearRun(_ name: String) { runs[name] = nil }
 
+    /// One card per profile the install didn't go through in, in order. A failure only in Hermes
+    /// reads as the plugin's (`plugin` names it); with Bots, each names where it failed.
+    func problems(of run: Run, plugin: String) -> [(profile: String, problem: Problem)] {
+        let sorted = run.failures.sorted { $0.key < $1.key }
+        if sorted.count == 1, let only = sorted.first, only.key == "default", run.profiles == ["default"] {
+            return [(only.key, Problem.pluginStep(only.value, plugin: plugin, gateway: gatewayName))]
+        }
+        return sorted.map { profile, failure in
+            (profile, Problem.pluginStep(failure, plugin: String(localized: "it in \(title(of: profile))"),
+                                         gateway: gatewayName, inProfile: true))
+        }
+    }
+
+    /// While an install runs: from 10 s without Bot Mode the bar says so, and from 30 s why.
+    private func watchConnection() {
+        installWatch?.cancel()
+        installWatch = Task { [weak self] in
+            var wait = PluginConnectionWait()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { return }
+                wait.tick(online: self.isOnline)
+                let line = wait.line(gateway: self.gatewayName, cause: self.roster?.state.problem.map(Problem.shortCause(of:)))
+                if self.installWait != line { self.installWait = line }
+            }
+        }
+    }
+
+    private func stopWatchingConnection() {
+        installWatch?.cancel()
+        installWatch = nil
+        installWait = nil
+    }
+
     /// Keys a plugin still needs: each written once with `PUT /api/env` into every profile it went
-    /// into, then `reload.env`. The values are never kept, logged or read back.
-    func saveKeys(_ values: [String: String], into profiles: [String]) async throws {
-        guard let roster else { return }
+    /// into, then `reload.env`. The values are never kept, logged or read back. Throws when a key
+    /// didn't save; returns `plugin.envReload` when they saved but Hermes didn't reload them.
+    func saveKeys(_ values: [String: String], into profiles: [String]) async throws -> Problem? {
+        guard let roster else { throw GatewaySocket.Failure.notConnected }
         for (env, value) in values where !value.isEmpty {
             for profile in profiles {
                 try await roster.setEnv(key: env, value: value, profile: profile == "default" ? nil : profile)
             }
         }
-        _ = try? await client(profile: nil)?.reloadEnv()
+        let problem = await reloadKeys()
         await tools?.load()
+        return problem
+    }
+
+    /// Asks Hermes to reload its keys; Try Again on `plugin.envReload` runs it alone.
+    func reloadKeys() async -> Problem? {
+        guard let client = client(profile: nil) else { return .keysNotReloaded(GatewaySocket.Failure.notConnected, gateway: gatewayName) }
+        do {
+            try await client.reloadEnv()
+            return nil
+        } catch {
+            return .keysNotReloaded(error, gateway: gatewayName)
+        }
     }
 
     private func client(profile: String?) -> ConnectionsClient? {

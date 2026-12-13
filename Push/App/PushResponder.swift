@@ -30,6 +30,16 @@ enum PushResponder {
             notice = NotificationDelegate.notice(from: response.notification)
             localGateway = (info[PushUserInfo.localGateway] as? String).flatMap(UUID.init(uuidString:))
         }
+
+        #if DEBUG
+        /// What a tap on one of `notice`'s actions copies out (`-HERMES_PUSH_OPEN answer:`).
+        init(action: String, notice: PushNotice, shownBody: String) {
+            self.action = action
+            self.identifier = notice.id
+            self.notice = notice
+            self.shownBody = shownBody
+        }
+        #endif
     }
 
     enum Failure: Error {
@@ -40,6 +50,8 @@ enum PushResponder {
         case stoppedWaiting
         /// Hermes refused the answer for another reason, in its words.
         case refused(String)
+        /// The answer never left this device, so nothing was answered (`docs/errors.md` §13.2).
+        case notSent
     }
 
     /// The bodies the plugin sends before the service extension fills in the notice (the relay
@@ -153,7 +165,7 @@ enum PushResponder {
             } catch let refusal as GatewayRPCError where refusal.refusalReason == nil {
                 snapshot = nil
             }
-            try await send(.approval(requestID: requestID, choice: choice, sessionID: session, snapshot: snapshot), request)
+            try await send(.approval(requestID: requestID, choice: choice, sessionID: session, snapshot: snapshot, profile: notice.profile), request)
             return .null
         }
     }
@@ -197,7 +209,7 @@ enum PushResponder {
         _ = try await withSocket(workspace) { request in
             let snapshot = try await request("session.resume", resumeParams(notice, session: session))
             let wanted = notice.questions.first?.question ?? notice.body
-            try await send(.question(wanted: wanted, answer: text, sessionID: session, snapshot: snapshot), request)
+            try await send(.question(wanted: wanted, answer: text, sessionID: session, snapshot: snapshot, profile: notice.profile), request)
             return .null
         }
     }
@@ -231,9 +243,9 @@ enum PushResponder {
         switch outcome {
         case .resolved: return
         case .answeredElsewhere: throw Failure.expired
-        case .stoppedWaiting: throw Failure.stoppedWaiting
+        case .stoppedWaiting, .notWaiting: throw Failure.stoppedWaiting
         case .refused(let words): throw Failure.refused(words)
-        case .notSent: throw Failure.expired
+        case .notSent: throw Failure.notSent
         }
     }
 
@@ -355,10 +367,14 @@ enum PushResponder {
 
     // MARK: - Failure
 
-    /// "Couldn't reach Home Server · Open Hermes to answer." Quiet: no sound.
+    /// What went wrong, as a quiet notification (no sound): "Your answer didn't go out" with its
+    /// cause ("Studio is offline."), "Studio didn't take your answer" with Hermes's words, or
+    /// "Already answered" only when Hermes no longer had it pending (`docs/errors.md` §13.2).
     @MainActor
     static func reportFailure(_ notice: PushNotice, error: any Error, center: PushCenter) async {
-        let name = center.shared.gateway(notice.gateway?.id)?.name ?? notice.gateway?.name ?? "Hermes"
+        // The gateway's own name when this device knows it; "Hermes" only stands in for the words.
+        let known = (center.shared.gateway(notice.gateway?.id)?.name ?? notice.gateway?.name).flatMap { $0.isEmpty ? nil : $0 }
+        let name = known ?? "Hermes"
         let content = UNMutableNotificationContent()
         if case Failure.expired? = error as? Failure {
             content.title = String(localized: "Already answered")
@@ -369,19 +385,51 @@ enum PushResponder {
         } else if case Failure.stoppedWaiting? = error as? Failure {
             content.title = String(localized: "Hermes stopped waiting")
             content.body = String(localized: "The turn on \(name) ended before your answer got there.")
-        } else if case Failure.refused(let words)? = error as? Failure {
-            content.title = String(localized: "Couldn't reach \(name)")
-            content.body = words
         } else {
-            content.title = String(localized: "Couldn't reach \(name)")
-            content.body = notice.kind.needsYou ? String(localized: "Open Hermes to answer.") : String(localized: "Open Hermes to send it.")
+            let problem = failureProblem(notice, error: error, gateway: name, known: known != nil, center: center)
+            content.title = problem.headline
+            content.body = problem.explanation ?? ""
         }
         content.threadIdentifier = notice.thread
         content.categoryIdentifier = NotificationCatalog.Category.open.rawValue
         content.interruptionLevel = .active
         content.userInfo = PushUserInfo.values(for: notice)
+        #if DEBUG
+        // What the notice said, for checking it where the banner itself can't be captured.
+        ConnectionLog.logger.notice(
+            "push: answer failed: \(content.title, privacy: .public) | \(content.body, privacy: .public)")
+        if (UserDefaults.standard.string(forKey: "HERMES_PUSH_OPEN") ?? "").hasPrefix("answer:") {
+            center.debugPosted = .init(title: content.title, body: content.body)
+        }
+        #endif
         let request = UNNotificationRequest(identifier: "failed-\(notice.id)", content: content, trigger: nil)
-        try? await UNUserNotificationCenter.current().add(request)
+        do {
+            try await UNUserNotificationCenter.current().add(request)
+        } catch {
+            let failure = error as NSError
+            ConnectionLog.logger.error(
+                "push: couldn't post that an answer failed (\(failure.domain, privacy: .public) \(failure.code, privacy: .public))")
+        }
+    }
+
+    /// The §13.2 row for an answer that didn't go through: Hermes's refusal, the answer that
+    /// never went out, or the short cause of the error that stopped it.
+    @MainActor
+    private static func failureProblem(_ notice: PushNotice, error: any Error, gateway: String, known: Bool, center: PushCenter) -> Problem {
+        switch error as? Failure {
+        case .refused(let words)?:
+            return Problem.answerRefused(words, gateway: gateway)
+        case .notSent?:
+            return Problem.pushAnswerNotSent(gateway: gateway)
+        case .unknownGateway?:
+            return Problem.answerUnknownGateway(gateway: known ? gateway : nil, device: VoiceSetup.deviceKind)
+        case .noBackend?:
+            return Problem.answerNoBotMode(gateway: gateway)
+        default:
+            let workspace = try? self.gateway(for: notice, center: center).0
+            let context = workspace?.problemContext(for: error) ?? Problem.Context(name: gateway, device: VoiceSetup.deviceKind)
+            return Problem.answerFailed(error, gateway: gateway, needsYou: notice.kind.needsYou, in: context)
+        }
     }
 }
 
@@ -390,18 +438,26 @@ enum ActivityAnswering {
     @MainActor
     static func answer(gatewayID: UUID?, sessionID: String, requestID: String, allow: Bool) async {
         let center = PushCenter.shared
-        guard let gatewayID else { return }
+        guard let gatewayID else {
+            // The activity no longer names its gateway: say the answer didn't go out rather than
+            // nothing at all (`docs/errors.md` §13.2).
+            let notice = PushNotice(kind: .approval, id: requestID, thread: sessionID, sessionID: sessionID, requestID: requestID)
+            await PushResponder.reportFailure(notice, error: PushResponder.Failure.unknownGateway, center: center)
+            return
+        }
         let installation = center.installationID(for: gatewayID) ?? ""
         #if os(iOS)
         let route = (center.activities as? TurnActivityController)?.answerRoute(gatewayID: gatewayID)
         #else
         let route: PushNotice.Answer? = nil
         #endif
-        let notice = PushNotice(
+        var notice = PushNotice(
             kind: .approval, id: requestID, thread: sessionID, sessionID: sessionID, requestID: requestID,
             gateway: .init(id: installation, name: center.shared.gateways[installation]?.name ?? ""),
             answer: route ?? .init(via: "socket", sessionID: sessionID)
         )
+        // A Bot's session is found by its profile; without it Hermes answers `not_found`.
+        notice.profile = center.shared.botChats(gateway: gatewayID)[sessionID]
         do {
             // Deny needs no check: it can only stop something.
             if allow { try await PushResponder.checkActivityApproval(notice, center: center) }

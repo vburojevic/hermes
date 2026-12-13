@@ -39,12 +39,20 @@ struct SetupOverviewView: View {
                 Text("Hermes on \(workspace.bot.name)")
             }
             Section("Features") {
-                // Bot Mode stopped trying (`botModeRefused`, `botModeWrongServer`): why, above its row.
-                if let problem = BotModeWarning.stopped(setup.facts.botMode) {
-                    BotModeWarningCard(problem: problem, check: checkBotMode) {
-                        editing = workspace.bot
-                    }
-                    .listRowBackground(Theme.warningTint)
+                // Bot Mode waits for the person (a sign-in, the wrong address): the card with why
+                // and its one fix, above its row (`docs/errors.md` §7.2).
+                if case .stopped(let problem) = setup.facts.botMode, problem.emphasis == .needsYou,
+                   let roster = workspace.roster {
+                    ProblemHost(problem: problem, make: { problem in
+                        roster.problemPresenter(for: problem) { action in
+                            switch action {
+                            case .retry, .tryAgain, .checkAgain: Task { await setup.checkAgain() }
+                            default: editing = workspace.bot
+                            }
+                        }
+                    }) { ProblemCard(presenter: $0) }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
                 }
                 ForEach(setup.featureStatuses) { row($0) }
             }
@@ -76,7 +84,7 @@ struct SetupOverviewView: View {
         // Again when Bot Mode connects or drops: most reads go through it.
         .task(id: workspace.roster?.isConnected) { await setup.check() }
         #if os(iOS)
-        .refreshable { await setup.check() }
+        .refreshable { await setup.checkAgain() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             // Back from Settings: a permission may have changed.
             device.refresh()
@@ -117,19 +125,13 @@ struct SetupOverviewView: View {
         }
     }
 
-    /// Check Again on a stopped Bot Mode: one more try, which lifts the stop, then the rows.
-    private func checkBotMode() async {
-        await workspace.roster?.reconnectNow()
-        await setup.check()
-    }
-
     /// Check Again (⌘R on the Mac): dimmed through the first check, when every row already says
     /// Checking…; a later check shows the spinner in its place (`docs/setup.md` §3).
     @ViewBuilder
     private var checkAgain: some View {
         let spinning = setup.checkPhase.showsSpinner
         let button = Button("Check Again", systemImage: "arrow.clockwise") {
-            Task { await setup.check() }
+            Task { await setup.checkAgain() }
         }
         .disabled(!setup.checkPhase.canCheck)
         #if os(macOS)
@@ -204,6 +206,7 @@ struct SetupOverviewView: View {
         switch id {
         case GatewaySetup.ID.access: "lock.shield"
         case GatewaySetup.ID.botMode: "person.2"
+        case GatewaySetup.ID.relay: "bubble.left.and.bubble.right"
         case GatewaySetup.ID.hermes: "server.rack"
         case GatewaySetup.ID.priority: "gauge.with.dots.needle.67percent"
         case GatewaySetup.ID.models: "cpu"
@@ -219,6 +222,7 @@ struct SetupOverviewView: View {
         case GatewaySetup.ID.botReplies: "arrowshape.turn.up.left.2"
         case GatewaySetup.ID.botScreen: "desktopcomputer"
         case GatewaySetup.ID.learned: "sparkles"
+        case GatewaySetup.ID.skills: "power"
         case SetupCenter.notificationsID: "bell.badge"
         case SetupCenter.widgetsID: "square.grid.2x2"
         case VoiceSetupRules.id("talk", profile: nil): "waveform"
@@ -245,7 +249,14 @@ private struct SetupFeaturePage: View {
     @State private var choosingProvider = false
 
     private var setup: SetupCenter { workspace.setup }
-    private var status: SetupStatus? { setup.allStatuses.first { $0.id == id } }
+    private var status: SetupStatus? {
+        guard var status = setup.allStatuses.first(where: { $0.id == id }) else { return nil }
+        // Chats on the gateway's page says the reason as a sentence (`docs/setup.md` §4.25).
+        if id == GatewaySetup.ID.relay, status.state != .checking, let detail = GatewaySetup.relayPageDetail(setup.facts) {
+            status.detail = detail
+        }
+        return status
+    }
 
     private var fixes: SetupFixes {
         SetupFixes(workspace: workspace, editGateway: { editing = workspace.bot }, chooseProvider: { choosingProvider = true })
@@ -254,7 +265,7 @@ private struct SetupFeaturePage: View {
     var body: some View {
         Form {
             if let status {
-                SetupSection(status, showsTitle: false, check: { await setup.check() }, fix: fixes.action(for: status), confirm: fixes.confirmation(for: status)) {
+                SetupSection(status, showsTitle: false, check: { await setup.checkAgain() }, fix: fixes.action(for: status), confirm: fixes.confirmation(for: status)) {
                     if status.id == GatewaySetup.ID.memory, workspace.roster?.isConnected == true {
                         #if os(macOS)
                         // The Mac has a Memory tab; the phone's Memory screen would add its menu

@@ -18,6 +18,8 @@ enum TalkPreferences {
         static let language = "voice.language"
         static let sounds = "voice.sounds"
         static let heyHermes = "voice.heyHermes"
+        static let workingSound = "talk.workingSound"
+        static let endByVoice = "talk.endByVoice"
         static let realtimeExplained = "talk.realtimeExplained"
     }
 
@@ -88,6 +90,16 @@ enum TalkPreferences {
 
     static var sounds: Bool { defaults.object(forKey: Key.sounds) as? Bool ?? true }
     static var heyHermes: Bool { defaults.bool(forKey: Key.heyHermes) }
+    /// A quiet pulse while Hermes works in a call; silent with Sounds and haptics off too.
+    static var workingSound: Bool { sounds && isOn(Key.workingSound) }
+    /// “Hang up”, “bye for now” and other closings end the call (`EndCallIntent`).
+    static var endByVoice: Bool { isOn(Key.endByVoice) }
+
+    /// On unless turned off. A launch argument (`-talk.endByVoice NO`) arrives as text, which
+    /// `bool(forKey:)` reads too.
+    private static func isOn(_ key: String) -> Bool {
+        defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
+    }
 }
 
 /// The one speed Listen and voice messages play at (`docs/voice.md` §2, §3, §6). The speed

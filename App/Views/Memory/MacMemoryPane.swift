@@ -51,15 +51,13 @@ private struct MacMemoryContent: View {
                     } else if !model.isOnline {
                         MemoryNotice(symbol: "wifi.slash", title: String(localized: "\(model.gatewayName) is offline"),
                                      detail: String(localized: "Memory shows when it's back."))
-                    } else if let error = model.loadError, model.list == nil {
+                    } else if let failure = model.loadProblem {
                         // Never a blank pane: the reason, and Try Again (⌘R).
-                        MemoryNotice(symbol: "exclamationmark.triangle", title: String(localized: "Couldn't read memory"), detail: error) {
-                            Task { await model.load() }
-                        }
+                        MemoryLoadProblem(model: model, problem: failure.problem, context: failure.context)
                     } else if model.settings?.isOff == true {
                         MemoryEmptyState(isOff: true) { Task { await model.turnOn() } }
                     }
-                    if model.list != nil || (model.isOnline && model.loadError == nil) {
+                    if model.list != nil || (model.isOnline && model.loadFailure == nil) {
                         store(.about)
                         store(.notes)
                     }

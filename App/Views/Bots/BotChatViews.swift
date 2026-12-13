@@ -546,24 +546,14 @@ struct BotsHomeView: View {
             } else {
                 SidebarState(isLoading: true, title: String(localized: "Connecting to your Bots…"))
             }
-        case .signInRequired(let message):
-            SidebarState(
-                symbol: "person.badge.key",
-                title: String(localized: "Sign in to see your Bots"),
-                message: message,
-                actionTitle: String(localized: "Sign In…")
-            ) {
-                router?.sheet = .editGateway(workspace.bot)
-            }
-        case .failed(let message):
-            SidebarState(
-                symbol: "wifi.slash",
-                title: String(localized: "Can't reach your Bots"),
-                message: message.isEmpty ? String(localized: "Check that hermes serve is running on \(workspace.bot.name), then try again.") : message,
-                actionTitle: String(localized: "Retry")
-            ) {
-                Task { await roster.reconnectNow() }
-            }
+        case .signInRequired(let problem), .failed(let problem):
+            // The page has nothing else to show: the whole card, what stopped Bot Mode, what
+            // Hermes checked and its one fix (`docs/errors.md` §7.2).
+            ProblemHost(problem: problem, make: { problem in
+                roster.problemPresenter(for: problem) { action in
+                    router?.perform(action, for: workspace, botMode: true)
+                }
+            }) { ProblemCard(presenter: $0, size: .screen) }
         }
     }
 
@@ -575,6 +565,9 @@ struct BotsHomeView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
+                        if let problem = roster.staleProblem {
+                            BotRefreshLine(roster: roster, problem: problem)
+                        }
                         header
                         LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                             ForEach(Array(roster.visibleBots.enumerated()), id: \.element.id) { index, bot in

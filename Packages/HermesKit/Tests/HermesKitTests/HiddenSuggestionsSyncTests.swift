@@ -260,6 +260,11 @@ struct HiddenSuggestionsSyncTests {
         #expect(signedOut.setupStatus.state == .limited)
         #expect(signedOut.setupStatus.fallback?.contains("this device only") == true)
         #expect(signedOut.setupStatus.steps.first?.text.contains("iCloud") == true)
+        #if os(macOS)
+        #expect(signedOut.setupStatus.fix == nil)
+        #else
+        #expect(signedOut.setupStatus.fix == .openSettings)
+        #endif
 
         let notInBuild = HiddenSuggestionsSync(entitled: false, iCloudAvailable: true)
         #expect(notInBuild == .notInThisBuild)

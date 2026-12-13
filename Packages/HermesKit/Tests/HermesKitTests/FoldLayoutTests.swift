@@ -84,6 +84,15 @@ struct FoldLayoutTests {
         #expect(xs(one) == [486])
     }
 
+    @Test func onlyABookFoldSendsSheetsToTheTrailingHalf() {
+        let bookFold = FoldLayout(size: book, divisions: [CGRect(x: 465, y: 0, width: 21, height: 669)])
+        #expect(bookFold.sheetPlacement == .trailing)
+        // Flat, closed (the outer display) and tabletop leave the sheet where the system puts it.
+        #expect(FoldLayout(size: book, divisions: [CGRect(x: 475.5, y: 0, width: 0, height: 669)]).sheetPlacement == .automatic)
+        #expect(FoldLayout(size: CGSize(width: 402, height: 874), divisions: []).sheetPlacement == .automatic)
+        #expect(FoldLayout(size: tabletop, divisions: [CGRect(x: 0, y: 465, width: 669, height: 21)]).sheetPlacement == .automatic)
+    }
+
     // MARK: A fold across the screen (tabletop)
 
     @Test func aFoldAcrossTheScreenKeepsTheBarBelowIt() {

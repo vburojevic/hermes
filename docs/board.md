@@ -181,9 +181,12 @@ tries the socket again. The socket stays open while any board or card view is on
 - Delete… asks in an alert ("Delete Card" or Cancel) before anything is sent.
 - **States:** while the board loads, its title and header stay and the columns show skeleton
   cards under "Loading cards"; on iPhone the title stays large. A board with no cards keeps its
-  columns and says "No cards yet" once, over them. Not set up, Bot Mode off and a failed load show
-  their message in place of the columns (§8). Once the board has loaded, a lost connection keeps
-  the cards and polling brings them back when the gateway answers again.
+  columns and says "No cards yet" once, over them. Not set up and Bot Mode off show their message
+  in place of the columns (§8). A failed load shows "Couldn't load cards" there, with the short
+  cause, its fix and Try Again, never raw system text (errors.md §14.5 `board.load`). A Bot's own
+  board keeps its short pill; the cause is its help and VoiceOver hint, and Copy Details is in its
+  context menu. Once the board has loaded, a lost connection keeps the cards and polling brings
+  them back when the gateway answers again.
 
 ## 3. A card
 

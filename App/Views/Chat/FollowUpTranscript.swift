@@ -132,6 +132,8 @@ struct RedirectMark: View {
 struct SteerMissedCard: View {
     let text: String
     var title = String(localized: "Hermes finished before reading your note")
+    /// Why it didn't go, when that isn't "it finished" (`docs/errors.md` §8.5 helper.steerMissed).
+    var cause: String?
     var sendTitle = String(localized: "Send as Message")
     /// Where it sits: at the person's side in the chat; full width in a helper's card.
     var alignment: Alignment = .trailing
@@ -150,6 +152,12 @@ struct SteerMissedCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .foregroundStyle(Theme.secondaryText)
+            if let cause {
+                Text(cause)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let quoted = QuotedReply.parse(text) {
                 ForEach(Array(quoted.quotes.enumerated()), id: \.offset) { _, quote in
                     QuotedBlock(quote: quote, chat: quoteActions.chat) { quoteActions.jump($0) }

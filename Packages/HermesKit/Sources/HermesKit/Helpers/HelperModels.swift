@@ -1,4 +1,5 @@
 import Foundation
+import HermesPush
 
 // Helpers: Hermes's delegated sub-agents (`delegate_task`), running in parallel and, with
 // `delegation.max_spawn_depth` ≥ 2, delegating in turn (`docs/helpers.md`).
@@ -111,6 +112,20 @@ public struct Helper: Identifiable, Hashable, Sendable {
         acceptingSteer = true
         hasWritten = false
         endedUnseen = false
+    }
+
+    /// Hermes's words on why it failed, as its row shows them (`docs/errors.md` §8.5
+    /// helper.failed): the first line, hidden characters shown, without a leading "Failed".
+    public var failureFirstLine: String? {
+        guard let first = failureText?.split(whereSeparator: \.isNewline).lazy
+            .map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { !$0.isEmpty }) else { return nil }
+        var line = Substring(first)
+        if line.lowercased().hasPrefix("failed") {
+            line = line.dropFirst("failed".count).drop { $0 == ":" || $0 == "·" || $0 == " " }
+        }
+        guard !line.isEmpty else { return nil }
+        let shown: String = VisibleText.of(String(line))
+        return shown
     }
 
     public var totalTokens: Int? {

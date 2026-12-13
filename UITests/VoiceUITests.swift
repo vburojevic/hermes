@@ -148,6 +148,35 @@ final class VoiceUITests: XCTestCase {
         app.buttons["End call"].tap()
     }
 
+    /// The same with Transcribe on: The gateway: the voice that lowers the Bot opens a turn on
+    /// `transcribe-stream`, the gateway's "stop" stops the reply, and "stop" is never sent.
+    @MainActor
+    func testTalkGatewayStopCutsALongReply() async throws {
+        let prompt = "Write me a short essay about backups."
+        try await mock.switchAudio(["stt_streaming": true, "transcript": prompt])
+        let app = launch([
+            "-HERMES_TALK_TO", "researcher", "-voice.transcribeOn", "gateway",
+            "-HERMES_VOICE_INPUT", mock.clip("essay", at: 2) + "," + mock.clip("stop", at: 12),
+        ])
+        XCTAssertTrue(app.buttons["End call"].waitForExistence(timeout: 60), "no call")
+        try await eventually(timeout: 30) {
+            try await self.mock.audio().turns.contains(prompt)
+        }
+        // The mock reads the transcript as a turn's socket opens: the next turn is the "stop".
+        try await mock.switchAudio(["transcript": "stop"])
+        try await eventually(timeout: 60) {
+            try await self.mock.audio().spoken.contains { $0.contains("Swift 6") }
+        }
+        // Long enough for the whole reply to have been read, had it not been stopped.
+        try await Task.sleep(for: .seconds(40))
+        let audio = try await mock.audio()
+        XCTAssertEqual(audio.turns, [prompt], "“stop” was sent to Hermes")
+        XCTAssertFalse(audio.spoken.contains { $0.contains("report the warning count") }, "the reply was read to its end")
+        let live = try await mock.live()
+        XCTAssertTrue(live.dropFirst().contains { $0["ended"] as? String == "final" }, "the gateway never heard the stop: \(live)")
+        app.buttons["End call"].tap()
+    }
+
     /// A TV as loud as the person, playing over a long reply (`loud-tv`: three voices, no words for
     /// the transcriber): the Bot may dip, but it reads to the end, nothing is sent, and the call
     /// says the room is loud and offers Voice Isolation.
@@ -192,6 +221,50 @@ final class VoiceUITests: XCTestCase {
         let whole = try await mock.whole()
         XCTAssertFalse(whole.isEmpty, "the dropped turn wasn't sent whole")
         app.buttons["End call"].tap()
+    }
+
+    /// A turn the gateway can't transcribe at all (`docs/errors.md` §9.3, voice.transcribeLost):
+    /// the live stream drops and the whole recording is refused too, so the call says it couldn't
+    /// transcribe it, with the gateway's reason and Try Again, instead of losing the words. On
+    /// iPad it's checked in landscape as well, where the call is a panel.
+    @MainActor
+    func testTalkSaysWhenItCouldntTranscribe() async throws {
+        try await mock.switchAudio([
+            "stt_streaming": true, "transcript": "What's on my calendar today?",
+            "stt_live_fail": "live transcription failed: connection reset",
+            "transcribe_refusal": "The speech provider is out of credit.",
+        ])
+        let app = launch([
+            "-HERMES_TALK_TO", "researcher", "-voice.transcribeOn", "gateway",
+            "-HERMES_VOICE_INPUT", mock.clip("check-nas", at: 2),
+        ])
+        XCTAssertTrue(app.buttons["End call"].waitForExistence(timeout: 60), "no call")
+        let lost = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[c] %@", "Couldn't transcribe")).firstMatch
+        let shown = lost.waitForExistence(timeout: 90)
+        attach("talk-transcribe-failed")
+        XCTAssertTrue(shown, "the call didn't say it couldn't transcribe")
+        // The whole recording's refusal is what lost the words, so it's the reason shown.
+        let refusal = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[c] %@", "out of credit")).firstMatch
+        XCTAssertTrue(refusal.exists, "the notice doesn't give Hermes's refusal")
+        XCTAssertTrue(app.buttons["Try Again"].exists, "no Try Again")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            defer { XCUIDevice.shared.orientation = .portrait }
+            try await Task.sleep(for: .seconds(3))
+            let window = app.windows.firstMatch.frame
+            XCTAssertGreaterThan(window.width, window.height, "the iPad isn't in landscape")
+            // Turning the iPad closes the full-screen call into its pill; tapping the pill opens
+            // the landscape panel, as a person would.
+            let pill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Talking with")).firstMatch
+            if !lost.exists, pill.waitForExistence(timeout: 10) { pill.tap() }
+            let inPanel = lost.waitForExistence(timeout: 10)
+            attach("talk-transcribe-failed-landscape")
+            XCTAssertTrue(inPanel, "the landscape panel doesn't say it couldn't transcribe")
+            XCTAssertTrue(app.buttons["Try Again"].exists, "no Try Again in the landscape panel")
+        }
+        if app.buttons["End call"].exists { app.buttons["End call"].tap() }
     }
 
     /// Hey Hermes: the microphone streams to the gateway's wake word (`wake.feed`), `wake.detected`
@@ -249,13 +322,51 @@ final class VoiceUITests: XCTestCase {
 
     // MARK: Helpers
 
+    /// Settings → Voice & Audio → During a call (`docs/voice.md` §6): Working sound and End call
+    /// by voice, both on by default, with the existing Talk settings around them. On iPad in
+    /// landscape, with a screenshot to look at.
+    @MainActor
+    func testDuringACallSettings() throws {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        }
+        let app = launch(["-HERMES_OPEN", "settings"])
+        // On iPhone the plugin ask can close the sheet the launch flag opened, so open it again.
+        if !app.navigationBars["Settings"].firstMatch.waitForExistence(timeout: 10) {
+            let gear = app.buttons["Settings"].firstMatch
+            XCTAssertTrue(gear.waitForExistence(timeout: 10), "no Settings button")
+            gear.tap()
+        }
+        let voice = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Voice & Audio'")).firstMatch
+        for _ in 0..<4 where !voice.waitForExistence(timeout: 5) || !voice.isHittable { app.swipeUp() }
+        XCTAssertTrue(voice.isHittable, "no Voice & Audio in Settings")
+        voice.tap()
+
+        let working = app.switches["Working sound"]
+        let byVoice = app.switches["End call by voice"]
+        for _ in 0..<6 where !byVoice.waitForExistence(timeout: 3) || !byVoice.isHittable { app.swipeUp() }
+        XCTAssertTrue(working.isHittable && byVoice.isHittable, "no During a call section")
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "voice-settings-during-a-call"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertEqual(working.value as? String, "1", "Working sound isn't on by default")
+        XCTAssertEqual(byVoice.value as? String, "1", "End call by voice isn't on by default")
+        XCTAssertTrue(app.staticTexts["During a call"].exists, "no During a call header")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let window = app.windows.firstMatch.frame
+            XCTAssertGreaterThan(window.width, window.height, "the iPad isn't in landscape")
+        }
+    }
+
     @MainActor
     private func launch(_ arguments: [String]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
             "-HERMES_BOOTSTRAP_URL", mock.gateway.absoluteString, "-HERMES_BOOTSTRAP_KEY", mock.key,
             "-HERMES_BOOTSTRAP_BACKEND", mock.backend.absoluteString,
-            "-HERMES_TIPS", "hide", "-HERMES_WHATS_NEW", "NO",
+            "-HERMES_TIPS", "hide", "-HERMES_WHATS_NEW", "NO", "-HERMES_PASTEBOARD", "none",
         ] + arguments
         if let delay = mock.engineStartDelay { app.launchArguments += ["-HERMES_ENGINE_START_DELAY", delay] }
         app.launch()
@@ -264,6 +375,14 @@ final class VoiceUITests: XCTestCase {
         let notNow = app.buttons["Not Now"]
         if notNow.waitForExistence(timeout: 8) { notNow.tap() }
         return app
+    }
+
+    @MainActor
+    private func attach(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     /// Plays `clip` with its own button, then sends the accessibility increment and decrement

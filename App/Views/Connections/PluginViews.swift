@@ -149,10 +149,12 @@ struct PluginDetailView: View {
                         .listRowInsets(EdgeInsets())
                 }
             }
-            if plugin.isEnabled, let problem = plugin.problem {
+            if plugin.isEnabled, !plugin.problemServers.isEmpty {
+                // Every server with a problem, each with its own test (`docs/errors.md` §11.3).
                 Section {
-                    Label(problem, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(Theme.warning)
+                    ForEach(plugin.problemServers, id: \.name) { server in
+                        PluginServerProblemRow(model: model, server: server)
+                    }
                 }
             }
             if !adds.tools.isEmpty || !adds.skills.isEmpty {
@@ -394,6 +396,17 @@ struct InstallFromGitSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                // `plugin.installOther`: the install didn't go through; the sheet stays open with
+                // what was typed.
+                if let problem = model.gitProblem {
+                    Section {
+                        PluginProblemCard(problem: problem, gateway: model.gatewayName, workspace: model.workspace) { action in
+                            if action == .tryAgain || action == .checkAgain { install() }
+                        }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                    }
+                }
                 Section {
                     TextField("Git link", text: $repo, prompt: Text("https://github.com/owner/hermes-plugin"))
                         .font(.body.monospaced())
@@ -414,6 +427,7 @@ struct InstallFromGitSheet: View {
             }
             .formStyle(.grouped)
             .navigationTitle("Install from Git")
+            .onDisappear { model.gitProblem = nil }
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -425,21 +439,23 @@ struct InstallFromGitSheet: View {
                     if model.isBusy("install:git") {
                         Spinner()
                     } else {
-                        Button("Install", systemImage: "checkmark") {
-                            Task {
-                                if await model.install(repo: repo.trimmingCharacters(in: .whitespaces), ref: ref.trimmingCharacters(in: .whitespaces)) {
-                                    dismiss()
-                                }
-                            }
-                        }
-                        .disabled(repo.trimmingCharacters(in: .whitespaces).isEmpty)
+                        Button("Install", systemImage: "checkmark") { install() }
+                            .disabled(repo.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
             }
         }
         #if os(macOS)
-        .frame(width: 460, height: 260)
+        .frame(width: 460, height: model.gitProblem == nil ? 260 : 420)
         #endif
+    }
+
+    private func install() {
+        Task {
+            if await model.install(repo: repo.trimmingCharacters(in: .whitespaces), ref: ref.trimmingCharacters(in: .whitespaces)) {
+                dismiss()
+            }
+        }
     }
 }
 
@@ -449,6 +465,15 @@ struct PluginNotesSheet: View {
     let model: AppsAndToolsModel
     let notes: AppsAndToolsModel.PluginNotes
     @Environment(\.dismiss) private var dismiss
+    @State private var restarted = false
+    @State private var pendingRestart: PendingRestart?
+
+    /// Restarts, asking first while replies run on the gateway (`alertRestartRunning`).
+    private func restart() async {
+        let perform: @MainActor () async -> Void = { restarted = await model.restartGateway() }
+        guard let setup = model.workspace?.setup else { return await perform() }
+        pendingRestart = await setup.confirmingRestart(perform)
+    }
 
     var body: some View {
         let result = notes.result
@@ -487,15 +512,35 @@ struct PluginNotesSheet: View {
                         ForEach(result.knownIssues, id: \.self) { Text($0) }
                     }
                 }
-                if result.restartRequired {
+                if result.restartRequired, !restarted {
                     Section {
+                        if model.canRestartGateway {
+                            Button {
+                                Task { await restart() }
+                            } label: {
+                                HStack {
+                                    Text("Restart Gateway")
+                                    Spacer()
+                                    if model.isBusy("restart") { Spinner() }
+                                }
+                            }
+                            .disabled(model.isBusy("restart"))
+                            .restartWarning($pendingRestart)
+                        }
                         Text("hermes gateway restart")
                             .font(.body.monospaced())
                             .textSelection(.enabled)
                     } header: {
                         SectionHeading(title: String(localized: "Restart the gateway to finish"))
                     } footer: {
-                        Text("Run it on \(model.gatewayName).")
+                        Text(model.canRestartGateway
+                             ? String(localized: "Running replies get a short time to finish, then stop. Or run it on \(model.gatewayName).")
+                             : String(localized: "Run it on \(model.gatewayName)."))
+                    }
+                } else if restarted {
+                    Section {
+                        Label("\(model.gatewayName) restarted.", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(Theme.primaryText)
                     }
                 }
             }
@@ -548,6 +593,28 @@ private struct MissingKeyRow: View {
                 }
                 .disabled(value.isEmpty)
             }
+        }
+    }
+}
+
+/// One of a plugin's MCP servers that has a problem: Hermes's sentence, Test Again, and what the
+/// last test found (`docs/errors.md` §11.3 `plugin.rowProblem`).
+private struct PluginServerProblemRow: View {
+    let model: AppsAndToolsModel
+    let server: PluginServerState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(server.sentence.isEmpty ? String(localized: "\(server.name) isn't connected") : server.sentence,
+                  systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(Theme.warning)
+            if let test = model.serverTests[server.name] {
+                TestResultRow(result: test, gateway: model.gatewayName)
+            }
+            Button("Test Again") { Task { await model.test(server.name) } }
+                .buttonStyle(.borderless)
+                .disabled(model.isBusy("server:\(server.name)"))
+                .accessibilityLabel("Test \(server.name) again")
         }
     }
 }

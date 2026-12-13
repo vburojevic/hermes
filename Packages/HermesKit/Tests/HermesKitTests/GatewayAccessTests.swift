@@ -72,7 +72,7 @@ struct GatewayAccessTests {
         #expect(HermesError.from(urlError: URLError(.clientCertificateRequired), host: "h.example.com")
             == .accessRefused(host: "h.example.com", .certificateNeeded))
         #expect(HermesError.from(urlError: URLError(.serverCertificateUntrusted), host: "h.example.com")
-            == .unreachable(host: "h.example.com", reason: .tls))
+            == .unreachable(host: "h.example.com", reason: .certificate(.untrusted)))
     }
 
     @Test func anErrorResponseReadsAsTheRefusalBeforeHermessKeyCheck() {

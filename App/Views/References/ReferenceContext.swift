@@ -271,7 +271,7 @@ struct GatewayFileImage<Content: View>: View {
         case .needsBotMode:
             phase = .failure(note: String(localized: "Turn on Bot Mode to load this image"))
         case .unreadable:
-            phase = .failure(note: String(localized: "Couldn't load this image"))
+            phase = .failure(note: String(localized: "This picture's address doesn't name a file Hermes can read."))
         case .file(let path, let profile):
             do {
                 let data = try await references.pictureData(path, profile: profile)
@@ -290,9 +290,15 @@ struct GatewayFileImage<Content: View>: View {
                 if case BackendClient.Failure.http(let code, _) = error { status = code }
                 GatewayPictureDecoder.logger.error("Gateway picture failed: \(nsError.domain, privacy: .public) \(nsError.code) HTTP \(status)")
                 if shown?.source == request.source { return }
-                withTransaction(transaction) { phase = .failure(note: String(localized: "Couldn't load this image")) }
+                // The note says why, in the media viewer's words (docs/errors.md §10.2).
+                let note = Problem.inlinePicture(error, inWidget: fits == nil, in: problemContext).pictureNote
+                withTransaction(transaction) { phase = .failure(note: note) }
             }
         }
+    }
+
+    private var problemContext: Problem.Context {
+        Problem.Context(place: .backend, name: references.workspace?.bot.name)
     }
 
     private var isEmpty: Bool {

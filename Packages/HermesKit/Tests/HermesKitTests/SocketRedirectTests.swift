@@ -125,11 +125,17 @@ final class LoopbackServer: @unchecked Sendable {
     enum Frame: Sendable {
         case text(String)
         case binary(Data)
+        /// A close frame with its code (4401: the sign-in was refused).
+        case close(UInt16)
+        /// Nothing sent for a while, between two frames of a `.webSocketFrames` answer.
+        case wait(TimeInterval)
     }
 
     indirect enum Answer: Sendable {
         case redirect(Int, String)
         case webSocket(Frame)
+        /// An upgrade followed by these frames in turn.
+        case webSocketFrames([Frame])
         case picture(Data)
         /// Any other answer: a status, its content type and body (an access gateway's refusal).
         case page(Int, String, Data)
@@ -241,12 +247,14 @@ final class LoopbackServer: @unchecked Sendable {
             let response = "HTTP/1.1 \(status) Redirect\r\nLocation: \(location)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
         case .webSocket(let frame):
+            reply(.webSocketFrames([frame]), to: lines, on: connection)
+        case .webSocketFrames(let frames):
             let key = lines.dropFirst().first { $0.lowercased().hasPrefix("sec-websocket-key:") }
                 .map { $0.dropFirst("sec-websocket-key:".count).trimmingCharacters(in: .whitespaces) } ?? ""
             let accept = Data(Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
-            var response = Data("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n".utf8)
-            response.append(Self.encode(frame))
+            let response = Data("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n".utf8)
             connection.send(content: response, completion: .contentProcessed { _ in })
+            send(frames[...], on: connection)
         case .picture(let data):
             var response = Data("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: \(data.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8)
             response.append(data)
@@ -262,11 +270,23 @@ final class LoopbackServer: @unchecked Sendable {
         }
     }
 
+    private func send(_ frames: ArraySlice<Frame>, on connection: NWConnection) {
+        guard let frame = frames.first else { return }
+        if case .wait(let delay) = frame {
+            queue.asyncAfter(deadline: .now() + delay) { [self] in send(frames.dropFirst(), on: connection) }
+            return
+        }
+        connection.send(content: Self.encode(frame), completion: .contentProcessed { _ in })
+        send(frames.dropFirst(), on: connection)
+    }
+
     /// One unmasked server frame (RFC 6455 §5.2), short enough for a 7- or 16-bit length.
     private static func encode(_ frame: Frame) -> Data {
         let (opcode, payload): (UInt8, Data) = switch frame {
         case .text(let text): (0x1, Data(text.utf8))
         case .binary(let data): (0x2, data)
+        case .close(let code): (0x8, Data([UInt8(code >> 8), UInt8(code & 0xFF)]))
+        case .wait: (0x0, Data())
         }
         var data = Data([0x80 | opcode])
         if payload.count < 126 {

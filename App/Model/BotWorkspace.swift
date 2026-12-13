@@ -52,6 +52,32 @@ final class BotWorkspace: Identifiable {
         if case .failed(let error) = connection { return error.accessRefusal }
         return nil
     }
+    /// The gateway's failure as the person reads it (`docs/errors.md` §5), named for this gateway
+    /// and this device.
+    var problem: Problem? {
+        guard case .failed(let error) = connection else { return nil }
+        return Problem.of(error, in: problemContext)
+    }
+    /// When the keeper tries the gateway again, while a failure it retries by itself shows
+    /// ("Can't reach · trying again in 8 s", `docs/errors.md` §5.3).
+    private(set) var retryAt: Date?
+
+    /// This gateway and this device, for the words of its problems: a VPN that's up turns a name
+    /// that can't be found into MagicDNS not answering.
+    var problemContext: Problem.Context {
+        var context = Problem.Context(bot.baseURL, name: bot.name, device: .current)
+        context.vpnUp = route?.vpnUp ?? false
+        return context
+    }
+
+    /// Drives an error view for this gateway: Check Again walks the connection ladder against its
+    /// address and key, and a ladder that finds nothing wrong connects again.
+    func problemPresenter(for problem: Problem, onAction: @escaping (Problem.Action) -> Void) -> ProblemPresenter {
+        ProblemPresenter(
+            problem: problem, url: bot.baseURL, context: problemContext,
+            environment: .gateway(bot.baseURL, apiKey: app?.apiKey(for: bot)), onAction: onAction,
+            onRecovered: { [weak self] in Task { await self?.connect() } })
+    }
     /// Decides `isBusy` from the signs and answers this workspace sees
     /// (`docs/connecting-and-voice.md` §3): the person's own turns are no sign, and busy clears by
     /// itself once answers are quick.
@@ -108,6 +134,13 @@ final class BotWorkspace: Identifiable {
     /// those (Only).
     var inboxShow = InboxShow.atLaunch
     var inboxFilter = InboxFilter.all
+    /// The Bots list's own filter (`docs/inbox.md` §5a): Bots and group chats, never Show.
+    var botInboxFilter = InboxFilter.botsAtLaunch
+    /// Needs You answers sent from the list, by row (`docs/inbox.md` §5a). A row stays under
+    /// Needs You while its answer sends and briefly after, so its result can show.
+    var inlineAnswers: [String: InlineAnswer] = [:]
+    /// Each row's result timer, cancelled when the row lets go of its answer or the workspace goes.
+    @ObservationIgnored var inlineTasks: [String: Task<Void, Never>] = [:]
     /// A chat just archived, for Undo.
     var recentlyArchived: HermesSession?
     /// Where it was archived from: Undo shows there, once per window.
@@ -257,6 +290,15 @@ final class BotWorkspace: Identifiable {
         navigation.show()
     }
 
+    /// "Message <Bot>" from the Home Screen (`docs/bots-groups-skills.md` §1.1): the Bot's chat,
+    /// ready to type in.
+    func messageBot(_ profile: String) {
+        guard let roster else { return }
+        sidebarMode = .bots
+        pick(.bot(profile))
+        composerFocusRequest = roster.conversation(for: profile).id
+    }
+
     /// What the window opens on: restored from when it last closed, before the gateway answers.
     /// An iPhone that was back on the list keeps the item selected under it, unpushed.
     func openAtLaunch(_ item: SidebarItem, pushed: Bool = true) {
@@ -332,6 +374,9 @@ final class BotWorkspace: Identifiable {
     @ObservationIgnored var voiceModeRequested = false
     /// Bumped by Chat → Talk (⌥⌘V): the open chat starts or ends a call.
     var voiceToggleRequests = 0
+    /// The chat whose composer takes focus once it's on screen (a "Message <Bot>" quick action):
+    /// that chat's conversation id, cleared when it has.
+    var composerFocusRequest: UUID?
     /// This gateway's projects (Bot Mode backends only).
     private(set) var projects: ProjectsModel!
     @ObservationIgnored private var pinStore: InspectorPins?
@@ -404,8 +449,21 @@ final class BotWorkspace: Identifiable {
     /// The Skills page's list, kept while the app runs so Skills opens on it at once.
     private(set) var skillCatalog = SkillCatalog()
     private(set) var isLoadingSkills = false
+    /// Skills whose switch is being saved.
+    @ObservationIgnored private var savingSkills: Set<String> = []
     /// Counts the turns that wrote a skill, so a Skills page on screen reads its list again.
     private(set) var skillsGeneration = 0
+
+    /// Where an error happened, for its `Problem` row (`docs/errors.md` §5, §7.2): Bot Mode's
+    /// backend for its own failures, the gateway for the rest.
+    func problemContext(for error: any Error) -> Problem.Context {
+        let device = VoiceSetup.deviceKind
+        let overBotMode = error is BackendClient.Failure || error is GatewaySocket.Failure || error is GatewayRPCError
+        if overBotMode, let backend = bot.backend {
+            return Problem.Context(backend.url, place: .backend, name: bot.name, device: device)
+        }
+        return Problem.Context(bot.baseURL, name: bot.name, device: device)
+    }
 
     /// Reads the skills when this gateway's list hasn't been read yet (or the last read failed),
     /// or always with `force` (pull to refresh).
@@ -415,13 +473,45 @@ final class BotWorkspace: Identifiable {
               force || skillCatalog.needsLoad(from: address, isOnline: connection.isOnline) else { return }
         isLoadingSkills = true
         defer { isLoadingSkills = false }
-        do {
-            skillCatalog.received(try await client.skills(), from: address)
-        } catch {
+        // Bot Mode lists the skills that are off too, with their switches (`docs/bots-groups-skills.md` §3).
+        let profile = bot.profileName
+        let botMode: (@Sendable () async throws -> [Skill])? = roster.map { roster in
+            let backend = roster.boardClient
+            return { try await backend.backendSkills(profile: profile) }
+        }
+        switch await SkillCatalog.read(botMode: botMode, gateway: { try await client.skills() }) {
+        case .listed(let skills, let canToggle):
+            skillCatalog.received(skills, from: address, canToggle: canToggle)
+        case .failed(let error, let gatewayOnly):
             // Skills closed before the answer: the next open asks again.
             guard !Task.isCancelled else { return }
-            skillCatalog.failed(error as? HermesError ?? .invalidResponse(error.localizedDescription), from: address)
+            let context = problemContext(for: error)
+            skillCatalog.failed(Problem.skillsList(error, gatewayOnly: gatewayOnly, in: context), in: context, from: address)
         }
+    }
+
+    /// Turns a skill on or off over Bot Mode. The switch moves at once and goes back, with the
+    /// banner and Try Again, when Hermes doesn't save it (`docs/bots-groups-skills.md` §3).
+    func toggleSkill(_ name: String, enabled: Bool) async {
+        // One save per skill at a time, so answers can't land out of order.
+        guard let backend = roster?.boardClient, !savingSkills.contains(name),
+              skillCatalog.setEnabled(enabled, for: name) else { return }
+        savingSkills.insert(name)
+        defer { savingSkills.remove(name) }
+        do {
+            let saved = try await backend.toggleSkill(name: name, enabled: enabled, profile: bot.profileName)
+            skillCatalog.toggleSaved(name, enabled: saved)
+        } catch {
+            let context = problemContext(for: error)
+            skillCatalog.toggleFailed(
+                name, enabled: enabled,
+                problem: Problem.skillToggle(error, skill: name, enabled: enabled, in: context), in: context
+            )
+        }
+    }
+
+    func dismissSkillToggleFailure() {
+        skillCatalog.dismissToggleFailure()
     }
 
     /// The line under What Hermes Learned on Skills ("2 new skills this week · tidied today"),
@@ -511,6 +601,9 @@ final class BotWorkspace: Identifiable {
     private(set) var preferredEffort: ReasoningEffort?
 
     @ObservationIgnored private var conversations: [String: ConversationModel] = [:]
+    /// The chats opened through `conversation(forKey:)`, least recently used first: the ones that
+    /// go when there are too many (`docs/chat.md` §3c).
+    @ObservationIgnored private var recentChats: [String] = []
     /// Chats with the person's own turn running (`ownTurnChanged`, `ownTurnCutOff`).
     @ObservationIgnored private var ownTurns = BusySignal.OwnTurns<ConversationModel>()
     @ObservationIgnored private var titleRefreshTasks: [String: Task<Void, Never>] = [:]
@@ -594,6 +687,7 @@ final class BotWorkspace: Identifiable {
         client = (apiKey?.isEmpty ?? true) ? nil : HermesClient(baseURL: bot.baseURL, apiKey: apiKey ?? "")
         conversations.values.forEach { $0.cancelAll() }
         conversations = [:]
+        recentChats = []
         closeSelection()
         draft = ConversationModel(workspace: self)
         hasFetchedSessions = false
@@ -673,13 +767,41 @@ final class BotWorkspace: Identifiable {
     }
 
     func conversation(forKey key: String) -> ConversationModel {
-        if let existing = conversations[key] { return existing }
+        if let existing = conversations[key] {
+            if recentChats.last != key { recentChats = ConversationCacheEviction.touching(key, in: recentChats) }
+            return existing
+        }
         // A waiting chat that's gone (sent, or deleted) has no chat to load under its key.
         if WaitingChat.isKey(key) { return draft }
         let session = allSessions.first { $0.stableID == key } ?? HermesSession(id: key)
         let conversation = ConversationModel(workspace: self, session: session)
         conversations[key] = conversation
+        keepRecent(key)
         return conversation
+    }
+
+    /// Opening a chat lets the least recently used ones go past a dozen, so memory stays bounded
+    /// however many chats a session opens (`docs/chat.md` §3c). The chat being opened, the one
+    /// shown and the last one shown stay, and so does any chat with something under way
+    /// (`ConversationModel.canEvictFromCache`); one that goes loads again from Hermes when it's
+    /// opened.
+    private func keepRecent(_ key: String) {
+        recentChats = ConversationCacheEviction.touching(key, in: recentChats.filter { conversations[$0] != nil })
+        var pinned: Set<String> = [key]
+        if case .session(let shown)? = selection { pinned.insert(shown) }
+        if let lastChatKey { pinned.insert(lastChatKey) }
+        let victims = ConversationCacheEviction.victims(
+            order: recentChats, capacity: ConversationCacheEviction.defaultCapacity, pinned: pinned
+        ) { key in
+            !WaitingChat.isKey(key) && conversations[key]?.canEvictFromCache == true
+        }
+        guard !victims.isEmpty else { return }
+        for victim in victims {
+            conversations[victim]?.cancelAll()
+            conversations[victim] = nil
+        }
+        let gone = Set(victims)
+        recentChats.removeAll { gone.contains($0) }
     }
 
     /// The chats to keep current while the app is away: the one on screen, the Bots' own chats and
@@ -764,8 +886,10 @@ final class BotWorkspace: Identifiable {
 
     /// The sidebar's rows in order: the group chats and Bots in Bots mode, else the chats.
     var sidebarOrder: [SidebarItem] {
-        if sidebarMode == .bots, let roster {
-            return roster.groupRooms.rooms.map { .group($0.id) } + roster.visibleBots.map { .bot($0.name) }
+        if filtersBots {
+            let query = searchText.trimmingCharacters(in: .whitespaces)
+            return inboxGroups.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }.map { .group($0.id) }
+                + inboxBots.filter { $0.matchesInboxQuery(query) }.map { .bot($0.name) }
         }
         return inboxSessions.map { .session($0.stableID) }
     }
@@ -823,10 +947,12 @@ final class BotWorkspace: Identifiable {
     var pendingNewTask: TaskPrefill?
 
     /// - Parameter fromHome: started on that project's home (Talk), so Back returns to it.
-    func startNewChat(inProject projectID: String? = nil, fromHome: Bool = false) {
+    func startNewChat(inProject projectID: String? = nil, fromHome: Bool = false, title: String? = nil) {
         if !draft.isEmpty || draft.sessionID != nil || (projectID != nil && draft.placement?.projectID != projectID) {
             draft = ConversationModel(workspace: self)
         }
+        // `/new <name>`: the chat is created with that name. A plain New Chat clears an earlier one.
+        draft.newChatTitle = title
         if let projectID {
             draft.placement = projects.placement(in: projectID)
         }
@@ -1192,10 +1318,12 @@ final class BotWorkspace: Identifiable {
     private func explained(_ failure: HermesError, endpoint: URL) async -> HermesError {
         guard case .unreachable(let host, let reason) = failure else { return failure }
         switch reason {
-        case .offline, .cannotConnect, .nameNotFound, .timedOut, .other:
+        case .offline, .cannotConnect, .noRoute, .nameNotFound, .timedOut, .other:
             if let blocked = route?.blocked { return .unreachable(host: host, reason: blocked.reason) }
             if await LocalNetworkAccess.isDenied(for: endpoint) { return .unreachable(host: host, reason: .localNetworkDenied) }
             return failure
+        case .insecure:
+            return await failure.checkingName()
         default:
             return failure
         }
@@ -1256,7 +1384,13 @@ final class BotWorkspace: Identifiable {
             // It answered (an error, not a timeout or a proxy giving up): not busy. Kept rows don't
             // hide a first read that failed.
             if !BackendClient.isSlowAnswer(error) { updateBusy { $0.reset() } }
-            if !hasFetchedSessions { connection = .failed(failure) }
+            guard !hasFetchedSessions else { return }
+            // Explained as a failed connect is, so a list read on iPad's open sidebar doesn't
+            // replace the name lookup's answer with the raw refusal.
+            let endpoint = bot.baseURL
+            let explained = await explained(failure, endpoint: endpoint)
+            guard !hasFetchedSessions, bot.baseURL == endpoint else { return }
+            connection = .failed(explained)
         }
     }
 
@@ -1388,17 +1522,19 @@ final class BotWorkspace: Identifiable {
         } catch is CancellationError {
         } catch {
             // The picker says so with Try Again, instead of "Loading models…" for ever.
-            modelOptionsError = error.localizedDescription
+            modelOptionsError = error
         }
     }
 
-    /// Why the last model list didn't load, while there's none to show.
-    private(set) var modelOptionsError: String?
+    /// Why the last model list didn't load, while there's none to show; the picker reads it as
+    /// its row (`docs/errors.md` §8.6 model.options), never as system text.
+    private(set) var modelOptionsError: (any Error)?
 
     /// Add Key… for a provider without one (`model.save_key`, over Bot Mode), then the models again.
     func saveProviderKey(_ key: String, slug: String) async throws {
         guard let roster, roster.isConnected else {
-            throw HermesError.invalidResponse(String(localized: "Bot Mode isn't connected, so the key can't go to \(bot.name) from here."))
+            // Said as Bot Mode being down, never as a response Hermes sent (`docs/errors.md` §8.6 model.keyOffline).
+            throw Problem.noBotModeKey(gateway: bot.name, signIn: false, provider: slug)
         }
         var params: [String: JSONValue] = ["slug": .string(slug), "api_key": .string(key)]
         if let profile = bot.profileName { params["profile"] = .string(profile) }
@@ -1591,6 +1727,7 @@ final class BotWorkspace: Identifiable {
             var misses = 0
             while !Task.isCancelled {
                 guard let delay = self?.nextCheck(after: misses) else { return }
+                self?.noteRetry(in: delay)
                 try? await Task.sleep(for: .seconds(delay), tolerance: .seconds(delay * 0.1))
                 guard !Task.isCancelled, let self else { return }
                 switch self.connection {
@@ -1644,12 +1781,29 @@ final class BotWorkspace: Identifiable {
     /// rather than at the next health check, so the app says "Offline" before a send fails.
     func checkConnectionNow() {
         guard keeper != nil, connection.isOnline else { return }
-        Task { _ = await isStillOnline() }
+        Task {
+            guard await !isStillOnline(), keeper != nil else { return }
+            // The keeper is mid-wait on its health interval: start its backoff now, so the retry
+            // and its countdown come in seconds rather than at the end of that wait.
+            stopKeepingConnected()
+            keepConnected()
+        }
     }
 
     func stopKeepingConnected() {
         keeper?.cancel()
         keeper = nil
+        if retryAt != nil { retryAt = nil }
+    }
+
+    /// Only a failure the keeper retries by itself has a time to show; anything else clears it.
+    private func noteRetry(in delay: Double) {
+        let next: Date? = if case .failed(let error) = connection, error.keepsChecking, route?.isUp != false {
+            .now.addingTimeInterval(delay)
+        } else {
+            nil
+        }
+        if next != retryAt { retryAt = next }
     }
 
     /// Seconds until the next look: online or waiting on the person, the health interval; a
@@ -1804,6 +1958,8 @@ final class BotWorkspace: Identifiable {
         widgets.tearDown()
         setupCenter?.tearDown()
         titleRefreshTasks.values.forEach { $0.cancel() }
+        inlineTasks.values.forEach { $0.cancel() }
+        inlineTasks.removeAll()
         botCardModels.values.forEach { $0.tearDown() }
         // Last, after the chats' `cancelAll` recounts that may have started it again.
         busyClearing?.cancel()

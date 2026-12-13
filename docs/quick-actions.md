@@ -166,7 +166,9 @@ the design's component names, used in code comments.
 | `setup_choose`, kind `theme` | `chooseTheme` | System, Light, Dark | `{picked, label}` |
 | `setup_choose`, other kinds | `chooseOptions` | option rows with detail; `preselected` arrive ticked; `multi_select` decides radio or checkbox | `{picked, label}` (`picked` a list for multi-select), or `{picked: null, said}` for a typed answer |
 
-Server requests are answered with a JSON-RPC response to their id (`srq-…`). A connection is
+Server requests are answered with a JSON-RPC response to their id (`srq-…`, and `relay-prompt-…`
+for the approvals and questions Hermes v1 relays to an older-shaped socket; [chat.md](chat.md) §2).
+A Bot chat's answers name its profile, since Hermes finds a Bot's session by it. A connection is
 answered with `connection.respond {owner: {type: "session", session_id}, op_id, result}`, where
 `result` is `{targets: [{name, status: "approved" | "skipped", env?}]}`; its card follows
 `connection.update` (each target's `state`) until the update says `settled`. Managing connections

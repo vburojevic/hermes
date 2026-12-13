@@ -19,6 +19,14 @@ public struct BackendStatus: Sendable, Equatable {
     public var gatewayRunning: Bool?
     /// Hermes is rebuilding its search index (`fts_rebuild`, present only while it does).
     public var searchIndexRebuilding = false
+    /// Hermes Agent 1.0's backend is still starting the gateway its chats run on
+    /// (`session_relay.state` is `starting`; older backends don't send it).
+    public var gatewayStarting = false
+    /// Where Hermes Agent 1.0's backend runs chats (`session_relay`); nil on older backends.
+    public var sessionRelay: SessionRelay?
+    /// Replies running on the gateway now (`active_agents`); a restart stops them after its
+    /// drain time (`docs/plugins.md` §3).
+    public var activeAgents = 0
 
     public var supportsPassword: Bool { authProviders.contains("basic") }
 
@@ -33,6 +41,9 @@ public struct BackendStatus: Sendable, Equatable {
         installID = json["install_id"]?.stringValue
         gatewayRunning = json["gateway_running"]?.boolValue
         if case .object? = json["fts_rebuild"] { searchIndexRebuilding = true }
+        gatewayStarting = json["session_relay"]?["state"]?.stringValue == "starting"
+        sessionRelay = SessionRelay(json: json["session_relay"])
+        activeAgents = max(0, json["active_agents"]?.intValue ?? 0)
     }
 }
 
@@ -48,8 +59,8 @@ public actor BackendClient {
 
         public var errorDescription: String? {
             switch self {
-            case .notHermes: "That address isn't a Hermes backend (`hermes serve`)."
-            case .tokenNotFound: "Couldn't read the session token. Is `hermes serve` running on this Mac?"
+            case .notHermes: "That address isn't Hermes's backend (`hermes serve`)."
+            case .tokenNotFound: "Bot Mode needs the session token."
             case .signInRequired: "The backend refused Bot Mode's sign-in. Check the username and password, or the session token."
             case .invalidCredentials: "The username or password is wrong."
             case .rateLimited: "Too many sign-in attempts. Wait a minute and try again."
@@ -60,11 +71,14 @@ public actor BackendClient {
                 // A proxy in front of the dashboard (Tailscale's, or a Mac's own) answers these when
                 // the dashboard doesn't answer in time: it's busy, not broken.
                 else if Self.busyStatuses.contains(status) { "Hermes didn't answer in time: it's busy right now. Try again in a moment." }
-                else { "The Hermes backend answered \(status)." }
+                else { "Bot Mode's backend answered \(HTTPURLResponse.localizedString(forStatusCode: status)) (\(status))." }
             }
         }
 
         static let busyStatuses: Set<Int> = [502, 503, 504]
+
+        /// A password sign-in that answered but set no session (`docs/errors.md` §7.2 `bot.noSession`).
+        static let noSessionMessage = "Signed in, but the backend didn't start a session."
     }
 
     /// The backend is there but too slow to answer in time: a proxy's 502, 503 or 504, a request
@@ -89,8 +103,8 @@ public actor BackendClient {
     public nonisolated let baseURL: URL
     public private(set) var credential: BackendCredential?
     /// The backend refused this credential. Until the credential changes or `allowRequests()`,
-    /// signed-in requests fail here without reaching the backend: a refused sign-in never turns
-    /// into a request every few seconds (`docs/setup.md` §4.1).
+    /// signed-in requests and `/api/ws` fail here without reaching the backend: a refused sign-in
+    /// never turns into a request or a socket every few seconds (`docs/setup.md` §4.1).
     public private(set) var isRefused = false
     private let session: URLSession
     private let onCredentialChange: (@Sendable (BackendCredential) -> Void)?
@@ -177,7 +191,8 @@ public actor BackendClient {
         } catch Failure.http(let status, _) where !Failure.busyStatuses.contains(status) {
             return try await answersAsAPIServer() ? .apiServer : .notHermes
         } catch {
-            return .unreachable(error.localizedDescription)
+            // The real host and reason, in the catalog's words: never the system's own text.
+            return .unreachable(Problem.of(error, in: Problem.Context(baseURL, place: .backend)).message)
         }
     }
 
@@ -244,7 +259,10 @@ public actor BackendClient {
 
     // MARK: - Sign-in
 
+    /// A token the person saved. Saving the same one again still lifts the stop: they asked for
+    /// another try (`docs/errors.md` §7.2 `bot.refused`).
     public func useSessionToken(_ token: String) {
+        allowRequests()
         updateCredential(.sessionToken(token))
     }
 
@@ -256,7 +274,7 @@ public actor BackendClient {
         let (_, response) = try await send(path: "auth/password-login", method: "POST", body: body, authenticated: false, captureCookies: true)
         // This answer's own cookies decide it: a session saved earlier must not pass for one.
         guard BackendSessionCookie.startsSession(Self.cookies(in: response)) else {
-            throw Failure.http(response.statusCode, "Signed in, but the backend didn't start a session.")
+            throw Failure.http(response.statusCode, Failure.noSessionMessage)
         }
     }
 
@@ -265,6 +283,41 @@ public actor BackendClient {
     /// The `/api/ws` URL with this credential attached (`?token=` or a one-time `?ticket=`).
     public func gatewaySocketURL() async throws -> URL {
         try await socketURL(path: "api/ws")
+    }
+
+    /// Opens `/api/ws` under the same stop as every signed-in request (`docs/setup.md` §4.1): a
+    /// sign-in the socket refuses (close 4401) stops requests and sockets alike until the
+    /// credential changes or `allowRequests()`. An Automatic link reads the start page again once
+    /// first, for a token `hermes serve` rotated on restart; a handshake refused before the socket
+    /// opened gets that one re-read too, but isn't counted as a refusal. Throws
+    /// `Failure.signInRequired` once refused.
+    public func connectGatewaySocket() async throws -> GatewaySocket {
+        func attempt() async throws -> GatewaySocket {
+            try Task.checkCancellation()
+            if isRefused { throw Refusal.latched }
+            let sentAt = tokenRereads
+            let socket = GatewaySocket(url: try await gatewaySocketURL())
+            do {
+                try await socket.connect()
+            } catch let failure as GatewaySocket.Failure where failure.closeKind == .signInRefused {
+                try Task.checkCancellation()
+                throw recordRefusal(sentAt: sentAt)
+            }
+            if sentAt == tokenRereads { rereadAwaitsSuccess = false }
+            return socket
+        }
+        do {
+            return try await attempt()
+        } catch let refusal as Refusal {
+            guard rereadsSessionToken, await rereadSessionToken(after: refusal) else { throw Failure.signInRequired }
+        } catch let error as URLError where error.code == .badServerResponse && rereadsSessionToken {
+            guard !isRefused, await rereadSessionToken(after: .answered(sentAt: tokenRereads)) else { throw error }
+        }
+        do {
+            return try await attempt()
+        } catch is Refusal {
+            throw Failure.signInRequired
+        }
     }
 
     /// A WebSocket URL on this backend with the credential attached: the session token, or a
@@ -411,8 +464,8 @@ public actor BackendClient {
     // MARK: - Gateway
 
     /// Restarts the gateway (`POST /api/gateway/restart`: `hermes gateway restart` in the
-    /// background; requests within 10 s join the one already running). Running replies finish
-    /// first. REST only; the gateway protocol has no call for it.
+    /// background; requests within 10 s join the one already running). Running replies get
+    /// the gateway's drain time to finish, then stop. REST only; the gateway protocol has no call for it.
     public func restartGateway() async throws {
         _ = try await send(path: "api/gateway/restart", method: "POST", body: .object([:]))
     }
@@ -692,6 +745,14 @@ public actor BackendClient {
         }
     }
 
+    /// The backend refused a request or socket sent after `sentAt` re-reads. It stops what follows
+    /// only when no re-read finished since: a refusal of a token since read again says nothing
+    /// about the new one.
+    private func recordRefusal(sentAt: Int) -> Refusal {
+        if sentAt == tokenRereads { isRefused = true }
+        return .answered(sentAt: sentAt)
+    }
+
     private func readSessionTokenAgain() async -> Bool {
         defer {
             tokenRereads += 1
@@ -782,9 +843,7 @@ public actor BackendClient {
             if path == "auth/password-login" { throw Failure.invalidCredentials }
             guard authenticated else { throw Failure.signInRequired }
             // After `absorbCookies`, whose cleared cookies would otherwise lift the stop at once.
-            // A 401 to a request sent with a token since read again says nothing about the new one.
-            if sentAt == tokenRereads { isRefused = true }
-            throw Refusal.answered(sentAt: sentAt)
+            throw recordRefusal(sentAt: sentAt)
         case 429:
             throw Failure.rateLimited
         default:
