@@ -228,6 +228,10 @@ class CustomizationsTests(unittest.TestCase):
             (root / ".hermesnext-ux-report.json").write_text(json.dumps({
                 "apps_and_tools_cancel_fix": True,
                 "relative_time_localization": True,
+                "composer_attachment_send_race": True,
+                "edit_queued_draft_restore": True,
+                "gateway_scoped_queue_key": True,
+                "persist_queue_paused": True,
             }))
             manifest_rel = overlay.write_build_manifest(root, {"catalog": "App/Resources/Localizable.xcstrings", "widgets_catalog": "Push/Widgets/Localizable.xcstrings", "url_scheme": True, "local_live_activity": True, "about_customizations": True})
             manifest_text = (root / manifest_rel).read_text()
@@ -241,6 +245,10 @@ class CustomizationsTests(unittest.TestCase):
             self.assertIn('id: "chinese_voice_barge_in", title: "Chinese Voice Barge-In & Stop Phrases", target: "HermesKit/Voice/TalkEars.swift", applied: true', manifest_text)
             self.assertIn('id: "apps_and_tools_cancel_fix", title: "Apps & Tools Refresh Cancellation Fix", target: "App/Model/AppsAndToolsModel.swift", applied: true', manifest_text)
             self.assertIn('id: "relative_time_localization", title: "Relative Time Units Localization", target: "App/Support/Formatting.swift", applied: true', manifest_text)
+            self.assertIn('id: "composer_attachment_send_race", title: "Composer Attachment Load & Send Sync", target: "ConversationModel · ComposerView", applied: true', manifest_text)
+            self.assertIn('id: "edit_queued_draft_restore", title: "Edit Queued Draft Attachment & Skill Restore", target: "App/Model/ConversationModel.swift", applied: true', manifest_text)
+            self.assertIn('id: "gateway_scoped_queue_key", title: "Gateway-Scoped Queue & Outbox Isolation", target: "ConversationModel · BotWorkspace", applied: true', manifest_text)
+            self.assertIn('id: "persist_queue_paused", title: "Persist Queue Paused State Across Relaunch", target: "ConversationModel · BotWorkspace", applied: true', manifest_text)
             self.assertIn("applied: true", manifest_text)
 
     def test_upstream_catalog_precedence_and_missing_translations(self):
@@ -328,7 +336,7 @@ class CustomizationsTests(unittest.TestCase):
         import re
         patch_ids = re.findall(r'\("([a-z0-9_]+)",\s*"', manifest_body)
         readme_ids = re.findall(r"^\|\s*`([a-z0-9_]+)`\s*\|", readme, re.MULTILINE)
-        self.assertEqual(len(patch_ids), 27)
+        self.assertEqual(len(patch_ids), 31)
         self.assertEqual(set(patch_ids), set(readme_ids), "Build manifest and Customizations/README.md must match bidirectionally")
 
     def test_local_alerts_decoupled_and_needs_you_preseeded(self):

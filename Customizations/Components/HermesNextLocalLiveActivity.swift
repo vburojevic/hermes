@@ -148,7 +148,8 @@ enum HermesNextLocalNotification {
         ok: Bool,
         sessionID: String,
         gatewayID: UUID,
-        gatewayName: String
+        gatewayName: String,
+        isMuted: Bool = false
     ) {
         guard HermesNextLocalLiveActivitySettings.shared.localCompletionNotificationEnabled else { return }
         let identifier = "hermesnext.local.done.\(sessionID).\(Int(Date.now.timeIntervalSince1970))"
@@ -174,7 +175,8 @@ enum HermesNextLocalNotification {
         let content = UNMutableNotificationContent()
         content.title = notifTitle
         content.body = notifBody
-        content.sound = .default
+        content.sound = isMuted ? nil : .default
+        content.interruptionLevel = isMuted ? .passive : .active
         content.threadIdentifier = sessionID
         content.userInfo = PushUserInfo.values(for: notice).merging([PushUserInfo.localGateway: gatewayID.uuidString]) { $1 }
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)

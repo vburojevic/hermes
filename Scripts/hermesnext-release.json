@@ -1,6 +1,6 @@
 {
-  "version": "1.0.36",
-  "build": 36,
+  "version": "1.0.37",
+  "build": 37,
   "upstream_sha": "0a1ccde",
-  "notes": "Fix multi-gateway local Live Activity keep-alive & reconnect recovery (#51), deduplicate sequential local needs-you notifications by requestID with delivery withdrawal (#52), sync 27-item Build Manifest & README bidirectionally (#53), omit Bark URL key by default in Copy for Hermes (#54), ignore CancellationError on Apps & Tools refresh (#48), localize shortRelative minute/hour units (#49), and eliminate Python SyntaxWarnings (#55)."
+  "notes": "Wait for in-flight photo/file loads before sending to prevent split text/image messages (#57), preserve draft attachments and skills when editing queued messages (#58), scope local Live Activity finish matching by gatewayID (#59), respect chat mute status in local completion notifications (#60), persist queuePaused across app restarts (#61), and isolate normal-chat queue/outbox storage by gateway UUID."
 }

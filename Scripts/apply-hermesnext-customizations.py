@@ -991,10 +991,11 @@ def apply_local_live_activity(root):
             '            let ws = center.model?.workspaces[finished.gatewayID]\n'
             '            let chatTitle = ws.map { center.chatTitle(of: conversation, in: $0) } ?? "HermesNext"\n'
             '            let gatewayName = ws?.bot.name ?? "HermesNext"\n'
-            "            HermesNextLocalNotification.postTurnFinished(title: chatTitle, body: result, ok: ok, sessionID: session, gatewayID: finished.gatewayID, gatewayName: gatewayName)\n"
+            "            let isMuted = ws?.unread.isMuted(conversation.stableKey ?? session) ?? false\n"
+            "            HermesNextLocalNotification.postTurnFinished(title: chatTitle, body: result, ok: ok, sessionID: session, gatewayID: finished.gatewayID, gatewayName: gatewayName, isMuted: isMuted)\n"
             "        }\n"
             "        let dismissSeconds: TimeInterval = localMode ? TimeInterval(HermesNextLocalLiveActivitySettings.shared.doneDismissDuration.rawValue) : 240\n"
-            "        for activity in Activity<TurnActivityAttributes>.activities where activity.attributes.sessionID == session {\n"
+            "        for activity in Activity<TurnActivityAttributes>.activities where activity.attributes.sessionID == session && activity.attributes.gatewayID == finished.gatewayID {\n"
             "            let current = activity.content.state.state(keys: center.shared.keys(for: activity.attributes.gatewayID), token: center.shared.activityToken(creating: false))\n"
             "            var state = TurnActivityState(phase: .done, startedAt: current.startedAt, title: current.title, result: result, ok: ok)\n"
             "            state.endedAt = .now\n"
@@ -1470,6 +1471,10 @@ def write_build_manifest(root, result):
         ("chinese_voice_barge_in", "Chinese Voice Barge-In & Stop Phrases", "HermesKit/Voice/TalkEars.swift", bool(voice.get("chinese_voice_barge_in"))),
         ("apps_and_tools_cancel_fix", "Apps & Tools Refresh Cancellation Fix", "App/Model/AppsAndToolsModel.swift", bool(ux.get("apps_and_tools_cancel_fix"))),
         ("relative_time_localization", "Relative Time Units Localization", "App/Support/Formatting.swift", bool(ux.get("relative_time_localization"))),
+        ("composer_attachment_send_race", "Composer Attachment Load & Send Sync", "ConversationModel · ComposerView", bool(ux.get("composer_attachment_send_race"))),
+        ("edit_queued_draft_restore", "Edit Queued Draft Attachment & Skill Restore", "App/Model/ConversationModel.swift", bool(ux.get("edit_queued_draft_restore"))),
+        ("gateway_scoped_queue_key", "Gateway-Scoped Queue & Outbox Isolation", "ConversationModel · BotWorkspace", bool(ux.get("gateway_scoped_queue_key"))),
+        ("persist_queue_paused", "Persist Queue Paused State Across Relaunch", "ConversationModel · BotWorkspace", bool(ux.get("persist_queue_paused"))),
         ("helper_team_dedup", "Helper Team Deduplication", "ConversationModel · SessionState", bool(stability.get("helper_team_dedup"))),
         ("resting_and_local_items_fix", "Resting & Local Items Stability Fix", "ConversationModel · TurnExtras", bool(stability.get("resting_and_local_items_fix"))),
         ("inspector_team_tab_fix", "Inspector Team Tab Resilience", "InspectorView · TeamViews", bool(stability.get("inspector_team_tab_fix"))),
