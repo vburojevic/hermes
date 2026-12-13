@@ -199,10 +199,30 @@ final class RequestCardUITests: XCTestCase {
     /// Types `text` into the composer.
     @MainActor
     private func type(_ app: XCUIApplication, _ text: String) throws {
-        let composer = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
+        // The chat can still be loading at large text sizes, so this waits for either kind of field
+        // before it picks one.
+        let field = app.textViews.firstMatch
+        _ = field.waitForExistence(timeout: 20)
+        let composer = field.exists ? field : app.textFields.firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "no composer")
         composer.tap()
+        // On iPad the first tap can land while the chat is still settling and leave the composer
+        // unfocused; keys typed then lose their first letters.
+        let keyboard = app.keyboards.firstMatch
+        if !keyboard.waitForExistence(timeout: 3) { composer.tap() }
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "the composer never took the keyboard")
         composer.typeText(text)
+    }
+
+    /// Sends what's typed, once more if the first tap landed while the keyboard was still moving.
+    @MainActor
+    private func send(_ app: XCUIApplication) {
+        let composer = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
+        app.buttons["Send"].tap()
+        // One look after a pause rather than a polled predicate: at large text sizes a streaming
+        // chat makes each look slow enough for XCTest to give up on a polled one.
+        _ = XCTWaiter.wait(for: [XCTestExpectation(description: "sent")], timeout: 3)
+        if let text = composer.value as? String, !text.isEmpty, app.buttons["Send"].exists { app.buttons["Send"].tap() }
     }
 
     /// A screenshot kept with the result.
@@ -214,10 +234,133 @@ final class RequestCardUITests: XCTestCase {
         add(attachment)
     }
 
+    /// Keeps the accessibility tree beside the screenshot, so VoiceOver's labels can be checked too.
+    @MainActor
+    private func keepTree(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(string: app.debugDescription)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    /// Scrolls the Bots list until `element` is on screen. At accessibility text sizes the
+    /// filter heading fills the screen and the list hasn't made the rows below it yet; once the
+    /// list has scrolled, the heading is gone and a row can sit above the screen instead.
+    @MainActor
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
+        if element.waitForExistence(timeout: 10), element.isHittable { return true }
+        let rowList = app.collectionViews.containing(.button, identifier: "needsYou.expand").firstMatch
+        let list = rowList.exists ? rowList : app.collectionViews.containing(.any, identifier: "inbox.filter.summary").firstMatch
+        guard list.exists else { return false }
+        for _ in 0..<6 where !(element.exists && element.isHittable) {
+            if element.exists, element.frame.maxY < list.frame.midY { list.swipeDown() } else { list.swipeUp() }
+        }
+        return element.waitForExistence(timeout: 5) && element.isHittable
+    }
+
     /// `POST /api/mock/answer-elsewhere`: another device answers the newest open `method`.
     private func answerElsewhere(_ method: String) async throws {
         let status = try await mock("answer-elsewhere", ["method": method])
         XCTAssertEqual(status, 200, "the mock had no open \(method) (restart it after pulling)")
+    }
+
+    /// A Needs You row's panel shows the approval without answering it; Allow Once answers it, and
+    /// the row says so (`docs/inbox.md` §5a).
+    @MainActor
+    func testNeedsYouRowAnswersOnlyWhenAllowIsTapped() async throws {
+        landscapeOnPad()
+        // Ada runs no routines, so nothing else is running in her chat when the message goes.
+        let app = try await launch(["-HERMES_OPEN", "bot:writer", "-welcome.checklist.hidden", "YES"], profile: "writer")
+        try type(app, "now approve older")
+        send(app)
+        let ready = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Allow Once,'")).firstMatch.waitForExistence(timeout: 60)
+        XCTAssertTrue(ready, "no approval card")
+        try showBotsNeedingYou(app)
+        keep("needs-you-heading")
+        let expand = app.buttons["needsYou.expand"].firstMatch
+        XCTAssertTrue(reveal(expand, in: app), "no Needs You row")
+        let listed = app.buttons.matching(identifier: "needsYou.expand").count
+        XCTAssertFalse(app.buttons["needsYou.allow"].exists)
+        expand.tap()
+        XCTAssertTrue(reveal(app.buttons["needsYou.allow"], in: app), "no Allow Once in the panel")
+        settle()
+        keep("needs-you-approval")
+        keepTree(app, "needs-you-approval-tree")
+        XCTAssertTrue(reveal(expand, in: app), "no Hide Request")
+        expand.tap()
+        // The panel folds with an animation, and at large text sizes the list scrolls as it does.
+        XCTAssertTrue(app.buttons["needsYou.allow"].waitForNonExistence(timeout: 5), "the panel stayed open")
+        XCTAssertTrue(reveal(expand, in: app), "folding the panel answered the request")
+        expand.tap()
+        XCTAssertTrue(reveal(app.buttons["needsYou.allow"], in: app), "no Allow Once after reopening")
+        app.buttons["needsYou.allow"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["needsYou.answered"].firstMatch.waitForExistence(timeout: 10), "no Allowed once")
+        settle()
+        keep("needs-you-allowed")
+        // Another Bot's request can stay listed, so this waits for one row fewer, not for none.
+        let rows = app.buttons.matching(identifier: "needsYou.expand")
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == %d", listed - 1), object: rows)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 20), .completed, "the row stayed under Needs You")
+    }
+
+    /// A single question offers its picks in the row, and opening the chat takes the person to the
+    /// card for an answer in their own words: Open Chat on iPhone, the row itself in the iPad
+    /// sidebar, which has no Open Chat of its own.
+    @MainActor
+    func testNeedsYouRowOffersPicksAndOpensTheChat() async throws {
+        landscapeOnPad()
+        let app = try await launch(["-HERMES_OPEN", "bot:ops", "-welcome.checklist.hidden", "YES"], profile: "ops")
+        try type(app, "now clarify dose older")
+        send(app)
+        XCTAssertTrue(app.descendants(matching: .any)["requestCard"].waitForExistence(timeout: 60), "no request card")
+        try showBotsNeedingYou(app)
+        let expand = app.buttons["needsYou.expand"].firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: 20))
+        expand.tap()
+        XCTAssertTrue(app.buttons["needsYou.choice"].firstMatch.waitForExistence(timeout: 10))
+        settle()
+        keep("needs-you-question")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertFalse(app.buttons["needsYou.openChat"].exists, "the sidebar panel has an Open Chat")
+            app.buttons["needsYou.row"].firstMatch.tap()
+        } else {
+            app.buttons["needsYou.openChat"].firstMatch.tap()
+        }
+        XCTAssertTrue(app.descendants(matching: .any)["requestCard"].waitForExistence(timeout: 20), "Open Chat didn't show the card")
+    }
+
+    /// On iPad the list sits beside the chat in landscape, the layout the row's panel is drawn for.
+    @MainActor
+    private func landscapeOnPad() {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+    }
+
+    /// Lets the panel finish opening before a screenshot.
+    @MainActor
+    private func settle() {
+        _ = XCTWaiter.wait(for: [XCTestExpectation(description: "settle")], timeout: 1)
+    }
+
+    /// Back to the Bots list, filtered to Needs You. On iPad the keyboard is put away first, so the
+    /// list isn't half hidden behind it.
+    @MainActor
+    private func showBotsNeedingYou(_ app: XCUIApplication) throws {
+        let hide = app.keyboards.buttons["Hide keyboard"].firstMatch
+        if hide.exists { hide.tap() }
+        let bots = app.buttons["Bots"].firstMatch
+        if !bots.isHittable {
+            let back = app.navigationBars.buttons.firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 10))
+            back.tap()
+        }
+        XCTAssertTrue(bots.waitForExistence(timeout: 20))
+        bots.tap()
+        app.buttons["inbox.filter"].firstMatch.tap()
+        let needsYou = app.buttons.matching(NSPredicate(format: "label == 'Needs You' OR label BEGINSWITH 'Needs You,'")).firstMatch
+        XCTAssertTrue(needsYou.waitForExistence(timeout: 5), "no Needs You in the filter")
+        needsYou.tap()
     }
 
     /// `POST /api/mock/<path>` on the mock backend, with the dashboard's session token; its status.
@@ -268,9 +411,9 @@ final class RequestCardUITests: XCTestCase {
     /// Launched with Research Buddy quiet: a turn an earlier test left running in its chat would make
     /// this one's message a redirect (Hermes's default busy mode), so it's stopped first.
     @MainActor
-    private func launch(_ arguments: [String]) async throws -> XCUIApplication {
-        let stopped = try await mock("stop-turns", ["profile": "researcher"])
-        XCTAssertEqual(stopped, 200, "Research Buddy's turn didn't stop (restart the mock after pulling)")
+    private func launch(_ arguments: [String], profile: String = "researcher") async throws -> XCUIApplication {
+        let stopped = try await mock("stop-turns", ["profile": profile])
+        XCTAssertEqual(stopped, 200, "the Bot's turn didn't stop (restart the mock after pulling)")
         let bundle = Bundle(for: RequestCardUITests.self)
         func setting(_ key: String, _ fallback: String) -> String {
             (bundle.object(forInfoDictionaryKey: key) as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fallback
@@ -280,7 +423,7 @@ final class RequestCardUITests: XCTestCase {
             "-HERMES_BOOTSTRAP_URL", setting("HermesMockGateway", "http://127.0.0.1:18642"),
             "-HERMES_BOOTSTRAP_KEY", "dev-key-0123456789abcdef",
             "-HERMES_BOOTSTRAP_BACKEND", setting("HermesMockBackend", "http://127.0.0.1:19119"),
-            "-HERMES_TIPS", "hide", "-HERMES_WHATS_NEW", "NO",
+            "-HERMES_TIPS", "hide", "-HERMES_WHATS_NEW", "NO", "-HERMES_PASTEBOARD", "none",
             // One message, and no notifications ask over the chat.
             "-HERMES_SEND_HERE_ROUNDS", "1", "-push.primeDeclines", "2",
         ] + arguments

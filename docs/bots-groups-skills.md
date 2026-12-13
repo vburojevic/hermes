@@ -130,6 +130,10 @@ seen starts its own turn ([chat.md](chat.md) §4c).
 
 ### 1.2 The roster, the grid and unread
 
+- **Filters:** the sidebar's filter button narrows the Bots list to Unread, Needs You or Running,
+  its own choice apart from Chats' ([inbox.md](inbox.md) §5a). It covers visible Bots and group
+  chats; a Bot whose background worker beat counts as Running. Under Needs You a Bot's row opens
+  what it waits on, and a one-time approval or a simple question can be answered there.
 - **Order:** pinned first, then by the row's time, then by title. The row's time is its last
   line's message ([inbox.md](inbox.md) §2, `RowTime`): the Bot Chat's newest message, else its
   activity until that's read, else when the Bot was made. A routine's run in a session of its own,
