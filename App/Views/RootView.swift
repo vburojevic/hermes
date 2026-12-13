@@ -934,7 +934,8 @@ struct MainView: View {
     }
 
     private func reopen(_ stored: String) {
-        guard let item = SidebarItem(storedValue: stored) else { return }
+        // A notice or link tapped while the app started wins over where the window was.
+        guard !workspace.keepsOutsideChoice, let item = SidebarItem(storedValue: stored) else { return }
         if case .project = item { workspace.sidebarMode = .chats }
         workspace.openAtLaunch(item, pushed: !(horizontalSizeClass == .compact && storedOnList))
     }

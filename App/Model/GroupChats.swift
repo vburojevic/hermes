@@ -15,6 +15,9 @@ import AppKit
 @Observable
 final class GroupRooms {
     private(set) var rooms: [GroupRoom] = []
+    /// The gateway's room list has been read at least once, so a room it doesn't hold isn't one
+    /// still on its way (a notice tapped as the app starts waits for this, `docs/notifications.md` §3).
+    @ObservationIgnored private(set) var hasListed = false
     /// What the gateway said about rooms (`groups.capabilities.driver`), and what each roster poll
     /// reads for them (`docs/bots-groups-skills.md` §2).
     private(set) var availability = GroupRoomsAvailability()
@@ -86,6 +89,7 @@ final class GroupRooms {
         let next = availability.rooms(shown: rooms, listed: listed)
         if next != rooms { rooms = next }
         guard listed != nil else { return }
+        hasListed = true
         await countUnread()
         await readLines()
     }

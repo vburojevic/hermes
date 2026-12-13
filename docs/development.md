@@ -765,6 +765,8 @@ stores it and refuses the turn as it runs instead (the `error` event shape). `PO
 as a tap would, and `-HERMES_PUSH_OPEN chatreply:<profile>:<session>` one about that chat, tagged
 with that profile, 8 s after launch (`chatreply:researcher:api_1760_welcome` is a chat the list
 holds; on the Mac it goes through what a click on the Mac's own notification runs).
+`-HERMES_PUSH_OPEN roomreply:<room>` opens a member's message in that group chat 8 s after launch
+(`roomreply:launch-crew`; with the backend's `--cold-start 22` it comes before `groups.list` answers).
 `-HERMES_PUSH_STATE <states>` (comma-separated, [errors.md](errors.md) §12-13) seeds the push
 states a simulator or a Mac can't reach by itself: `authorized` reads notifications as on (a
 simulator that gets no push address from Apple uses a stand-in, which the mock relay's simctl

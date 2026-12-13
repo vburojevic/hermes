@@ -169,6 +169,10 @@ final class PushCenter {
     @ObservationIgnored private var openAskedAt = Date.distantPast
     #endif
     @ObservationIgnored private var pendingResponses: [PushResponder.Response] = []
+    /// The tap or link still waiting for its gateway's lists, and its generation: a newer one
+    /// replaces it (`show(_:in:)`).
+    @ObservationIgnored private var pendingRoute: Task<Void, Never>?
+    @ObservationIgnored private var routeGeneration = 0
     @ObservationIgnored private(set) var activities: AnyObject?
     /// Per gateway: the pending sweep of read chats' notifications, and reads on their way to the
     /// plugin with the flush that sends them (`PushCenter+Reading`).
@@ -1174,32 +1178,63 @@ final class PushCenter {
 
     // MARK: - Opening
 
-    /// Shows the chat (or room, or Tasks) a notice is about.
+    /// Shows the chat (or room, or Tasks) a notice is about, on the gateway it's from. A notice
+    /// from a gateway the app can't tell opens nothing, rather than a chat on another gateway.
     func open(_ notice: PushNotice) {
         guard let model else { return }
-        let appID = shared.gateway(notice.gateway?.id)?.appID ?? model.selectedBotID
-        guard let appID, let workspace = model.workspaces[appID] else { return }
+        guard let appID = openingGateway(of: notice), let workspace = model.workspaces[appID] else {
+            // A newer tap still wins over an older one waiting for its lists.
+            cancelRoute()
+            return
+        }
         model.select(appID)
         show(notice, in: workspace)
     }
 
-    /// Opens what a notice names in its gateway (`NoticeRouting`), for a push here and for the
-    /// Mac's own notifications.
+    /// The gateway a tap opens a notice in (`NoticeGateway`): the relay's installation id, or the
+    /// app's own id on the Mac's notifications.
+    func openingGateway(of notice: PushNotice) -> UUID? {
+        guard let model else { return nil }
+        return NoticeGateway.resolve(
+            notice.gateway?.id,
+            installations: shared.gateways.mapValues(\.appID),
+            workspaces: Set(model.workspaces.keys),
+            selected: model.selectedBotID
+        )
+    }
+
+    /// Opens what a notice names in its gateway (`NoticeRouting.step`), for a push here and for
+    /// the Mac's own notifications. A chat the app knows opens at once. A tap that comes before
+    /// the gateway's lists (the app launching, or reconnecting as it comes back) waits for them,
+    /// longer while the gateway is still connecting, so it opens the right Bot or room late
+    /// rather than the chat list with an error. The device's copies can miss a Bot or a chat made
+    /// since, so it's the gateway's lists that are waited for. Only the newest tap or link opens.
     func show(_ notice: PushNotice, in workspace: BotWorkspace) {
-        let loading = { workspace.roster.map { !$0.hasLiveList } == true || !workspace.hasFetchedSessions }
-        guard NoticeRouting.chat(of: notice) != nil, loading() else {
-            return go(to: routing(in: workspace).destination(for: notice), notice, in: workspace)
+        let generation = beginRoute(in: workspace)
+        if case .go(let destination) = nextStep(for: notice, in: workspace, waited: false) {
+            return go(to: destination, notice, in: workspace)
         }
-        // A tap that launched the app can come before the Bots and the chats have loaded: a
-        // moment for them, since a Bot's own chat opens the Bot and a listed chat opens itself.
-        // The device's copies can miss a Bot or a chat made since, so it's the gateway's lists
-        // that are waited for.
-        Task { [weak self] in
-            for _ in 0..<20 where loading() {
-                try? await Task.sleep(for: .milliseconds(250))
+        let started = ContinuousClock.now
+        pendingRoute = Task { [weak self] in
+            while let self, self.isCurrentRoute(generation) {
+                let waited = !self.readiness(in: workspace).keepsWaiting(after: .now - started)
+                switch self.nextStep(for: notice, in: workspace, waited: waited) {
+                case .go(let destination):
+                    return self.go(to: destination, notice, in: workspace)
+                case .wait:
+                    try? await Task.sleep(for: .milliseconds(250))
+                case .lookUp(let chat, let bot):
+                    let found = await Self.holds(chat, client: workspace.client)
+                    guard self.isCurrentRoute(generation) else { return }
+                    if found == nil, NoticeReadiness.asksAgain(after: .now - started) {
+                        // Not reachable yet (a reconnect, or a dead socket that still reads
+                        // online after a wake): asked again for as long as a reconnect is waited for.
+                        try? await Task.sleep(for: .seconds(1))
+                        continue
+                    }
+                    return self.go(to: NoticeRouting.lookedUp(chat, bot: bot, found: found), notice, in: workspace)
+                }
             }
-            guard let self else { return }
-            self.go(to: self.routing(in: workspace).destination(for: notice), notice, in: workspace)
         }
     }
 
@@ -1208,13 +1243,81 @@ final class PushCenter {
     /// other lands on the chat list. It only shows the chat: nothing is sent, answered or fetched
     /// for it, and no draft changes.
     func show(_ link: ChatLink, in workspace: BotWorkspace) {
-        let loading = { workspace.roster.map { !$0.hasLiveList } == true || !workspace.hasFetchedSessions }
-        guard loading() else { return open(link, in: workspace) }
-        Task { [weak self] in
-            for _ in 0..<20 where loading() {
+        let generation = beginRoute(in: workspace)
+        let listed = { (readiness: NoticeReadiness) in readiness.chatsListed && readiness.botsListed }
+        guard routing(in: workspace).knownChat(link.session) == nil, !listed(readiness(in: workspace)) else {
+            return open(link, in: workspace)
+        }
+        let started = ContinuousClock.now
+        pendingRoute = Task { [weak self] in
+            while let self, self.isCurrentRoute(generation) {
+                let readiness = self.readiness(in: workspace)
+                if self.routing(in: workspace).knownChat(link.session) != nil || listed(readiness)
+                    || !readiness.keepsWaiting(after: .now - started) {
+                    return self.open(link, in: workspace)
+                }
                 try? await Task.sleep(for: .milliseconds(250))
             }
-            self?.open(link, in: workspace)
+        }
+    }
+
+    /// A newer tap or link replaces the one still waiting (`docs/notifications.md` §3): its
+    /// generation is the one a waiting route checks before it opens anything.
+    private func beginRoute(in workspace: BotWorkspace) -> Int {
+        cancelRoute()
+        workspace.openedFromOutside()
+        return routeGeneration
+    }
+
+    private func cancelRoute() {
+        pendingRoute?.cancel()
+        pendingRoute = nil
+        routeGeneration += 1
+    }
+
+    private func isCurrentRoute(_ generation: Int) -> Bool {
+        generation == routeGeneration && !Task.isCancelled
+    }
+
+    private func nextStep(for notice: PushNotice, in workspace: BotWorkspace, waited: Bool) -> NoticeStep {
+        let bots = Set(shared.botNames(gateway: workspace.id).keys).union(workspace.roster?.profiles.map(\.name) ?? [])
+        return routing(in: workspace).step(for: notice, readiness: readiness(in: workspace), bots: bots, waited: waited)
+    }
+
+    /// How far this gateway's lists are in, for a tap that came before them.
+    func readiness(in workspace: BotWorkspace) -> NoticeReadiness {
+        let roster = workspace.roster
+        let gateway: NoticeConnection = switch workspace.connection {
+        case .idle: .idle
+        case .connecting: .connecting
+        case .online: .online(listed: true)
+        case .failed(let error): .failed(retrying: error.keepsChecking && workspace.keepsConnected)
+        }
+        let botMode: NoticeConnection? = switch roster?.state {
+        case nil: nil
+        case .idle?: .idle
+        case .connecting?: .connecting
+        case .online?: .online(listed: roster?.hasLiveList == true)
+        case .signInRequired?, .failed?: .failed(retrying: false)
+        }
+        return NoticeReadiness(
+            chatsListed: workspace.hasFetchedSessions,
+            botsListed: roster?.hasLiveList ?? true,
+            roomsListed: roster.map { $0.groupRooms.hasListed } ?? true,
+            connecting: NoticeReadiness.isConnecting(gateway: gateway, botMode: botMode)
+        )
+    }
+
+    /// Whether the gateway holds a chat (`GET /api/sessions/{id}`): nil when it couldn't say.
+    private static func holds(_ chat: String, client: HermesClient?) async -> Bool? {
+        guard let client else { return nil }
+        do {
+            _ = try await client.session(id: chat)
+            return true
+        } catch HermesError.notFound {
+            return false
+        } catch {
+            return nil
         }
     }
 

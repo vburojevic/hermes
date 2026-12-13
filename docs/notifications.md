@@ -575,9 +575,26 @@ Rules:
   and any other chat opens that chat, by its place in the list or, when the list doesn't hold it
   yet, by its id. The plugin tags a reply with the profile that ran it, so a gateway that runs
   under a profile tags every chat it has, and nothing tells the app which profile that is when
-  its address isn't a `/p/<name>` one. A Bot's reply that names no chat opens the Bot. A tap that
-  launches the app waits up to 5 s for the gateway's Bots and chats (not the copies on the
-  device) before it decides.
+  its address isn't a `/p/<name>` one. A Bot's reply that names no chat opens the Bot. A room's
+  notice opens that room, never one of its members' chats.
+- The tap opens on the gateway the notice is from (`NoticeGateway`): the relay installation whose
+  key opened it, or the app's own gateway id on the Mac's notifications. A notice that names no
+  gateway takes the installation whose key opened it, so it never falls back to the gateway the
+  window shows. One the app can't place among several gateways opens nothing.
+- A tap that comes before the gateway's lists (the app launching, or reconnecting as it comes
+  back from the background) waits for them before it decides (`NoticeRouting.step`), never for
+  the copies on the device: a chat waits for the Bots and the chat list, a room for the room list.
+  It waits 5 s, and up to 30 s while the gateway or Bot Mode is still connecting
+  (`NoticeReadiness`), so it opens late rather than on the chat list with an error. A failure the
+  app is retrying by itself counts as connecting: right after a wake the first connect often
+  fails before the network is back. A chat neither list holds whose notice names a Bot (a Bot's
+  scheduled job, or a chat begun since) is looked up on the gateway (`GET /api/sessions/{id}`):
+  one the gateway holds opens in Chats, and one it answers `session_not_found` for is that Bot's,
+  so the Bot opens. A gateway that doesn't answer is asked again each second for up to 30 s, even
+  while it still reads online, since its socket can be dead until the next check.
+- Only the newest tap or chat link opens: one still waiting is dropped when another comes in. A
+  window that restores where it was (the Mac does that after the window appears) leaves what a
+  tap chose in place.
 - A reply or message it opens is fetched at once (`ConversationModel.notificationOpened`), not
   when the roster next notices the chat moved: on a busy Mac that waited for the socket, then
   `profiles.list`, then the whole page. Until the newest row is Hermes's, stored no earlier than
@@ -659,10 +676,11 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
   `hermesapp-dev` in Debug builds), and the app reads it beside the Board link. A Bot's own chat
   opens as its Bot Chat, any other chat the list holds opens in Chats, switching the window to that
   gateway first. The link only shows a chat: it never sends, answers, approves or starts anything,
-  and the app ignores whatever else it carries. An unknown gateway, or a chat the gateway's Bots
-  and chat list don't hold (once both have loaded), lands on the chat list and changes nothing
-  else: on iPhone the list comes back over what was open, and on iPad and Mac a sidebar put away
-  comes out beside it.
+  and the app ignores whatever else it carries. A tap before the lists load waits for them as a
+  notice's does (§3), and a newer tap or notice replaces it. An unknown gateway, or a chat the
+  gateway's Bots and chat list don't hold (once both have loaded), lands on the chat list and
+  changes nothing else: on iPhone the list comes back over what was open, and on iPad and Mac a
+  sidebar put away comes out beside it.
 - Toggle: Settings → Notifications → Live Activity.
 
 ### 4.1 Helpers

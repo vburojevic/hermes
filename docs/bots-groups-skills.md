@@ -372,7 +372,10 @@ settling and renames never move the time. An open room's poll hands the newest m
 the same line, so whichever reads first, the newer message stays. "Needs you" shows only for rooms
 opened since the app started (their chat model reads `groups.state`). Notifications for room
 messages, all or only those that mention the person, are sent by the gateway plugin
-([notifications.md](notifications.md)).
+([notifications.md](notifications.md)). Tapping one opens that room on its gateway, never a
+member's Bot Chat or another room that shares members; a tap that comes before `groups.list` has
+answered waits for it (up to 30 s while Bot Mode connects) rather than showing "Group chat not
+found" ([notifications.md](notifications.md) §3).
 
 ### What the app does about members, the lead and pausing
 

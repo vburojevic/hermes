@@ -280,6 +280,23 @@ import Testing
         #expect(PushShared.open(try legacy.seal(notice(claiming: "inst_gone")), gateways: gateways, keys: keys, legacy: legacy) == nil)
     }
 
+    /// A notice that names no gateway (an unregistered or older plugin) is still from the gateway
+    /// whose key opened it, so a tap opens it there, not on whichever gateway is on screen.
+    @Test func aNoticeNamingNoGatewayTakesTheOneWhoseKeyOpensIt() throws {
+        let home = PushShared.Gateway(appID: UUID(), name: "Home Server", slot: 0)
+        let studio = PushShared.Gateway(appID: UUID(), name: "Studio Mac", slot: 1)
+        let gateways = ["inst_home": home, "inst_studio": studio]
+        let homeKey = PushDeviceKey(), studioKey = PushDeviceKey()
+        let keys = ["inst_home": homeKey, "inst_studio": studioKey]
+        var unnamed = PushNotice(kind: .reply, id: "n1", thread: "sess_1", sessionID: "sess_1")
+        let opened = PushShared.open(try studioKey.seal(unnamed), gateways: gateways, keys: keys, legacy: nil)
+        #expect(opened?.gateway == studio)
+        #expect(opened?.notice.gateway == .init(id: "inst_studio", name: "Studio Mac"))
+        unnamed.gateway = .init(id: "", name: "studio.local")
+        let named = PushShared.open(try studioKey.seal(unnamed), gateways: gateways, keys: keys, legacy: nil)
+        #expect(named?.notice.gateway == .init(id: "inst_studio", name: "studio.local"))
+    }
+
     @Test func sharedStoreSumsOpenRequestsAndAssignsSlots() {
         let shared = PushShared(suiteName: "push-tests-\(UUID().uuidString)")
         let home = UUID(), vps = UUID()
