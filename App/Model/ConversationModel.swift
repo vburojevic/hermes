@@ -406,6 +406,8 @@ final class ConversationModel: Identifiable {
     /// Messages waiting for the turn to end (Send Next), oldest first. Kept on the device per chat.
     private(set) var queue: [QueuedFollowUp] = [] {
         didSet {
+            // Undo ends with the next change to the queue (`UpNextRemoval`, docs/follow-ups.md §4b).
+            if let removedQueued, !removedQueued.holds(in: queue) { endRemovedQueued() }
             guard queue != oldValue, let queueKey else { return }
             FollowUpQueueStore.save(queue, key: queueKey)
         }
@@ -457,13 +459,19 @@ final class ConversationModel: Identifiable {
     /// it (`adopt`). The stored transcript replaces them when the turn ends.
     private(set) var redirectedParts: [TranscriptItem] = []
 
-    /// The queued message being edited in the field: where it goes back, and how it was.
+    /// The queued message being edited in the field, as it was. Its row stays in its place in Up
+    /// Next, marked Editing, and the queue never sends it until the edit ends
+    /// (`docs/follow-ups.md` §4b).
     private(set) var editingQueued: EditingQueued?
 
     struct EditingQueued: Equatable {
         let original: QueuedFollowUp
-        let index: Int
     }
+
+    /// The message just removed from Up Next, while its place offers Undo: for
+    /// `UpNext.undoWindow`, or until the queue changes (`docs/follow-ups.md` §4b).
+    private(set) var removedQueued: UpNextRemoval<QueuedFollowUp>?
+    @ObservationIgnored private var removedQueuedExpiry: Task<Void, Never>?
 
     /// What the gateway holds for the next turn, read-only in the tray ("on Studio Mac").
     var gatewayName: String {
@@ -518,6 +526,8 @@ final class ConversationModel: Identifiable {
     /// Something was queued after Stop, with Send: the person wants it sent once the stopped
     /// turn ends, so the queue doesn't wait (`docs/chat.md` §4b).
     @ObservationIgnored private var sendsAfterStop = false
+    /// Resume was tapped while the stopped turn still held the chat: its rule runs when it ends.
+    @ObservationIgnored private var resumesAfterStop = false
     /// Hermes refused a message because another of its processes holds this chat (`waitForChat`):
     /// Up Next waits for it, and says so.
     private(set) var waitsForChat = false
@@ -530,7 +540,7 @@ final class ConversationModel: Identifiable {
 
     /// What Up Next says it waits for, in its header (`UpNextWait`, `docs/follow-ups.md` §4).
     var upNextWait: UpNextWait {
-        UpNextWait.of(isEditing: editingQueued != nil, waitsForChat: waitsForChat,
+        UpNextWait.of(isEditing: editingQueued != nil, paused: queuePaused && !queue.isEmpty, waitsForChat: waitsForChat,
                       turnHoldsChat: isWorking || isFinishing || isBotTurnOpen || isStopping, reachable: isReachable,
                       heldOnGateway: !gatewayHeld.isEmpty || waitingOnGateway > 0, allHeld: !queue.isEmpty && queue.allSatisfy(\.isHeld))
     }
@@ -3286,15 +3296,17 @@ final class ConversationModel: Identifiable {
             id: editingQueued?.original.id ?? UUID(), text: parts.body, parts: parts.hasStructure ? parts : nil,
             skills: parts.skills, images: images, files: documents
         )
-        if let editing = editingQueued {
+        if editingQueued != nil {
             editingQueued = nil
             restoreStashedDraft()
             if picked == .sendNext {
-                queue.insert(item, at: min(editing.index, queue.count))
+                // Saved in its own place, so its number stays (§4b).
+                queue = UpNext.saving(item, in: queue)
                 drainQueueIfIdle()
                 return
             }
-            // Picked another mode while editing: it goes now, that way, instead.
+            // Picked another mode while editing: it goes now, that way, instead, and leaves Up Next.
+            queue.removeAll { $0.id == item.id }
         }
         switch picked {
         case .sendNext where route == .message(.approvalFirst):
@@ -3819,14 +3831,37 @@ final class ConversationModel: Identifiable {
                                reachable: isReachable, paused: queuePaused, waitsForChat: waitsForChat,
                                expectsGatewayTurn: !expectedFromGateway.isEmpty, sendsOnLoad: sendOnLoad != nil,
                                opened: openedSinceLaunch || !(afterLoad || keptFromRelaunch))
-        guard let first = UpNext.next(in: queue, chat: chat, isHeld: \.isHeld) else { return }
+        guard let first = UpNext.next(in: queue, chat: chat, isHeld: \.isHeld, isEditing: isBeingEdited) else { return }
         sendQueued(first)
+    }
+
+    /// The queued message is in the field: the queue skips it until the edit ends.
+    func isBeingEdited(_ item: QueuedFollowUp) -> Bool {
+        editingQueued?.original.id == item.id
+    }
+
+    /// What a queued row offers: nothing while it's edited, Remove only while Stop pauses Up Next
+    /// (`UpNextRowActions`, `docs/follow-ups.md` §4b, §4c).
+    func rowActions(for item: QueuedFollowUp) -> UpNextRowActions {
+        UpNextRowActions.of(beingEdited: isBeingEdited(item), paused: queuePaused)
+    }
+
+    /// A queued message's number in the tray (`UpNext.number`); nil once it has left the queue.
+    func queuedNumber(of id: QueuedFollowUp.ID) -> Int? {
+        queue.firstIndex { $0.id == id }.map {
+            UpNext.number(at: $0, gatewayHeld: gatewayQueued.count, removedAt: removedQueued?.index)
+        }
+    }
+
+    /// The number a removed message had, for its place in the tray ("Message 2 removed").
+    func removedNumber(_ removal: UpNextRemoval<QueuedFollowUp>) -> Int {
+        UpNext.number(at: removal.index, gatewayHeld: gatewayQueued.count)
     }
 
     /// Sends a queued message now, as the next turn (`prompt.submit {queued: true}`: the gateway
     /// never makes it a steer).
     func sendQueued(_ item: QueuedFollowUp) {
-        guard !isWorking, !isFinishing, !isBotTurnOpen else { return }
+        guard !isWorking, !isFinishing, !isBotTurnOpen, !isBeingEdited(item) else { return }
         captionsByText[item.text] = .fromQueue
         // The tray gives up the message as it appears in the chat, in one movement.
         animateRows {
@@ -3837,32 +3872,87 @@ final class ConversationModel: Identifiable {
     }
 
     func moveQueued(fromOffsets source: IndexSet, toOffset destination: Int) {
+        guard !queuePaused, !source.contains(where: { queue.indices.contains($0) && isBeingEdited(queue[$0]) }) else { return }
         queue.move(fromOffsets: source, toOffset: destination)
     }
 
     /// VoiceOver's "Move up" / "Move down".
     func moveQueued(_ item: QueuedFollowUp, by offset: Int) {
-        guard let index = queue.firstIndex(where: { $0.id == item.id }) else { return }
+        guard rowActions(for: item).reorder, let index = queue.firstIndex(where: { $0.id == item.id }) else { return }
         let target = index + offset
         guard queue.indices.contains(target) else { return }
         queue.swapAt(index, target)
     }
 
     func moveQueuedToTop(_ item: QueuedFollowUp) {
-        guard let index = queue.firstIndex(where: { $0.id == item.id }), index > 0 else { return }
+        guard rowActions(for: item).reorder, let index = queue.firstIndex(where: { $0.id == item.id }), index > 0 else { return }
         queue.insert(queue.remove(at: index), at: 0)
     }
 
+    /// Remove on a queued row: it leaves at once, and its place offers Undo for a few seconds
+    /// (`docs/follow-ups.md` §4b). A message that already started sending is gone from the queue,
+    /// so there's nothing to remove or undo; the one being edited isn't offered Remove.
     func removeQueued(_ item: QueuedFollowUp) {
-        queue.removeAll { $0.id == item.id }
+        guard rowActions(for: item).remove else { return }
+        var left = queue
+        guard let removal = UpNextRemoval.remove(item.id, from: &left) else { return }
+        animateRows { queue = left }
+        removedQueued = removal
+        removedQueuedExpiry?.cancel()
+        removedQueuedExpiry = Task { [weak self] in
+            try? await Task.sleep(for: UpNext.undoWindow)
+            guard !Task.isCancelled, let self, self.removedQueued == removal else { return }
+            self.animateRows { self.endRemovedQueued() }
+        }
+    }
+
+    /// Undo on a removed message's place, or ⌘Z: it goes back where it was, if the queue hasn't
+    /// changed since.
+    func undoRemoveQueued() {
+        guard let removal = removedQueued else { return }
+        var restored = queue
+        guard removal.undo(in: &restored) else {
+            endRemovedQueued()
+            return
+        }
+        endRemovedQueued()
+        animateRows { queue = restored }
+    }
+
+    private func endRemovedQueued() {
+        removedQueued = nil
+        removedQueuedExpiry?.cancel()
+        removedQueuedExpiry = nil
     }
 
     func clearQueue() {
+        if editingQueued != nil { cancelEditingQueued() }
+        endRemovedQueued()
         queue = []
+    }
+
+    /// Resume on Up Next paused after Stop (§4c): the first message goes now, or, while the
+    /// stopped turn still settles, as soon as it has.
+    func resumeQueue() {
+        guard queuePaused else { return }
+        queuePaused = false
+        resumeFirst(turnHoldsChat: isWorking || isFinishing || isBotTurnOpen || isStopping)
+    }
+
+    /// Resume's one rule (`UpNext.resume`), when it's tapped and again when the stopped turn it
+    /// waited for ends: the first message goes as an empty-field Send would send it.
+    private func resumeFirst(turnHoldsChat: Bool) {
+        switch UpNext.resume(queue, turnHoldsChat: turnHoldsChat, reachable: isReachable, waitsForChat: waitsForChat,
+                             isEditing: isBeingEdited) {
+        case .send(let first): sendQueued(first)
+        case .whenTurnEnds: resumesAfterStop = true
+        case .lift: drainQueueIfIdle()
+        }
     }
 
     /// Steer Now: a queued message goes into the running turn as a steer.
     func steerNow(_ item: QueuedFollowUp) {
+        guard rowActions(for: item).sendNow else { return }
         guard isWorking else {
             sendQueued(item)
             return
@@ -3875,31 +3965,32 @@ final class ConversationModel: Identifiable {
         }
     }
 
-    /// Tapping a queued message puts it in the field; it leaves the queue until Send puts it back.
+    /// Edit on a queued row puts the message in the field; its row stays in its place, marked
+    /// Editing, and Send saves it there (§4b). Editing another row first puts this one back
+    /// unchanged. A message that already started sending is no longer in the queue to edit.
     func editQueued(_ item: QueuedFollowUp) {
+        guard rowActions(for: item).edit else { return }
         if editingQueued != nil { cancelEditingQueued() }
-        guard let index = queue.firstIndex(where: { $0.id == item.id }) else { return }
+        guard let current = queue.first(where: { $0.id == item.id }) else { return }
         if hasDraftText || !replyingTo.isEmpty { stashedDraft = (draft, draftReferences, replyingTo) }
-        queue.remove(at: index)
-        editingQueued = EditingQueued(original: item, index: index)
+        editingQueued = EditingQueued(original: current)
         draftCommand = nil
         // Its quotes go back in the bar and its own words in the field; Send puts them together
         // again.
-        let opened = openQuoted(item.text)
-        let shift = item.text.utf16.count - opened.message.utf16.count
+        let opened = openQuoted(current.text)
+        let shift = current.text.utf16.count - opened.message.utf16.count
         replyingTo = opened.draft
         draft = opened.message
-        draftReferences = MessageParts.valid((item.parts?.references ?? []).map { var moved = $0; moved.location -= shift; return moved }, in: opened.message)
-        attachments = item.images
-        files = item.files
-        skills = item.skills
+        draftReferences = MessageParts.valid((current.parts?.references ?? []).map { var moved = $0; moved.location -= shift; return moved }, in: opened.message)
+        attachments = current.images
+        files = current.files
+        skills = current.skills
     }
 
-    /// The strip's close button: the message goes back as it was.
+    /// The strip's ✕, or Escape: the message stays as it was, and the draft from before comes back.
     func cancelEditingQueued() {
-        guard let editing = editingQueued else { return }
+        guard editingQueued != nil else { return }
         editingQueued = nil
-        queue.insert(editing.original, at: min(editing.index, queue.count))
         draft = ""
         draftReferences = []
         replyingTo.removeAll()
@@ -4024,6 +4115,7 @@ final class ConversationModel: Identifiable {
         armedSteers = []
         queuePaused = false
         sendsAfterStop = false
+        resumesAfterStop = false
         // A turn still being recovered is over, as far as Hermes stored it: one moving thing per place.
         if heldOver?.endUnheard == true {
             storedReplyWait?.cancel()
@@ -4830,13 +4922,20 @@ final class ConversationModel: Identifiable {
         } else {
             workspace?.turnFinished(in: self)
         }
+        let resumes = resumesAfterStop
+        resumesAfterStop = false
         if !queue.isEmpty {
-            // Stop leaves the queue for a Send, unless one was pressed since.
-            if stoppedByUser { queuePaused = !sendsAfterStop }
+            // Stop leaves the queue for a Send, unless one was pressed since, or Resume.
+            if stoppedByUser { queuePaused = !(sendsAfterStop || resumes) }
             Task { @MainActor in
                 // After the gateway has settled the turn.
                 try? await Task.sleep(for: .milliseconds(300))
-                self.drainQueueIfIdle()
+                if resumes {
+                    let holds = self.isWorking || self.isFinishing || self.isBotTurnOpen || self.nextTurn.isHolding
+                    self.resumeFirst(turnHoldsChat: holds)
+                } else {
+                    self.drainQueueIfIdle()
+                }
             }
         }
     }
@@ -5179,7 +5278,8 @@ final class ConversationModel: Identifiable {
         var message = QueuedFollowUp(text: draft, images: attachments, files: files)
         if let id = refusedNotice?.heldItemID, let held = queue.first(where: { $0.id == id }) {
             message = held
-            removeQueued(held)
+            if isBeingEdited(held) { cancelEditingQueued() }
+            queue.removeAll { $0.id == held.id }
         } else {
             draft = ""
             attachments = []
@@ -5201,6 +5301,7 @@ final class ConversationModel: Identifiable {
         isStopping = true
         queuePaused = true
         sendsAfterStop = false
+        resumesAfterStop = false
         // The prompt already left: it may be with Hermes, so the turn is stopped there; the bubble
         // no longer says it waits. (Before it left, Stop gives the message back: `restoreDraft`.)
         if turnGate.sent || live.runID != nil { endDelivery() }
@@ -5409,6 +5510,7 @@ final class ConversationModel: Identifiable {
         runStatusWatch?.cancel()
         stopGiveBack?.cancel()
         droppedGiveBack?.cancel()
+        removedQueuedExpiry?.cancel()
         steerNoWord.values.forEach { $0.cancel() }
         steerNoWord = [:]
         queuedCause.values.forEach { $0.cancel() }

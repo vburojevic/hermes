@@ -21,8 +21,10 @@ Chats), or the gateway's API server. Several controls only exist on the first.
 One floating Liquid Glass panel (regular glass, corner radius 28 at the default text size, see
 below). Top to bottom, each row appears only when it has content:
 
-1. The queue tray (Send Next, [follow-ups.md](follow-ups.md) §4)
-2. A strip for what the field is doing: editing a queued message (`composerQueueEditing`),
+1. The queue tray (Send Next, [follow-ups.md](follow-ups.md) §4), with Edit and Remove on each
+   row (§4b) and paused after Stop (§4c)
+2. A strip for what the field is doing: editing a queued message ("Editing message 2 in Up Next ·
+   Send saves it", `composerQueueEditing`; ✕ or Escape cancels the edit),
    steering a helper (`helperSteer`), Edit and Resend ("Editing · goes in a new chat; this one stays",
    `composerEditing`), or a message given back by Undo ("Undone · your message is back to edit")
 3. Image thumbnails
@@ -119,7 +121,7 @@ Offline, the panel dims to half opacity and +, Dictate and the trailing button a
 | Picking a command that takes an argument | Command mode: command pill, argument placeholder, hint line; Send disabled until the argument is there (`composerCommand`) | on Send: the app's own handling, or `slash.exec` / `command.dispatch` |
 | Typing `@`, picking a Bot or path | A query capsule, then an atomic pill inline (`composerReferences`) | `complete.path {word, session_id}` for files (debounced, up to 12 items); the roster for Bots |
 | Mode chip (turn running, field has content) | How Send delivers this message: Steer, Redirect, Send Next, Ask Aside, Run in Background (`FollowUps.modeMenu`) | `session.steer`, `session.redirect`, `prompt.submit {queued: true}` at turn end, `prompt.btw`, `prompt.background`; [follow-ups.md](follow-ups.md) |
-| Queue tray | Messages waiting for the turn to end; reorder, edit, Steer Now, Remove | held by the app, sent one per turn |
+| Queue tray | Messages waiting for the turn to end; Edit and Remove on each row (Remove only while paused after Stop), reorder, Steer Now, Undo after Remove | held by the app, sent one per turn; Edit and Remove make no gateway call ([follow-ups.md](follow-ups.md) §4b, §4c) |
 
 Over the gateway protocol, Send also sets the chat's model and reasoning effort on its session when
 they changed (`config.set` with `key: "model"`, value `"<model> --provider <provider>"`, and
