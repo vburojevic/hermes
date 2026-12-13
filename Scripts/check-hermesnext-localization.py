@@ -66,4 +66,13 @@ if __name__ == "__main__":
         ov_t, ov_m = validate(overlay_data)
         translated += ov_t
         missing += ov_m
-    print(f"Reviewed Chinese catalog: {translated} translated, {missing} missing/unfinished; missing translations are allowed.")
+    extra_count = 0
+    for extra_json in sorted((ROOT / "Customizations/Localization").glob("zh-Hans-*.json")):
+        mapping = json.loads(extra_json.read_text(), object_pairs_hook=unique)
+        for key, value in mapping.items():
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"Empty or invalid translation in {extra_json.name}: {key!r}")
+            if signature(key) != signature(value):
+                raise ValueError(f"Format argument mismatch in {extra_json.name}: {key!r}")
+            extra_count += 1
+    print(f"Reviewed Chinese catalog: {translated} translated, {missing} missing/unfinished, {extra_count} extra zh-Hans JSON entries validated; missing translations are allowed.")

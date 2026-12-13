@@ -55,4 +55,11 @@ if stability_test.is_file():
 if stability_apply.is_file():
     subprocess.run([sys.executable, str(stability_apply), "--report", str(root / ".hermesnext-stability-report.json")], check=True)
 
+voice_test = root / "Scripts/test-hermesnext-voice-overlays.py"
+voice_apply = root / "Scripts/apply-hermesnext-voice-overlays.py"
+if voice_test.is_file():
+    subprocess.run([sys.executable, str(voice_test)], check=True)
+if voice_apply.is_file():
+    subprocess.run([sys.executable, str(voice_apply), "--report", str(root / ".hermesnext-voice-report.json")], check=True)
+
 print("HermesNext build", build, "prepared; upstream source remains unchanged in Git.")
