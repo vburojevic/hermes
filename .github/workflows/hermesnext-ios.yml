@@ -143,9 +143,12 @@ jobs:
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/hermesnext-packages"
       - name: Restore unchanged input timestamps for incremental build
         if: env.HERMES_BUILD_MODE == 'incremental'
+        env:
+          DD_CACHE_MATCH: ${{ steps.dd_cache.outputs.cache-matched-key }}
+          DD_CACHE_OUTCOME: ${{ steps.dd_cache.outcome }}
         run: |
           python3 - <<'PY'
-          import hashlib, json, os, pathlib
+          import hashlib, json, os, pathlib, re, shutil
 
           root = pathlib.Path.cwd()
           manifest_path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "hermesnext-mtime-manifest.json"
@@ -157,19 +160,41 @@ jobs:
                   if not base.is_dir():
                       continue
                   for p in base.rglob("*"):
-                      if p.is_file() and ".git" not in p.parts:
+                      if not p.is_symlink() and p.is_file() and not {".git", ".build", "xcuserdata"}.intersection(p.parts):
                           yield p
               for single in ("project.yml", "Hermes.xcodeproj/project.pbxproj"):
                   p = root / single
                   if p.is_file():
                       yield p
 
-          previous = {}
-          if dd_path.is_dir() and manifest_path.is_file():
-              try:
-                  previous = json.loads(manifest_path.read_text(encoding="utf-8"))
-              except Exception:
-                  previous = {}
+          def load_cache():
+              if os.environ["DD_CACHE_OUTCOME"] != "success" or not os.environ["DD_CACHE_MATCH"]:
+                  raise ValueError("no complete cache restore")
+              if not dd_path.is_dir() or dd_path.is_symlink() or manifest_path.is_symlink():
+                  raise ValueError("invalid cache paths")
+              previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+              if not isinstance(previous, dict) or not previous:
+                  raise ValueError("invalid manifest")
+              if previous.keys() - {p.relative_to(root).as_posix() for p in iter_inputs()}:
+                  raise ValueError("tracked input removed")
+              for entry in previous.values():
+                  if not (isinstance(entry, dict) and isinstance(entry.get("sha256"), str)
+                          and re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
+                          and type(entry.get("mtime_ns")) is int
+                          and 0 < entry["mtime_ns"] < 2**63):
+                      raise ValueError("invalid manifest entry")
+              return previous
+
+          try:
+              previous = load_cache()
+          except (OSError, ValueError) as error:
+              print(f"Incremental cache: cold ({error})")
+              if dd_path.is_symlink() or dd_path.is_file():
+                  dd_path.unlink()
+              elif dd_path.exists():
+                  shutil.rmtree(dd_path)
+              manifest_path.unlink(missing_ok=True)
+              previous = {}
 
           restored = 0
           changed = 0
@@ -179,7 +204,7 @@ jobs:
               digest = hashlib.sha256(p.read_bytes()).hexdigest()
               prev = previous.get(rel)
               if isinstance(prev, dict) and prev.get("sha256") == digest and isinstance(prev.get("mtime_ns"), int):
-                  os.utime(p, ns=(prev["mtime_ns"], prev["mtime_ns"]))
+                  os.utime(p, ns=(p.stat().st_atime_ns, prev["mtime_ns"]))
                   current[rel] = {"sha256": digest, "mtime_ns": prev["mtime_ns"]}
                   restored += 1
               else:
@@ -284,16 +309,26 @@ jobs:
           cp "$RUNNER_TEMP/release-notes.txt" dist/release-notes.txt
           cat dist/SHA256SUMS
       - name: Prune DerivedData before saving cache
+        id: dd_prune
+        continue-on-error: true
         if: success() && env.HERMES_BUILD_MODE == 'incremental' && github.repository == 'Whale7-git/HermesNext' && github.ref == 'refs/heads/main'
         run: |
           set -euo pipefail
           dd="$RUNNER_TEMP/hermesnext-build"
-          rm -rf "$dd/Logs" "$dd/Index.noindex" "$dd/Build/Products/Release-iphoneos/Hermes.app"
-          find "$dd" -maxdepth 4 \( -name '*.dSYM' -o -name '*.ipa' -o -name '*.mobileprovision' -o -name '*.p12' \) -exec rm -rf {} + 2>/dev/null || true
+          test -d "$dd" && test ! -L "$dd" || exit 1
+          exclude=( \( -iname 'Logs' -o -iname 'Index.noindex' -o -iname 'Index' -o -iname 'Hermes.app'
+            -o -iname '*.dSYM' -o -iname '*.ipa' -o -iname '_CodeSignature' -o -iname 'CodeResources'
+            -o -iname '*.mobileprovision' -o -iname '*.provisionprofile' -o -iname '*.p12' -o -iname '*.pfx'
+            -o -iname '*.pkcs12' -o -iname '*.p8' -o -iname '*.pem' -o -iname '*.cer' -o -iname '*.crt'
+            -o -iname '*.cert' -o -iname '*.der' -o -iname '*.csr' -o -iname '*.key' -o -iname '*.keychain'
+            -o -iname '*.keychain-db' -o -iname '*.xcent' \) )
+          find "$dd" -mindepth 1 "${exclude[@]}" -prune -exec rm -rf -- {} +
+          remaining="$(find "$dd" -mindepth 1 "${exclude[@]}" -print -quit)"
+          test -z "$remaining"
           size="$(du -sh "$dd" | cut -f1)"
           echo "Pruned incremental DerivedData cache size: $size" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Save incremental DerivedData cache
-        if: success() && env.HERMES_BUILD_MODE == 'incremental' && github.repository == 'Whale7-git/HermesNext' && github.ref == 'refs/heads/main' && steps.dd_cache.outputs.cache-primary-key != '' && steps.dd_cache.outputs.cache-hit != 'true'
+        if: success() && env.HERMES_BUILD_MODE == 'incremental' && github.repository == 'Whale7-git/HermesNext' && github.ref == 'refs/heads/main' && steps.dd_prune.outcome == 'success' && steps.dd_cache.outputs.cache-primary-key != '' && steps.dd_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
