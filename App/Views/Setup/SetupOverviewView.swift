@@ -222,6 +222,7 @@ struct SetupOverviewView: View {
         case GatewaySetup.ID.botReplies: "arrowshape.turn.up.left.2"
         case GatewaySetup.ID.botScreen: "desktopcomputer"
         case GatewaySetup.ID.learned: "sparkles"
+        case GatewaySetup.ID.skills: "power"
         case SetupCenter.notificationsID: "bell.badge"
         case SetupCenter.widgetsID: "square.grid.2x2"
         case VoiceSetupRules.id("talk", profile: nil): "waveform"

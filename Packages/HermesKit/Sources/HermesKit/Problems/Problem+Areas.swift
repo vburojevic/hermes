@@ -93,14 +93,34 @@ extension Problem {
     }
 
     /// `skill.list`: only a missing method blames the Hermes version; anything else is its own
-    /// short cause.
-    public static func skillsList(_ error: any Error, in context: Context) -> Problem {
+    /// short cause. On a gateway without Bot Mode (`gatewayOnly`), `/v1/skills` answering 500 is a
+    /// Hermes older than 0.23.6, whose list fails on its own (`skill.listOld`): Bot Mode's list
+    /// works there, so the card offers it before Try Again.
+    public static func skillsList(_ error: any Error, gatewayOnly: Bool = false, in context: Context) -> Problem {
         if isMissingMethod(error) {
             var context = context
             context.feature = context.feature ?? String(localized: "Skills")
             return versionGap(in: context, detail: detail(of: error))
         }
+        if gatewayOnly, context.place == .gateway, case HermesError.server(status: 500, _, _) = error {
+            return Problem(
+                "skill.listOld", .connection, "§14.4", headline: String(localized: "Couldn't list skills"),
+                cause: String(localized: "\(context.nameWord) runs a Hermes older than 0.23.6, which can't list skills on its own. Link Bot Mode, or update Hermes and try again."),
+                fix: [updateFix], actions: [.linkBotMode, .tryAgain, .copyDetails], detail: detail(of: error))
+        }
         return loadFailed("skill.list", "§14.4", headline: String(localized: "Couldn't list skills"), error, in: context)
+    }
+
+    /// `skill.toggle`: a skill's switch didn't save, so it went back. `enabled` is what the person
+    /// asked for; the cause says why and that the skill is as it was.
+    public static func skillToggle(_ error: any Error, skill: String, enabled: Bool, in context: Context) -> Problem {
+        let base = Problem.of(error, in: context)
+        let headline = enabled ? String(localized: "Couldn't turn on \(skill)") : String(localized: "Couldn't turn off \(skill)")
+        let state = enabled ? String(localized: "It's still off.") : String(localized: "It's still on.")
+        return Problem(
+            "skill.toggle", base.family, "§14.4", tone: base.tone == .refusal ? .refusal : .error, headline: headline,
+            cause: "\(areaCause(base, in: context)) \(state)", fix: base.fix, actions: [.tryAgain],
+            detail: base.detail ?? detail(of: error), fallback: base.fallback)
     }
 
     /// `learned.load`: the graph didn't load. Over a graph that's already shown it's a note,

@@ -151,6 +151,7 @@ final class SetupCenter {
             GatewaySetup.groupChats(facts),
             GatewaySetup.botReplies(facts),
             GatewaySetup.botScreen(facts),
+            GatewaySetup.skills(facts),
             GatewaySetup.learned(facts),
         ].compactMap { $0 }.map(shown)
     }

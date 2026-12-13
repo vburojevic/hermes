@@ -964,9 +964,11 @@ def plugins_manage(params):
 
 
 def skills_manage(params):
-    """`list` only: skills by category; a plugin's skills are qualified `<plugin>:<skill>`."""
-    if (params.get("action") or "list") != "list":
-        raise rpc_error(4000, "mock: only list")
+    """`list` only: skills by category; a plugin's skills are qualified `<plugin>:<skill>`. Another
+    action answers as Hermes answers one it doesn't know (methods_tools.py `_run_action`)."""
+    action = params.get("action") or "list"
+    if action != "list":
+        raise rpc_error(4017, f"unknown skills action: {action}")
     with LOCK:
         skills = {"general": ["swift-concurrency", "release-notes", "ios-simulator"]}
         for plugin in STATE["plugins"]:

@@ -40,6 +40,8 @@ public struct Problem: Sendable, Equatable {
         case learnMore(WebPage)
         case install, turnOn
         case reload, sendAgain, stopAgain, newChatWithMessage, setUpBotMode, addKey, chooseProvider
+        /// Opens the gateway's editor on its Bot Mode link, for a feature only Bot Mode has.
+        case linkBotMode
         /// The Mac app's own update check (Sparkle), for a fix only a newer app has.
         case checkForUpdates
 
@@ -68,6 +70,7 @@ public struct Problem: Sendable, Equatable {
             case .stopAgain: String(localized: "Stop Again")
             case .newChatWithMessage: String(localized: "New Chat with This Message")
             case .setUpBotMode: String(localized: "Set Up Bot Mode…")
+            case .linkBotMode: String(localized: "Link Bot Mode…")
             case .addKey: String(localized: "Add Key…")
             case .chooseProvider: String(localized: "Choose a Provider…")
             case .checkForUpdates: String(localized: "Check for Updates…")
@@ -647,7 +650,7 @@ extension Problem {
             fix: [updateFix], actions: [.update, .checkAgain], detail: detail, status: String(localized: "Update Hermes"))
     }
 
-    private static var updateFix: String {
+    static var updateFix: String {
         String(localized: "Update Hermes Agent: in Settings → Setup → Hermes Agent, or run `hermes update`, then `hermes gateway restart`.")
     }
 
