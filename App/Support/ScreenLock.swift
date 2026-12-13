@@ -6,6 +6,8 @@ import AppKit
 @MainActor
 enum ScreenLock {
     private(set) static var isLocked = false
+    /// Posted on the main thread when `isLocked` changes: what the badge counts moves with it.
+    static let didChange = Notification.Name("ScreenLock.didChange")
     private static var locked = false
     private static var asleep = false
     private static var observers: [any NSObjectProtocol] = []
@@ -31,7 +33,10 @@ enum ScreenLock {
     private static func set(locked: Bool? = nil, asleep: Bool? = nil) {
         if let locked { self.locked = locked }
         if let asleep { self.asleep = asleep }
-        isLocked = self.locked || self.asleep
+        let now = self.locked || self.asleep
+        guard now != isLocked else { return }
+        isLocked = now
+        NotificationCenter.default.post(name: didChange, object: nil)
     }
 }
 #endif

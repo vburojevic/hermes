@@ -67,6 +67,71 @@ struct BadgeTests {
         #expect(shared.badge == 1)
     }
 
+    /// What the person saw: a reply came in the background, the extension put the icon at 1, then
+    /// the app woke for a moment and set it to 0, because it hadn't counted the reply yet and its
+    /// list replaced the extension's. A chat still being counted keeps what the extension noted.
+    @Test func aChatStillBeingCountedKeepsWhatTheExtensionNoted() {
+        let shared = shared()
+        #expect(shared.noteUnread(notice(.reply, "chat_b", at: 10), gateway: home))
+        #expect(shared.badge == 1)
+
+        // Before: the app's list, without the chat it was still counting, took it off.
+        let before = PushShared(suiteName: "badge-before-\(UUID().uuidString)")
+        before.remember(installationID: "inst_home", appID: home, name: "Studio Mac")
+        before.recordCountable(CountableChats(ids: ["chat_b"], bots: [], rooms: []), gateway: home)
+        before.noteUnread(notice(.reply, "chat_b", at: 10), gateway: home)
+        before.recordUnread([], gateway: home)
+        #expect(before.badge == 0, "the drift: the reply left the icon before anyone read it")
+
+        #expect(!shared.recordUnread([], awaiting: [chat("chat_b")], gateway: home))
+        #expect(shared.badge == 1)
+        // Counted, it's the app's own entry and counts once.
+        shared.recordUnread([chat("chat_b", at: 10)], gateway: home)
+        #expect(shared.badge == 1)
+        #expect(shared.unread(gateway: home).map(\.key) == ["chat_b"])
+        // Read, it goes.
+        shared.recordUnread([], gateway: home)
+        #expect(shared.badge == 0)
+    }
+
+    /// A chat still being counted adds nothing the extension didn't note, and keeps a Bot's or a
+    /// group chat's entry however the extension named it.
+    @Test func aChatStillBeingCountedAddsNothing() {
+        let shared = shared()
+        shared.recordUnread([chat("chat_a")], awaiting: [chat("chat_c")], gateway: home)
+        #expect(shared.badge == 1)
+        #expect(shared.unread(gateway: home).map(\.key) == ["chat_a"])
+
+        shared.noteUnread(notice(.reply, "chat_ops_2", profile: "ops", at: 12), gateway: home)
+        shared.noteUnread(notice(.message, room: "room_crew", at: 13), gateway: home)
+        #expect(shared.badge == 3)
+        let awaiting = [UnreadChat(key: "bot:ops", ids: ["chat_ops"], since: at(12)),
+                        UnreadChat(key: "group:room_crew", room: "room_crew", since: at(13))]
+        shared.recordUnread([chat("chat_a")], awaiting: awaiting, gateway: home)
+        #expect(shared.badge == 3)
+        // Once nothing waits for them, the app's list is the badge again.
+        shared.recordUnread([chat("chat_a")], gateway: home)
+        #expect(shared.badge == 1)
+    }
+
+    /// A chat read elsewhere while the app was still counting it leaves the badge.
+    @Test func aChatStillBeingCountedButReadElsewhereGoes() {
+        let shared = shared()
+        shared.noteUnread(notice(.reply, "chat_b", at: 10), gateway: home)
+        shared.noteRead(ReadMarks(chats: ["chat_b": at(20)]), gateway: home, at: at(20))
+        shared.recordUnread([], awaiting: [chat("chat_b")], gateway: home)
+        #expect(shared.badge == 0)
+    }
+
+    /// The app's entry and the extension's are the same chat by key, session id or room.
+    @Test func entriesForOneChatMatch() {
+        let app = UnreadChat(key: "chat_b_stable", ids: ["chat_b", "chat_b_stable"], since: at(0))
+        #expect(app.isSameChat(as: UnreadChat(key: "push:chat_b", ids: ["chat_b"], since: at(5))))
+        #expect(UnreadChat(key: "bot:ops", ids: [], since: at(0)).isSameChat(as: UnreadChat(key: "bot:ops", ids: ["chat_ops_2"], since: at(5))))
+        #expect(UnreadChat(key: "group:r", room: "r", since: at(0)).isSameChat(as: UnreadChat(key: "x", room: "r", since: at(0))))
+        #expect(!app.isSameChat(as: UnreadChat(key: "push:chat_c", ids: ["chat_c"], since: at(5))))
+    }
+
     /// The plugin's background pushes as it sends them: a `sync` names chats to read now, not chats
     /// read, so only its `read` list takes chats off.
     @Test func aSyncsChatsArentReads() throws {

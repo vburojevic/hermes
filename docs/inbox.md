@@ -69,6 +69,11 @@ The gateway has no count; the app counts (`UnreadCounter`).
   cached per gateway on the device (`inbox.<gateway>` in `UserDefaults`: ids, times and counts,
   never message text), so the list draws them at once on launch.
 - A running turn shows no count until it ends (the activity line says what's happening).
+- A cached count stands only for the mark it was counted from (`BadgeScope.lastCount`). Read with
+  3 new and then given one more, a row used to say 3 until it was counted again; now its row is
+  blank and it's off the segment counts until the new count lands, usually within 2 s. The badge
+  keeps only what the push layer already noted for that chat meanwhile (`docs/notifications.md` §2
+  Badge); on the Mac, which has no extension to note it, the chat is off the Dock until then.
 
 ### Muting
 
@@ -271,6 +276,13 @@ search).
 - Only where someone can be reading: the app in front, on the Mac the window in front
   (`controlActiveState`) with the screen unlocked and awake (`ScreenLock`). A window behind
   another, a locked Mac and notification previews never mark anything read.
+- Out of front, the open chat counts like any other (`UnreadStore.readingKey`,
+  `BadgeScope.reading`): a reply in a chat left open on an iPhone that locked, or on a Mac behind
+  other apps or locked, shows on its row, on the icon or Dock and in a notification. A Bot's turn
+  or a group chat's message that ends then isn't marked read either (`BotRoster.turnFinished`,
+  `GroupChats`). Every move in or out of front (active, background, another app in front, lock
+  and unlock) counts again at once (`UnreadStore.frontMoved`), and coming back to the open chat
+  at its end reads it within a second, unlocking a Mac included.
 - Only the open chat (`BadgeScope.readsAsShown`). On iPhone, a chat you went back from stays
   selected under the list, its transcript still there, but what comes in then isn't seen: its row
   shows it (§2) until you open the chat again.
@@ -616,6 +628,11 @@ Against the mock (`Tools/mock-hermes/backend.py --gateway-port 18642`, `inbox.py
   shows the last messages from the device before the gateway answers (`-HERMES_LAUNCH_LOG YES`:
   "kept last lines shown").
 - The back button's count is the unread, unmuted chats other than the open one.
+- Open a group chat, put the app in the background (iPhone) or another app in front (Mac), and
+  `POST /api/mock/room-say` to it (a Bot's chat: `POST /api/mock/deliver`): its row and the badge
+  go up by one, and the Mac posts its notification. Back in front at the end of the chat, it's
+  read and the badge goes down within a second. With the app in front, the same reply never
+  touches the badge.
 - On iPhone, open a group chat, go back to the list and `POST /api/mock/room-say` to it: within a
   minute its row shows the new messages' count (and the Bots count and the back button with it),
   as a chat's or a Bot's row does; opening it again clears it. A Bot's row (`POST /api/mock/deliver`

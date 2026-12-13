@@ -907,10 +907,12 @@ final class PushCenter {
     // MARK: - Where the person is
 
     /// The chats on screen: the one open on each gateway a visible window or scene shows, not only
-    /// the last-used gateway's (`VisibleChats`).
+    /// the last-used gateway's (`VisibleChats`). Only while someone can be reading them
+    /// (`BotRoster.isInFront`): a Mac behind other apps or locked keeps its scene active, and the
+    /// chat it shows then gets its notification, as it counts on the Dock badge.
     var visibleChats: VisibleChats {
         guard let model else { return .none }
-        return VisibleChats(isActive: isActive, gateways: model.windows.visibleGateways) { id in
+        return VisibleChats(isActive: isActive && BotRoster.isInFront, gateways: model.windows.visibleGateways) { id in
             guard let workspace = model.workspaces[id] else { return [] }
             if case .group(let room)? = workspace.selection { return [room] }
             let conversation = workspace.currentConversation
@@ -974,7 +976,7 @@ final class PushCenter {
             // What the badge counts, so the plugin keeps it right while the app is away.
             var badge: AwayBadge?
             if countsUnread, !pinned.contains(installationID(for: workspace.id) ?? "") {
-                let lists = workspace.unread.badgeLists()
+                let lists = workspace.unread.badgeLists(onBadge: shared.unread(gateway: workspace.id))
                 badge = (lists.unread, lists.muted, workspace.unread.listedChats(), workspace.unread.unmarkedChats())
             }
             return (workspace.id, roster, workspace.chatsToKeepCurrent(showing: workspace.id == model.currentWorkspace?.id), badge,
@@ -1098,11 +1100,11 @@ final class PushCenter {
 
     /// A gateway's unread, unmuted chats changed (`UnreadStore`): the badge follows when it
     /// counts them.
-    func unreadChanged(_ chats: [UnreadChat], countable: CountableChats?, gateway: UUID) {
+    func unreadChanged(_ chats: [UnreadChat], awaiting: [UnreadChat], countable: CountableChats?, gateway: UUID) {
         // Before its list has loaded, a gateway keeps what the badge knew.
         guard let countable else { return }
         let listed = shared.recordCountable(countable, gateway: gateway)
-        guard shared.recordUnread(chats, gateway: gateway) || listed else { return }
+        guard shared.recordUnread(chats, awaiting: awaiting, gateway: gateway) || listed else { return }
         Task { await applyBadge() }
     }
 

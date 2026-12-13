@@ -15,9 +15,11 @@ struct ChatInboxRow: View {
         // A new chat whose first message waits says so, in still words: Hermes isn't working on it.
         let waiting = workspace.waitingNote(forKey: key)
         let line = waiting == nil ? workspace.activity.line(for: key) : nil
-        // The open chat is read as it's shown; a running turn shows no count until it ends.
+        // The open chat is read as it's shown, but only while Hermes is in front: left open behind
+        // other apps, its news shows here as it does on the badge. A running turn shows no count
+        // until it ends.
         let running = line.map { $0.isLive && !$0.needsYou } ?? false
-        let badge: UnreadBadge = running ? .none : BadgeScope.rowBadge(unread.badge(for: key), key: key, open: open)
+        let badge: UnreadBadge = running ? .none : BadgeScope.rowBadge(unread.badge(for: key), key: key, open: unread.readingKey)
         let muted = unread.isMuted(key)
         // The open chat's draft is in its composer; the others' show on their row.
         let draft = RowDraft.shown(workspace.loadedConversation(forKey: key).flatMap { $0.hasDraftText ? $0.draft : nil },
@@ -83,8 +85,9 @@ struct BotInboxRow: View {
     var body: some View {
         let key = UnreadStore.botKey(bot.name)
         let unread = workspace.unread
-        // A Bot backed out of on iPhone stays selected but isn't open: its news shows.
-        let badge = BadgeScope.rowBadge(unread.badge(for: key), key: key, open: unread.openKey)
+        // A Bot backed out of on iPhone stays selected but isn't open, and one left open while
+        // Hermes is away isn't being read: either way its news shows.
+        let badge = BadgeScope.rowBadge(unread.badge(for: key), key: key, open: unread.readingKey)
         let muted = unread.isMuted(key)
         let line = workspace.activity.line(for: key)
         // Its chat's unsent words show on its row once another chat is open, as a chat's do.
@@ -136,12 +139,13 @@ struct GroupInboxRow: View {
     var body: some View {
         let key = UnreadStore.groupKey(room.id)
         let unread = workspace.unread
-        let open = unread.openKey
-        // A group chat backed out of on iPhone stays selected but isn't open: its news shows.
-        let badge = BadgeScope.rowBadge(unread.badge(for: key), key: key, open: open)
+        // A group chat backed out of on iPhone stays selected but isn't open, and one left open
+        // while Hermes is away isn't being read: either way its news shows.
+        let reading = unread.readingKey
+        let badge = BadgeScope.rowBadge(unread.badge(for: key), key: key, open: reading)
         let muted = unread.isMuted(key)
         let summary = roster.groupRooms.summary(for: room.id)
-        let mentioned = key != open && roster.groupRooms.mentions[room.id] != nil
+        let mentioned = key != reading && roster.groupRooms.mentions[room.id] != nil
         let working = roster.groupRooms.workingMembers(room.id)
         let faces = Self.faces(room: room, working: working, roster: roster)
         // The room's `updated_at` moves with every event in its log (a turn starting, a member's

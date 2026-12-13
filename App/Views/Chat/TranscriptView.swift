@@ -1892,6 +1892,7 @@ extension TranscriptView {
             }
             // Read on the gateway once the newest message has been on screen for a second.
             .task(id: ReadTrigger(atEnd: isFollowing && settled, rows: rowCount, active: scenePhase == .active && isReadingWindow && isOpen,
+                                  front: workspace.unread.frontMoves,
                                   lastActive: conversation.stableKey.flatMap { workspace.session(forKey: $0)?.lastActive }
                                     ?? conversation.botName.flatMap { workspace.roster?.bot(named: $0)?.lastActive })) {
                 guard isFollowing, settled, scenePhase == .active, isReadingWindow, isOpen else { return }
@@ -1956,6 +1957,8 @@ extension TranscriptView {
         let atEnd: Bool
         let rows: Int
         let active: Bool
+        /// A Mac unlocked or woken changes nothing else here.
+        let front: Int
         let lastActive: Date?
     }
 
