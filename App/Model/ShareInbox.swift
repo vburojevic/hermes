@@ -153,8 +153,8 @@ final class ShareInbox {
         store.saveCatalog(ShareCatalog(destinations: destinations, preferredGatewayID: preferred))
     }
 
-    /// Deletes share suggestions for Bots and teams that are gone (§8.7). A Bot Mode roster counts
-    /// only once its live list arrived with any Bot, so a reconnect or a failed read deletes nothing.
+    /// A Bot Mode roster counts only once its live list arrived with any Bot, so a reconnect or a
+    /// failed read deletes nothing.
     private func reconcileSuggestions(in app: AppModel) {
         // The gateways load with the app; when they couldn't be read, none counts as gone.
         if app.storageError == nil {

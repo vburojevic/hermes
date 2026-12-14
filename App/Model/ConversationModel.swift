@@ -4227,9 +4227,7 @@ final class ConversationModel: Identifiable {
         turnTask = Task { await runTurn(text: text, images: images, files: files, entryID: entry.id) }
     }
 
-    /// A message the person sent to a Bot puts that Bot in the share sheet's suggestions
-    /// (`docs/composer.md` §8.7): a Bot Chat's Bot while it's on the roster, or a gateway without
-    /// Bot Mode as its one Bot. Slash commands and the kickoff aren't messages to a Bot.
+    /// Slash commands and the kickoff aren't messages to a Bot, so they donate nothing.
     private func donateSuggestion(for text: String) {
         guard !text.hasPrefix("/"), text != Self.kickoffText else { return }
         if let botName {

@@ -45,8 +45,7 @@ final class ShareViewController: UIViewController {
 
     private func intentHint() -> ShareIntentHint {
         guard let intent = extensionContext?.intent as? INSendMessageIntent else { return ShareIntentHint() }
-        // A group intent names its conversation; its recipients are members (§8.7). A team's id
-        // marks one too, for a team notice whose room came without a name.
+        // A group intent's recipients are its members, not the destination.
         let namesTeam = intent.conversationIdentifier.flatMap(ShareSuggestionID.parse)?.handle.hasPrefix("room/") == true
         if intent.speakableGroupName != nil || namesTeam {
             return ShareIntentHint(conversationIdentifier: intent.conversationIdentifier)

@@ -6,8 +6,6 @@ import os
 import Intents
 #endif
 
-/// Bots and Bot teams in the iOS share sheet's suggestions row (`docs/composer.md` §8.7).
-///
 /// Donations and deletions run one at a time in the order asked, so a deletion never races a
 /// donation of the same Bot. On the Mac every call does nothing.
 @MainActor

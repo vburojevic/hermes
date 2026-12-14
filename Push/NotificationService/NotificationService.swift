@@ -178,7 +178,7 @@ nonisolated final class NotificationService: UNNotificationServiceExtension, @un
             // No face file yet (the app draws them) leaves the system's initials: nothing to report.
             image = INImage(imageData: data)
         }
-        // The same id the app donates (`docs/composer.md` §8.7), so each Bot or team is one suggestion.
+        // The same id the app donates, so each Bot or team is one suggestion.
         var suggestion: (id: String, key: String)?
         var roomPictureURL: URL?
         if let gateway {

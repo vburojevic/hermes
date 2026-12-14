@@ -1586,7 +1586,7 @@ final class PushCenter {
                 handled = false
             }
         }
-        // While the whole list is known, a team it no longer holds loses its picture (`docs/composer.md` §8.7).
+        // Only a complete list proves a team is gone.
         if complete {
             let listed = Set(teams.map(\.id))
             for id in signatures.keys where !listed.contains(id) { signatures[id] = nil }

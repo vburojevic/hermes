@@ -231,9 +231,7 @@ public final class PushShared: @unchecked Sendable {
 
     // MARK: Share suggestions
 
-    /// The Bots donated to the share sheet's suggestions (`docs/composer.md` §8.7), recorded by the
-    /// app for messages sent and by the Notification Service for replies received, so the app can
-    /// delete them when the gateway goes or the Bot leaves its roster. A write racing the other
+    /// Written by the app and the Notification Service. A write racing the other
     /// process can lose an entry; that suggestion then stays until iOS ages it out.
     public var shareSuggestions: ShareSuggestionLedger {
         get { decode(ShareSuggestionLedger.self, "share.suggestions") ?? ShareSuggestionLedger() }

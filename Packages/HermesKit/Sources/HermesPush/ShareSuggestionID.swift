@@ -1,8 +1,7 @@
 import Foundation
 
-/// The one name a Bot on one gateway carries in the share sheet's suggestions
-/// (`docs/composer.md` §8.7): its `INPerson.customIdentifier`, the intent's
-/// `conversationIdentifier` and the interaction's `groupIdentifier`.
+/// A Bot's `INPerson.customIdentifier`, the intent's `conversationIdentifier` and the
+/// interaction's `groupIdentifier`.
 public enum ShareSuggestionID {
     /// "<GATEWAY-UUID>/<handle, lowercased>". The gateway is the app's id for it
     /// (`BotConfiguration.id`), which exists with push on or off.
@@ -35,9 +34,7 @@ public enum ShareSuggestionID {
     }
 }
 
-/// The Bots this device has donated share suggestions for, by gateway, so they can be deleted
-/// when the gateway goes or the Bot leaves its roster (`docs/composer.md` §8.7). A group stays
-/// here until its deletion succeeds, so a failed deletion is retried at the next sync.
+/// A group stays here until its deletion succeeds, so a failed deletion is retried at the next sync.
 public struct ShareSuggestionLedger: Codable, Equatable, Sendable {
     /// Lowercased handles by `gateway.uuidString`.
     public private(set) var handles: [String: Set<String>]

@@ -28,12 +28,9 @@ public struct ShareDestination: Codable, Sendable, Hashable, Identifiable {
     public enum Kind: Codable, Sendable, Hashable {
         case bot(profile: String, sessionID: String?)
         case chat(sessionKey: String)
-        /// A gateway without Bot Mode, offered as one Bot: a share starts a new chat on it
-        /// (`docs/composer.md` §8.2). Its handle is in `botHandle`.
+        /// A gateway without Bot Mode, offered as one Bot. Its handle is in `botHandle`.
         case gateway
-        /// A new chat on a gateway with Bot Mode on (§8.2): no Bot, no handle.
         case newChat
-        /// A Bot team: a group chat (room) the gateway hosts (§8.2). Text and links only.
         case room(roomID: String)
     }
 
@@ -247,8 +244,7 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
     }
 
     /// The faces in the sheet's To strip, before More: the suggested chat first, then every
-    /// eligible Bot, newest chat first, then the last recent chat, team or New chat picked here
-    /// (`docs/composer.md` §8.2).
+    /// eligible Bot, newest chat first, then the last recent chat, team or New chat picked here.
     /// A destination that can't take what is shared never appears.
     public func strip(
         for requirements: ShareContentRequirements = .init(),
