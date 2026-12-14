@@ -194,6 +194,11 @@ public enum GatewaySetup {
                     SetupStep(String(localized: "In the access gateway's dashboard, check that the service token hasn't expired and that a policy allows it for \(facts.gatewayName)'s address.")),
                     SetupStep(String(localized: "In Edit Gateway → Access, enter the client ID and secret again.")),
                 ]
+            case .headersRejected:
+                [
+                    SetupStep(String(localized: "In the access gateway's dashboard, check which headers it expects for \(facts.gatewayName)'s address and that their values are current.")),
+                    SetupStep(String(localized: "In Edit Gateway → Access, check the names under Extra headers and enter their values again.")),
+                ]
             case .certificateNeeded:
                 [
                     SetupStep(String(localized: "Get a client certificate for this device from whoever runs the proxy, as a .p12 or .pfx file with its password.")),

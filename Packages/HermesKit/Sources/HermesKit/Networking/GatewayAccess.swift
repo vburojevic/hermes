@@ -3,8 +3,9 @@ import Synchronization
 
 /// How the app gets through an access gateway (Cloudflare Access and the like) that stands in front
 /// of a Hermes gateway (`docs/connecting-and-voice.md` §11). Set per gateway and saved with it; the
-/// service token's secret lives in the Keychain (`BotStore.accessSecret`). Hermes's own key is
-/// still sent: this only gets the request past the access gateway.
+/// service token's secret and the extra headers' values live in the Keychain
+/// (`BotStore.accessSecret`, `BotStore.accessHeaders`). Hermes's own key is still sent: this only
+/// gets the request past the access gateway.
 public struct GatewayAccess: Hashable, Codable, Sendable {
     public enum Method: String, Codable, Sendable, CaseIterable {
         /// Nothing in front of Hermes.
@@ -23,6 +24,10 @@ public struct GatewayAccess: Hashable, Codable, Sendable {
     /// The certificate a proxy in front of Hermes asks for, its identity in the Keychain
     /// (`ClientIdentityStore`). Combines with any `method`.
     public var clientCertificate: ClientCertificate?
+    /// The names of extra headers sent on every request to the gateway and its Bot Mode, like
+    /// Hermes Desktop's (`docs/connecting-and-voice.md` §11.11). Their values are in the Keychain,
+    /// never here. Combines with any `method` and the certificate.
+    public var extraHeaderNames: [String]
 
     /// Cloudflare Access's names for a service token's headers.
     public static let defaultIDHeader = "CF-Access-Client-Id"
@@ -30,15 +35,20 @@ public struct GatewayAccess: Hashable, Codable, Sendable {
 
     public static let none = GatewayAccess(method: .none)
 
+    /// How many extra headers a gateway can have.
+    public static let maxExtraHeaders = 16
+
     public init(
         method: Method, clientID: String = "", idHeader: String = defaultIDHeader,
-        secretHeader: String = defaultSecretHeader, clientCertificate: ClientCertificate? = nil
+        secretHeader: String = defaultSecretHeader, clientCertificate: ClientCertificate? = nil,
+        extraHeaderNames: [String] = []
     ) {
         self.method = method
         self.clientID = clientID
         self.idHeader = idHeader
         self.secretHeader = secretHeader
         self.clientCertificate = clientCertificate
+        self.extraHeaderNames = extraHeaderNames
     }
 
     public init(from decoder: any Decoder) throws {
@@ -50,13 +60,17 @@ public struct GatewayAccess: Hashable, Codable, Sendable {
         secretHeader = try container.decodeIfPresent(String.self, forKey: .secretHeader) ?? Self.defaultSecretHeader
         // A certificate saved by a newer build in a shape this one can't read is dropped, not the gateway.
         clientCertificate = (try? container.decodeIfPresent(ClientCertificate.self, forKey: .clientCertificate)) ?? nil
+        extraHeaderNames = (try? container.decodeIfPresent([String].self, forKey: .extraHeaderNames)) ?? []
     }
 
     /// A proxy in front of Hermes asks for a client certificate.
     public var usesClientCertificate: Bool { clientCertificate != nil }
 
+    /// Extra headers go with every request.
+    public var usesExtraHeaders: Bool { !extraHeaderNames.isEmpty }
+
     /// Whether anything here changes what the app sends.
-    public var isEnabled: Bool { method != .none || usesClientCertificate }
+    public var isEnabled: Bool { method != .none || usesClientCertificate || usesExtraHeaders }
 
     /// What's wrong with a service token before it's saved, in words, or nil when it can be.
     public static func problem(clientID: String, secret: String, idHeader: String, secretHeader: String) -> String? {
@@ -72,6 +86,35 @@ public struct GatewayAccess: Hashable, Codable, Sendable {
         }
         guard idHeader.lowercased() != secretHeader.lowercased() else {
             return String(localized: "The client ID and secret need different header names.")
+        }
+        return nil
+    }
+
+    /// What's wrong with extra headers before they are saved, in words, or nil when they can be.
+    /// `tokenHeaders` are the service token's header names, when one is sent too.
+    public static func problem(extraHeaders: [(name: String, value: String)], tokenHeaders: [String] = []) -> String? {
+        if extraHeaders.count > maxExtraHeaders {
+            return String(localized: "A gateway can have up to \(maxExtraHeaders) extra headers.")
+        }
+        var seen = Set<String>()
+        let tokens = Set(tokenHeaders.map { $0.lowercased() })
+        for header in extraHeaders {
+            let name = header.name.trimmingCharacters(in: .whitespaces)
+            let value = header.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if name.isEmpty { return String(localized: "Enter a name for each extra header.") }
+            guard isAllowedHeaderName(name) else {
+                return String(localized: "Header names use letters, digits and dashes, and can't be one the app sends itself.")
+            }
+            if value.isEmpty { return String(localized: "Enter a value for the \(name) header.") }
+            guard isAllowedValue(value) else {
+                return String(localized: "Header values can't contain line breaks or control characters.")
+            }
+            guard seen.insert(name.lowercased()).inserted else {
+                return String(localized: "Each extra header needs its own name.")
+            }
+            guard !tokens.contains(name.lowercased()) else {
+                return String(localized: "An extra header can't use one of the service token's header names.")
+            }
         }
         return nil
     }
@@ -92,7 +135,7 @@ public struct GatewayAccess: Hashable, Codable, Sendable {
         "x-hermes-session-id", "last-event-id", "range", "origin", "referer", "user-agent",
     ]
 
-    private static func isAllowedValue(_ value: String) -> Bool {
+    static func isAllowedValue(_ value: String) -> Bool {
         value.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value != 0x7F }
     }
 }
@@ -116,16 +159,38 @@ public final class GatewayAccessRegistry: Sendable {
         public var clientCertificate: URLCredential?
         /// What that certificate is, so a refusal can say it expired.
         public var certificate: ClientCertificate?
+        /// Which of `headers` are the extra headers (lowercased), so a refusal of them alone isn't
+        /// read as a refused service token.
+        public var extraHeaderNames: Set<String>
 
         public init(
             method: GatewayAccess.Method, headers: [String: String] = [:], cookies: [String: String] = [:],
-            clientCertificate: URLCredential? = nil, certificate: ClientCertificate? = nil
+            clientCertificate: URLCredential? = nil, certificate: ClientCertificate? = nil,
+            extraHeaderNames: Set<String> = []
         ) {
             self.method = method
             self.headers = headers
             self.cookies = cookies
             self.clientCertificate = clientCertificate
             self.certificate = certificate
+            self.extraHeaderNames = extraHeaderNames
+        }
+
+        /// These credentials with `extra` headers sent as well. A header these already send (a
+        /// service token's) keeps its value.
+        public func adding(extraHeaders extra: [String: String]) -> Credentials {
+            var credentials = self
+            let taken = Set(headers.keys.map { $0.lowercased() })
+            for (name, value) in extra where !taken.contains(name.lowercased()) {
+                credentials.headers[name] = value
+                credentials.extraHeaderNames.insert(name.lowercased())
+            }
+            return credentials
+        }
+
+        /// The service token's headers, without the extra ones.
+        var tokenHeaders: [String: String] {
+            headers.filter { !extraHeaderNames.contains($0.key.lowercased()) }
         }
 
         /// These credentials with `identity` answering a proxy's challenge as well.
@@ -150,6 +215,24 @@ public final class GatewayAccessRegistry: Sendable {
                 access.idHeader: access.clientID.trimmingCharacters(in: .whitespacesAndNewlines),
                 access.secretHeader: secret.trimmingCharacters(in: .whitespacesAndNewlines),
             ])
+        }
+
+        /// The extra headers `access` names, with their values from the Keychain: each one that's
+        /// fit to send (`GatewayAccess.problem(extraHeaders:)`), and none beyond the limit.
+        /// `bots.json` is a plain file, so a rewritten name never replaces Hermes's own
+        /// Authorization, a socket's headers or the service token's.
+        public static func extraHeaders(_ access: GatewayAccess, values: [String: String]) -> [String: String] {
+            let tokenHeaders = access.method == .serviceToken ? [access.idHeader, access.secretHeader] : []
+            var headers: [String: String] = [:]
+            var taken = Set<String>()
+            for name in access.extraHeaderNames.prefix(GatewayAccess.maxExtraHeaders) {
+                guard let value = values[name]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      GatewayAccess.problem(extraHeaders: [(name, value)], tokenHeaders: tokenHeaders) == nil,
+                      taken.insert(name.lowercased()).inserted
+                else { continue }
+                headers[name] = value
+            }
+            return headers
         }
     }
 
@@ -192,6 +275,7 @@ public final class GatewayAccessRegistry: Sendable {
     private struct TrialRecord: Sendable {
         var origins: Set<Origin>
         var headerNames: Set<String>
+        var extraHeaderNames: Set<String>
         var cookieNames: Set<String>
         var clientCertificate: URLCredential?
         var certificate: ClientCertificate?
@@ -241,6 +325,7 @@ public final class GatewayAccessRegistry: Sendable {
         trials.withLock {
             $0[id] = TrialRecord(
                 origins: origins, headerNames: Set(credentials?.headers.keys.map { $0.lowercased() } ?? []),
+                extraHeaderNames: credentials?.extraHeaderNames ?? [],
                 cookieNames: Set(credentials?.cookies.keys.map(\.self) ?? []),
                 clientCertificate: credentials?.clientCertificate, certificate: credentials?.certificate
             )
@@ -313,6 +398,27 @@ public final class GatewayAccessRegistry: Sendable {
         let tried = trials.withLock { $0.values.flatMap(\.headerNames) }
         let usual = [GatewayAccess.defaultIDHeader, GatewayAccess.defaultSecretHeader]
         return Set((saved + usual).map { $0.lowercased() } + tried)
+    }
+
+    /// Every name a service token's header goes by: saved, being tried, and the usual pair unless
+    /// a gateway sends those as extra headers.
+    private var tokenHeaderNames: Set<String> {
+        let (saved, savedExtra) = entries.withLock { entries in
+            (entries.values.flatMap { $0.credentials.tokenHeaders.keys.map { $0.lowercased() } },
+             entries.values.flatMap(\.credentials.extraHeaderNames))
+        }
+        let (tried, triedExtra) = trials.withLock { trials in
+            (trials.values.flatMap { $0.headerNames.subtracting($0.extraHeaderNames) }, trials.values.flatMap(\.extraHeaderNames))
+        }
+        let usual = Set([GatewayAccess.defaultIDHeader, GatewayAccess.defaultSecretHeader].map { $0.lowercased() })
+        return Set(saved + tried).union(usual.subtracting(savedExtra + triedExtra))
+    }
+
+    /// Whether a request carries a service token's header, whoever added it: a socket's upgrade,
+    /// which the delegate sees outside any trying task.
+    public func carriesServiceToken(_ request: URLRequest) -> Bool {
+        let names = tokenHeaderNames
+        return (request.allHTTPHeaderFields ?? [:]).keys.contains { names.contains($0.lowercased()) }
     }
 
     /// Whether a request carries any access header, whoever added it.
@@ -430,6 +536,8 @@ public enum AccessRefusal: Sendable, Equatable {
     case signInExpired
     /// The access gateway refused the service token the app sent.
     case tokenRejected
+    /// The access gateway refused the extra headers the app sent, with no token or sign-in.
+    case headersRejected
     /// A proxy asked for a client certificate and the app had none to give.
     case certificateNeeded
     /// A proxy refused the client certificate.
@@ -461,12 +569,13 @@ public enum AccessRefusal: Sendable, Equatable {
         case .nothing: .signInNeeded
         case .serviceToken: .tokenRejected
         case .session: .signInExpired
+        case .headers: .headersRejected
         }
     }
 
-    /// What a refused request carried past the access gateway.
+    /// What a refused request carried past the access gateway. `headers` is extra headers alone.
     public enum Sent: Sendable {
-        case nothing, serviceToken, session
+        case nothing, serviceToken, session, headers
     }
 
     /// `classify` for a request made through `GatewayAccessRegistry`.
@@ -474,10 +583,13 @@ public enum AccessRefusal: Sendable, Equatable {
         _ response: HTTPURLResponse, body: Data?, to url: URL?, registry: GatewayAccessRegistry = .shared
     ) -> AccessRefusal? {
         let credentials = url.flatMap { registry.credentials(for: $0) }
-        let sent: Sent = if !(credentials?.headers.isEmpty ?? true) {
+        let sent: Sent = if !(credentials?.tokenHeaders.isEmpty ?? true) {
             .serviceToken
         } else if !(credentials?.cookies.isEmpty ?? true) {
             .session
+        } else if !(credentials?.headers.isEmpty ?? true), credentials?.method != .browserSignIn {
+            // Browser sign-in not signed in yet still asks for a sign-in.
+            .headers
         } else {
             .nothing
         }
@@ -496,14 +608,17 @@ public enum AccessRefusal: Sendable, Equatable {
             }
             if let refusal = classify(urlError) { return .accessRefused(host: host, refusal) }
         }
-        // The upgrade's own headers say whether a token or a session went: the delegate runs
-        // outside any task that was trying settings, so the registry can't be asked.
+        // The upgrade's own headers say whether a token, a session or extra headers went: the
+        // delegate runs outside any task that was trying settings, so the registry can't be asked.
         let request = task.currentRequest ?? task.originalRequest
         let registry = GatewayAccessRegistry.shared
-        let sent: Sent = if request.map(registry.carriesAccess) ?? false {
-            .serviceToken
-        } else if request.map(registry.carriesSession) ?? false {
+        let sent: Sent = if request.map(registry.carriesSession) ?? false {
             .session
+        } else if request.map(registry.carriesServiceToken) ?? false {
+            .serviceToken
+        } else if request.map(registry.carriesAccess) ?? false,
+                  request?.url.flatMap(registry.credentials(for:))?.method != .browserSignIn {
+            .headers
         } else {
             .nothing
         }
@@ -551,6 +666,7 @@ extension AccessRefusal {
         case .signInNeeded: String(localized: "An access gateway answered, not Hermes")
         case .signInExpired: String(localized: "Your sign-in to the access gateway expired")
         case .tokenRejected: String(localized: "The access gateway refused the service token")
+        case .headersRejected: String(localized: "The access gateway refused the app's headers")
         case .certificateNeeded: String(localized: "The proxy asks for a certificate")
         case .certificateRejected: String(localized: "The proxy refused this certificate")
         case .certificateExpired: String(localized: "The certificate expired")
@@ -576,6 +692,8 @@ extension AccessRefusal {
             String(localized: "Sign in again to reach Hermes. Your chats are safe on the gateway.")
         case .tokenRejected:
             String(localized: "Check the client ID and secret, and that the token is allowed for this gateway and hasn't expired.")
+        case .headersRejected:
+            String(localized: "Check the extra headers' names and values, and that the access gateway allows them for this gateway.")
         case .certificateNeeded:
             String(localized: "A proxy in front of Hermes lets in only devices with a client certificate. Import the one you were given.")
         case .certificateRejected:
@@ -588,7 +706,7 @@ extension AccessRefusal {
     /// Who said so, so it's never taken for Hermes's own key check.
     public func source(host: String) -> String {
         switch self {
-        case .signInNeeded, .signInExpired, .tokenRejected: String(localized: "From the access gateway at \(host)")
+        case .signInNeeded, .signInExpired, .tokenRejected, .headersRejected: String(localized: "From the access gateway at \(host)")
         case .certificateNeeded, .certificateRejected, .certificateExpired: String(localized: "From the proxy at \(host)")
         }
     }
@@ -599,6 +717,7 @@ extension AccessRefusal {
         case .signInNeeded: String(localized: "An access gateway turned the app away")
         case .signInExpired: String(localized: "Your access sign-in expired")
         case .tokenRejected: String(localized: "The access gateway refused the token")
+        case .headersRejected: String(localized: "The access gateway refused the headers")
         case .certificateNeeded: String(localized: "The proxy asks for a certificate")
         case .certificateRejected: String(localized: "The proxy refused this certificate")
         case .certificateExpired: String(localized: "The certificate expired")
@@ -610,6 +729,7 @@ extension AccessRefusal {
         case .signInNeeded: String(localized: "Sign in for \(name) in Access, or set up a service token.")
         case .signInExpired: String(localized: "The access gateway in front of \(name) wants you to sign in again.")
         case .tokenRejected: String(localized: "Check the service token for \(name) in Access.")
+        case .headersRejected: String(localized: "Check the extra headers for \(name) in Access.")
         case .certificateNeeded: String(localized: "\(name)'s proxy asks for a certificate. Import one in Access.")
         case .certificateRejected: String(localized: "\(name)'s proxy turned the app away. Replace the certificate in Access.")
         case .certificateExpired: String(localized: "\(name)'s certificate ran out. Replace it in Access.")
@@ -620,7 +740,7 @@ extension AccessRefusal {
     public var isCertificate: Bool {
         switch self {
         case .certificateNeeded, .certificateRejected, .certificateExpired: true
-        case .signInNeeded, .signInExpired, .tokenRejected: false
+        case .signInNeeded, .signInExpired, .tokenRejected, .headersRejected: false
         }
     }
 
@@ -628,15 +748,47 @@ extension AccessRefusal {
     public var isSignIn: Bool {
         switch self {
         case .signInNeeded, .signInExpired: true
-        case .tokenRejected, .certificateNeeded, .certificateRejected, .certificateExpired: false
+        case .tokenRejected, .headersRejected, .certificateNeeded, .certificateRejected, .certificateExpired: false
         }
     }
 }
 
 /// The Access settings on screen in Edit Gateway, before they are saved
 /// (`docs/connecting-and-voice.md` §11.1). The secret field stays empty for a saved token, which
-/// it keeps unless something is typed.
+/// it keeps unless something is typed; so does an extra header's value.
 public struct GatewayAccessDraft: Equatable, Sendable {
+    /// One extra header's row (`docs/connecting-and-voice.md` §11.11).
+    public struct ExtraHeader: Equatable, Sendable, Identifiable {
+        public let id: UUID
+        public var name: String
+        /// What was typed; empty keeps the saved value.
+        public var value: String
+        /// The name its saved value is under in the Keychain, or nil for a new row. Renaming the
+        /// row keeps the value.
+        public var savedName: String?
+
+        public init(id: UUID = UUID(), name: String = "", value: String = "", savedName: String? = nil) {
+            self.id = id
+            self.name = name
+            self.value = value
+            self.savedName = savedName
+        }
+
+        public var hasSavedValue: Bool { savedName != nil }
+
+        /// A row just added and left empty, which is ignored rather than refused.
+        var isBlank: Bool {
+            name.trimmingCharacters(in: .whitespaces).isEmpty && value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && savedName == nil
+        }
+
+        /// The value to send: what was typed, otherwise the saved one.
+        func resolvedValue(saved: [String: String]) -> String {
+            let typed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return typed.isEmpty ? savedName.flatMap { saved[$0] } ?? "" : typed
+        }
+    }
+
     public var method: GatewayAccess.Method
     public var clientID: String
     /// What was typed; empty keeps the saved secret.
@@ -656,12 +808,15 @@ public struct GatewayAccessDraft: Equatable, Sendable {
     public var session: AccessSession?
     /// When the session was last signed out of here, for the Access screen's "Signed out on".
     public var signedOutAt: Date?
+    /// Extra headers sent with every request, whatever `method` is.
+    public var extraHeaders: [ExtraHeader]
 
     public var usesClientCertificate: Bool { certificate != nil }
 
+    /// `savedHeaderNames` are the extra headers with a value in the Keychain.
     public init(
         _ access: GatewayAccess? = nil, hasSavedSecret: Bool = false, identity: ClientIdentity? = nil,
-        session: AccessSession? = nil
+        session: AccessSession? = nil, savedHeaderNames: Set<String> = []
     ) {
         let access = access ?? .none
         method = access.method
@@ -673,6 +828,36 @@ public struct GatewayAccessDraft: Equatable, Sendable {
         certificate = access.clientCertificate
         self.identity = access.clientCertificate == nil ? nil : identity
         self.session = access.method == .browserSignIn ? session : nil
+        extraHeaders = access.extraHeaderNames.map { name in
+            ExtraHeader(name: name, savedName: savedHeaderNames.contains(name) ? name : nil)
+        }
+    }
+
+    /// Adds an empty extra header row, up to the limit.
+    public mutating func addHeader() {
+        guard canAddHeader else { return }
+        extraHeaders.append(ExtraHeader())
+    }
+
+    public var canAddHeader: Bool { extraHeaders.count < GatewayAccess.maxExtraHeaders }
+
+    public mutating func removeHeader(_ id: ExtraHeader.ID) {
+        extraHeaders.removeAll { $0.id == id }
+    }
+
+    /// The extra header rows that count: every one but those just added and left empty.
+    private var filledHeaders: [ExtraHeader] { extraHeaders.filter { !$0.isBlank } }
+
+    /// The extra headers' values to keep in the Keychain, by name: what was typed, or what
+    /// `saved` has for a row left unchanged.
+    public func headerValues(saved: [String: String]) -> [String: String] {
+        var values: [String: String] = [:]
+        for header in filledHeaders {
+            let value = header.resolvedValue(saved: saved)
+            guard !value.isEmpty else { continue }
+            values[header.name.trimmingCharacters(in: .whitespaces)] = value
+        }
+        return values
     }
 
     /// Takes what a sign-in page just gave, in place of any earlier session.
@@ -708,7 +893,8 @@ public struct GatewayAccessDraft: Equatable, Sendable {
         let access = GatewayAccess(
             method: method, clientID: method == .serviceToken ? clientID.trimmingCharacters(in: .whitespacesAndNewlines) : "",
             idHeader: idHeader.trimmingCharacters(in: .whitespaces), secretHeader: secretHeader.trimmingCharacters(in: .whitespaces),
-            clientCertificate: certificate
+            clientCertificate: certificate,
+            extraHeaderNames: filledHeaders.map { $0.name.trimmingCharacters(in: .whitespaces) }
         )
         return access.isEnabled ? access : nil
     }
@@ -719,37 +905,62 @@ public struct GatewayAccessDraft: Equatable, Sendable {
         return method == .serviceToken && !typed.isEmpty ? typed : nil
     }
 
-    /// Edit Gateway's Access row: "None", "Service token", "Service token, certificate".
+    /// Edit Gateway's Access row: "None", "Service token", "Service token, certificate",
+    /// "Browser sign-in, 2 headers", "1 header".
     public var summary: String {
-        let kind = switch method {
-        case .none: usesClientCertificate ? nil : String(localized: "None")
+        let kind: String? = switch method {
+        case .none: nil
         case .serviceToken: String(localized: "Service token")
         case .browserSignIn: String(localized: "Browser sign-in")
         }
-        let certificate = usesClientCertificate ? String(localized: "certificate") : nil
-        guard let kind else { return String(localized: "Certificate") }
-        return [kind, certificate].compactMap(\.self).joined(separator: ", ")
+        let count = filledHeaders.count
+        let headers: String? = switch count {
+        case 0: nil
+        case 1: String(localized: "1 header")
+        default: String(localized: "\(count) headers")
+        }
+        let certificate: String? = switch (usesClientCertificate, kind == nil && headers == nil) {
+        case (false, _): nil
+        case (true, true): String(localized: "Certificate")
+        case (true, false): String(localized: "certificate")
+        }
+        let parts = [kind, headers, certificate].compactMap(\.self)
+        return parts.isEmpty ? String(localized: "None") : parts.joined(separator: ", ")
     }
 
-    /// What's missing before it can be saved, in words, or nil. `savedSecret` is the Keychain's.
-    public func problem(savedSecret: String?) -> String? {
-        guard method == .serviceToken else { return nil }
-        return GatewayAccess.problem(
+    /// What's missing before it can be saved, in words, or nil. `savedSecret` and
+    /// `savedExtraHeaders` are the Keychain's.
+    public func problem(savedSecret: String?, savedExtraHeaders: [String: String] = [:]) -> String? {
+        if method == .serviceToken, let problem = GatewayAccess.problem(
             clientID: clientID, secret: typedSecret ?? savedSecret ?? "", idHeader: idHeader.trimmingCharacters(in: .whitespaces),
             secretHeader: secretHeader.trimmingCharacters(in: .whitespaces)
+        ) {
+            return problem
+        }
+        return extraHeadersProblem(savedExtraHeaders: savedExtraHeaders)
+    }
+
+    /// What's wrong with the extra headers alone, in words, or nil.
+    public func extraHeadersProblem(savedExtraHeaders: [String: String] = [:]) -> String? {
+        let tokenHeaders = method == .serviceToken
+            ? [idHeader.trimmingCharacters(in: .whitespaces), secretHeader.trimmingCharacters(in: .whitespaces)] : []
+        return GatewayAccess.problem(
+            extraHeaders: filledHeaders.map { ($0.name, $0.resolvedValue(saved: savedExtraHeaders)) }, tokenHeaders: tokenHeaders
         )
     }
 
     /// What a check of these settings sends, before they are saved (`GatewayAccessRegistry.trying`):
-    /// the service token's headers or the sign-in's cookies, and the certificate, or nil when
-    /// there's none of them.
-    public func credentials(savedSecret: String?) -> GatewayAccessRegistry.Credentials? {
+    /// the service token's headers or the sign-in's cookies, the extra headers and the
+    /// certificate, or nil when there's none of them.
+    public func credentials(savedSecret: String?, savedExtraHeaders: [String: String] = [:]) -> GatewayAccessRegistry.Credentials? {
         guard let access else { return nil }
-        let token: GatewayAccessRegistry.Credentials? = switch method {
+        var token: GatewayAccessRegistry.Credentials? = switch method {
         case .serviceToken: .serviceToken(access, secret: typedSecret ?? savedSecret ?? "")
         case .browserSignIn: session?.credentials
         case .none: nil
         }
+        let extra = GatewayAccessRegistry.Credentials.extraHeaders(access, values: headerValues(saved: savedExtraHeaders))
+        if !extra.isEmpty { token = (token ?? .init(method: method)).adding(extraHeaders: extra) }
         guard let identity, certificate != nil else { return token }
         return (token ?? .init(method: method)).presenting(identity, as: certificate)
     }

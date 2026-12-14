@@ -224,6 +224,13 @@ final class AppModel {
         readSecret(of: bot) { try store.accessSession(for: $0) }
     }
 
+    /// The extra headers' values for `bot`'s gateway (`docs/connecting-and-voice.md` §11.11), by
+    /// name, read only for the addresses they were saved for. Empty when none can be read.
+    func accessHeaders(for bot: BotConfiguration) -> [String: String] {
+        guard bot.access?.usesExtraHeaders == true else { return [:] }
+        return readSecret(of: bot) { try store.accessHeaders(for: $0) } ?? [:]
+    }
+
     /// Saves what the sign-in page gave for a saved gateway (the chat's and Setup's Sign In…),
     /// then reconnects: the connection, Bot Mode and every reply that lost its stream when the
     /// access gateway turned the app away pick up where they stopped.
@@ -332,7 +339,7 @@ final class AppModel {
         name: String, baseURL: URL, apiKey: String, accent: BotAccent,
         backend: BackendLink? = nil, backendCredential: BackendCredential? = nil,
         access: GatewayAccess? = nil, accessSecret: String? = nil, certificate identity: ClientIdentity? = nil,
-        accessSession: AccessSession? = nil, startsSetup: Bool = true
+        accessSession: AccessSession? = nil, accessHeaders: [String: String] = [:], startsSetup: Bool = true
     ) throws -> BotConfiguration {
         let isFirst = bots.isEmpty
         let access = access.flatMap { $0.isEnabled ? $0 : nil }
@@ -343,6 +350,9 @@ final class AppModel {
         }
         if access?.method == .browserSignIn, let accessSession {
             try store.setAccessSession(accessSession, for: bot.id)
+        }
+        if let access, access.usesExtraHeaders {
+            try store.setAccessHeaders(Self.headers(accessHeaders, namedIn: access), for: bot.id)
         }
         if access?.clientCertificate != nil, let identity {
             try store.identities.save(identity)
@@ -379,14 +389,15 @@ final class AppModel {
     /// Saves edits. Pass `apiKey` only when the key changed, `backendCredential` only after a
     /// fresh Bot Mode sign-in, `accessSecret` only when the service token's secret changed,
     /// `certificate`, the identity of the access's client certificate, when one was imported,
-    /// `accessSession` when the sign-in changed, `original`, the Bot as an editor showed it,
+    /// `accessSession` when the sign-in changed, `accessHeaders`, every extra header's value, when
+    /// the editor showed them, `original`, the Bot as an editor showed it,
     /// when there is one, and `botModeStop` when Edit Gateway already knows Bot Mode can't work
     /// there, so it starts stopped instead of trying (`docs/setup.md` §4.1).
     func updateBot(
         _ bot: BotConfiguration, apiKey: String?, backendCredential: BackendCredential? = nil,
         accessSecret: String? = nil, certificate identity: ClientIdentity? = nil,
-        accessSession: SessionChange = .keep, editing original: BotConfiguration? = nil,
-        botModeStop: BotModeStop? = nil
+        accessSession: SessionChange = .keep, accessHeaders: [String: String]? = nil,
+        editing original: BotConfiguration? = nil, botModeStop: BotModeStop? = nil
     ) throws {
         guard let index = bots.firstIndex(where: { $0.id == bot.id }) else { return }
         // The edit moves where the Bot's secrets may go, so it starts from addresses they were
@@ -414,7 +425,10 @@ final class AppModel {
             bot.baseURL != bots[index].baseURL ? .some(nil) : nil
         }
         let sessionChanged = session.map { $0 != self.accessSession(for: bots[index]) } ?? false
-        let accessChanged = bot.access != bots[index].access || accessSecret != nil || sessionChanged
+        // Extra headers' values are kept for the names the edit kept, or replaced by the editor's.
+        let headers = Self.headers(accessHeaders ?? self.accessHeaders(for: bots[index]), namedIn: bot.access)
+        let headersChanged = headers != self.accessHeaders(for: bots[index])
+        let accessChanged = bot.access != bots[index].access || accessSecret != nil || sessionChanged || headersChanged
         try store.save(updated, edited: bot, previous: bots) {
             if let apiKey {
                 try store.setAPIKey(apiKey, for: bot.id)
@@ -432,6 +446,9 @@ final class AppModel {
             if let session, sessionChanged {
                 try store.setAccessSession(session, for: bot.id)
             }
+            if headersChanged || bot.access?.usesExtraHeaders != true {
+                try store.setAccessHeaders(headers, for: bot.id)
+            }
             if bot.access?.clientCertificate != nil, let identity {
                 try store.identities.save(identity)
             }
@@ -448,6 +465,12 @@ final class AppModel {
             backendSignInChanged: backendCredential != nil || liftsStop, accessChanged: accessChanged,
             botModeStop: botModeStop
         )
+    }
+
+    /// The values of the extra headers `access` names, and no others.
+    private static func headers(_ values: [String: String], namedIn access: GatewayAccess?) -> [String: String] {
+        let names = Set(access?.extraHeaderNames ?? [])
+        return values.filter { names.contains($0.key) }
     }
 
     func removeBot(_ botID: UUID) throws {
@@ -563,6 +586,8 @@ final class AppModel {
         /// The Access settings the check passed with, when pairing set them
         /// (`docs/connecting-and-voice.md` §11.5); nil leaves a saved gateway's as they are.
         var access: GatewayAccessDraft?
+        /// The extra headers' values the check passed with, by name.
+        var accessHeaders: [String: String] = [:]
     }
 
     /// Checks a paired gateway and signs in to its Bot Mode (unless skipped), without saving
@@ -575,12 +600,16 @@ final class AppModel {
         guard let access else {
             return try await checkPairing(link, password: password, includingBotMode: includingBotMode, progress: progress)
         }
-        let savedSecret = existingBot(for: link).flatMap(accessSecret(for:))
+        let existing = existingBot(for: link)
+        let savedSecret = existing.flatMap(accessSecret(for:))
+        let savedHeaders = existing.map(accessHeaders(for:)) ?? [:]
         let addresses = [link.gateway] + (includingBotMode ? [link.backend?.url].compactMap(\.self) : [])
-        var pairing = try await GatewayAccessRegistry.shared.trying(access.credentials(savedSecret: savedSecret), at: addresses) {
+        let credentials = access.credentials(savedSecret: savedSecret, savedExtraHeaders: savedHeaders)
+        var pairing = try await GatewayAccessRegistry.shared.trying(credentials, at: addresses) {
             try await checkPairing(link, password: password, includingBotMode: includingBotMode, progress: progress)
         }
         pairing.access = access
+        pairing.accessHeaders = access.headerValues(saved: savedHeaders)
         return pairing
     }
 
@@ -632,7 +661,8 @@ final class AppModel {
             if let access = pairing.access { bot.access = access.access }
             try updateBot(
                 bot, apiKey: link.apiKey, backendCredential: pairing.credential, accessSecret: pairing.access?.typedSecret,
-                certificate: pairing.access?.identity, accessSession: pairing.access.map { .set($0.savedSession) } ?? .keep
+                certificate: pairing.access?.identity, accessSession: pairing.access.map { .set($0.savedSession) } ?? .keep,
+                accessHeaders: pairing.access == nil ? nil : pairing.accessHeaders
             )
             select(bot.id)
             return bot
@@ -641,7 +671,7 @@ final class AppModel {
             name: link.name, baseURL: link.gateway, apiKey: link.apiKey, accent: .gold,
             backend: pairing.backend, backendCredential: pairing.credential,
             access: pairing.access?.access, accessSecret: pairing.access?.typedSecret, certificate: pairing.access?.identity,
-            accessSession: pairing.access?.savedSession
+            accessSession: pairing.access?.savedSession, accessHeaders: pairing.accessHeaders
         )
     }
 
@@ -953,9 +983,22 @@ final class AppModel {
             access = access ?? GatewayAccess(method: .none)
             access?.clientCertificate = certificate.0
         }
+        // Extra headers for the mock access gateway, as "Name=value;Name=value" (§11.11).
+        var headers: [String: String] = [:]
+        for pair in (value("HERMES_BOOTSTRAP_ACCESS_HEADERS") ?? "").split(separator: ";") {
+            let parts = pair.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count == 2 else { continue }
+            headers[parts[0]] = parts[1]
+        }
+        if !headers.isEmpty {
+            access = access ?? GatewayAccess(method: .none)
+            access?.extraHeaderNames = headers.keys.sorted()
+        }
         _ = try? addBot(
             name: value("HERMES_BOOTSTRAP_NAME") ?? "Hermes", baseURL: url, apiKey: key, accent: .gold, backend: backend,
-            backendCredential: backend == nil ? nil : token.map(BackendCredential.sessionToken), access: access, accessSecret: value("HERMES_BOOTSTRAP_ACCESS_SECRET"), certificate: certificate?.1, startsSetup: false
+            backendCredential: backend == nil ? nil : token.map(BackendCredential.sessionToken), access: access,
+            accessSecret: value("HERMES_BOOTSTRAP_ACCESS_SECRET"), certificate: certificate?.1, accessHeaders: headers,
+            startsSetup: false
         )
     }
     #endif

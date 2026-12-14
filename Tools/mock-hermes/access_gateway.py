@@ -28,6 +28,15 @@ was going. Sessions last --session-seconds (a day by default; a minute or so to 
 An expired cookie is refused like a missing one, and a connection a session let in (a stream, a
 socket) is cut when the session runs out, so expiry shows mid-reply.
 
+With --require-header NAME=VALUE (repeatable) every request must also carry those headers, as a team's
+proxy can ask for its own besides the token, the way Hermes Desktop's extra connection headers
+pass one. A request without them, or with another value, gets the same 403 HTML page; a page
+with nothing at all still goes to the sign-in page. The headers stop here too. With
+--headers-only they are all it checks: no token or sign-in, for a gateway behind headers alone.
+
+    python3 -I Tools/mock-hermes/access_gateway.py --route 20642=21642 --route 20119=21119 \\
+        --require-header X-Team-Token=mock-team-0123 --headers-only
+
 `GET /__mock/leave` on a route, once let in, redirects to the sign-in origin (`/__mock/left`),
 which logs whether the token came along: a web view must leave it behind. Every request is logged
 as one line, with the token, the cookie, Hermes's key and query secrets redacted.
@@ -159,6 +168,16 @@ def token_state(headers, settings):
     return "ok" if sent_id == settings.client_id and sent_secret == settings.client_secret else "wrong"
 
 
+def required_state(headers, settings):
+    """none (nothing required), ok, missing or wrong, for --require-header's headers."""
+    if not settings.require_header:
+        return "none"
+    sent = [header(headers, name.lower()) for name, _ in settings.require_header]
+    if all(value is None for value in sent):
+        return "missing"
+    return "ok" if all(value == expected for value, (_, expected) in zip(sent, settings.require_header)) else "wrong"
+
+
 def token_note(state):
     return "token=none" if state == "none" else f"token=id:[redacted] secret:[redacted] ({state})"
 
@@ -280,6 +299,7 @@ class ProxyHandler(socketserver.BaseRequestHandler):
             answer(client, 400, "Bad Request", [])
             return
         token = token_state(headers, server.settings)
+        required = required_state(headers, server.settings)
         sent_cookie = cookie(headers, COOKIE)
         cookie_state = server.sessions.state(sent_cookie)
         by_cookie = token == "none" and cookie_state == "ok"
@@ -289,14 +309,18 @@ class ProxyHandler(socketserver.BaseRequestHandler):
         note = token_note(token)
         if sent_cookie is not None:
             note += f" cookie=[redacted] ({cookie_state})"
+        if required != "none":
+            note += f" headers=[redacted] ({required})"
         origin = f"http://{header(headers, 'host') or f'{server.settings.host}:{server.server_address[1]}'}"
 
         if target.split("?", 1)[0] == AUTHORIZED_PATH:
             self.authorized(target, where)
             return
 
-        if token != "ok" and not by_cookie:
-            wants_page = kind == "page" and token == "none"
+        let_in = server.settings.headers_only or token == "ok" or by_cookie
+        if not let_in or required not in ("none", "ok"):
+            # A page with nothing at all still starts a sign-in; anything else is refused.
+            wants_page = kind == "page" and token == "none" and not by_cookie and not server.settings.headers_only
             if wants_page:
                 location = (f"http://localhost:{server.settings.sign_in_port}{SIGN_IN_PATH}"
                             f"?redirect_url={urllib.parse.quote(origin + target, safe='')}")
@@ -309,7 +333,7 @@ class ProxyHandler(socketserver.BaseRequestHandler):
 
         # The token passes for this origin only: a token pass gets a session cookie, as
         # Cloudflare's CF_Authorization, so a page's own images and scripts come in with it.
-        issued = [cookie_header(*server.sessions.issue())] if token == "ok" else []
+        issued = [cookie_header(*server.sessions.issue())] if token == "ok" and not server.settings.headers_only else []
 
         if target.split("?", 1)[0] == LEAVE_PATH:
             location = f"http://localhost:{server.settings.sign_in_port}{LEFT_PATH}"
@@ -319,7 +343,9 @@ class ProxyHandler(socketserver.BaseRequestHandler):
 
         # The token's headers stop here; Hermes's key and everything else go through.
         # One request per connection, so every request is checked and logged; a socket keeps its upgrade.
-        dropped = (ID_HEADER, SECRET_HEADER) if kind == "socket" else (ID_HEADER, SECRET_HEADER, "connection")
+        dropped = (ID_HEADER, SECRET_HEADER) + tuple(name.lower() for name, _ in server.settings.require_header)
+        if kind != "socket":
+            dropped += ("connection",)
         forwarded = [(k, v) for k, v in headers if k.lower() not in dropped]
         if kind != "socket":
             forwarded.append(("Connection", "close"))
@@ -493,6 +519,13 @@ def parse_route(text):
     return int(listen), (host or "127.0.0.1", int(port))
 
 
+def parse_required(text):
+    name, sep, value = text.partition("=")
+    if not sep or not name.strip() or not value:
+        raise argparse.ArgumentTypeError("a required header is NAME=VALUE")
+    return name.strip(), value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", default="127.0.0.1")
@@ -503,6 +536,10 @@ def main():
     parser.add_argument("--client-secret", default="mock-secret-0123456789abcdef")
     parser.add_argument("--session-seconds", type=int, default=86400,
                         help="how long a session lasts, from the sign-in page or a token pass (default: a day)")
+    parser.add_argument("--require-header", action="append", type=parse_required, default=[], metavar="NAME=VALUE",
+                        help="every request must also carry this header with this value; repeatable")
+    parser.add_argument("--headers-only", action="store_true",
+                        help="let requests in on the required headers alone, with no token or sign-in")
     parser.add_argument("--log", help="also append the request log to this file")
     settings = parser.parse_args()
 

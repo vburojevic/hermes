@@ -326,7 +326,7 @@ struct PairingConnectView: View {
                         showsAccess = false
                         connect()
                     }
-                    .disabled(access.map { $0.problem(savedSecret: savedAccessSecret) != nil } ?? true)
+                    .disabled(access.map { $0.problem(savedSecret: savedAccessSecret, savedExtraHeaders: savedAccessHeaders) != nil } ?? true)
                 }
             }
             // Pair has no symbol in the design yet, so the sheet keeps Cancel and Pair together in
@@ -343,8 +343,18 @@ struct PairingConnectView: View {
         app.existingBot(for: link).flatMap { app.accessSecret(for: $0) }
     }
 
+    /// And its extra headers' values, for rows whose value isn't typed again.
+    private var savedAccessHeaders: [String: String] {
+        app.existingBot(for: link).map { app.accessHeaders(for: $0) } ?? [:]
+    }
+
     /// Check Again on the Access page: reaches Hermes with the settings on screen, saving nothing.
     private func checkAccess() async {
+        // A header row Pair would refuse is left out of what's sent, so a check couldn't speak for it.
+        if access?.extraHeadersProblem(savedExtraHeaders: savedAccessHeaders) != nil {
+            accessCheck = nil
+            return
+        }
         do {
             _ = try await app.verifyPairing(link, includingBotMode: false, access: access ?? GatewayAccessDraft())
             accessCheck = .passed
@@ -467,7 +477,8 @@ struct PairingConnectView: View {
                     let existing = app.existingBot(for: link)
                     access = GatewayAccessDraft(
                         existing?.access, hasSavedSecret: savedAccessSecret != nil,
-                        identity: existing.flatMap { app.clientIdentity(for: $0) }
+                        identity: existing.flatMap { app.clientIdentity(for: $0) },
+                        savedHeaderNames: Set(savedAccessHeaders.keys)
                     )
                 }
                 return .accessRefused(refusal)
