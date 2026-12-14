@@ -552,6 +552,7 @@ private struct ShareNoticeView: View {
 private struct ShareDestinationsSection: View {
     let model: ShareSheetModel
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if model.nothingCanTakeIt {
@@ -571,22 +572,30 @@ private struct ShareDestinationsSection: View {
                 } else {
                     // More stays in sight at the end, however many tiles scroll beside it.
                     HStack(alignment: .top, spacing: 4) {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(alignment: .top, spacing: 4) {
-                                ForEach(model.strip) { destination in
-                                    ShareDestinationTile(
-                                        title: destination.title,
-                                        spokenLabel: ShareRowCopy.spokenLabel(destination, reason: nil),
-                                        isSelected: destination.id == model.selectedID
-                                    ) {
-                                        ShareAvatar(destination: destination, face: model.face(for: destination))
-                                    } action: {
-                                        model.choose(destination)
+                        ScrollViewReader { proxy in
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(alignment: .top, spacing: 4) {
+                                    ForEach(model.strip) { destination in
+                                        ShareDestinationTile(
+                                            title: destination.title,
+                                            spokenLabel: ShareRowCopy.spokenLabel(destination, reason: nil),
+                                            isSelected: destination.id == model.selectedID
+                                        ) {
+                                            ShareAvatar(destination: destination, face: model.face(for: destination))
+                                        } action: {
+                                            model.choose(destination)
+                                        }
+                                        .id(destination.id)
                                     }
                                 }
+                                .padding(.leading, 12)
+                                .padding(.vertical, 14)
                             }
-                            .padding(.leading, 12)
-                            .padding(.vertical, 14)
+                            // The picked tile is always in sight, even past the first few or picked in Send to.
+                            .onAppear { proxy.scrollTo(model.selectedID) }
+                            .onChange(of: model.selectedID) { _, id in
+                                withAnimation(reduceMotion ? nil : .smooth) { proxy.scrollTo(id) }
+                            }
                         }
                         ShareDestinationTile(title: "More", spokenLabel: "More Bots and chats", isSelected: false) {
                             ShareGlyphCircle(systemName: "ellipsis")
