@@ -60,7 +60,7 @@ struct WidgetBotQuery: EntityStringQuery {
                 return WidgetBotEntity(bot: bot, subtitle: directory.gatewayNames[gateway])
             }
             // A forgotten gateway must still let the intent open the app.
-            return WidgetBotEntity(id: id, title: target.profile)
+            return WidgetBotEntity(id: id, title: "Bot")
         }
     }
 

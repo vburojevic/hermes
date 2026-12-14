@@ -32,7 +32,7 @@ struct BotWidgetProvider: AppIntentTimelineProvider {
         if let fallback = bot?.idleFallback, fallback.date <= date {
             bot?.mood = .idle
         }
-        let entity = bot.map { WidgetBotEntity(bot: $0, subtitle: configuration.bot?.subtitle) } ?? configuration.bot
+        let entity = bot.map { WidgetBotEntity(bot: $0, subtitle: configuration.bot?.subtitle) }
         let reply = bot.flatMap {
             directory.bot($0.target) == nil ? nil :
                 BotWidgetReplyStore(defaults: PushShared.current.defaults)
@@ -95,7 +95,7 @@ private struct BotWidgetView: View {
                 Text(entry.entity?.title ?? "No gateway yet").font(.headline).lineLimit(1).minimumScaleFactor(0.7)
                 if let entity = entry.entity {
                     HStack(spacing: 6) {
-                        if entry.isActive, let target = entity.target {
+                        if let target = entity.target {
                             Link(destination: target.chatURL(scheme: Self.scheme)) {
                                 Text("Chat").frame(maxWidth: .infinity).padding(.vertical, 6)
                                     .background(.fill.tertiary, in: .capsule)
