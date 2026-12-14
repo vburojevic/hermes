@@ -23,10 +23,31 @@ public enum AutoLink {
         return matches(in: text, reads: &reads)
     }
 
+    /// Whether the text has `://` or `www.` in any case, read byte for byte. Most of a reply's
+    /// text has neither, and every text run is asked on every redraw while it streams: a
+    /// Unicode-aware search (`localizedCaseInsensitiveContains`) cost more there than the rest
+    /// of the conversion.
+    static func mayHoldAddress(_ text: String) -> Bool {
+        let found = text.utf8.withContiguousStorageIfAvailable { bytes -> Bool in
+            let colon = UInt8(ascii: ":"), slash = UInt8(ascii: "/"), w = UInt8(ascii: "w"), dot = UInt8(ascii: ".")
+            var index = 0
+            while index + 2 < bytes.count {
+                let byte = bytes[index]
+                if byte == colon, bytes[index + 1] == slash, bytes[index + 2] == slash { return true }
+                // `| 0x20` lowercases an ASCII letter; only "W" and "w" become "w".
+                if byte | 0x20 == w, index + 3 < bytes.count, bytes[index + 1] | 0x20 == w,
+                   bytes[index + 2] | 0x20 == w, bytes[index + 3] == dot { return true }
+                index += 1
+            }
+            return false
+        }
+        return found ?? (text.contains("://") || text.localizedCaseInsensitiveContains("www."))
+    }
+
     /// `matches(in:)`, adding to `reads` the bytes of `text` each step reads, so a test can
     /// tell the work grows with the text rather than with its square without timing it.
     static func matches(in text: String, reads: inout Int) -> [Match] {
-        guard text.contains("://") || text.localizedCaseInsensitiveContains("www.") else { return [] }
+        guard mayHoldAddress(text) else { return [] }
         var found: [Match] = []
         var starts = Starts(text: text)
         defer { reads += starts.reads }

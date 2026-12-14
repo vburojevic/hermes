@@ -1100,10 +1100,11 @@ what a chat shows: each point says what it does instead of the work it once did 
   handles and `/skill` prefixes), Edit and Resend, Send Again, Branch from Here, Share. Edit and
   Resend and Branch from Here need the gateway protocol; Send Again works everywhere and queues
   the message if a turn is running. Bot Chats offer only Copy and Share.
-- **Long press on a reply** (`Overlays.replyMenu`): Copy, Listen, Share, then on the latest
-  reply Try Again and Try Again with… (a few featured models), Branch from Here, Undo File
-  Changes… for a reply that edited files, and Show or Hide Usage. The row under a finished reply
-  keeps Copy, Share, Listen, Branch from Here and a More menu with the rest one tap away.
+- **Long press on a reply** (`Overlays.replyMenu`): Copy, Listen (once the reply has finished),
+  Share, then on the latest reply Try Again and Try Again with… (a few featured models), Branch
+  from Here, Undo File Changes… for a reply that edited files, and Show or Hide Usage. The row
+  under a finished reply keeps Copy, Share, Listen, Branch from Here and a More menu with the rest
+  one tap away.
 - **Edit and Resend** puts the message in the composer (`composerEditing`). Sending branches the
   chat at the point before that message (`session.branch` with `count`, the number of visible
   user and assistant rows to keep) and sends the edited text in the new chat, so the original

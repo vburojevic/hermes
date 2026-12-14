@@ -13,7 +13,7 @@ enum DisplayMath {
     /// ends where its closing mark ends a line; one that never closes stays as text, so a reply
     /// still arriving shows its words until the formula is whole.
     static func fencing(_ source: String) -> String {
-        guard source.contains("$$") || source.contains("\\[") else { return source }
+        guard source.containsBytes("$$") || source.containsBytes("\\[") else { return source }
         let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
         var output: [Substring] = []
         var changed = false

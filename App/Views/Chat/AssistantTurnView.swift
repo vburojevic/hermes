@@ -175,9 +175,8 @@ struct AssistantTurnView: View, Equatable {
             if let shown = shownText {
                 // Widgets draw where their directives are (`docs/widgets.md` §2); the sentence Listen
                 // is reading is lit up (`docs/voice.md` §3).
-                ReplyBody(text: turn.isWorking ? StreamingMarkdown.displayed(shown.text) : replyText(shown.text), streaming: turn.isWorking, caches: !turn.isWorking,
-                          highlight: turn.isWorking ? nil : ListenPlayer.shared.highlight(for: turn.id))
-                    .equatable()
+                ListenLitReply(turnID: turn.id, text: turn.isWorking ? StreamingMarkdown.displayed(shown.text) : replyText(shown.text),
+                               streaming: turn.isWorking)
                     // Only the tone eases; the words switch at once, never drawn over each other.
                     .animation(.smooth(duration: 0.3)) { $0.opacity(shown.isInterim ? 0.55 : 1) }
                     .contextMenu { replyMenu }
@@ -243,8 +242,10 @@ struct AssistantTurnView: View, Equatable {
     /// A finished reply without its artifacts' code: each shows as a card instead.
     /// This reply, to read aloud (Listen): the text the chat draws, so the sentence being read
     /// lights up in it, and each widget as its words (a scheduled report as a brief, `docs/voice.md` §3).
+    /// None while the reply streams: its menu is built on every redraw, and reading the words
+    /// for each was a third of the row's time.
     private var listenReading: ListenPlayer.Reading? {
-        guard let listenContext, !turn.answer.isEmpty else { return nil }
+        guard !turn.isWorking, let listenContext, !turn.answer.isEmpty else { return nil }
         let store = widgetHost?.store
         let words = SpokenWidgets.words(of: replyText(turn.answer), inlineWidgets: WidgetSettings.rendersInlineBlocks) { store?.payload($0) }
         return words.text.isEmpty ? nil : ListenPlayer.Reading(id: turn.id, text: words.text, context: listenContext, isPrivate: words.isPrivate)
@@ -255,10 +256,10 @@ struct AssistantTurnView: View, Equatable {
         return ArtifactDetector.liftingArtifacts(from: text).text
     }
 
-    /// The files this reply's tools wrote, when it wrote any.
-    private var fileEdits: TurnFileEdits? {
-        let edits = TurnFileEdits(turn: turn)
-        return edits.isEmpty ? nil : edits
+    /// Whether this reply's tools wrote files: their paths only, as counting each edit's lines
+    /// on every redraw of a streaming reply was most of its time.
+    private var editedFiles: Bool {
+        !TurnFileEdits.paths(in: turn).isEmpty
     }
 
     /// A finished reply can be quoted (`docs/inbox.md` §4).
@@ -314,11 +315,7 @@ struct AssistantTurnView: View, Equatable {
         }
         #endif
         if let reading = listenReading {
-            if ListenPlayer.shared.isReading(turn.id) {
-                Button("Stop Listening", systemImage: "stop.circle") { ListenPlayer.shared.stop() }
-            } else {
-                Button("Listen", systemImage: "speaker.wave.2") { ListenPlayer.shared.play(reading) }
-            }
+            ListenMenuItem(reading: reading)
         }
         ShareLink(item: turn.copyableText) { Label("Share…", systemImage: "square.and.arrow.up") }
         if let onBranch, onBranch.isLatest, !turn.isWorking {
@@ -337,7 +334,7 @@ struct AssistantTurnView: View, Equatable {
             Divider()
             Button("Branch from Here", systemImage: "arrow.triangle.branch") { onBranch() }
         }
-        if let checkpoints, fileEdits != nil {
+        if let checkpoints, editedFiles {
             Divider()
             // Off: the off sheet, which offers Turn On.
             Button("Undo File Changes…", systemImage: "arrow.uturn.backward") { checkpoints.undo(turnID: turn.id) }
@@ -410,6 +407,33 @@ struct AssistantTurnView: View, Equatable {
         if let onBranch, onBranch.isLatest, !turn.isWorking, let percent = turn.usage?.contextPercent, percent >= 80 {
             ContextNotice(percent: percent) { onBranch.conversation.runCommand("compress", argument: nil) }
                 .environment(\.voiceOverLandingEnds, landingEnd == .context)
+        }
+    }
+}
+
+/// The reply's words, the sentence Listen is reading lit up (`docs/voice.md` §3). Only this
+/// reads the player, so a new sentence redraws this text rather than every turn in the chat.
+private struct ListenLitReply: View {
+    let turnID: String
+    let text: String
+    let streaming: Bool
+
+    var body: some View {
+        ReplyBody(text: text, streaming: streaming, caches: !streaming,
+                  highlight: streaming ? nil : ListenPlayer.shared.highlight(for: turnID))
+            .equatable()
+    }
+}
+
+/// Listen or Stop Listening in a reply's menu, reading the player itself for the same reason.
+private struct ListenMenuItem: View {
+    let reading: ListenPlayer.Reading
+
+    var body: some View {
+        if ListenPlayer.shared.isReading(reading.id) {
+            Button("Stop Listening", systemImage: "stop.circle") { ListenPlayer.shared.stop() }
+        } else {
+            Button("Listen", systemImage: "speaker.wave.2") { ListenPlayer.shared.play(reading) }
         }
     }
 }
@@ -1866,19 +1890,25 @@ struct BranchAction: Equatable {
 /// While a reply streams, a bold or code span that has opened but not closed yet would show its
 /// raw markers (`**`, a backtick) until the rest arrives; shown closed, it reads as it will.
 enum StreamingMarkdown {
+    /// Runs on every redraw of a streaming reply: it reads only the last paragraph, and hands
+    /// back the text itself when that needs nothing closed, as it mostly doesn't.
     static func displayed(_ text: String) -> String {
         // Inside an open code block the text is code already.
         guard text.countBytes("```") % 2 == 0 else { return text }
-        let start = text.range(of: "\n\n", options: .backwards)?.upperBound ?? text.startIndex
-        let head = String(text[..<start])
-        var paragraph = String(text[start...])
+        let start = lastParagraphStart(text)
+        let tail = text[start...]
+        var paragraph = String(tail)
         // Half of a "**" that has just arrived.
         if paragraph.hasSuffix("*"), !paragraph.hasSuffix("**"), !paragraph.hasSuffix(" *"), paragraph.count > 1 {
             paragraph.removeLast()
         }
         let spans = paragraph.replacingOccurrences(of: "```", with: "")
         let opensCode = spans.filter { $0 == "`" }.count % 2 == 1
-        let opensBold = !opensCode && spans.components(separatedBy: "**").count % 2 == 0
+        // Counted in bytes, unless a combining mark could make a "*" part of another character:
+        // then by character, as the text is drawn.
+        let opensBold = !opensCode && (spans.utf8.allSatisfy { $0 < 0x80 }
+            ? spans.countBytes("**") % 2 == 1
+            : spans.components(separatedBy: "**").count % 2 == 0)
         if opensCode {
             if paragraph.hasSuffix("`") {
                 paragraph.removeLast() // only just opened: nothing to show in it yet
@@ -1894,6 +1924,25 @@ enum StreamingMarkdown {
                 paragraph += "**"
             }
         }
-        return head + paragraph
+        return paragraph == tail ? text : String(text[..<start]) + paragraph
+    }
+
+    /// Just past the last blank line ("\n\n"), read back from the end byte by byte. A "\n" that
+    /// ends a "\r\n" is one character with it, so it doesn't start a blank line.
+    private static func lastParagraphStart(_ text: String) -> String.Index {
+        let utf8 = text.utf8
+        var cursor = utf8.endIndex
+        var newlineAfter = false
+        while cursor > utf8.startIndex {
+            let at = utf8.index(before: cursor)
+            let isNewline = utf8[at] == UInt8(ascii: "\n")
+            if isNewline, newlineAfter,
+               at == utf8.startIndex || utf8[utf8.index(before: at)] != UInt8(ascii: "\r") {
+                return utf8.index(at, offsetBy: 2)
+            }
+            newlineAfter = isNewline
+            cursor = at
+        }
+        return text.startIndex
     }
 }

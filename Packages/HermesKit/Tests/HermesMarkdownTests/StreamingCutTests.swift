@@ -25,8 +25,16 @@ struct StreamingCutTests {
     }
 
     @Test func notBeforeWhatCouldContinueABlock() {
-        for text in ["1. a\n\n2. b", "> a\n\n> b", "- item\n\n  more of it", "| a | b |\n\n| c | d |", "<div>\n\n</div>"] {
+        for text in ["1. a\n\n2. b", "- item\n\n  more of it", "<div>\n\n</div>", "Intro\n\n    code", "- a\n\n* b"] {
             #expect(MarkdownDocument.streamingCut(in: text) == nil, "\(text)")
+        }
+    }
+
+    /// A blank line ends a quote and a table, so what follows one starts a new block.
+    @Test func afterAQuoteOrATable() {
+        for text in ["> a\n\n> b", "| a | b |\n\n| c | d |", "- a\n\nAfter the list", "> - a\n\n> - b"] {
+            #expect(MarkdownDocument.streamingCut(in: text) != nil, "\(text)")
+            expectSplitParsesTheSame(text)
         }
     }
 

@@ -147,7 +147,7 @@ struct StreamingParseTests {
             prefix.append(character)
             #expect(stream.blocks(for: prefix) == MarkdownDocument(parsing: prefix).blocks)
         }
-        #expect(stream.parsedLength == "Intro.\n\n".utf8.count)
+        #expect(stream.parsedLength == "Intro.\n\nMore intro.\n\n".utf8.count)
     }
 
     // MARK: Code

@@ -25,13 +25,14 @@ public struct AgentAudio: Hashable, Sendable, Identifiable {
     /// (images, documents) stay for ``TranscriptBuilder/cleanAssistantText(_:)``. Like Hermes,
     /// `[[audio_as_voice]]` applies to the whole message, and only to audio.
     public static func split(_ text: String) -> (text: String, audio: [AgentAudio]) {
-        guard text.contains("MEDIA:") || text.contains("[[audio_as_voice]]") else { return (text, []) }
-        let isVoice = text.contains("[[audio_as_voice]]")
+        // Byte searches: this runs on every redraw of a reply still streaming.
+        let isVoice = text.containsBytes("[[audio_as_voice]]")
+        guard isVoice || text.containsBytes("MEDIA:") else { return (text, []) }
         var audio: [AgentAudio] = []
         var kept: [String] = []
         var fences = CodeFences()
-        for line in text.replacingOccurrences(of: "[[audio_as_voice]]", with: "").components(separatedBy: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+        for line in (isVoice ? text.replacingOccurrences(of: "[[audio_as_voice]]", with: "") : text).components(separatedBy: "\n") {
+            let trimmed = line.trimmedWhitespace()
             // A path in a code block is an example, not something to play.
             if !fences.isCode(line), let path = mediaPath(trimmed),
                extensions.contains((path as NSString).pathExtension.lowercased()) {
@@ -47,6 +48,7 @@ public struct AgentAudio: Hashable, Sendable, Identifiable {
 
     /// The path of a `MEDIA:` line, quotes and backticks removed (the TUI's `MEDIA_LINE_RE`).
     static func mediaPath(_ line: String) -> String? {
+        guard line.containsBytes("MEDIA:") else { return nil }
         let quotes = CharacterSet(charactersIn: "`\"'*_")
         let bare = line.trimmingCharacters(in: quotes)
         guard bare.hasPrefix("MEDIA:") else { return nil }
