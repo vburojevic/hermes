@@ -67,13 +67,13 @@ widget as an inline block, the way the plugin writes it for rooms; answers there
 the newest revision from "another device" (the newest widget without an id): a message in the
 widget's chat, as a phone would send it; ``hold`` keeps the agent that many seconds between its
 claim and its update, so the lock shows.
-``/app-widgets client`` files the app's turn markers as plugin 1.6.0 does (the same checks and
+``/app-widgets client`` files the app's turn markers as plugin 1.7.0, the pin, does (the same checks and
 refusals, at most 8 per chat for 10 minutes, kept in memory). The mock runs no model: each socket
 ``prompt.submit`` takes the oldest marker whose hash matches its text, as the plugin's pre_llm_call
 does, and logs whether one did.
-``--widgets-version 1.5.0`` plays the plugin before it: ``client`` is an unknown command and status says 1.5.0.
-``--widgets-version 1.7.0`` plays the next one: ``client`` takes the rich-media render names and drops names it
-doesn't know, where 1.6.x refuses the whole command for one.
+1.7.0's ``client`` takes the rich-media render names and drops names it doesn't know.
+``--widgets-version 1.6.1`` (or ``1.6.0``) plays the plugin before it, which refuses the whole command for any
+name but its five. ``--widgets-version 1.5.0`` plays one without ``client``: an unknown command, and status says 1.5.0.
 ``--no-widgets`` leaves the plugin out: no ``widgets`` toolset, no scenario, ``/app-widgets`` is 4018.
 """
 from __future__ import annotations
@@ -92,7 +92,7 @@ from datetime import date, datetime, timedelta
 
 HERE = pathlib.Path(__file__).resolve().parent
 EXAMPLES = HERE.parent.parent / "Packages/HermesKit/Sources/HermesKit/Widgets/Spec/examples"
-VERSION = "1.6.1"
+VERSION = "1.7.0"
 PLUGIN = {"version": VERSION}  # the installed plugin's version: "1.5.0" plays one without `client`
 # `/app-widgets client` (docs/widgets.md §11), as the plugin's core.py checks it.
 CLIENT_OS = ("iOS", "iPadOS", "macOS")

@@ -564,7 +564,7 @@ only as long as the view that streams it.
   and so does one whose text Hermes changed before the hook sees it (a message with `@` references
   or images, a skill invocation), or one that ran more than 10 minutes after its marker. A plugin
   older than 1.6.0 answers "unknown command 'client'", and its turns stay unattributed until the
-  app moves it to its pin, 1.6.1 ([plugins.md](plugins.md) §2.1). The app's own HTTP chats and
+  app moves it to its pin, 1.7.0 ([plugins.md](plugins.md) §2.1). The app's own HTTP chats and
   replies from a notification carry no marker either, because the app announces its client only
   before a socket `prompt.submit`. Turns the app didn't send (routines, other clients) stay
   unattributed until Hermes tells plugins which client sent a turn (upstream
@@ -632,9 +632,11 @@ markers with the plugin's checks and refusals (8 per chat, 10 minutes, in memory
 `prompt.submit` uses up the oldest marker whose hash matches its text, as `pre_llm_call` would, and
 logs `[mock-widgets] prompt.submit in <chat>: text_sha256 <hash> matches the <device> app's client
 marker` (or "has no client marker", and "(held for the next turn)" after `prompt.submit` for a
-held message); and `--widgets-version 1.5.0` plays the plugin before it, where `client` is an unknown
-command, and `--widgets-version 1.7.0` the next one, which takes every render name and is listed
-as installed at 1.7.0 in every profile (`tests/test_widgets_client.py`). `--no-widgets` leaves
+held message). By default it plays the pinned 1.7.0, which takes every render name;
+`--widgets-version 1.6.1` (or `1.6.0`) plays the plugin before it, which refuses `client` for any
+name but its five, and `--widgets-version 1.5.0` one where `client` is an unknown command; the
+backend still lists the pinned 1.7.0 as installed, so the app offers no update
+(`tests/test_widgets_client.py`). `--no-widgets` leaves
 the plugin out. Every payload, update and resolution the mock makes passes the plugin's own
 validator.
 
@@ -685,8 +687,9 @@ light, dark and Increase Contrast:
 - Which app sent the turn: in the backend's log every message, a held one and one with a skill or a
   file included, has a `client:` line just before its `prompt.submit` line, and the submit's hash
   matches it. With `--widgets-version 1.5.0` messages send as before, and `client` is tried once
-  per profile, not every turn. By default (1.6.1) the `client:` line lists five renders; with
-  `--widgets-version 1.7.0` it lists all thirteen.
+  per profile, not every turn. By default (1.7.0) the `client:` line lists all thirteen renders;
+  with `--widgets-version 1.6.1` the first `client` is refused and sent again with five, and every
+  later one lists five.
 - A Bot group chat: "widget publish" in the room, the card from Ops, answered into the room.
 - VoiceOver reads each card as one sentence-led container; Audio Graphs plays a chart.
 - `HermesUITests/WidgetsUITests` and `WidgetGalleryUITests` pass; the gallery's pages are in the

@@ -88,8 +88,8 @@ extension AppPlugin {
     /// Widgets agents send to the app (`Tools/hermes-app-widgets`, `docs/widgets.md`). 1.7.0 takes
     /// the rich-media render names in `client` (formulas, diagrams, SVGs, pages, link cards, videos,
     /// documents, files), names them to the model and drops names it doesn't know, with the same
-    /// access; the pin moves to it once it's published, and until then the app tells 1.6.x the five
-    /// names it knows (`ClientAnnouncements`, `docs/widgets.md` §11). 1.6.1 reads a
+    /// access, so the app moves every profile to it quietly; a profile still on 1.6.x is told only
+    /// the five names it knows (`ClientAnnouncements`, `docs/widgets.md` §11). 1.6.1 reads a
     /// compacted chat's sessions through Hermes's storage interface on Hermes 0.23.4 and newer, which
     /// warns about the old session store, with the same access. 1.6.0 adds the
     /// `client` command, so a chat's model learns which app and device sent each turn and what it can
@@ -109,7 +109,7 @@ extension AppPlugin {
     /// brought marking many chats in one `session` call and unprompted widgets.
     public static let widgets = AppPlugin(
         name: "hermes-app-widgets", repo: "vburojevic/hermes-app-widgets",
-        ref: "79a6f96acc473680f83605b473cb2291535d05b3", version: "1.6.1", minimumVersion: "1.6.1",
+        ref: "69fa1c3a3fc3b1eb5ec41d3b42790413aa69566f", version: "1.7.0", minimumVersion: "1.7.0",
         capabilities: ["1.0.0": widgetsAccess(since111: false), "1.1.0": widgetsAccess(since111: false),
                        "1.1.1": widgetsAccess(since111: true), "1.2.0": widgetsAccess(since111: true),
                        "1.2.1": widgetsAccess(since111: true), "1.2.2": widgetsAccess(since111: true),

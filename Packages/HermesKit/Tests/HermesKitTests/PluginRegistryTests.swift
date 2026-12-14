@@ -127,7 +127,7 @@ struct PluginRegistryTests {
     }
 
     /// Widgets 1.7.0 takes the rich-media render names in `client` with 1.6.1's access, so its pin
-    /// can move quietly once it's published.
+    /// moves quietly.
     @Test func widgets170KeepsTheSameAccess() throws {
         let widgets = AppPlugin.widgets
         let older = try #require(widgets.capabilities["1.6.1"]), newer = try #require(widgets.capabilities["1.7.0"])
@@ -280,9 +280,9 @@ struct PluginRegistryTests {
         #expect(survey.plan().map(\.profile) == ["default", "ada", "ops"])
     }
 
-    /// Widgets 1.6.0 installed: 1.6.1 has the same access, so it updates without asking.
-    @Test func widgets161MovesQuietlyFrom160() async {
-        let survey = await survey(["default": [row("hermes-app-widgets", version: "1.6.0")]])
+    /// Widgets 1.6.1 installed: 1.7.0 has the same access, so it updates without asking.
+    @Test func widgets170MovesQuietlyFrom161() async {
+        let survey = await survey(["default": [row("hermes-app-widgets", version: "1.6.1")]])
         #expect(survey.held().isEmpty)
         #expect(survey.plan().map(\.profile) == ["default", "ada", "ops"])
     }
