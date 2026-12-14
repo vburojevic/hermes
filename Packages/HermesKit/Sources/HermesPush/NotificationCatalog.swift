@@ -11,6 +11,10 @@ import UserNotifications
 public enum NotificationCatalog {
     public enum Category: String, CaseIterable, Sendable {
         case approval = "APPROVAL"
+        /// An approval answered only on its card in Hermes (a flagged command, a card fill, or one
+        /// the notification can't show whole): "Needs your OK" on a locked phone and Open in
+        /// Hermes, never Allow (`PushNotice.answeredInApp`).
+        case approvalInApp = "APPROVAL_APP"
         case question = "QUESTION"
         case reply = "REPLY"
         case message = "MESSAGE"
@@ -62,7 +66,7 @@ public enum NotificationCatalog {
     public static func hiddenText(_ category: Category, gateway: String?, failed: Bool = false) -> String {
         guard let gateway, !gateway.isEmpty else {
             switch category {
-            case .approval: return String(localized: "Needs your OK", bundle: .module)
+            case .approval, .approvalInApp: return String(localized: "Needs your OK", bundle: .module)
             case .question: return String(localized: "Has a question", bundle: .module)
             case .password: return String(localized: "Needs a password", bundle: .module)
             case .reply: return String(localized: "Reply ready", bundle: .module)
@@ -75,7 +79,7 @@ public enum NotificationCatalog {
             }
         }
         switch category {
-        case .approval: return String(localized: "Needs your OK on \(gateway)", bundle: .module)
+        case .approval, .approvalInApp: return String(localized: "Needs your OK on \(gateway)", bundle: .module)
         case .question: return String(localized: "Has a question on \(gateway)", bundle: .module)
         case .password: return String(localized: "Needs a password on \(gateway)", bundle: .module)
         case .reply: return String(localized: "Reply ready on \(gateway)", bundle: .module)
@@ -139,6 +143,9 @@ public enum NotificationCatalog {
             return [replyAction(answer: false)]
         case .task, .board:
             return [openAction]
+        case .approvalInApp:
+            // Opens the chat with its card docked; nothing here answers the request.
+            return [UNNotificationAction(identifier: Action.open, title: String(localized: "Open in Hermes", bundle: .module), options: [.foreground], icon: .init(systemImageName: "arrow.up.forward.app"))]
         case .card:
             return [replyAction(answer: true), openAction]
         case .open, .password:

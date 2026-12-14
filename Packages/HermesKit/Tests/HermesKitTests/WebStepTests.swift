@@ -111,6 +111,6 @@ struct WebStepTests {
         let shown = NoticePresentation(notice, gatewayName: "Studio Mac", slot: nil, showDetails: .always)
         #expect(shown.title == "Fill your card on amazon.com?")
         #expect(shown.body == "Open the chat to decide. Fill Card asks for Face ID.")
-        #expect(shown.categoryIdentifier == "OPEN")
+        #expect(shown.categoryIdentifier == "APPROVAL_APP" && notice.answeredInApp == .cardFill)
     }
 }
