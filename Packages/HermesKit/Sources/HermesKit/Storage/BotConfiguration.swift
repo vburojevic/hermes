@@ -584,13 +584,14 @@ public struct BotStore: Sendable {
         try keychain.setString(key, for: bot.uuidString)
     }
 
-    /// Forgets the key, the access gateway's secret and session, and where they could go.
+    /// Forgets the key, the access gateway's secret, session and extra headers, and where they could go.
     public func removeAPIKey(for bot: BotConfiguration.ID) throws {
         verified.set(nil, for: bot)
         refused.forget(bot)
         try keychain.removeValue(for: bot.uuidString)
         try? keychain.removeValue(for: "\(bot.uuidString).access")
         try? keychain.removeValue(for: "\(bot.uuidString).access-session")
+        try? keychain.removeValue(for: "\(bot.uuidString).access-headers")
         try? keychain.removeValue(for: Self.pinAccount(for: bot))
     }
 
@@ -629,9 +630,31 @@ public struct BotStore: Sendable {
         try keychain.setString(String(decoding: data, as: UTF8.self), for: "\(bot.uuidString).access-session")
     }
 
+    /// The extra headers' values for the gateway `bot` (`docs/connecting-and-voice.md` §11.11), by
+    /// name, read only for the addresses they were saved for (`check`), like the key. Empty when
+    /// none are saved.
+    public func accessHeaders(for bot: BotConfiguration) throws -> [String: String] {
+        try check(bot)
+        guard let text = try secret("\(bot.id.uuidString).access-headers") else { return [:] }
+        return (try? JSONDecoder().decode([String: String].self, from: Data(text.utf8))) ?? [:]
+    }
+
+    /// Saves the extra headers' values, or removes them when there are none.
+    public func setAccessHeaders(_ headers: [String: String], for bot: BotConfiguration.ID) throws {
+        guard !headers.isEmpty else {
+            try keychain.removeValue(for: "\(bot.uuidString).access-headers")
+            return
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let data = try encoder.encode(headers)
+        try keychain.setString(String(decoding: data, as: UTF8.self), for: "\(bot.uuidString).access-headers")
+    }
+
     /// What `bot`'s requests carry past its access gateway, or nil when none is set up or its
     /// secret can't be read. A session that ran out is still sent: the access gateway's refusal
-    /// of it is what says to sign in again (`AccessRefusal.signInExpired`).
+    /// of it is what says to sign in again (`AccessRefusal.signInExpired`). Extra headers go
+    /// with any of them, or alone.
     public func accessCredentials(for bot: BotConfiguration) -> GatewayAccessRegistry.Credentials? {
         guard let access = bot.access else { return nil }
         var token: GatewayAccessRegistry.Credentials?
@@ -640,6 +663,10 @@ public struct BotStore: Sendable {
             token = .serviceToken(access, secret: secret)
         } else if access.method == .browserSignIn, let session = try? accessSession(for: bot), !session.cookies.isEmpty {
             token = session.credentials
+        }
+        if access.usesExtraHeaders, let values = try? accessHeaders(for: bot) {
+            let extra = GatewayAccessRegistry.Credentials.extraHeaders(access, values: values)
+            if !extra.isEmpty { token = (token ?? .init(method: access.method)).adding(extraHeaders: extra) }
         }
         guard let certificate = access.clientCertificate, let identity = try? clientIdentity(for: bot) else { return token }
         return (token ?? .init(method: access.method)).presenting(identity, as: certificate)

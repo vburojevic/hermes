@@ -492,6 +492,8 @@ Again. The methods:
 - **Browser sign-in**: the access gateway's own sign-in page, in a sheet, for a gateway people sign
   in to with their account (§11.10). Its card names who signed in and until when, with Sign In…
   and Sign Out.
+- **Extra headers**, their own section under the method: any headers the access gateway or a proxy
+  in front asks for, by name and value, with any method or alone, as in Hermes Desktop (§11.11).
 
 The secret lives in the Keychain like the key (§7), account `<gateway id>.access`, read only for
 the addresses saved with the gateway. The field stays empty for a saved secret and keeps it unless
@@ -501,7 +503,7 @@ refused, in the editor and again when it's sent: `bots.json` is a plain file. Ch
 settings on screen before they're saved, for the check's own requests alone (`trying`, a task-local
 value): the live connection to the same gateway keeps sending the saved settings meanwhile.
 Saving new settings reconnects the gateway and keeps its chats. Removing the gateway removes the
-secret, and a sign-in's session (§11.10) with it.
+secret, a sign-in's session (§11.10) and the extra headers' values (§11.11) with it.
 
 ### 11.2 Telling refusals apart
 
@@ -510,7 +512,7 @@ never taken for a wrong key:
 
 | Answer | Read as |
 |---|---|
-| A redirect (the access gateway's sign-in, on another origin; `SameOriginRedirects` doesn't follow it) | `signInNeeded`, `tokenRejected` when a token was sent, or `signInExpired` when a sign-in's cookies were |
+| A redirect (the access gateway's sign-in, on another origin; `SameOriginRedirects` doesn't follow it) | `signInNeeded`, `tokenRejected` when a token was sent, `signInExpired` when a sign-in's cookies were, or `headersRejected` when only extra headers were (§11.11) |
 | 401 or 403 with an HTML page, or a body that isn't JSON | the same |
 | 401 or 403 with JSON, or an empty body (the API server's bare 403 for a browser origin) | Hermes's own refusal, as before |
 | A socket's upgrade refused (no body to read) with an HTML page | the same, by the token its upgrade carried |
@@ -540,7 +542,9 @@ refusal says what to get from whoever runs the proxy and where to import it.
 The sign-in page is the app's own sheet, not the system browser: a password manager's extension
 and a passkey saved for the identity provider's site may not be offered there (§11.10 says why).
 Mutual TLS, a service token and browser sign-in each stand alone or with a certificate; a token and
-a sign-in together aren't offered, since the access gateway takes either.
+a sign-in together aren't offered, since the access gateway takes either. Extra headers go with
+any of them. A header's value is one line of text: a header the gateway wants computed per request
+(a signature, a timestamp) can't be set up in the app.
 
 ### 11.5 Where a refusal shows
 
@@ -555,8 +559,9 @@ a sign-in together aren't offered, since the access gateway takes either.
 ### 11.6 One seam for every request
 
 `GatewayAccessRegistry.shared` (HermesKit) is the one place gateway requests get what an access
-gateway asks for. `AppModel` hands it each gateway's credentials for that gateway's own addresses
-(its API server and Bot Mode), and every transport passes its requests through `prepare`:
+gateway asks for: the service token's headers, a sign-in's cookies and the extra headers.
+`AppModel` hands it each gateway's credentials for that gateway's own addresses (its API server
+and Bot Mode), and every transport passes its requests through `prepare`:
 `HermesClient` (calls, run streams, uploads inline in a message, the browser bridge's socket),
 `BackendClient` (calls, file reads and writes, downloads, its sockets), `GatewaySocket`,
 `BoardEventStream`, `GatewayAudio`, `BrowserControlClient`, `RemotePicture` (every gateway image)
@@ -591,7 +596,10 @@ cookie that later requests can pass by. Its sign-in page is a form that takes an
 identity provider) and sets the same cookie, with an `exp`, for the route's origin;
 `--session-seconds 60` makes a session run out a minute later, and a stream or socket it let in is
 cut then. `/__mock/leave` redirects a page to the sign-in origin, whose log says whether the token
-came along; "preview <address>" in a chat opens it in the Preview.
+came along; "preview <address>" in a chat opens it in the Preview. `--require-header NAME=VALUE`
+(repeatable) makes every request carry those headers as well, as extra headers send them, and
+`--headers-only` lets requests in on those headers alone, with no token or sign-in. They're
+dropped before the mock behind, and the log names whether they came, never their values.
 
 `Tools/mock-hermes/mtls_proxy.py` is a TLS proxy that asks for a client certificate, for §11.9. It
 makes a throwaway certificate authority and certificates when it starts, so no key is in the
@@ -622,6 +630,15 @@ access gateway behind the proxy and set both a service token and the certificate
   `--session-seconds 60`, a reply that runs past the minute stops with "Your access sign-in
   expired", nothing says Reconnecting…, Sign In… in the banner signs in again, and the reply picks
   up where it stopped. Sign Out and Save: the next request asks for a sign-in.
+- Extra headers through the mock access gateway with `--require-header X-Team-Token=…
+  --headers-only` and Access left at None: without the header, pairing shows the access gateway's
+  refusal; with it, Check Again says "Headers accepted", and after Save a chat streams, a file goes
+  up and comes down, the Board's live stream runs and a preview loads, each with `headers=… (ok)`
+  in the mock's log. A wrong value shows "The access gateway refused the app's headers".
+- Without `--headers-only`, the token and the header together pass, and either alone is refused.
+  `CF-Access-Client-Id` and `CF-Access-Client-Secret` as extra headers, with Access at None, pass
+  the mock's token check the way Hermes Desktop's do.
+- Remove a header and Save: its value leaves the Keychain; remove the gateway: all of them do.
 
 ### 11.9 Client certificates
 
@@ -728,3 +745,40 @@ that cookie for the app.
   application for the gateway's hostname (and Bot Mode's, if it's served apart), with an Allow
   policy for the people who may sign in and the login methods they use, and set its session
   duration. The same application can also allow a service token, for devices nobody signs in on.
+
+### 11.11 Extra headers
+
+Some access gateways and proxies ask for headers of their own besides, or instead of, a service
+token or a sign-in: Cloudflare Access's two client headers set by hand, a team proxy's own key, a
+routing header. Hermes Desktop sends any number of them with every request; so does the app.
+
+- **On screen** (`ExtraHeadersSection`): an Extra headers section in Access, between the method
+  and the client certificate, on iPhone, iPad and the Mac's inline settings. Each row has a name
+  and a value, hidden like a password with a button to show it, and a button to remove it; Add
+  Header adds a row, up to 16. A row just added and left empty is ignored. The Access row's
+  summary counts them: "1 header", "Browser sign-in, 2 headers", "Service token, 1 header,
+  certificate".
+- **Checks**: a name is a header token, not one the app sends itself (§11.1's list, the same rule
+  as the token's header names), and not used twice in any case; with a service token, not one of
+  its two names. A value is required and is one line with no control characters. The editor
+  refuses a header that breaks these, and the seam drops it again when it's sent: a name is in
+  `bots.json`, a plain file.
+- **Where they're kept**: the names in `bots.json` with the gateway's Access settings
+  (`extraHeaderNames`; a file without them reads as none). The values in the Keychain, device-only,
+  as one item, account `<gateway id>.access-headers`, read only for the addresses saved with the
+  gateway, like the key. A value field stays empty for a saved value and keeps it unless something
+  is typed, and renaming a row keeps its value. Saving without a header removes its value; removing
+  the gateway removes them all. Values never go in a URL, a log or a pairing link.
+- **Where they go**: on every request through the seam (§11.6), to the gateway's own origins only
+  (its API server and Bot Mode), with the token's headers, a sign-in's cookies and the certificate.
+  Hermes's own `Authorization` and a service token's headers keep their values. A redirect to
+  another origin goes without them, as for the token.
+- **Check Again** tries them before they're saved, as it tries a token (§11.1). With Access at
+  None and headers, its card says "Headers accepted". While a row breaks the checks above, it
+  checks nothing and clears the card: Edit Gateway names the problem instead, and pairing keeps
+  Pair off until the row is fixed.
+- **When they're refused**: an access gateway's refusal of a request that carried only extra
+  headers reads as `headersRejected` (§11.2), "The access gateway refused the app's headers", with
+  Access to change them. A request that carried a token or a session cookie as well is read by
+  those, and browser sign-in that hasn't signed in yet still asks for a sign-in. Settings → Setup
+  lists it with its steps ([setup.md](setup.md) §4.24).

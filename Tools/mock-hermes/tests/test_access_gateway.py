@@ -104,6 +104,7 @@ class Upstream(http.server.BaseHTTPRequestHandler):
 
 class GatewayTestCase(unittest.TestCase):
     session_seconds = 86400
+    extra_args = ()
 
     @classmethod
     def setUpClass(cls):
@@ -116,7 +117,7 @@ class GatewayTestCase(unittest.TestCase):
         cls.process = subprocess.Popen(
             [sys.executable, "-I", ACCESS_GATEWAY, "--route", f"{cls.port}={cls.upstream.server_address[1]}",
              "--sign-in-port", str(cls.sign_in_port), "--client-id", CLIENT_ID, "--client-secret", CLIENT_SECRET,
-             "--session-seconds", str(cls.session_seconds), "--log", cls.log_path],
+             "--session-seconds", str(cls.session_seconds), "--log", cls.log_path, *cls.extra_args],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         deadline = time.time() + 10
@@ -381,6 +382,68 @@ class ExpiringSessionTests(GatewayTestCase):
         self.assertIn(b"data: 0", received)
         self.assertNotIn(b"data: 199", received)
         self.assertIn("session expired -> connection cut", self.log_text())
+
+
+TEAM = {"X-Team-Token": "test-team-do-not-log-0123", "X-Region": "eu"}
+
+
+class RequiredHeaderTests(GatewayTestCase):
+    """--require-header: a team's own headers, checked on top of the token, as extra connection
+    headers send them."""
+
+    extra_args = ("--require-header", "X-Team-Token=test-team-do-not-log-0123", "--require-header", "X-Region=eu")
+
+    def test_the_token_alone_is_refused_without_the_headers(self):
+        response, body = self.request("GET", "/v1/models", {**TOKEN, "Authorization": f"Bearer {KEY}"})
+        self.assertEqual(response.status, 403)
+        self.assertIn(b"Forbidden", body)
+        response, _ = self.request("GET", "/v1/models", {**TOKEN, **TEAM, "X-Region": "us"})
+        self.assertEqual(response.status, 403)
+
+    def test_the_token_and_the_headers_pass_and_the_headers_stop_here(self):
+        response, body = self.request("GET", "/v1/models", {**TOKEN, **TEAM, "Authorization": f"Bearer {KEY}"})
+        self.assertEqual(response.status, 200)
+        seen = json.loads(body)["headers"]
+        self.assertEqual(seen["authorization"], f"Bearer {KEY}")
+        for name in ("x-team-token", "x-region", "cf-access-client-id", "cf-access-client-secret"):
+            self.assertNotIn(name, seen)
+
+    def test_a_session_still_needs_the_headers(self):
+        value = self.sign_in().split(";", 1)[0].split("=", 1)[1]
+        response, _ = self.request("GET", "/v1/models", {"Cookie": f"CF_Authorization={value}"})
+        self.assertEqual(response.status, 403)
+        response, _ = self.request("GET", "/v1/models", {"Cookie": f"CF_Authorization={value}", **TEAM})
+        self.assertEqual(response.status, 200)
+
+    def test_the_log_names_the_headers_state_and_never_their_values(self):
+        self.request("GET", "/v1/models", {**TOKEN, **TEAM})
+        self.request("GET", "/v1/models", {**TOKEN})
+        text = self.log_text()
+        self.assertIn("headers=[redacted] (ok)", text)
+        self.assertIn("headers=[redacted] (missing) no key -> 403", text)
+        self.assertNotIn("test-team-do-not-log-0123", text)
+
+
+class HeadersOnlyTests(GatewayTestCase):
+    """--headers-only: a gateway behind headers alone, with no token or sign-in."""
+
+    extra_args = ("--require-header", "X-Team-Token=test-team-do-not-log-0123", "--headers-only")
+
+    def test_the_headers_alone_let_every_kind_of_request_in(self):
+        team = {"X-Team-Token": TEAM["X-Team-Token"]}
+        response, body = self.request("GET", "/v1/models", {**team, "Authorization": f"Bearer {KEY}"})
+        self.assertEqual(response.status, 200)
+        self.assertNotIn("x-team-token", json.loads(body)["headers"])
+        self.assertIsNone(response.getheader("Set-Cookie"))
+        response, body = self.request("GET", "/events", {**team, "Accept": "text/event-stream"})
+        self.assertEqual(response.status, 200)
+        self.assertIn(b"data: 2", body)
+
+    def test_without_them_everything_is_a_403_and_nothing_goes_to_sign_in(self):
+        for headers in ({}, {"Accept": "text/html"}, {"X-Team-Token": "wrong"}, TOKEN):
+            response, body = self.request("GET", "/v1/models", headers)
+            self.assertEqual(response.status, 403, headers)
+            self.assertIn("text/html", response.getheader("Content-Type"))
 
 
 if __name__ == "__main__":

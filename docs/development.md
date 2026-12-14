@@ -1268,6 +1268,12 @@ Service token with `mock-client.access` and `mock-secret-0123456789abcdef` (`--c
 that token set. Its tests: `python3 -I -m unittest discover -s Tools/mock-hermes/tests -p
 test_access_gateway.py`.
 
+For extra headers, add `--require-header NAME=VALUE` (repeatable): every request then needs those
+headers too, and `--headers-only` lets requests in on them alone, with no token or sign-in. A
+Debug build launched with `-HERMES_BOOTSTRAP_ACCESS_HEADERS "X-Team-Token=<value>;X-Region=eu"`
+starts with those extra headers set, with Access at None unless another `-HERMES_BOOTSTRAP_ACCESS*`
+flag sets a method ([connecting-and-voice.md](connecting-and-voice.md) §11.11).
+
 For Browser sign-in, choose it in Access and Sign In…: the mock's sign-in page is a form on the
 sign-in origin that takes any email (no identity provider). It sends the page back through the
 route's `/cdn-cgi/access/authorized`, which sets `CF_Authorization` (a JWT-shaped token with the

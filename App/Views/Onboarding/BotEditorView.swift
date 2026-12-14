@@ -654,7 +654,7 @@ struct BotEditorView: View {
         }
         access = GatewayAccessDraft(
             bot.access, hasSavedSecret: app.accessSecret(for: bot) != nil, identity: app.clientIdentity(for: bot),
-            session: app.accessSession(for: bot)
+            session: app.accessSession(for: bot), savedHeaderNames: Set(app.accessHeaders(for: bot).keys)
         )
         sessionAddress = bot.baseURL
     }
@@ -663,7 +663,12 @@ struct BotEditorView: View {
     /// unless a new one was typed; and the addresses they go to.
     private func accessTrial(gateway url: URL) -> (credentials: GatewayAccessRegistry.Credentials?, addresses: [URL]) {
         let addresses = [url] + (botMode ? backendURL.map { [$0] } ?? [] : [])
-        return (access.credentials(savedSecret: savedAccessSecret), addresses)
+        return (access.credentials(savedSecret: savedAccessSecret, savedExtraHeaders: savedAccessHeaders), addresses)
+    }
+
+    /// The extra headers' saved values, for rows whose value wasn't typed again.
+    private var savedAccessHeaders: [String: String] {
+        editingBot.map { app.accessHeaders(for: $0) } ?? [:]
     }
 
     /// The saved service token secret, when no new one was typed.
@@ -676,13 +681,19 @@ struct BotEditorView: View {
         if let refusal = (error as? HermesError)?.accessRefusal {
             accessCheck = .refused(refusal, host: accessHost)
         } else {
-            accessCheck = error == nil && access.method != .none ? .passed : nil
+            accessCheck = error == nil && access.access != nil ? .passed : nil
         }
     }
 
     /// Check Again on the Access status card: checks the settings on screen, saving nothing.
     private func checkAccess() async {
         guard let url = normalizedURL else { return }
+        // A header row Save would refuse is left out of what's sent, so a check couldn't speak for it.
+        if let problem = access.extraHeadersProblem(savedExtraHeaders: savedAccessHeaders) {
+            accessCheck = nil
+            phase = .failed(Problem.accessDraft(problem))
+            return
+        }
         let key = checkedKey
         let trial = accessTrial(gateway: url)
         do {
@@ -706,6 +717,10 @@ struct BotEditorView: View {
         if access.method == .serviceToken, trial.credentials == nil {
             let problem = access.problem(savedSecret: savedAccessSecret)
             phase = .failed(Problem.accessDraft(problem ?? String(localized: "Check the service token in Access.")))
+            return
+        }
+        if let problem = access.extraHeadersProblem(savedExtraHeaders: savedAccessHeaders) {
+            phase = .failed(Problem.accessDraft(problem))
             return
         }
         phase = .checking
@@ -779,13 +794,14 @@ struct BotEditorView: View {
                     try app.updateBot(
                         bot, apiKey: typedKey.isEmpty ? nil : typedKey, backendCredential: credential,
                         accessSecret: access.typedSecret, certificate: access.identity,
-                        accessSession: .set(access.savedSession), editing: editingBot, botModeStop: botModeStop
+                        accessSession: .set(access.savedSession), accessHeaders: access.headerValues(saved: savedAccessHeaders),
+                        editing: editingBot, botModeStop: botModeStop
                     )
                 } else {
                     added = try app.addBot(
                         name: finalName, baseURL: url, apiKey: key, accent: accent, backend: link, backendCredential: credential,
                         access: access.access, accessSecret: access.typedSecret, certificate: access.identity,
-                        accessSession: access.savedSession
+                        accessSession: access.savedSession, accessHeaders: access.headerValues(saved: [:])
                     )
                     if let botModeStop, let added { app.workspaces[added.id]?.roster?.stayStopped(botModeStop) }
                 }
