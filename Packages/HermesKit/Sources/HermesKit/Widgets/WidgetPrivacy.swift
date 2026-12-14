@@ -18,8 +18,8 @@ public enum WidgetPrivacy {
     /// its widgets or boards, empty when it's only those. Never a widget's `alt`: a private
     /// widget's title is still private, and the directive doesn't say which ones are.
     public static func previewText(_ text: String) -> String {
-        guard text.containsBytes("::widget{") || text.containsBytes("```widget") || text.containsBytes("~~~widget")
-            || text.containsBytes("::blocks{") else { return text }
+        guard text.containsBytes("::widget{") || text.containsBytes("::preview{") || text.containsBytes("```widget")
+            || text.containsBytes("~~~widget") || text.containsBytes("::blocks{") else { return text }
         return ReplySplitter.split(text, inlineWidgets: true).compactMap { segment -> String? in
             if case .markdown(let markdown) = segment { markdown } else { nil }
         }
@@ -31,7 +31,7 @@ public enum WidgetPrivacy {
     public static func hasWidgets(_ text: String) -> Bool {
         ReplySplitter.split(text, inlineWidgets: true).contains { segment in
             switch segment {
-            case .markdown, .blocks: false
+            case .markdown, .blocks, .preview: false
             default: true
             }
         }
@@ -44,6 +44,12 @@ public enum WidgetPrivacy {
         return ReplySplitter.split(text, inlineWidgets: true).contains { segment in
             if case .blocks = segment { true } else { false }
         }
+    }
+
+    /// Whether a reply showed pages (`::preview`) that `previewText` left out (`docs/chat.md` §3b).
+    public static func hasPages(_ text: String) -> Bool {
+        guard text.containsBytes("::preview{") else { return false }
+        return ReplySplitter.split(text).contains { if case .preview = $0 { true } else { false } }
     }
 
     // MARK: - At rest
@@ -114,6 +120,7 @@ public enum WidgetPrivacy {
             switch segment {
             case .markdown(let markdown): markdown
             case .widget(let directive): directive.line
+            case .preview(let page): page.line
             case .inline(let json):
                 if let id = json["id"]?.stringValue, privateIDs.contains(id) {
                     WidgetDirective(id: id, alt: json["title"]?.stringValue).line

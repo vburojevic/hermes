@@ -3,8 +3,9 @@ import HermesMarkdown
 import SwiftUI
 
 /// A reply's text with its widgets where its directives are (`docs/widgets.md` §2): Markdown as
-/// before between them, a card for each `::widget{…}` line and a board's text for each
-/// `::blocks{…}` line (`docs/chat.md` §3). A reply without either is one `MarkdownView`, untouched.
+/// before between them, a card for each `::widget{…}` line, a board's text for each `::blocks{…}`
+/// line (`docs/chat.md` §3) and a page for each `::preview{…}` line (`docs/chat.md` §3b). A reply
+/// without any of them is one `MarkdownView`, untouched.
 struct ReplyBody: View, Equatable {
     let text: String
     var streaming = false
@@ -35,6 +36,7 @@ struct ReplyBody: View, Equatable {
                         case .typed(let json): WidgetFallbackView(fallback: Self.typedFallback(json))
                         case .unreadable: WidgetFallbackView(fallback: Self.unreadableFallback)
                         case .blocks(let id): BoardSlot(id: id, caches: caches)
+                        case .preview(let page): ReplyPageCard(page: page)
                         }
                     }
                     .modifier(VoiceOverLandingEnds(isLast: index == segments.count - 1))
@@ -43,7 +45,8 @@ struct ReplyBody: View, Equatable {
         }
     }
 
-    /// Whether `text` has anything but Markdown in it.
+    /// Whether `text` has anything but Markdown in it: a widget, a board (`docs/chat.md` §3) or a page
+    /// (`docs/chat.md` §3b).
     static func hasWidgets(_ text: String, inlineWidgets: Bool, typedAsText: Bool = false) -> Bool {
         ReplySplitter.split(text, inlineWidgets: inlineWidgets, typedAsText: typedAsText).contains { segment in
             if case .markdown = segment { false } else { true }
@@ -70,33 +73,57 @@ struct ReplyBody: View, Equatable {
     }
 }
 
-/// A board from Hermes Desktop (`docs/chat.md` §3): the hermes-genui plugin's text for it, read
-/// through the chat's Bot Mode backend and shown as the reply's own Markdown. Until that text is
-/// here, and wherever it can't be read (no Bot Mode, a group chat, the plugin off or missing, the
-/// board gone), a quiet line says where to see it. Never the raw tag, never a spinner.
+/// A board from Hermes Desktop (`docs/chat.md` §3), read through the chat's Bot Mode backend and
+/// drawn natively. Where it can't be drawn (an older plugin, a board with nothing the app can
+/// draw, a failed read) the hermes-genui plugin's text for it shows as the reply's own Markdown;
+/// where even that can't be read (no Bot Mode, a group chat, the plugin off or missing, the board
+/// gone), a quiet line says where to see it. Never the raw tag, never a spinner.
 struct BoardSlot: View {
     let id: String
     var caches = true
 
     @Environment(\.widgetHost) private var host
-    @State private var markdown: String?
+    @State private var outcome: BoardOutcome?
 
     var body: some View {
         let backend = host?.conversation?.audioBackend
         Group {
-            if let markdown = markdown ?? backend.flatMap({ BoardTexts.text(id, client: $0.client, profile: $0.profile) }) {
-                MarkdownView(text: markdown, caches: caches, selectsWhole: true)
+            if let shown = outcome ?? backend.flatMap({ Self.kept(id, client: $0.client, profile: $0.profile) }) {
+                switch shown {
+                case .board(let session):
+                    GenuiBoardView(session: session)
+                case .text(let markdown):
+                    MarkdownView(text: markdown, caches: caches, selectsWhole: true)
+                case .none:
+                    quietLine
+                }
+            } else if backend == nil {
+                quietLine
             } else {
-                Text("A board from Hermes Desktop. Open it there.")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.secondaryText)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                SkeletonRows(count: 3, twoLines: true)
+                    .accessibilityLabel("Loading the board")
             }
         }
         .task(id: backend.map { BoardTexts.Key(id: id, client: ObjectIdentifier($0.client), profile: $0.profile) }) {
             guard let backend else { return }
-            markdown = await BoardTexts.load(id, client: backend.client, profile: backend.profile)
+            BoardSessions.session(id, client: backend.client, profile: backend.profile)?.conversation = host?.conversation
+            let next = await BoardSessions.load(id, client: backend.client, profile: backend.profile)
+            if case .board(let session) = next { session.conversation = host?.conversation }
+            outcome = next
         }
+    }
+
+    private var quietLine: some View {
+        Text("A board from Hermes Desktop. Open it there.")
+            .font(.subheadline)
+            .foregroundStyle(Theme.secondaryText)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// What this run of the app already read, shown at once while it's read again.
+    private static func kept(_ id: String, client: BackendClient, profile: String?) -> BoardOutcome? {
+        if let session = BoardSessions.session(id, client: client, profile: profile) { return .board(session) }
+        return BoardTexts.text(id, client: client, profile: profile).map { .text($0) }
     }
 }
 

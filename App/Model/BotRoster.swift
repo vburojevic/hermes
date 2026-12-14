@@ -99,6 +99,23 @@ final class BotRoster {
         // Hidden or shown again: a hidden Bot's news leaves the badge, a shown one's comes back.
         didSet { if hiddenBots.map(\.name) != oldValue.map(\.name) { workspace?.unread.update() } }
     }
+    /// The sections Desktop put the shown Bots in, in `profiles.list` order
+    /// (`docs/bots-groups-skills.md` §1.2a). Hidden Bots stay under "Hidden · N".
+    var sections: RosterSections {
+        RosterSections(listing: profiles.filter { !$0.meta.isHidden }.map(\.meta))
+    }
+    /// The sections folded on this device, remembered per gateway.
+    private(set) var folds = RosterFolds() {
+        didSet { UserDefaults.standard.set(Array(folds.folded).sorted(), forKey: Self.foldsKey(botID)) }
+    }
+
+    func toggleFold(_ section: RosterSection) {
+        folds.toggle(section)
+    }
+
+    func setFolded(_ section: RosterSection, _ fold: Bool) {
+        folds.setFolded(section, fold)
+    }
     /// Where the list came from (`RosterLoad`): the device's copy at a launch, then the gateway's.
     private(set) var load = RosterLoad()
     /// There are Bots to show, from the gateway or, while it loads, from the device's copy.
@@ -298,6 +315,9 @@ final class BotRoster {
         self.store = store
         self.client = Self.makeClient(botID: botID, link: link, credential: credential, store: store)
         watermarks = UserDefaults.standard.dictionary(forKey: Self.watermarkKey(botID)) as? [String: Double] ?? [:]
+        folds = RosterFolds(folded: Set(UserDefaults.standard.stringArray(forKey: Self.foldsKey(botID)) ?? []))
+        freshStarts = (UserDefaults.standard.dictionary(forKey: Self.freshStartsKey(botID)) as? [String: Double] ?? [:])
+            .mapValues { Date(timeIntervalSince1970: $0) }
         #if os(macOS)
         // Coming to the front with a Bot Chat open is reading it (`isInFront`).
         activationObserver = NotificationCenter.default.addObserver(
@@ -357,6 +377,7 @@ final class BotRoster {
     }
 
     private static func watermarkKey(_ id: UUID) -> String { "botWatermarks.\(id.uuidString)" }
+    private static func foldsKey(_ id: UUID) -> String { "rosterFolds.\(id.uuidString)" }
 
     // MARK: - Roster
 
@@ -2187,9 +2208,8 @@ final class BotRoster {
         checkReadElsewhere()
     }
 
-    /// - Parameter share: tell Hermes and the other devices. A Bot writing in a chat left open on a
-    ///   Mac behind other apps is read here, but nobody saw it (`isInFront`).
-    func markRead(_ name: String, share: Bool = true) {
+    /// Read now, here and on every device.
+    func markRead(_ name: String) {
         if unread.contains(name) { unread.remove(name) }
         if markedUnread.contains(name) {
             markedUnread.remove(name)
@@ -2201,7 +2221,7 @@ final class BotRoster {
             watermarks[name] = active
             UserDefaults.standard.set(watermarks, forKey: Self.watermarkKey(botID))
         }
-        if share { shareRead(bot) }
+        shareRead(bot)
     }
 
     /// Tells Hermes the Bot Chat was read (the mark Hermes Desktop keeps), so the person's other
@@ -2415,6 +2435,8 @@ final class BotRoster {
     // MARK: - Bot Chats
 
     func conversation(for name: String) -> ConversationModel {
+        // Read so views showing a Bot's chat move to the new one after a fresh start (§1.5).
+        _ = freshStarts[name]
         if let existing = conversations[name] { return existing }
         let conversation = ConversationModel(roster: self, botName: name, workspace: workspace)
         conversations[name] = conversation
@@ -2443,8 +2465,74 @@ final class BotRoster {
         workspace?.activity.botReplied(name)
         Task {
             await refresh()
-            if openBot == name { markRead(name, share: Self.isInFront) }
+            // Only while someone can be reading it: a Bot writing in a chat left open in the
+            // background, behind other apps or a locked screen is news (`docs/inbox.md` §4).
+            if openBot == name, Self.isInFront { markRead(name) }
         }
+    }
+
+    // MARK: - Archive and Start Fresh (docs/bots-groups-skills.md §1.5)
+
+    /// Where a Bot's Archive and Start Fresh stands, by profile name: asking, archiving, or what
+    /// went wrong. The chat screen shows the alert, the toast or the error from it.
+    enum StartFreshStep: Equatable {
+        case confirming
+        case archiving
+        case failed(String)
+    }
+
+    var startFresh: [String: StartFreshStep] = [:]
+
+    /// When each Bot's chat last started fresh on this device, for the divider at its top.
+    private(set) var freshStarts: [String: Date] = [:] {
+        didSet {
+            UserDefaults.standard.set(freshStarts.mapValues(\.timeIntervalSince1970), forKey: Self.freshStartsKey(botID))
+        }
+    }
+
+    static func freshStartsKey(_ id: UUID) -> String { "botFreshStarts.\(id.uuidString)" }
+
+    /// The gateway was removed: the dividers it kept go with it.
+    static func forgetFreshStarts(_ id: UUID) {
+        UserDefaults.standard.removeObject(forKey: freshStartsKey(id))
+    }
+
+    /// An archive is under way for this Bot: its chat's buttons wait for it.
+    func isStartingFresh(_ name: String) -> Bool { startFresh[name] == .archiving }
+
+    /// Archives the Bot's chat on Hermes and opens a new one in its place. The Bot keeps its
+    /// memory, skills and settings; the archived chat stays on Hermes with all its messages. A
+    /// refusal leaves everything as it was and says why. Only while no reply runs.
+    func archiveAndStartFresh(_ name: String) async {
+        let old = conversations[name]
+        guard !isStartingFresh(name), old?.isWorking != true else { return }
+        startFresh[name] = .archiving
+        do {
+            if let id = try await resolveBotChat(name) ?? old?.sessionID {
+                let client = client
+                try await BotChatArchive(
+                    setArchived: { try await client.setArchived($0, storedSessionID: id, profile: name) },
+                    title: { try await client.sessionTitle(storedSessionID: id, profile: name) }
+                ).run()
+            }
+        } catch {
+            let failure = BotChatArchive.Failure(error)
+            // The chat went away on its own: Try Again looks for the Bot's chat afresh.
+            if failure == .notFound { await refresh() }
+            startFresh[name] = .failed(failure.localizedDescription)
+            return
+        }
+        // What the person was writing goes to the new chat with them.
+        let draft = old?.draft ?? ""
+        await old?.letGoForFreshStart()
+        conversations[name] = nil
+        // The archived chat leaves the roster before the new one looks for the Bot's chat.
+        await refresh()
+        freshStarts[name] = .now
+        let fresh = conversation(for: name)
+        fresh.draft = draft
+        startFresh[name] = nil
+        fresh.loadIfNeeded()
     }
 
     // MARK: - Editing Bots

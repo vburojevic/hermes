@@ -87,6 +87,14 @@ struct ProblemChatTests {
         }
     }
 
+    /// A reason that quotes a whole sentence already ends one: no period follows the quote.
+    @Test func aQuotedReasonGetsNoSecondPeriod() {
+        #expect(Problem.runFailed("OpenRouter said: \"No result.\"").message == "OpenRouter said: \"No result.\"")
+        #expect(Problem.runFailed("It stopped (out of credit!)").message == "It stopped (out of credit!)")
+        #expect(Problem.runFailed("The model said \"no\"").message == "The model said \"no\".")
+        #expect(Problem.runFailed("Rate limited (try later)").message == "Rate limited (try later).")
+    }
+
     @Test func sendAgainComesLastAndOnlyOnce() {
         let problem = Problem.runFailed("x").offeringSendAgain
         #expect(problem.actions == [.tryAgain, .sendAgain])

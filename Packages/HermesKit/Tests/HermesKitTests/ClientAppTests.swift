@@ -4,7 +4,8 @@ import Testing
 @testable import HermesKit
 
 /// Which app sends a turn (`/app-widgets client`, plugin 1.6.0, `docs/widgets.md` §11): the text's
-/// hash, what the client carries, and how an older plugin is remembered.
+/// hash, what the client carries, how an older plugin is remembered, and the rich-media render names
+/// a 1.7.0 plugin takes and a 1.6.x one is spared.
 @Suite("Which app sends a turn")
 struct ClientAppTests {
     private struct Vectors: Decodable {
@@ -122,5 +123,95 @@ struct ClientAppTests {
         announcements.record(.unsupported, profile: "ops")
         announcements.record(.announced, profile: "ops")
         #expect(announcements.shouldAnnounce(profile: "ops"))
+    }
+
+    // MARK: Rich-media render names (plugin 1.7.0)
+
+    private static let everything = ClientApp(
+        version: "1.0", build: "2611170727", device: .mac, osVersion: "26.1", renders: ClientApp.Render.allCases)
+
+    /// The names and order match the plugin's `CLIENT_RENDERS`; the first five are 1.6.x's.
+    @Test func theAppNamesEveryRenderThePluginKnows() throws {
+        #expect(Self.everything.json["renders"]?.arrayValue?.compactMap(\.stringValue) == [
+            "widgets", "gateway-file-images", "markdown", "code", "tables", "gateway-file-videos",
+            "gateway-files", "documents", "math", "mermaid", "svg", "preview", "link-cards",
+        ])
+        #expect(ClientApp.alwaysRenders == ClientApp.Render.allCases.filter { $0 != .widgets })
+        #expect(ClientApp.Render.allCases.filter { !$0.isRichMedia } == [.widgets, .gatewayFileImages, .markdown, .code, .tables])
+        #expect(Self.everything.withoutRichMedia.json["renders"]?.arrayValue?.compactMap(\.stringValue) ==
+            ["widgets", "gateway-file-images", "markdown", "code", "tables"])
+        // Each name passes the plugin's pattern (`CLIENT_RENDER` in its `core.py`).
+        for render in ClientApp.Render.allCases {
+            #expect(render.rawValue.wholeMatch(of: try Regex("[a-z][a-z0-9-]{0,39}")) != nil, "\(render)")
+        }
+    }
+
+    /// The survey's version picks the names: 1.7.0 and newer, or a version nobody read, get them
+    /// all; 1.6.x gets the five it knows.
+    @Test func thePluginsVersionPicksTheNames() {
+        let announcements = ClientAnnouncements()
+        #expect(announcements.client(Self.everything, profile: nil, pluginVersion: "1.7.0") == Self.everything)
+        #expect(announcements.client(Self.everything, profile: nil, pluginVersion: "1.10.0") == Self.everything)
+        #expect(announcements.client(Self.everything, profile: nil, pluginVersion: nil) == Self.everything)
+        #expect(announcements.client(Self.everything, profile: nil, pluginVersion: "1.6.1") == Self.everything.withoutRichMedia)
+        #expect(announcements.client(Self.everything, profile: "ops", pluginVersion: "1.6.0") == Self.everything.withoutRichMedia)
+    }
+
+    /// A 1.7.0 plugin takes the whole client in one call.
+    @Test func a1_7_0PluginTakesEveryNameAtOnce() async throws {
+        let sent = Mutex<[JSONValue]>([])
+        let widgets = AppWidgetsClient { _, params in
+            let arg = params["arg"]?.stringValue ?? ""
+            sent.withLock { $0.append(JSONValue.parse(Data(arg.dropFirst("client ".count).utf8))?["client"] ?? .null) }
+            return ["type": "plugin", "output": #"{"ok":true,"pending":1}"#]
+        }
+        let fellBack = try await widgets.announceClientFallingBack(
+            runtimeID: "rt", storedID: "st", client: Self.everything, textHash: ClientApp.textHash("x"))
+        #expect(!fellBack)
+        #expect(sent.withLock { $0 } == [.object(Self.everything.json)])
+    }
+
+    /// A 1.6.x plugin the survey didn't name refuses the rich-media names; the same marker goes
+    /// again with the five it knows, and the profile is remembered until the plugin may change.
+    @Test func a1_6PluginGetsTheFiveItKnows() async throws {
+        let sent = Mutex<[JSONValue]>([])
+        let widgets = AppWidgetsClient { _, params in
+            let arg = params["arg"]?.stringValue ?? ""
+            let client = JSONValue.parse(Data(arg.dropFirst("client ".count).utf8))?["client"] ?? .null
+            sent.withLock { $0.append(client) }
+            let known: Set<String> = ["widgets", "gateway-file-images", "markdown", "code", "tables"]
+            let renders = Set(client["renders"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+            return renders.isSubset(of: known)
+                ? ["type": "plugin", "output": #"{"ok":true,"pending":1}"#]
+                : ["type": "plugin", "output": #"{"ok":false,"error":"client.renders must list distinct values from widgets, gateway-file-images, markdown, code, tables"}"#]
+        }
+        let fellBack = try await widgets.announceClientFallingBack(
+            runtimeID: "rt", storedID: "st", client: Self.everything, textHash: ClientApp.textHash("x"))
+        #expect(fellBack)
+        #expect(sent.withLock { $0 } == [.object(Self.everything.json), .object(Self.everything.withoutRichMedia.json)])
+
+        var announcements = ClientAnnouncements()
+        announcements.record(.announcedWithoutRichMedia, profile: "ops")
+        #expect(announcements.shouldAnnounce(profile: "ops"))
+        #expect(announcements.client(Self.everything, profile: "ops", pluginVersion: nil) == Self.everything.withoutRichMedia)
+        #expect(announcements.client(Self.everything, profile: nil, pluginVersion: nil) == Self.everything, "each profile has its own plugin")
+        announcements.forgetUnsupported()
+        #expect(announcements.client(Self.everything, profile: "ops", pluginVersion: nil) == Self.everything)
+
+        // A client that names only the five isn't sent twice: the refusal is the turn's failure.
+        let refusing = AppWidgetsClient { _, _ in
+            ["type": "plugin", "output": #"{"ok":false,"error":"client.renders must list distinct values from widgets"}"#]
+        }
+        await #expect(throws: AppWidgetsClient.Failure.self) {
+            try await refusing.announceClientFallingBack(
+                runtimeID: "rt", storedID: "st", client: Self.everything.withoutRichMedia, textHash: ClientApp.textHash("x"))
+        }
+    }
+
+    @Test func onlyARenderRefusalFallsBack() {
+        #expect(ClientAnnouncements.refusesRenders(AppWidgetsClient.Failure.refused("client.renders must list at most 32 distinct short names")))
+        #expect(!ClientAnnouncements.refusesRenders(AppWidgetsClient.Failure.refused("client.version is missing or not allowed")))
+        #expect(!ClientAnnouncements.refusesRenders(AppWidgetsClient.Failure.notInstalled))
+        #expect(!ClientAnnouncements.refusesRenders(URLError(.timedOut)))
     }
 }

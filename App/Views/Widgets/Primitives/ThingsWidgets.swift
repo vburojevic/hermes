@@ -633,7 +633,7 @@ struct MediaBody: View {
 }
 
 /// The tile a picture's viewer grows from on iPhone and iPad; the Mac crossfades instead.
-private struct MediaTransitionSource: ViewModifier {
+struct MediaTransitionSource: ViewModifier {
     let id: String
     let namespace: Namespace.ID?
 

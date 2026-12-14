@@ -232,6 +232,9 @@ file up to 512 KB is served from that answer; anything bigger or binary is then 
 the resolved path. A file at the top of the disk (`/index.html`) doesn't open: its folder would be
 the whole disk.
 
+The address bar's Share shares a gateway file as itself, with Save a Copy beside it (§2.8); a
+web page is shared as its address.
+
 ### 2.5 Shipping from Changes
 
 - **This Turn** diffs from the commit HEAD pointed at when the chat's latest turn started (recorded
@@ -329,9 +332,38 @@ File tab does, and from a media card's Open action (`references.openWidgetFile`)
   a megabyte at a time, with the key in headers. Both go through the chat's Bot profile.
 - Nothing is written to disk: the picture and the video's reads are let go when the tab closes,
   and read again when it opens.
+- Share and Save a Copy sit beside the path (`FileSaveShare`). Share is the system sheet with the
+  file under its own name; Save a Copy asks where to put it (Files on iPhone and iPad, a save
+  panel on the Mac). A picture shares the bytes the tab already holds; a video is read whole
+  only when Share or Save is chosen, up to the same 50 MB, through `downloadPicture`. Both are
+  held in memory on the way, never written to a temporary file, and a read that fails says why
+  in an alert in the File tab's words ([errors.md](errors.md) §10.3).
 - The states are the viewer's ([widgets.md](widgets.md) §9.2), in the same card: gone, too big
   (a picture over 50 MB; videos have no cap), not allowed (a file the gateway keeps private),
   couldn't load or play with Try Again, and Bot Mode isn't linked with its fix.
+
+### 2.9 Documents in the File tab
+
+A PDF, a Word, Excel or PowerPoint file (`docx`, `doc`, `xlsx`, `xls`, `pptx`, `ppt`), rich text
+(`rtf`) or a Pages, Numbers or Keynote file opens in its File tab in Quick Look, never as "This
+file isn't text" (`DocumentFileType`, `FileDocumentView`). It opens from anywhere a File tab does,
+a link to a file a reply sends included ([chat.md](chat.md) §2).
+
+- The path on top with Share and Save a Copy (§2.8), the document in the middle as Quick Look
+  draws it (`QLPreviewController` on iPhone and iPad, `QLPreviewView` on the Mac), and a footer
+  that says what it is: "Word document · 84 KB".
+- It's read whole through `GET /api/fs/download?path&profile` (`downloadPicture`, a `HEAD` for
+  its size first), up to 50 MB, through the chat's Bot profile.
+- Quick Look draws only files on disk, so the document gets one copy in the app's caches
+  (`Caches/QuickLook/<id>/<name>`, readable on iPhone and iPad only while the device is
+  unlocked), deleted when the tab closes. Copies a crash left behind are swept at the first
+  document the app opens after a launch.
+- An OpenDocument file (`odt`, `ods`, `odp`), which Quick Look doesn't draw, says "This document
+  can't be shown here" and offers Share and Save a Copy, which read it only then. Nothing is
+  written to the caches for it.
+- The states are the File tab's: loading, gone, too big ("This file is too big to open here"),
+  not allowed (a file the gateway keeps private), and couldn't load with Try Again
+  ([errors.md](errors.md) §10.3).
 
 ## 3. Reaching localhost
 
@@ -402,7 +434,8 @@ rebinding) isn't caught.
 - **Header** (`artifactBar`): the version stepper, Preview / Code (HTML and SVG), Allow Network (HTML
   Preview), Copy, and Save to the Project…, which asks for a path on the gateway, suggested from the
   working folder and the title (`pricing-card.html`), and writes it with `POST /api/fs/write-text`.
-  On a phone the actions fold into a … menu.
+  Share and Save a Copy (§2.8) share or save the version shown as a file on this device, named
+  from its title. On a phone the actions fold into a … menu, with Share in it.
 - **Rendering** (`SandboxedArtifactView`): a web view with no cookies or storage of its own. The
   artifact loads with `loadSimulatedRequest` from `https://artifact.hermes.invalid/`, a name that
   never resolves. With the network off (the default), the response carries a
@@ -431,6 +464,8 @@ rebinding) isn't caught.
 - The URL bar reads as one "Address" button until it's being edited.
 - A picture in the File tab reads as its file name, an image; a video's player reads as its file
   name with the system player's own controls. The footer reads as text.
+- Share and Save a Copy are buttons with their names; a document in Quick Look reads as its file
+  name, with Quick Look's own reading of what's in it.
 - The pill reads "Inspector, localhost:5173, Hermes is using this, 2 more tabs", hint "Opens the
   Inspector".
 
@@ -455,6 +490,10 @@ rebinding) isn't caught.
   Open on a "widget media" card opens the same tabs; from "widget media refused", the private
   video says Hermes doesn't share it and the missing one that it's gone. Without Bot Mode the tab
   says Bot Mode isn't linked.
+- In the mock's "attachments" chat, `out/brief.pdf` and `out/launch-plan.docx` open in Quick Look
+  with their footers, `out/notes.odt` offers Share and Save a Copy, and closing the tab deletes
+  the cached copy. Share and Save a Copy in a picture's, a video's, a Preview's and an artifact's
+  header hand the file to the system sheet or a save panel.
 - Changes stages files, commits with the message, pushes and creates a pull request, with a
   failure shown as a card in git's or gh's words.
 - In a Bot Mode chat in the mock's Hermes Site project, "unreadable" answers with a link to the

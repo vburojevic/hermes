@@ -63,6 +63,17 @@ nonisolated enum TranscriptCache {
         writes.async { try? FileManager.default.removeItem(at: url) }
     }
 
+    /// Removes a chat's kept copy and returns once it's gone, so a load right after can't find it.
+    static func removeNow(_ key: String) async {
+        guard let url = file(key) else { return }
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            writes.async {
+                try? FileManager.default.removeItem(at: url)
+                done.resume()
+            }
+        }
+    }
+
     /// Every chat of one gateway (its keys start with the gateway's id, Bot Chats with `bot-` and it).
     static func removeAll(gateway id: UUID) {
         guard let root else { return }

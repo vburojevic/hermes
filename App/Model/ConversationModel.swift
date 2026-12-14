@@ -1,5 +1,6 @@
 import Foundation
 import HermesKit
+import HermesPush
 import Observation
 import os
 import SwiftUI
@@ -637,8 +638,16 @@ final class ConversationModel: Identifiable {
         return ComposerSend.decide(ComposerSend.State(
             hasContent: hasContent, hasQueued: !queue.isEmpty && editingQueued == nil, isWorking: isWorking,
             isStopping: isStopping, isFinishing: isFinishing, isTurnOpen: isBotTurnOpen,
-            steersHelper: canSteerHelper, isReachable: isReachable, answersRequest: composerRoute.answers && hasDraftText
+            steersHelper: canSteerHelper, isReachable: isReachable, answersRequest: composerRoute.answers && hasDraftText,
+            isStartingFresh: isStartingFresh
         ))
+    }
+
+    /// This Bot's chat is being archived for a fresh start: nothing is sent until the new chat opens
+    /// (`ComposerSend`, `docs/bots-groups-skills.md` §1.5).
+    private var isStartingFresh: Bool {
+        guard let botName, let roster else { return false }
+        return roster.isStartingFresh(botName)
     }
 
     /// Something typed while a turn runs can go out now.
@@ -706,7 +715,7 @@ final class ConversationModel: Identifiable {
     var canSendCommand: Bool {
         guard let draftCommand else { return false }
         let waitsOnlyForSend = SlashCommands.known(draftCommand)?.confirmsOnSend == true
-        guard waitsOnlyForSend || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard waitsOnlyForSend || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !isStartingFresh else { return false }
         if isBotChat { return roster?.isConnected == true }
         return usesGateway || workspace?.client != nil
     }
@@ -2265,6 +2274,26 @@ final class ConversationModel: Identifiable {
     /// Flashes a row (a quote's source, or the passage just quoted).
     func flash(_ rowID: String, why: QuotedReply.Flash = .shown) {
         flashRequest = FlashRequest(rowID: rowID, count: (flashRequest?.count ?? 0) + 1, why: why)
+    }
+
+    /// Stages content handed off from the Share Extension or the "Send to Bot" shortcut in the
+    /// composer (`docs/composer.md` §8.4). It never sends: shared content is untrusted, so the
+    /// person reads it here and taps Send.
+    func receiveShared(text: String, images: [ImageAttachment], files newFiles: [FileAttachment]) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !images.isEmpty || !newFiles.isEmpty else { return }
+
+        if !trimmed.isEmpty {
+            let existing = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            draft = existing.isEmpty ? trimmed : "\(existing)\n\n\(trimmed)"
+        }
+        if !images.isEmpty {
+            let room = max(0, ShareMessageComposer.maxImages - attachments.count)
+            attachments.append(contentsOf: images.prefix(room))
+        }
+        if !newFiles.isEmpty {
+            files.append(contentsOf: newFiles)
+        }
     }
 
     func send() {
@@ -8215,6 +8244,50 @@ struct BotChatMark: Equatable {
     init(_ session: BotSessionRef) {
         count = session.messageCount
         preview = session.preview
+    }
+}
+
+// MARK: - Archive and Start Fresh (docs/bots-groups-skills.md §1.5)
+
+extension ConversationModel {
+    /// The chat was archived on Hermes and a new one takes its place: this one lets go of its
+    /// session and forgets what the device kept of it, so nothing brings the archived chat back.
+    /// Up Next stays: it's kept for the Bot, and its messages go to the new chat.
+    func letGoForFreshStart() async {
+        if let roster = gatewayRoster, let runtime = runtimeSessionID {
+            if (try? await roster.sessionAuthority()) == true {
+                if let subscription = attachedSubscriptionID {
+                    _ = try? await roster.request("session.detach", SessionMutation.detachParams(
+                        sessionID: runtime, subscriptionID: subscription, profile: gatewayProfile))
+                }
+            } else {
+                _ = try? await CheckpointsClient { method, params in try await roster.request(method, params) }.closeSession(sessionID: runtime)
+            }
+        }
+        runtimeSessionID = nil
+        attachedSubscriptionID = nil
+        cancelAll()
+        if let stableKey {
+            UserDefaults.standard.removeObject(forKey: "parts.\(stableKey)")
+            UserDefaults.standard.removeObject(forKey: "goal.\(stableKey)")
+        }
+        keptTurn = KeptTurn()
+        if let cacheKey { await TranscriptCache.removeNow(cacheKey) }
+    }
+
+    /// When this Bot's chat started fresh, for the divider at its top: only while the chat shows
+    /// nothing from before then.
+    var startedFreshAt: Date? {
+        guard let botName, let date = roster?.freshStarts[botName] else { return nil }
+        if let first = rawMessages.first?.timestamp, first < date.addingTimeInterval(-1) { return nil }
+        return date
+    }
+
+    /// The reply failed in a way sending again repeats (a refused key, a policy, no credit): a
+    /// Bot's chat offers to start fresh instead of Try Again.
+    func startsFresh(after failure: TurnFailure) -> Bool {
+        isBotChat && failure.provider == nil && failure.canRetry && !failure.mayResend
+            && failure.problem.id == "run.failed" && failure.problem.actions.isEmpty
     }
 }
 

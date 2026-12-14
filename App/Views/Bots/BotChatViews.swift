@@ -569,26 +569,19 @@ struct BotsHomeView: View {
                             BotRefreshLine(roster: roster, problem: problem)
                         }
                         header
-                        LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
-                            ForEach(Array(roster.visibleBots.enumerated()), id: \.element.id) { index, bot in
-                                Button {
-                                    workspace.selection = .bot(bot.name)
-                                } label: {
-                                    BotTile(roster: roster, bot: bot)
+                        // The sections the Bots are in, each over its own grid; they never fold
+                        // here (`docs/bots-groups-skills.md` §1.2a).
+                        let groups = roster.sections.groups(rooms: [GroupRoom](), bots: roster.visibleBots, meta: \.meta)
+                        ForEach(Array(groups.enumerated()), id: \.element.section.foldKey) { place, group in
+                            VStack(alignment: .leading, spacing: 8) {
+                                if group.section != .yourBots {
+                                    sectionHeading(group)
                                 }
-                                .buttonStyle(PressableStyle())
-                                .contextMenu { BotActions(roster: roster, bot: bot) }
-                                .opacity(appeared || reduceMotion ? 1 : 0)
-                                .offset(y: appeared || reduceMotion ? 0 : 14)
-                                .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.78).delay(Double(index) * 0.045), value: appeared)
+                                grid(group.bots, from: groups[..<place].reduce(0) { $0 + $1.bots.count }, last: place == groups.count - 1)
                             }
-                            Button {
-                                roster.isCreatingBot = true
-                            } label: {
-                                NewBotTile()
-                            }
-                            .buttonStyle(PressableStyle())
-                            .disabled(!roster.isConnected)
+                        }
+                        if groups.isEmpty {
+                            grid([], from: 0, last: true)
                         }
                     }
                     #if os(macOS)
@@ -623,6 +616,51 @@ struct BotsHomeView: View {
                 .disabled(!roster.isConnected)
             }
         }
+    }
+
+    /// One section's tiles; New Bot closes the last grid. `start` keeps the tiles' arrival in
+    /// one sequence down the page.
+    private func grid(_ bots: [BotProfile], from start: Int, last: Bool) -> some View {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+            ForEach(Array(bots.enumerated()), id: \.element.id) { offset, bot in
+                let index = start + offset
+                Button {
+                    workspace.selection = .bot(bot.name)
+                } label: {
+                    BotTile(roster: roster, bot: bot)
+                }
+                .buttonStyle(PressableStyle())
+                .contextMenu { BotActions(roster: roster, bot: bot) }
+                .opacity(appeared || reduceMotion ? 1 : 0)
+                .offset(y: appeared || reduceMotion ? 0 : 14)
+                .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.78).delay(Double(index) * 0.045), value: appeared)
+            }
+            if last {
+                Button {
+                    roster.isCreatingBot = true
+                } label: {
+                    NewBotTile()
+                }
+                .buttonStyle(PressableStyle())
+                .disabled(!roster.isConnected)
+            }
+        }
+    }
+
+    /// "Work · 2" over a section's tiles (`rosterGridHeading`).
+    private func sectionHeading(_ group: RosterGroup<BotProfile, GroupRoom>) -> some View {
+        var count = AttributedString(" · \(group.count)")
+        count.foregroundColor = Theme.tertiaryText
+        return Text(AttributedString(group.section.title) + count)
+            .font(.subheadline)
+            .foregroundStyle(Theme.secondaryText)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 10)
+            .padding(.horizontal, 4)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: "\(group.section.title), \(RosterSectionHeading.spokenCount(group.section, group.count))"))
+            .accessibilityAddTraits(.isHeader)
     }
 
     private var header: some View {

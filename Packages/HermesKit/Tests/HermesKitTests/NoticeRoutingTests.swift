@@ -106,4 +106,157 @@ struct NoticeRoutingTests {
         #expect(routing.knownChat("") == nil)
         #expect(routing.destination(for: reply("sess_elsewhere")) == .chat("sess_elsewhere"))
     }
+
+    // MARK: - A tap before the lists, and a chat no list holds
+
+    private let ready = NoticeReadiness(chatsListed: true, botsListed: true, roomsListed: true, connecting: false)
+    private let bots: Set<String> = ["default", "researcher", "writer"]
+
+    private func room(_ id: String, member: String) -> PushNotice {
+        var notice = PushNotice(kind: .message, id: "msg-\(id)", thread: "room:\(id)", bot: member, memberID: member, roomID: id)
+        notice.profile = member
+        return notice
+    }
+
+    @Test("A chat the app knows opens at once, before any list is in")
+    func knownChatOpensAtOnce() {
+        let launching = NoticeReadiness(chatsListed: false, botsListed: false, roomsListed: false, connecting: true)
+        #expect(routing.step(for: reply("sess_researcher", profile: "researcher"), readiness: launching, bots: bots) == .go(.bot("researcher")))
+        #expect(routing.step(for: reply("sess_listed"), readiness: launching, bots: bots) == .go(.chat("key_listed")))
+    }
+
+    @Test("A chat no list holds waits for both the chat list and the Bots")
+    func unknownChatWaitsForTheLists() {
+        let notice = reply("sess_writer_cron", profile: "writer")
+        for readiness in [
+            NoticeReadiness(chatsListed: false, botsListed: true, roomsListed: true, connecting: true),
+            NoticeReadiness(chatsListed: true, botsListed: false, roomsListed: true, connecting: true),
+        ] {
+            #expect(routing.step(for: notice, readiness: readiness, bots: bots) == .wait)
+        }
+    }
+
+    @Test("Once the lists are in, a chat with a Bot's profile that no list holds is looked up")
+    func unknownBotChatIsLookedUp() {
+        // A Bot's scheduled run is in the Bot's profile, not on the chat list, nor its own chat.
+        #expect(routing.step(for: reply("sess_writer_cron", profile: "writer"), readiness: ready, bots: bots)
+            == .lookUp(chat: "sess_writer_cron", bot: "writer"))
+        // Several Bots: the notice's own profile is the one looked up, never another's.
+        #expect(routing.step(for: reply("sess_researcher_cron", profile: "researcher"), readiness: ready, bots: bots)
+            == .lookUp(chat: "sess_researcher_cron", bot: "researcher"))
+    }
+
+    @Test("The gateway's answer decides: held opens the chat, not found opens the Bot")
+    func lookedUp() {
+        #expect(NoticeRouting.lookedUp("sess_writer_cron", bot: "writer", found: false) == .bot("writer"))
+        // A gateway run under the writer profile tags its own new chats with it.
+        #expect(NoticeRouting.lookedUp("sess_new", bot: "writer", found: true) == .chat("sess_new"))
+        // Unreachable: as before the lookup, by its id.
+        #expect(NoticeRouting.lookedUp("sess_new", bot: "writer", found: nil) == .chat("sess_new"))
+    }
+
+    @Test("A chat no list holds, with no Bot's profile, opens by its id once the lists are in")
+    func unknownPlainChat() {
+        #expect(routing.step(for: reply("sess_new"), readiness: ready, bots: bots) == .go(.chat("sess_new")))
+        #expect(routing.step(for: reply("sess_new", profile: "work"), readiness: ready, bots: bots) == .go(.chat("sess_new")))
+    }
+
+    @Test("A tap that has waited its time decides with what it has")
+    func waitedDecides() {
+        let stuck = NoticeReadiness(chatsListed: false, botsListed: false, roomsListed: false, connecting: true)
+        #expect(routing.step(for: reply("sess_new"), readiness: stuck, bots: bots, waited: true) == .go(.chat("sess_new")))
+        #expect(routing.step(for: reply("sess_writer_cron", profile: "writer"), readiness: stuck, bots: bots, waited: true)
+            == .lookUp(chat: "sess_writer_cron", bot: "writer"))
+        #expect(routing.step(for: room("r1", member: "writer"), readiness: stuck, bots: bots, waited: true) == .go(.room("r1")))
+    }
+
+    @Test("A group chat's message waits for the room list, then opens its own room")
+    func roomWaitsForTheList() {
+        let unlisted = NoticeReadiness(chatsListed: true, botsListed: true, roomsListed: false, connecting: false)
+        #expect(routing.step(for: room("r1", member: "writer"), readiness: unlisted, bots: bots) == .wait)
+        // Two rooms with the same member, and a member that is also a Bot with its own chat.
+        #expect(routing.step(for: room("r1", member: "writer"), readiness: ready, bots: bots) == .go(.room("r1")))
+        #expect(routing.step(for: room("r2", member: "writer"), readiness: ready, bots: bots) == .go(.room("r2")))
+        var named = room("r2", member: "researcher")
+        named.sessionID = "sess_researcher"
+        #expect(routing.step(for: named, readiness: ready, bots: bots) == .go(.room("r2")))
+    }
+
+    @Test("Cards, tidying and Tasks never wait")
+    func neverWaits() {
+        let launching = NoticeReadiness(chatsListed: false, botsListed: false, roomsListed: false, connecting: true)
+        #expect(routing.step(for: PushNotice(kind: .task, id: "t1", thread: "task:job1"), readiness: launching, bots: bots) == .go(.tasks))
+        #expect(routing.step(for: PushNotice(kind: .tidied, id: "tidy-1"), readiness: launching, bots: bots) == .go(.tidying(bot: nil)))
+    }
+
+    @Test("A tap waits a few seconds, and up to half a minute while the gateway reconnects")
+    func waitPolicy() {
+        let settled = NoticeReadiness(chatsListed: false, botsListed: true, roomsListed: true, connecting: false)
+        #expect(settled.keepsWaiting(after: .seconds(4)))
+        #expect(!settled.keepsWaiting(after: .seconds(5)))
+        var reconnecting = settled
+        reconnecting.connecting = true
+        #expect(reconnecting.keepsWaiting(after: .seconds(12)))
+        #expect(!reconnecting.keepsWaiting(after: .seconds(30)))
+    }
+
+    @Test("A resume whose first connect failed and is being retried still counts as connecting")
+    func failedThenRetryingResume() {
+        #expect(NoticeReadiness.isConnecting(gateway: .failed(retrying: true), botMode: .online(listed: true)))
+        #expect(NoticeReadiness.isConnecting(gateway: .online(listed: true), botMode: .failed(retrying: true)))
+        // A missing or refused key isn't on its way back: the tap settles.
+        #expect(!NoticeReadiness.isConnecting(gateway: .failed(retrying: false), botMode: nil))
+        #expect(!NoticeReadiness.isConnecting(gateway: .online(listed: true), botMode: .online(listed: true)))
+        #expect(NoticeReadiness.isConnecting(gateway: .online(listed: true), botMode: .online(listed: false)))
+        #expect(NoticeReadiness.isConnecting(gateway: .idle, botMode: nil))
+        #expect(NoticeReadiness.isConnecting(gateway: .connecting, botMode: nil))
+    }
+
+    @Test("A warm resume behind a dead socket keeps asking the gateway for half a minute")
+    func staleOnlineResume() {
+        // The lists are in from before the app left and everything still reads online, so a chat
+        // no list holds goes straight to its lookup, which fails until the socket is back.
+        let warm = NoticeReadiness(
+            chatsListed: true, botsListed: true, roomsListed: true,
+            connecting: NoticeReadiness.isConnecting(gateway: .online(listed: true), botMode: .online(listed: true))
+        )
+        #expect(routing.step(for: reply("sess_writer_cron", profile: "writer"), readiness: warm, bots: bots) == .lookUp(chat: "sess_writer_cron", bot: "writer"))
+        #expect(!warm.keepsWaiting(after: .seconds(6)))
+        #expect(NoticeReadiness.asksAgain(after: .seconds(6)))
+        #expect(NoticeReadiness.asksAgain(after: .seconds(29)))
+        #expect(!NoticeReadiness.asksAgain(after: .seconds(30)))
+    }
+}
+
+/// A notice opens on the gateway it's from, never the one that happens to be on screen
+/// (`docs/notifications.md` §3).
+@Suite("Notice gateway")
+struct NoticeGatewayTests {
+    private let home = UUID(), studio = UUID()
+
+    @Test("The relay's installation id names the gateway, whichever one is selected")
+    func installation() {
+        let installations = ["inst_home": home, "inst_studio": studio]
+        #expect(NoticeGateway.resolve("inst_studio", installations: installations, workspaces: [home, studio], selected: home) == studio)
+        #expect(NoticeGateway.resolve("inst_home", installations: installations, workspaces: [home, studio], selected: studio) == home)
+    }
+
+    @Test("The Mac's own notices name the gateway by the app's id")
+    func appID() {
+        #expect(NoticeGateway.resolve(studio.uuidString, installations: [:], workspaces: [home, studio], selected: home) == studio)
+    }
+
+    @Test("An unknown gateway opens nothing when there are several, and the one there is otherwise")
+    func unknown() {
+        #expect(NoticeGateway.resolve("inst_gone", installations: [:], workspaces: [home, studio], selected: home) == nil)
+        #expect(NoticeGateway.resolve("inst_gone", installations: ["inst_gone": UUID()], workspaces: [home, studio], selected: home) == nil)
+        #expect(NoticeGateway.resolve("inst_new", installations: [:], workspaces: [home], selected: home) == home)
+    }
+
+    @Test("A notice that names no gateway opens on the selected one, or the only one")
+    func unnamed() {
+        #expect(NoticeGateway.resolve(nil, installations: [:], workspaces: [home, studio], selected: studio) == studio)
+        #expect(NoticeGateway.resolve("", installations: [:], workspaces: [home], selected: nil) == home)
+        #expect(NoticeGateway.resolve(nil, installations: [:], workspaces: [], selected: home) == nil)
+    }
 }

@@ -36,6 +36,19 @@ struct ComposerSendTests {
         #expect(ComposerSend.decide(.init(hasContent: true, hasQueued: true)) == .send)
     }
 
+    /// While a Bot's chat is archived for a fresh start, nothing goes: neither what's typed nor
+    /// Up Next would reach the new chat, and the draft moves there by itself.
+    @Test func nothingGoesWhileTheChatStartsFresh() {
+        for state in Self.everyState {
+            var archiving = state
+            archiving.isStartingFresh = true
+            #expect(ComposerSend.decide(archiving) == nil, "sent while archiving: \(state)")
+            archiving.hasContent = false
+            #expect(ComposerSend.decide(archiving) == nil)
+        }
+        #expect(ComposerSend.decide(.init(hasContent: false, hasQueued: true, isStartingFresh: true)) == nil)
+    }
+
     @Test func aLiveTurnIsSteered() {
         #expect(ComposerSend.decide(.init(hasContent: true, isWorking: true)) == .steer)
         // Our own gateway turn is open while it streams: still a steer.

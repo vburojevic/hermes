@@ -15,11 +15,12 @@ is no one-platform release: `release.sh` refuses `--ios-only` and `--mac-only`, 
 no platform choice. If one leg fails (an upload, notarization, the appcast), the release reports it.
 Fix the cause and release both again under a new build number, never one platform alone.
 
-- **iPhone and iPad → TestFlight.** The app and its three extensions are signed with the studio's
-  Apple Distribution identity and App Store profiles, validated and uploaded. The app's profile is
-  "Hermes App Store iCloud": it carries the iCloud key-value entitlement that keeps plugins hidden
-  from Suggested in sync (docs/plugins.md §9.3). Internal testers get every build automatically, and
-  every build goes to the public beta too (§Public TestFlight below).
+- **iPhone and iPad → TestFlight.** The app and its four extensions (notifications, requests,
+  widgets and share) are signed with the studio's Apple Distribution identity and App Store
+  profiles, validated and uploaded. The app's profile is "Hermes App Store iCloud": it carries the
+  iCloud key-value entitlement that keeps plugins hidden from Suggested in sync (docs/plugins.md
+  §9.3). The share extension's is "Hermes Share App Store". Internal testers get every build
+  automatically, and every build goes to the public beta too (§Public TestFlight below).
 - **Mac → a notarized DMG with Sparkle.** Developer ID signed (Sparkle's nested code re-signed
   inside-out with the Hardened Runtime) with the "Hermes Developer ID" profile, which allows the
   same iCloud key-value entitlement and is embedded in the app, notarized and stapled, then

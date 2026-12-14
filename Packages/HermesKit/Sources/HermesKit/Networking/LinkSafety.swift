@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import HermesMarkdown
 
 /// Which links the app follows. Chat text, tool results and Board checks come from pages,
 /// emails and files Hermes read, so a link in them is only followed to the web: never to this
@@ -47,12 +48,7 @@ public enum GatewayFileLink {
 
     /// A link's destination, when it names a file: an absolute or home path, or a local `file:` URL.
     public static func path(fromLink destination: String) -> String? {
-        let trimmed = destination.trimmingCharacters(in: .whitespaces)
-        if trimmed.lowercased().hasPrefix("file:") {
-            guard let url = URL(string: trimmed), (url.host() ?? "").isEmpty || url.host() == "localhost" else { return nil }
-            return file(url.path(percentEncoded: false))
-        }
-        return file(trimmed.removingPercentEncoding ?? trimmed)
+        ReplyCard.filePath(fromLink: destination)
     }
 
     /// Inline code that is a whole path to a file, not a command or a route: it starts at `/` or
@@ -65,7 +61,7 @@ public enum GatewayFileLink {
         guard text.hasPrefix("/") || text.hasPrefix("~/") else { return nil }
         guard !text.contains(where: { $0.isNewline || "*?$|;&<>`\"'".contains($0) }) else { return nil }
         let line = /(:\d+(:\d+)?|#L\d+(-L?\d+)?)$/
-        return file(text.replacing(line, with: ""))
+        return ReplyCard.file(text.replacing(line, with: ""))
     }
 
     /// The link the app gives such a path in a reply's text.
@@ -81,14 +77,6 @@ public enum GatewayFileLink {
     public static func path(from url: URL) -> String? {
         guard url.scheme == scheme, url.host() == "open" else { return nil }
         return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "path" }?.value
-    }
-
-    /// Absolute or home, and a file with an extension (a folder, `/usr/bin/env` or `/health`
-    /// isn't one; nor is a hidden name like `.zshrc`).
-    private static func file(_ path: String) -> String? {
-        guard path.hasPrefix("/") || path.hasPrefix("~/"), !path.hasPrefix("//") else { return nil }
-        guard let name = path.split(separator: "/").last, name.wholeMatch(of: /[^.].*\.[A-Za-z0-9]{1,10}/) != nil else { return nil }
-        return path
     }
 }
 

@@ -185,6 +185,10 @@ struct TranscriptView: View {
                         // VoiceOver reading back reached it: the earlier page comes in, as for
                         // a reader scrolling up to it (`docs/chat.md` §1).
                         .accessibilityFocused($voiceOverOn, equals: .loading)
+                } else if let date = conversation.startedFreshAt {
+                    // The chat before this one was archived from here (`startFreshDivider`,
+                    // `docs/bots-groups-skills.md` §1.5).
+                    StartedFreshDivider(date: date)
                 }
                 ForEach(rows, id: \.key) { shown in
                     RowEdges(spacing: Self.rowSpacing) {
@@ -1892,6 +1896,7 @@ extension TranscriptView {
             }
             // Read on the gateway once the newest message has been on screen for a second.
             .task(id: ReadTrigger(atEnd: isFollowing && settled, rows: rowCount, active: scenePhase == .active && isReadingWindow && isOpen,
+                                  front: workspace.unread.frontMoves,
                                   lastActive: conversation.stableKey.flatMap { workspace.session(forKey: $0)?.lastActive }
                                     ?? conversation.botName.flatMap { workspace.roster?.bot(named: $0)?.lastActive })) {
                 guard isFollowing, settled, scenePhase == .active, isReadingWindow, isOpen else { return }
@@ -1956,6 +1961,8 @@ extension TranscriptView {
         let atEnd: Bool
         let rows: Int
         let active: Bool
+        /// A Mac unlocked or woken changes nothing else here.
+        let front: Int
         let lastActive: Date?
     }
 

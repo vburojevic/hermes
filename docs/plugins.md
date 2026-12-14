@@ -77,7 +77,10 @@ The design is the Elyx project's `docs/plugins.md`; its frames are named below.
   access, so the app moves every profile to them without the consent card. Push 1.4.10 read chats
   through that interface too (§5.5), with 1.4.9's access. Widgets 1.6.0 added the `client` command
   (the model learns which app and device sent each turn, §6) with 1.5.0's access, so a profile with
-  1.5.0 moves quietly too. A new app plugin is one entry and a What's New row.
+  1.5.0 moves quietly too. Widgets 1.7.0, not yet published, has its capability list recorded ahead
+  of the pin: the `client` command takes the rich-media render names with 1.6.1's access, and the
+  app sends a copy older than 1.7.0 only the five names it knows (§6). A new app plugin is one
+  entry and a What's New row.
 - **When it looks.** When Bot Mode connects (at most hourly) it reads every profile's plugins
   (`plugins.manage {action: list, profile}` for each profile in `profiles.list`, the root as
   `default`). A plugin is missing, older than the app's minimum version, turned off, or current.
@@ -216,7 +219,8 @@ heard the older rules. It asks for no more access than 1.2.2, so the app updates
 quietly. 1.4.0 makes a payload a routine's agent typed into its report into the card it meant, again
 with the same access, and the app updates to it the same way. So does 1.5.0, which adds the source
 and slider glyphs, `unit_one` and `from_now`, so does 1.6.0, which adds the `client` command, and
-so does 1.6.1, which reads a compacted chat's earlier sessions through Hermes's storage interface.
+so does 1.6.1, which reads a compacted chat's earlier sessions through Hermes's storage interface,
+and so will 1.7.0, whose `client` command takes the rich-media render names.
 
 ## 3. Updating
 
@@ -403,7 +407,12 @@ sent the turn and what it draws ([widgets.md](widgets.md) §11). It uses the `pr
 1.5.0 already registers, so its access is the same and the app updates to it quietly; an older copy
 answers "unknown command 'client'". 1.6.1, the pinned version, reads a compacted chat's earlier
 sessions through Hermes's storage interface (§6.5) with 1.6.0's access, so the app updates to it
-quietly as well.
+quietly as well. 1.7.0 (not yet published) lets `client` name everything the app draws: videos,
+files and documents from the gateway, display math, Mermaid, SVG, preview pages and link cards
+next to 1.6.x's five. It drops a name it doesn't know instead of refusing the command, and its
+line to the model grows to at most 500 characters. Its access is 1.6.1's. A 1.6.x copy refuses
+`client` for any of the new names, so the app sends it the five, by the survey's version or after
+one refusal ([widgets.md](widgets.md) §11).
 
 ### 6.1 What it uses in Hermes
 
@@ -412,7 +421,7 @@ quietly as well.
 | Tools | `widget` (`op` `create`, `update`, `resolve`, `claim`, `get`), `widget_examples`, toolset `widgets` | Agents make, change and answer widgets. On both servers' tool lists (`GET /v1/toolsets`, socket `tools.list`) |
 | Prompt section | `hermes-app-widgets`, ≤ 4,000 characters | The rules and one line per type, only in the app's sessions. Widgets are the default: Bots use the matching one unprompted |
 | Skill | `hermes-app-widgets:widgets` | The full guide (`agent-usage.md`) |
-| Hooks | `pre_llm_call` | Once per app chat whose system prompt predates its widgets (a long-lived Bot Chat), the same rule as turn context. Since 1.6.0, when a turn's text matches a `client` marker and the app that sent it differs from the one the chat's model was last told about, one line naming it (at most 300 characters, formatting only), in the same turn context |
+| Hooks | `pre_llm_call` | Once per app chat whose system prompt predates its widgets (a long-lived Bot Chat), the same rule as turn context. Since 1.6.0, when a turn's text matches a `client` marker and the app that sent it differs from the one the chat's model was last told about, one line naming it (at most 300 characters, 500 from 1.7.0, formatting only), in the same turn context |
 | | `transform_llm_output` | Before a reply is stored: widget fences become `json`; each widget line stays (the app), becomes an inline block (a scheduled task delivering to the app) or becomes the widget's plain text (everyone else). Since 1.4.0, in a scheduled task delivering to the app, a payload the agent typed (a `widget` fence, or a `json` fence holding one) is made by the tool and becomes an inline block, or its plain text when it can be answered, needs a signature or fails the checks |
 | | `pre_gateway_dispatch` | On messaging platforms, a plain answer to the one open widget ("check tomatoes") becomes its action |
 | | `subagent_start` | Helpers and sub-agents get no widgets |

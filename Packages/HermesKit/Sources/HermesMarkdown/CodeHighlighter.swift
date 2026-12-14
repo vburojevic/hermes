@@ -95,6 +95,7 @@ public enum CodeHighlighter {
             "md": "Markdown", "markdown": "Markdown", "diff": "Diff", "patch": "Diff",
             "dockerfile": "Dockerfile", "docker": "Dockerfile", "makefile": "Makefile", "make": "Makefile",
             "lua": "Lua", "dart": "Dart", "scala": "Scala", "r": "R", "text": "Text", "txt": "Text", "plaintext": "Text",
+            "svg": "SVG", "mermaid": "Mermaid", "math": "Math", "latex": "LaTeX", "tex": "TeX",
         ]
         return names[language] ?? language.capitalized
     }

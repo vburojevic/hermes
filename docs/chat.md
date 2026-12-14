@@ -143,7 +143,7 @@ marked missed while Hermes answered it ([follow-ups.md](follow-ups.md) §2).
 | `status.update` with a model switch ("⚠️ Model fallback: …", "↻ Switched to fallback: …", "✅ Primary model restored: …") | A fallback is a warning line once per switch; a restore is never shown (model switches, below) | `TurnWarnings` |
 | `message.complete` | The header turns into its finished form; actions appear; `usage` is kept for the footer, and `persisted_turn` (the turn's stored rows: `user_row_id`, `row_ids`, `final_assistant_row_id`) to find its stored copy by (one turn, one place, below) | `turnHeader`, `replyActions` |
 | `message.complete` with `status: interrupted` | "Stopped" badge under the partial reply, with the actions | footer |
-| `message.complete` with `status: error` | The failure row after the chat (`ProblemRow`, `docs/errors.md` §8.2 `run.failed`): "Hermes couldn't finish this reply" with Hermes's reason (`error`, else the text in the reply's place, else `error_surface`; never a bare "unknown", [errors.md](errors.md) §8.2), or "Hermes didn't say why", said once (the reply's own footer line gives way to the row), Try Again (or Reload when the outcome is unknown; neither when `error_surface` says `retryable: false`), Details when there's more, and Dismiss | `runFailedRow` |
+| `message.complete` with `status: error` | The failure row after the chat (`ProblemRow`, `docs/errors.md` §8.2 `run.failed`): "Hermes couldn't finish this reply" with Hermes's reason (`error`, else the text in the reply's place, else `error_surface`; never a bare "unknown", [errors.md](errors.md) §8.2), or "Hermes didn't say why", said once (the reply's own footer line gives way to the row), Try Again (or Reload when the outcome is unknown; neither when `error_surface` says `retryable: false`; a Bot Chat then offers Archive and Start Fresh instead, [bots-groups-skills.md](bots-groups-skills.md) §1.5), Details when there's more, and Dismiss | `runFailedRow` |
 | `message.complete` with `warning` | A warning line above the work | `TurnWarnings` |
 | `error` during a turn | Fails the turn with its `message` | `runFailedRow` |
 | `session.info` with `running: false` | The turn has settled on the backend; the app then fetches the stored transcript, which replaces the live rows in place. It counts only once Hermes has taken the prompt (its submit answered, or an event of its turn came): Hermes says the session is idle while it builds a chat's agent, before it takes the prompt, and ending the turn then emptied it (`TurnSettleGate`). A turn on screen never just vanishes: one that ended with nothing in it and no stored reply yet stays a turn still working (its shimmering live line, in a Bot Chat too: no typing bubble or dots, §4a), the chat read again every 5 s until the reply takes its place, and after 3 minutes it says "Hermes hasn't answered this here yet" with Reload (`AssistantTurn.endedEmpty`). One that never heard its end keeps its last state while the app finds out how it ended, by itself (`TurnRecovery`, one turn, one place, below). Only that fetch hands a turn on screen over to its stored rows: until it has, no other reload (the Bots' roster noticing the chat moved, a reconnect) redraws the chat, and the turn's rows are matched from the newest stored message from before it, taken as it started. When the socket died with the reply, a reload redrew the stored turn under the live one and the turn then took its own rows for history, so it showed twice (`TranscriptBuilder.newestBeforeTurn`) | |
@@ -482,7 +482,7 @@ that opens to them, and consecutive subagents share one row.
 | Source | Shown as | Component |
 |---|---|---|
 | Images in the reply's Markdown (`data:` URLs from image tools, or web URLs) | The image, up to 480 pt. A picture from anywhere but the gateway itself (its own host or its backend's) waits for a tap ("Show Image from …"), this device's network included: loading it would tell that server the chat was read, and let a reply send requests into the network. A picture that redirects to another server doesn't load (`RemotePicture`): a tap allows the host it names, not wherever that host sends it | `MarkdownImage` |
-| A `MEDIA:/path` line in the reply | "*Attachment on server: name*"; audio plays as a listen strip before the words ([voice.md](voice.md) §2) | |
+| A `MEDIA:/path` line in the reply | A file Hermes sends, named by its file and kept with its whole path, in a paragraph of its own (`TranscriptBuilder.cleanAssistantText`). A picture (PNG, JPEG, GIF, HEIC, WebP, TIFF, BMP) shows in the reply as a gateway picture; a tap opens it in the viewer, where it zooms and has Save and Share ([widgets.md](widgets.md) §9.1). A video is a card with its first frame that plays in the viewer, and any other file a card with its kind and size, Open in Inspector, Save and Share (§3a); the Inspector reads it through the gateway: media and documents as [inspector.md](inspector.md) §2.8 and §2.9 say, text in the editor. A file no longer on the gateway says so on its card. Audio plays as a listen strip before the words instead ([voice.md](voice.md) §2). A `MEDIA:` line inside a fenced code block is an example and stays as written; an indented one is a file, as Hermes reads it. The chat list, notifications and the Live Activity show a file as its name, never its path (`TranscriptBuilder.attachmentNames`). A path the app can't turn into a link (not absolute, or with characters a link can't carry) stays a note: "*Attachment on server: name*" | `MarkdownImage`, `ReplyCardView` |
 | `message.reaction` (`row_id`, `reactions`) | A pill under that message with the emoji Hermes sent | `reactionRow` |
 | Usage on `message.complete` or `run.completed` | Tokens, cost and context percent, under the reply when "Show usage under replies" is on, or after tapping the header or choosing Show Usage | `usageFooter` |
 | Context at 80% or more on the latest reply | "This chat is 84% full" with Compact (runs `/compress`) | `contextNotice` |
@@ -687,23 +687,55 @@ code with syntax colours, a language label and Copy, horizontal rules, and image
   ([widgets.md](widgets.md) §9). One part laid out at its own width once widened the whole reply,
   so its words ran off the screen. "widget wide" in the mock has one of everything
   ([development.md](development.md)).
-- **Raw HTML blocks** show as text in the code font. LaTeX and Mermaid are not rendered; in a
-  fenced block they show as code.
+- **Raw HTML blocks** show as text in the code font.
+- **Formulas, diagrams and small SVGs** are drawn, and a paragraph that is only a file or a
+  service link is a card (§3a). Inline `$…$` stays as words.
 - **Bots and gateway files** named in a reply draw as pills (`mentionInline`,
   [commands-and-references.md](commands-and-references.md) §3).
 - **Boards from Hermes Desktop**: the community hermes-genui plugin writes `::blocks{id="…"}` on
   a line of its own into Desktop and dashboard replies, and Desktop draws a board there. The app
-  reads directives with Desktop's grammar (`TranscriptDirective`) and shows the board's Markdown
-  text in its place, read through the chat's Bot Mode with its profile (`BoardSlot`, setup in
-  [setup.md](setup.md) §4.26). Until the text arrives, and wherever it can't be read, a quiet
-  line says "A board from Hermes Desktop. Open it there.": without Bot Mode, in a group chat,
-  with the plugin off or not installed, for a board that's gone, a writer that won't load or a
-  read that failed. Never a spinner, never the raw tag: while a reply streams, a last line that
-  could still become one is held back, as for widgets. Text read in the last minute shows at
-  once; older text shows while it is read again. Inside code, within a sentence or with an id
-  that isn't the plugin's eight hex digits, the tag stays text. Copy, Share and Read Aloud leave
-  it out, and so do the chat list, notifications and the Live Activity; a reply that is only a
-  board reads "Sent a board" there.
+  reads directives with Desktop's grammar (`TranscriptDirective`) and draws the board natively in
+  its place (`BoardSlot`, `GenuiBoardView`), read through the chat's Bot Mode with its profile
+  (setup in [setup.md](setup.md) §4.26). Skeleton rows hold its place while it is read, never a
+  spinner and never the raw tag: while a reply streams, a last line that could still become one
+  is held back, as for widgets. A board read in the last minute shows at once; an older one shows
+  while it is read again.
+  - **What it draws**: the header (title, version, date, a full screen button and a menu), then
+    every block genui stores: text, stats and KPIs, badges, bars (one with no value reads "No
+    data" over an empty track), callouts, lists, progress, tiles, rows, columns and grids,
+    sections that fold, tabs, tables, checklists, up to three action buttons, calculators,
+    simulations and forms. A picture shows its place and caption without loading anything from
+    the server it names; a tap opens its page. A simulation is drawn as a calculator: a slider
+    for its time, which starts at the end, one for each input, and each pile worked out where
+    they stand; its fixed values don't move. Nesting stops eight containers deep. Under the
+    blocks come "Ask next" follow-ups, which fold away once a tap on the board sends a message,
+    and the boards this one links to, which open in a sheet. A block the app can't draw shows
+    its text with "Shown as text · open in Hermes Desktop to see it drawn".
+  - **Fallbacks**: the board's Markdown text, as Phase 1 showed it, when the blocks route fails
+    or isn't there (an older plugin) or the board has nothing the app can draw. The quiet line "A
+    board from Hermes Desktop. Open it there." when even the text can't be read: without Bot
+    Mode, in a group chat, with the plugin off or not installed, for a board that's gone, a
+    writer that won't load or a read that failed.
+  - **Versions**: the menu lists them newest first. An older one shows under a banner, "An
+    earlier version, from 14:05", with Show Latest; its ticks and sliders move but aren't saved.
+    Copy as Text and Share as Markdown take the board's Markdown text.
+  - **Saved state**: checklist ticks and calculator sliders save with the board (`PUT /state`,
+    20 KB at most, inside a request of 32 KB at most, as the plugin's `core/store.py` and
+    `dashboard/plugin_api.py` set them), so Desktop and the app show the same, and a footer says "Saved with the
+    board". Ticks are kept by the checklist's path in the board, slider values under `app:` and
+    that path. When Desktop keeps a board's ticks in its own living keys (`k:`), the app never
+    writes them: its ticks move but aren't saved. Nothing saves when the state couldn't be read.
+    A save that fails puts the tick or slider back and says "Couldn't save that change".
+  - **Sending**: a tap follows genui's send rules (`GenuiSend`). Words over 120 characters, and
+    every ask that fills the composer, go to the composer for the person to send. Words starting
+    with `/`, `@` or `!`, or holding an @-reference, are never sent by themselves, even from a
+    follow-up, and an action button that would send them isn't drawn. Follow-ups and picked table rows are sent whatever their length. A form sends its
+    answers when every required field is filled. The block says what happened: "Sent to chat."
+    or "In the composer. Press Send.". Links open through `WebLink` after "Open example.com?",
+    and only on the web.
+  - **Elsewhere**: inside code, within a sentence or with an id that isn't the plugin's eight hex
+    digits, the tag stays text. Copy, Share and Read Aloud leave it out, and so do the chat list,
+    notifications and the Live Activity; a reply that is only a board reads "Sent a board" there.
 - **Streaming**: finished paragraphs are parsed once and kept (`MarkdownDocument.Stream`), and the
   search for the next safe cut carries on from where it stopped, so an update parses only the text
   after the last safe cut and never scans the finished part again. A code block still arriving
@@ -769,6 +801,124 @@ code with syntax colours, a language label and Copy, horizontal rules, and image
   webhook's or an automation's delivery is Markdown like a reply.
 - **Resizing** a window or sliding a panel lays a finished reply out again at most ten times a
   second, and once more, exactly, when the width holds still (§3c).
+
+## 3a. Drawn blocks and cards
+
+Some parts of a reply are drawn instead of shown as their source (`RichBlock`, `ReplyCard`). All
+of it is read from the reply alone, offline: nothing is fetched to draw it, and nothing in it runs.
+
+1. **Formulas** (`mediaCards.math`): display math on lines of its own (`$$…$$` or `\[…\]`, up to 200
+   lines, outside a code fence) and a ```` ```math ```` fence, drawn natively in Swift
+   (`HermesMath`, `DisplayMath`) at 20 pt, growing with Dynamic Type. Inline `$…$` stays as words,
+   so prices ("$5 and $10") never turn into math. A formula still arriving shows as words until it
+   closes.
+2. **Diagrams** (`mediaCards.math`, beside formulas): a ```` ```mermaid ```` fence holding a `graph`
+   or `flowchart` (TD, TB, BT, LR or RL), laid out and drawn natively (`MermaidDiagram`,
+   `MermaidLayout`): boxes, rounded boxes, capsules, circles, stadiums, arrows, dotted and thick
+   lines, and their labels. A line's label sits on a plate of the background, so the line stops
+   at it. A line back to an earlier rank (a loop) runs in a lane beside the boxes it passes,
+   never on top of the lines going forward. `click` lines and styling are skipped; groups are
+   drawn flat. Show Source swaps the drawing for its Mermaid.
+3. **SVG** (`mediaCards.source`): a ```` ```svg ```` fence, an untagged fence holding only an
+   `<svg>`, or one written straight into the reply, up to 2,000 characters (a larger one opens in
+   the Inspector as an artifact, [inspector.md](inspector.md) §4). It is cleaned first
+   (`SVGSanitizer`): only drawing elements and attributes stay, so scripts, event handlers, links,
+   embedded pages and outside references go, and the block says "Scripts and links removed". It is
+   then drawn in a page with scripts and every load turned off, Lockdown Mode, no storage and the
+   reply pages' blocked addresses (§3b), which takes no taps, so the chat scrolls over it. Show
+   Source swaps it for its XML.
+4. **Each block** is a card (code radius, 14 pt in, 10 above, 14 below) with its name ("Math",
+   "Diagram", "SVG") and 28 pt buttons: Show Source (diagram and SVG), Copy Source, and Open Full
+   Size, a sheet (on the Mac a window-sized sheet, at least 640 by 440 pt) with the drawing larger,
+   Copy and Share (`mediaCards.expanded`). The buttons grow with Dynamic Type only up to 44 pt, so
+   at accessibility sizes the name keeps its room on one line. A drawing wider than the reply
+   scrolls sideways inside its card.
+5. **Fallbacks** (`mediaCards.fallbacks`). A block that can't be drawn shows its source as code with
+   a line under it: "Couldn't draw this formula. Showing what Hermes wrote." (TeX the renderer
+   doesn't read), "Couldn't draw this diagram. …" (another Mermaid type such as `gantt` or
+   `sequenceDiagram`, a line the reader doesn't understand, or past 200 nodes, 400 links or 10,000
+   characters) and "Couldn't draw this SVG. …" (not one well-formed `<svg>`, or a DTD or entity).
+   While the reply streams a block shows its source as it arrives and says nothing, so a
+   half-written block never flashes an error.
+6. **Files** (`mediaCards.files`, `mediaCards.states`): a paragraph that is only a link to a file on
+   the gateway, which is how a reply's `MEDIA:` lines arrive (§2). A card up to 480 pt wide
+   (surface, radius 16, 12 pt in) with a 40 pt tile holding the kind's symbol, the file name (one
+   line, three at accessibility sizes, cut in the middle) and its kind and size ("PDF document · 182
+   KB", `ReplyFileKind`, the size from a `HEAD` of the download route). Under a hairline: **Open in
+   Inspector**, Save and Share (`FileSaveShare`). While its size loads it shows two still skeleton
+   bars (§4a). A file the gateway answers 404 for reads "No longer on the gateway", its tile dimmed
+   and no buttons. Without Bot Mode it reads "Opening files needs Bot Mode" with **Set Up Bot
+   Mode**, which opens Edit Gateway ([setup.md](setup.md) §4.1). Any other error still shows the
+   card without a size. A picture stays a picture in the reply (§2, §3).
+7. **Videos** (`mediaCards.attachments`): a file that is a video is a 16:9 black card, radius 18, up
+   to 480 pt wide, with its first frame as the poster, a 56 pt play button, Save and Share on dark
+   glass at the top right and its length at the bottom right. Play opens it in the viewer with the
+   same zoom from the card ([widgets.md](widgets.md) §9.1); where there is no viewer it opens in the
+   Inspector. The poster is read through the gateway and kept in memory for the session.
+8. **Service links** (`mediaCards.links`): a paragraph that is only a link to YouTube, Vimeo,
+   Spotify, SoundCloud, GitHub or Bilibili is a card up to 480 pt wide (surface, hairline border,
+   radius 16): a 40 pt tile with the service's symbol, the service, what it points at from the
+   address alone ("Video · from 1:24", "swiftlang/swift · Pull request 72104"), the address without
+   its scheme and an arrow. Nothing is fetched for it: no page, preview or icon (`LinkCard`). A tap
+   opens the address through `WebLink` like any link in a chat (§3); a link in a sentence, or to any
+   other site, stays a link in the words.
+9. **Sizes.** Cards and blocks take the reply's width up to their own (480 pt for cards); on iPad
+   and the Mac they keep that width rather than stretch. At accessibility sizes the text grows, a
+   file's name and Open in Inspector take up to three lines each, and Save and Share sit under Open
+   in Inspector instead of beside it.
+10. **Elsewhere.** VoiceOver reads a formula as "Formula:" and its TeX, a diagram by its boxes and
+    links, an SVG as a picture, a file card by its name, kind and size, and a link card by its
+    service and title with "Opens … in the browser". On the Mac each sits in the reply's text as a
+    block (§3, Selection) and is copied as its source or its line. Listen skips formulas, diagrams
+    and SVGs as it skips code.
+
+## 3b. Pages in a reply
+
+A reply can show a page from the gateway where it names one, on a line of its own:
+`::preview{file="site/planner.html" title="Lisbon trip planner"}` (Hermes Desktop writes `path=`;
+both are read, `file` first). The file is an `.html`, `.htm` or `.xhtml` page: absolute, from home
+(`~/`), or inside the chat's folder (the Inspector's working folder, else the gateway's default
+project folder). A path with `..`, a hidden folder or file, a scheme or control characters stays
+text, and so does a directive inside a sentence or a code block. Two pages at most show per reply,
+each once; a third is its title as words (`PreviewDirective`, `ReplySplitter`).
+
+1. **Asked once per chat** (`mediaCards.consent`). The first page in a chat is a card: the page's
+   name, its path and "runs its own scripts", "Show this page here? It runs in a sandbox with no
+   network and reads only the files in its folder.", **Show Page** and **Open in Inspector**, and
+   "You're asked once per chat." Show Page shows it and every later page in that chat; the answer
+   is kept on this device by the chat's session (`PreviewConsent`, the newest 300 chats). Open in
+   Inspector opens it in the chat's Inspector as a Preview tab instead (`docs/inspector.md`), and
+   asks nothing.
+2. **The page** (`mediaCards.preview`) is a card with a bar: a globe, the title (else the file
+   name), the path and "no network", Reload and Open in Inspector, then the page, 240 pt high.
+   While it starts it shows three still skeleton bars (§4a). It fails as "Couldn't show this page"
+   with why ("The page took too long to start." after 15 s, "It's no longer on the gateway.",
+   "It's outside the folders pages can read.", "The gateway didn't send the page.") and Try Again.
+   A page whose relative path has no folder to sit in says "Hermes didn't say which folder it's
+   in." with Open in Inspector off.
+3. **Bot Mode** reads the page. Without it the card reads "Pages need Bot Mode", "Turn on Bot Mode
+   on this gateway to show pages in chat." and Set Up Bot Mode, which opens Edit Gateway
+   ([setup.md](setup.md) §4.1).
+4. **The sandbox.** The page runs in a web view of its own (`InlinePage`):
+   - its files come only through the gateway (`hermes-fs:`, `GatewayFileScheme`), from the page's
+     own folder and below it, nothing hidden (`PreviewFileAccess`);
+   - no network: a content rule list blocks every `http`, `https`, `ws`, `wss`, `ftp` and `file`
+     address, and every response carries a policy (`Content-Security-Policy`) that lets the page
+     load only from its folder, inline code, `data:` and `blob:`, with no frames, workers, forms or
+     base address;
+   - no cookies or storage kept: a data store of its own that goes with the card;
+   - Lockdown Mode's web restrictions; no windows, alerts or pop-ups (it has no UI delegate);
+   - it never moves: only its own load and jumps within it (`#section`) are followed. A web link
+     the person taps opens as the chat's links do (`WebLink`, §3); anything else is dropped;
+   - media waits for a tap.
+5. **Words for the composer.** A page can offer a draft: it sends a `hermes:draft` event on its
+   document with the words as its `detail` (else the `data-hermes-draft` attribute on its root).
+   A script in a world of its own, which the page can't reach, takes it only within 5 s of a real
+   tap or key in the page, once per tap. The words are cleaned (no control or invisible
+   characters, at most 2,000 characters, `PageDraft`) and go into the composer only when it's
+   empty. Nothing is ever sent for the person.
+6. **Elsewhere.** A chat's list preview reads "Sent a page" for a reply that is only a page;
+   Listen skips pages; a private reply's copy keeps the directive line.
 
 ## 3c. Keeping the Mac quick
 
@@ -1337,9 +1487,11 @@ says so instead of "finished". Hermes's own refusals keep its words and are neve
 
 Not built yet:
 
-- Image and file result cards (`imageResult` with Save and Share, `fileResult` with Quick Look),
-  and screenshot thumbnails inside tool steps (`screenshotResult`). Images reach the chat only
-  through the reply's Markdown; files on the gateway show as an "Attachment on server" line.
+- Image and file result cards (`imageResult`, `fileResult`) and screenshot thumbnails inside
+  tool steps (`screenshotResult`). A file a reply sends is a picture or a card in the reply (§2,
+  §3a); a `MEDIA:` line in the middle of a sentence stays as written.
+- Mermaid diagrams other than `graph` and `flowchart`, and inline `$…$` math: they show as
+  written (§3a).
 - Toasts and sticky banners for `notification.show` and `notification.clear`.
 - "Preparing {tool}…" from `tool.generating`, and live usage from `session.usage`.
 - Goal, loop and heartbeat status updates: the goal bar shows only the goal set from this app
@@ -1362,6 +1514,15 @@ Not built yet:
   shows when it ends.
 - "aside" (server.py) replays a reply written beside a memory save with an empty follow-up: the
   words show as the reply, live and reopened, never in the steps.
+- "attachments" (media.py) shows the chart as a picture that opens in the viewer with Save and
+  Share, the video as a card with its first frame that plays in the viewer, cards for the PDF, the
+  Word document, the OpenDocument text, the spreadsheet and the archive with their kind and size
+  that open in the Inspector, a card saying the old draft is no longer on the gateway, and its
+  fenced `MEDIA:` line as code, live and reopened.
+- "math", "mermaid" and "svg" (media.py) draw their formulas, flowchart and badge, and show the
+  broken formula, the `gantt` chart and the broken SVG as their source with the line under it;
+  the badge says "Scripts and links removed". "links" shows a card for each service and keeps the
+  plain link in its sentence. "preview" asks once, then shows the beta page.
 - Light, dark and Increase Contrast match the design, on iPhone, iPad and Mac.
 
 ## 8. Setup

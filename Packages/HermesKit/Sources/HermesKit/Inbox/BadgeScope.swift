@@ -11,6 +11,21 @@ public enum BadgeScope {
         isUnread && key != open && !isMuted && !isHiddenBot(key, hiddenBots)
     }
 
+    /// The chat being read (`docs/inbox.md` §4): the open one, only while someone can be reading
+    /// it, the app in front (on the Mac with the screen unlocked and awake). A chat left open in the
+    /// background, behind other apps or behind a locked screen is like any other: what comes in
+    /// counts on its row and the badge until the person is back to read it.
+    public static func reading(open: String?, inFront: Bool) -> String? {
+        inFront ? open : nil
+    }
+
+    /// A chat's last count, while it's counted again (`docs/inbox.md` §1 Counting): it stands when
+    /// it was counted since the same read mark, so the row doesn't flicker as replies land. One
+    /// from an earlier mark counted messages read since: nil, the chat waits for its new count.
+    public static func lastCount(_ value: Int, countedSince: TimeInterval, readSince: Date) -> Int? {
+        countedSince == readSince.timeIntervalSince1970 ? value : nil
+    }
+
     /// What a row shows (`docs/inbox.md` §2): its badge, unless its chat is open. A chat backed out
     /// of on iPhone stays selected under the list but isn't open, so its news shows on its row.
     public static func rowBadge(_ badge: UnreadBadge, key: String, open: String?) -> UnreadBadge {

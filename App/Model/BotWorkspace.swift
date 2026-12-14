@@ -311,6 +311,21 @@ final class BotWorkspace: Identifiable {
         }
     }
 
+    /// When a notice or chat link last chose what this gateway shows (`docs/notifications.md` §3).
+    @ObservationIgnored private var openedFromOutsideAt: ContinuousClock.Instant?
+
+    /// A notice or chat link is choosing what to show: a window's restored selection, which the
+    /// Mac can hand over after the tap, must not replace it.
+    func openedFromOutside() {
+        openedFromOutsideAt = .now
+    }
+
+    /// Whether a window restoring its last selection should leave it alone, because a notice or
+    /// link chose what to show while the app was starting (its wait ends within 30 s).
+    var keepsOutsideChoice: Bool {
+        openedFromOutsideAt.map { .now - $0 < .seconds(45) } ?? false
+    }
+
     /// The gateway answered (or gave up): the detail resolves what the window opened on again,
     /// in case its first frame was built before the selection arrived.
     func settleLaunchSelection() {
@@ -1710,6 +1725,8 @@ final class BotWorkspace: Identifiable {
     /// that went away, so the app says so and comes back by itself. A Mac app behind other apps
     /// checks every 2 minutes, and again as it comes to the front (`cameToFront`).
     @ObservationIgnored private var keeper: Task<Void, Never>?
+    /// Whether the keeper runs, so a failure it retries is on its way back (`docs/notifications.md` §3).
+    var keepsConnected: Bool { keeper != nil }
     private static let healthInterval: Double = 30
     private static let healthIntervalInBack: Double = 120
     @ObservationIgnored private var lastHealthCheck = Date.distantPast

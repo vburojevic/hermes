@@ -1,4 +1,5 @@
 import Foundation
+import HermesMarkdown
 
 // Artifacts (`docs/inspector.md` §2, §4): a fenced block in Hermes's reply that is substantial,
 // self-contained content (an HTML page, a large SVG, a long piece of code) opens in the Inspector
@@ -49,14 +50,15 @@ public struct ArtifactBlock: Sendable, Hashable {
 public enum ArtifactDetector {
     static let htmlDocumentMinimum = 160
     static let htmlFragmentMinimum = 1200
-    static let svgMinimum = 2000
+    /// An SVG under this is drawn in the reply instead (`RichBlock`, docs/chat.md §3a).
+    static let svgMinimum = RichBlock.svgInlineLimit
     static let codeMinimumLines = 48
     static let codeMinimumCharacters = 3000
 
     static let htmlLanguages: Set<String> = ["html", "htm", "xhtml"]
     /// Prose, terminal output, and fences richer renderers own: never artifacts.
     static let nonArtifactLanguages: Set<String> = [
-        "", "console", "diff", "listing", "log", "logs", "markdown", "md", "mermaid", "output", "patch",
+        "", "console", "diff", "listing", "log", "logs", "markdown", "math", "md", "mermaid", "output", "patch",
         "plain", "plaintext", "shell-session", "stdout", "text", "txt",
     ]
 

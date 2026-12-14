@@ -58,6 +58,10 @@ public struct BotMeta: Hashable, Sendable {
     public var imageKind: String? { raw["imageKind"]?.stringValue }
     /// Creation time (milliseconds in the store).
     public var created: Date? { raw["created"]?.doubleValue.map { Date(timeIntervalSince1970: $0 / 1000) } }
+    /// The roster section Desktop put the Bot in, and that section's name stamped beside it
+    /// (`docs/bots-groups-skills.md` §1.2a).
+    public var sectionID: String? { nonEmpty(raw["sectionId"]?.stringValue) }
+    public var sectionName: String? { nonEmpty(raw["sectionName"]?.stringValue) }
 
     private func nonEmpty(_ text: String?) -> String? {
         guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }

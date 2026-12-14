@@ -50,8 +50,37 @@ class GenuiRoutes(MockCase):
         status, body = self.call("GET", f"{BASE}/670759fe")
         self.assertEqual(status, 200)
         self.assertEqual(body["version"], 2)
-        self.assertEqual(body["blocks"][0], {"type": "heading", "text": "Lisbon trip budget"})
+        self.assertEqual(body["updated_at"], "2026-12-09T18:40:02Z")
         self.assertIn("stored", body)
+        # The live version is stored as an envelope: blocks beside the links and follow-ups.
+        envelope = body["blocks"]
+        self.assertEqual(envelope["links"], [{"id": "4f0a7c21", "note": "To compare with"}])
+        self.assertEqual([f["label"] for f in envelope["follow_ups"]],
+                         ["Find a cheaper day in Sintra", "Plan a rainy day", "Compare with Porto"])
+        heading, tabs = envelope["blocks"]
+        self.assertEqual(heading, {"type": "heading", "text": "Lisbon trip budget"})
+        self.assertEqual([(t["label"], t.get("badge")) for t in tabs["tabs"]],
+                         [("Budget", None), ("Days", 5), ("Before you go", 2), ("Notes", None)])
+        kinds = {child["type"] for tab in tabs["tabs"] for child in tab["children"]}
+        self.assertEqual(kinds, {"kpis", "heading", "text", "row", "bar", "divider", "link", "button",
+                                 "image", "calculator", "simulate", "table", "form", "checklist", "actions",
+                                 "section", "timeline"})
+
+    def test_older_version_is_a_plain_list(self):
+        status, body = self.call("GET", f"{BASE}/670759fe?version=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["version"], 1)
+        self.assertEqual(body["blocks"][0], {"type": "heading", "text": "Lisbon trip budget"})
+        self.assertEqual(self.call("GET", f"{BASE}/670759fe?version=0"),
+                         (400, {"error": "version must be a number 1 or up"}))
+        self.assertEqual(self.call("GET", f"{BASE}/670759fe?version=3"),
+                         (404, {"error": "no version 3 of this board"}))
+
+    def test_linked_board_is_stored(self):
+        status, body = self.call("GET", f"{BASE}/4f0a7c21")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["blocks"][0], {"type": "heading", "text": "Porto trip budget"})
+        self.assertEqual(self.call("GET", f"{BASE}/4f0a7c21/versions"), (200, {"versions": []}))
 
     def test_unknown_boards_answer_not_found(self):
         for path in ("", "/markdown", "/versions", "/state"):
@@ -67,6 +96,15 @@ class GenuiRoutes(MockCase):
                          (400, {"error": "body must be {\"state\": {...}}"}))
         self.assertEqual(self.call("PUT", f"{BASE}/670759fe/state", {"state": {"big": "x" * 21000}}),
                          (413, {"error": "state too big"}))
+        # A refused write keeps what was saved, and a new one replaces it whole, as the app's merge
+        # expects.
+        self.assertEqual(self.call("GET", f"{BASE}/670759fe/state"), (200, {"state": {"3": [0]}}))
+        saved = {"0.tabs.2.children.0": [0, 2], "app:0.tabs.0.children.9": {"nights": 6, "per_day": 300}}
+        self.assertEqual(self.call("PUT", f"{BASE}/670759fe/state", {"state": saved}), (200, {"ok": True}))
+        self.assertEqual(self.call("GET", f"{BASE}/670759fe/state"), (200, {"state": saved}))
+        self.assertEqual(self.call("GET", f"{BASE}/4f0a7c21/state"), (200, {}))
+        self.call("POST", "/api/mock/genui/reset", {})
+        self.assertEqual(self.call("GET", f"{BASE}/670759fe/state"), (200, {}))
 
     def test_writer_unavailable(self):
         self.call("POST", "/api/mock/genui", {"writer": False})

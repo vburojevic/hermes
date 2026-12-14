@@ -455,10 +455,14 @@ final class GatewayFileScheme: NSObject, WKURLSchemeHandler {
     private let profile: String?
     private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var access = PreviewFileAccess()
+    /// A Content Security Policy every response carries, from its first byte: a page in a reply
+    /// gets one (`docs/chat.md` §3b); the Inspector's Preview, none.
+    private let policy: String?
 
-    init(backend: BackendClient, profile: String?) {
+    init(backend: BackendClient, profile: String?, policy: String? = nil) {
         self.backend = backend
         self.profile = profile
+        self.policy = policy
     }
 
     static func url(for path: String) -> URL? {
@@ -483,6 +487,7 @@ final class GatewayFileScheme: NSObject, WKURLSchemeHandler {
         }
         let backend = backend
         let profile = profile
+        let policy = policy
         let key = ObjectIdentifier(urlSchemeTask)
         let task = urlSchemeTask
         tasks[key] = Task { [weak self] in
@@ -505,7 +510,13 @@ final class GatewayFileScheme: NSObject, WKURLSchemeHandler {
                 guard !Task.isCancelled else { return }
                 let mime = type?.split(separator: ";").first.map(String.init).flatMap { $0 == "application/octet-stream" ? nil : $0 }
                     ?? Self.mimeType(for: path)
-                task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: mime.hasPrefix("text") ? "utf-8" : nil))
+                if let policy {
+                    let type = mime.hasPrefix("text") ? mime + "; charset=utf-8" : mime
+                    let headers = ["Content-Type": type, "Content-Security-Policy": policy, "Content-Length": String(data.count)]
+                    task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!)
+                } else {
+                    task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: mime.hasPrefix("text") ? "utf-8" : nil))
+                }
                 task.didReceive(data)
                 task.didFinish()
             } catch {

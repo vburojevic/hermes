@@ -7,7 +7,7 @@ struct VoiceMediaTests {
         let reply = AgentAudio.split("Here's the summary.\nMEDIA:/tmp/tts/summary.mp3\nMEDIA:/tmp/out/chart.png")
         #expect(reply.audio == [AgentAudio(path: "/tmp/tts/summary.mp3", isVoice: false)])
         #expect(reply.text == "Here's the summary.\nMEDIA:/tmp/out/chart.png")
-        #expect(TranscriptBuilder.cleanAssistantText(reply.text) == "Here's the summary.\n*Attachment on server: chart.png*")
+        #expect(TranscriptBuilder.cleanAssistantText(reply.text) == "Here's the summary.\n\n![chart.png](/tmp/out/chart.png)")
     }
 
     @Test func voiceMarkerAppliesToTheWholeMessageAndOnlyToAudio() {
@@ -21,6 +21,12 @@ struct VoiceMediaTests {
         let reply = AgentAudio.split("Send it like this:\n```\nMEDIA:/tmp/example.mp3\n```")
         #expect(reply.audio.isEmpty)
         #expect(reply.text.contains("MEDIA:/tmp/example.mp3"))
+    }
+
+    @Test func indentedAudioStillPlays() {
+        let reply = AgentAudio.split("- Your summary:\n    MEDIA:/tmp/tts/summary.mp3")
+        #expect(reply.audio == [AgentAudio(path: "/tmp/tts/summary.mp3", isVoice: false)])
+        #expect(!reply.text.contains("MEDIA:"))
     }
 
     @Test func sameFileOnce() {

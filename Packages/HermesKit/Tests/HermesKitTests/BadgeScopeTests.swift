@@ -63,4 +63,31 @@ struct BadgeScopeTests {
         #expect(BadgeScope.countedBotChats(botChats, hiddenBots: ["scout"]) == ["s_ops": "ops"])
         #expect(BadgeScope.countedBotChats(botChats, hiddenBots: []) == botChats)
     }
+
+    /// What the person saw: a reply in the chat left open on the Mac behind other apps (or on the
+    /// iPhone before it locked) never reached the Dock or the icon, and its row stayed clear. Only
+    /// a chat someone can be reading is left out; the rest of the time it counts like any other.
+    @Test func aChatLeftOpenOutOfFrontCountsItsNews() {
+        let away = BadgeScope.reading(open: "chat_a", inFront: false)
+        #expect(away == nil)
+        #expect(BadgeScope.counts("chat_a", isUnread: true, open: away, isMuted: false, hiddenBots: []))
+        #expect(BadgeScope.counts("bot:ops", isUnread: true, open: BadgeScope.reading(open: "bot:ops", inFront: false),
+                                  isMuted: false, hiddenBots: []))
+
+        let reading = BadgeScope.reading(open: "chat_a", inFront: true)
+        #expect(reading == "chat_a")
+        #expect(!BadgeScope.counts("chat_a", isUnread: true, open: reading, isMuted: false, hiddenBots: []))
+        #expect(BadgeScope.counts("chat_b", isUnread: true, open: reading, isMuted: false, hiddenBots: []))
+        #expect(BadgeScope.reading(open: nil, inFront: true) == nil)
+    }
+
+    /// What the person saw: a chat read with 3 new replies, then one more came; the row and the
+    /// badge said 3 until it was counted again. A count stands only for the read mark it was
+    /// counted from.
+    @Test func aCountFromAnEarlierReadDoesntStand() {
+        let read = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(BadgeScope.lastCount(3, countedSince: read.timeIntervalSince1970, readSince: read) == 3)
+        #expect(BadgeScope.lastCount(0, countedSince: read.timeIntervalSince1970, readSince: read) == 0)
+        #expect(BadgeScope.lastCount(3, countedSince: read.timeIntervalSince1970 - 60, readSince: read) == nil)
+    }
 }

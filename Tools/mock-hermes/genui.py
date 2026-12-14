@@ -11,7 +11,8 @@ routes, under `/api/plugins/hermes-genui/`:
   - GET /blocks/{id}/versions → {"versions": [...]} newest first, the live one `current`; a board
     that was never updated lists [].
   - GET /blocks/{id}/state → {"state": {...}} once saved, {} before. PUT {"state": {...}} → {"ok":
-    true}; 413 {"error": "state too big"} over 20 KB, 400 {"error": "body must be {\"state\":
+    true}; 413 {"error": "state too big"} over 20 KB (the plugin also refuses a body over 32 KB
+    with it, which the app's state never comes near), 400 {"error": "body must be {\"state\":
     {...}}"} for anything else.
 
 Hermes itself answers before the plugin does: a plugin that is off (or whose access is withheld)
@@ -21,7 +22,9 @@ Found"}, and a missing session token 401 (backend.py's `authorized`).
 The plugin writes `::blocks{id="…"}` on a line of its own into replies in Hermes Desktop and the
 dashboard, and plain text everywhere else. "desktop board" in a message replies as a Desktop
 session does, with the Lisbon board's tag; "desktop board gone" names a board that isn't stored.
-Both play on the gateway's runs, socket chats and Bot Chats.
+Both play on the gateway's runs, socket chats and Bot Chats. The Lisbon board's live version is an
+envelope with every block kind the app draws, one it shows as text, a linked Porto board and
+follow-ups; its first version is a plain list.
 
 Mock-only: POST /api/mock/genui {"plugin": "installed" | "disabled" | "absent", "writer": bool}
 switches what answers; POST /api/mock/genui/reset puts the board and the plugin back.
@@ -43,6 +46,95 @@ STATE_LIMIT = 20 * 1024
 BOARD_ID = "670759fe"
 GONE_ID = "0badc0de"
 
+PORTO_ID = "4f0a7c21"
+
+# The live Lisbon board is stored as an envelope, as Desktop's agent writes a rich one: tabs of
+# blocks (stats, bars, badges, a link, a button, a calculator, a pickable table, a form, a checklist,
+# actions, a folded section), a board it links to and follow-ups under it (`docs/chat.md` §3).
+DAYS = [["Mon", "Alfama walk, fado at night", 310], ["Tue", "Sintra day trip", 420],
+        ["Wed", "Belém and the river", 285], ["Thu", "Cascais by train", 360],
+        ["Fri", "Markets, then the airport", None]]
+LISBON = {
+    "align": "left",
+    "links": [{"id": PORTO_ID, "note": "To compare with"}],
+    "follow_ups": [{"label": "Find a cheaper day in Sintra", "run": "Find a cheaper day in Sintra"},
+                   {"label": "Plan a rainy day", "run": "Plan a rainy day in Lisbon"},
+                   {"label": "Compare with Porto", "run": "Compare this budget with the Porto one"}],
+    "blocks": [
+        {"type": "heading", "text": "Lisbon trip budget"},
+        {"type": "tabs", "tabs": [
+            {"label": "Budget", "children": [
+                {"type": "kpis", "items": [{"label": "Total", "value": 1840, "unit": "€", "previous": 1520,
+                                            "invert_tone": True},
+                                           {"label": "Per day", "value": 368, "unit": "€"},
+                                           {"label": "Spent", "value": 42, "unit": "%"}]},
+                {"type": "heading", "text": "Where the money goes"},
+                {"type": "text", "text": "Sintra is the dearest day because of the palace tickets and the train."},
+                {"type": "row", "children": [{"type": "stat", "label": "Stays", "value": 960, "unit": "€"},
+                                             {"type": "stat", "label": "Food", "value": 410, "unit": "€"}]},
+                {"type": "bar", "label": "Transport", "value": 180, "max": 250, "unit": "€"},
+                {"type": "bar", "label": "Gifts", "value": None, "max": 100, "unit": "€"},
+                {"type": "row", "children": [{"type": "badge", "text": "Booked", "tone": "good"},
+                                             {"type": "badge", "text": "Cash only"}]},
+                {"type": "divider"},
+                {"type": "link", "text": "Sintra palace tickets", "url": "https://www.parquesdesintra.pt/en/"},
+                {"type": "image", "url": "https://www.parquesdesintra.pt/en/", "caption": "Pena Palace from the gardens"},
+                {"type": "button", "label": "Find a cheaper hotel", "ask": "Find a cheaper hotel in Alfama"},
+                {"type": "calculator", "title": "What if",
+                 "inputs": [{"id": "nights", "label": "Nights", "min": 2, "max": 10, "step": 1, "value": 5},
+                            {"id": "per_day", "label": "Spend per day", "min": 100, "max": 600, "step": 1,
+                             "value": 368, "unit": "€"}],
+                 "outputs": [{"label": "Trip total", "formula": "nights * per_day", "unit": "€"},
+                             {"label": "Left of 2,000 €", "formula": "2000 - nights * per_day", "unit": "€"}]},
+            ]},
+            {"label": "Days", "badge": 5, "children": [
+                {"type": "table", "caption": "By day", "interactive": True,
+                 "columns": [{"id": "day", "label": "Day"}, {"id": "plan", "label": "Plan"},
+                             {"id": "cost", "label": "Cost", "kind": "currency"}],
+                 "rows": [{"day": d, "plan": p, "cost": f"{c} €" if c else None} for d, p, c in DAYS]},
+                {"type": "form", "title": "Sintra day", "id": "sintra-day", "submit": "Send",
+                 "fields": [{"id": "who", "kind": "text", "label": "Who's coming", "required": True,
+                             "value": "2 adults"},
+                            {"id": "day", "kind": "select", "label": "Day", "required": True,
+                             "options": ["Mon 14 Dec", "Tue 15 Dec", "Wed 16 Dec"], "value": "Tue 15 Dec"},
+                            {"id": "pace", "kind": "select", "label": "Pace", "required": True,
+                             "options": ["Relaxed", "Full day"], "value": "Relaxed"},
+                            {"id": "notes", "kind": "textarea", "label": "Anything else",
+                             "placeholder": "Skip the palace queues"}]},
+            ]},
+            {"label": "Before you go", "badge": 2, "children": [
+                {"type": "checklist", "title": "Before you go",
+                 "items": [{"text": "Book the Sintra train"}, {"text": "Reserve the fado dinner", "done": True},
+                           {"text": "Buy a Viva Viagem card"}]},
+            ]},
+            {"label": "Notes", "children": [
+                {"type": "actions", "items": [{"label": "Cut 10%", "run": "Cut the budget by 10%"},
+                                              {"label": "Add a rain day", "run": "Add a rain day to the plan"},
+                                              {"label": "Book it", "ask": "Book the Sintra train for Tuesday"}]},
+                {"type": "simulate", "title": "Saving for the next trip", "unit": "€",
+                 "t": {"name": "months", "to": 12, "step": 1, "unit": "months"},
+                 "inputs": [{"name": "per_month", "label": "Each month", "min": 50, "max": 300, "value": 150,
+                             "unit": "€"}],
+                 "values": {"start": 200},
+                 "view": {"kind": "chart", "piles": [{"name": "Saved", "formula": "start + per_month * months"}]}},
+                {"type": "section", "title": "Packing", "collapsed": True, "children": [
+                    {"type": "list", "items": ["Rain jacket", "Walking shoes", "Power adapter"]}]},
+                {"type": "timeline", "title": "Daily spend",
+                 "items": [{"label": "Mon", "value": "310 € of 368 €"},
+                           {"label": "Tue", "value": "420 € of 368 €"}]},
+            ]},
+        ]},
+    ],
+}
+LISBON_TEXT = ("**Lisbon trip budget**\n\nTotal: 1,840 €\nPer day: 368 €\nSpent: 42%\n\n"
+               "**Where the money goes**\n\nSintra is the dearest day because of the palace tickets and the "
+               "train.\n\n**By day**\n| Day | Plan | Cost |\n| --- | --- | --- |\n"
+               "| Mon | Alfama walk, fado at night | 310 € |\n| Tue | Sintra day trip | 420 € |\n"
+               "| Wed | Belém and the river | 285 € |\n| Thu | Cascais by train | 360 € |\n"
+               "| Fri | Markets, then the airport | – |\n\n"
+               "**Before you go**\n- [ ] Book the Sintra train\n- [x] Reserve the fado dinner\n"
+               "- [ ] Buy a Viva Viagem card")
+
 # Each board: its versions, oldest first, the last live. Markdown is what the plugin's text writer
 # says for the blocks: a heading in bold, kpis as `Label: value unit` lines, a table under its bold
 # caption, a checklist as task items, pieces apart by a blank line.
@@ -55,30 +147,19 @@ SEED = {
          ],
          "markdown": "**Lisbon trip budget**\n\nTotal: 1,520 €"},
         {"version": 2, "saved_at": None, "updated_at": "2026-12-09T18:40:02Z",
+         "blocks": LISBON},
+    ],
+    PORTO_ID: [
+        {"version": 1, "saved_at": None, "updated_at": "2026-12-07T11:05:00Z",
          "blocks": [
-             {"type": "heading", "text": "Lisbon trip budget"},
-             {"type": "kpis", "items": [{"label": "Total", "value": 1840, "unit": "€"},
-                                        {"label": "Per day", "value": 368, "unit": "€"},
-                                        {"label": "Spent", "value": 42, "unit": "%"}]},
-             {"type": "table", "caption": "By day", "columns": ["Day", "Plan", "Cost"],
-              "rows": [["Mon", "Alfama walk, fado at night", "310 €"],
-                       ["Tue", "Sintra day trip", "420 €"],
-                       ["Wed", "Belém and the river", "285 €"],
-                       ["Thu", "Cascais by train", "360 €"],
-                       ["Fri", "Markets, then the airport", None]]},
-             {"type": "checklist", "title": "Before you go",
-              "items": [{"text": "Book the Sintra train"}, {"text": "Reserve the fado dinner", "done": True},
-                        {"text": "Buy a Viva Viagem card"}]},
+             {"type": "heading", "text": "Porto trip budget"},
+             {"type": "kpis", "items": [{"label": "Total", "value": 1460, "unit": "€"},
+                                        {"label": "Per day", "value": 292, "unit": "€"}]},
          ],
-         "markdown": ("**Lisbon trip budget**\n\nTotal: 1,840 €\nPer day: 368 €\nSpent: 42%\n\n"
-                      "**By day**\n| Day | Plan | Cost |\n| --- | --- | --- |\n"
-                      "| Mon | Alfama walk, fado at night | 310 € |\n| Tue | Sintra day trip | 420 € |\n"
-                      "| Wed | Belém and the river | 285 € |\n| Thu | Cascais by train | 360 € |\n"
-                      "| Fri | Markets, then the airport | – |\n\n"
-                      "**Before you go**\n- [ ] Book the Sintra train\n- [x] Reserve the fado dinner\n"
-                      "- [ ] Buy a Viva Viagem card")},
+         "markdown": "**Porto trip budget**\n\nTotal: 1,460 €\nPer day: 292 €"},
     ],
 }
+SEED[BOARD_ID][1]["markdown"] = LISBON_TEXT
 BOARDS = {}
 STATES = {}
 SWITCH = {"plugin": "installed", "writer": True}

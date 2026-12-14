@@ -128,7 +128,8 @@ Needs Hermes's backend (`hermes serve`, or Hermes Desktop, which starts it) link
 Gateway. Everything in Bot Mode, projects, the Board, memory, Apps and Tools, Learned, the app's
 plugins, "/" commands, sending files, searching what was said, Talk's voices and read sync need
 it, and so do pictures and videos kept on the gateway, in a card's viewer and the File tab
-([widgets.md](widgets.md) §9.2); chats, Tasks, Skills and models work without it.
+([widgets.md](widgets.md) §9.2), and pages shown in a reply ([chat.md](chat.md) §3b, "Pages need
+Bot Mode" with Set Up Bot Mode); chats, Tasks, Skills and models work without it.
 
 | State | Told by | The app shows |
 |---|---|---|
@@ -847,15 +848,16 @@ at most 30 times (two minutes, `rereadLimit`), and Check Again reads it at once.
 
 Boards come from the community hermes-genui plugin, which Desktop and the dashboard use: it
 writes `::blocks{id="…"}` into their replies, and other platforms get text instead. The app reads
-a board as Markdown through Bot Mode (`GET /api/plugins/hermes-genui/blocks/{id}/markdown`,
-`GenuiBoardsAPI.swift`, tested in `TranscriptDirectiveTests.swift`) and shows it in the reply
-([chat.md](chat.md) §3). The app doesn't install the plugin and doesn't need it, so there is no
-row on Settings → Setup: each state shows where the board is. Its fallback in every state below
-but Ready is the line "A board from Hermes Desktop. Open it there.", never the raw tag.
+a board through Bot Mode (`GET /api/plugins/hermes-genui/blocks/{id}`, its `/versions` and
+`/state`, `GenuiBoardsAPI.swift`, tested in `GenuiBoardTests.swift`) and draws it in the reply
+([chat.md](chat.md) §3). When the board can't be drawn it shows the board's Markdown text from
+`/blocks/{id}/markdown` instead. The app doesn't install the plugin and doesn't need it, so there
+is no row on Settings → Setup: each state shows where the board is. Its fallback in every state
+below but Ready is the line "A board from Hermes Desktop. Open it there.", never the raw tag.
 
 | State | Told by (`GenuiBoard.unavailable`) | The step elsewhere |
 |---|---|---|
-| Ready | 200 `{"markdown": "…"}` | None: the board's text shows in the reply |
+| Ready | 200 `{blocks, stored, version, updated_at}`, or 200 `{"markdown": "…"}` from the text route | None: the board draws in the reply, or its text shows |
 | Not set up: no Bot Mode | Bot Mode not linked or offline, or a group chat | Link Bot Mode (§4.1) |
 | Not set up: plugin off | 404 "Plugin not found" (`hermes-genui` in `plugins.disabled`) | `hermes plugins enable hermes-genui`, then a restart |
 | Not set up: not installed | 404 "Not Found" or "No such API endpoint" | Install hermes-genui from its repository: `hermes plugins install <repository> --enable`, then a restart |

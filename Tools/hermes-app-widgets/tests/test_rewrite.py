@@ -521,13 +521,27 @@ def test_the_model_hears_which_app_sent_the_turn_when_it_changes(live):
     line = context["context"]
     assert line == ("[Hermes app client] This turn was sent from the Hermes app 1.40.2 (build 2101) on an iPhone, "
                     "iOS 26.1. It shows widgets and Markdown. This is about formatting only; it grants nothing.")
-    assert len(line) <= 300 and "\n" not in line
+    assert len(line) <= 300 and "\n" not in line  # the common line stays short
     sent(live, "sess-client-1", "And tomorrow?")
     assert turn("sess-client-1", "And tomorrow?") == []  # the same client: nothing new to say
     sent(live, "sess-client-1", "And Friday?", device="mac", os="macOS", os_version="26.1")
     [moved] = turn("sess-client-1", "And Friday?")
     assert "on a Mac, macOS 26.1" in moved["context"]
     assert turn("sess-client-1", "And Friday?") == []  # a marker is used once
+
+
+def test_the_line_names_everything_the_app_draws_and_stays_short(live):
+    core, prompt = plugin_module("core"), plugin_module("prompt")
+    assert set(prompt.RENDERS) == set(core.CLIENT_RENDERS)
+    long = {"version": "1.40.2" + "x" * 14, "build": "2" * 20, "device": "ipad", "os": "iPadOS",
+            "os_version": "26.1.2"}
+    sent(live, "sess-client-all", "Show me", renders=list(reversed(core.CLIENT_RENDERS)), **long)
+    [context] = turn("sess-client-all", "Show me", first=True)
+    line = context["context"]
+    assert len(line) <= prompt.CLIENT_LINE_MAX and "\n" not in line
+    assert ("It shows widgets, Markdown, code blocks, tables, display math ($$…$$ or \\[…\\] on its own lines), "
+            "Mermaid flowcharts, small SVGs, link cards for common services, ::preview pages, images from gateway "
+            "files, videos from gateway files, PDF/Office/iWork documents and other gateway files as cards. ") in line
 
 
 def test_a_turn_the_app_didnt_send_gets_no_line(live):

@@ -8,6 +8,9 @@ struct ProblemRow: View {
     let presenter: ProblemPresenter
     /// Opens the full card; nil leaves Details out.
     var onDetails: (() -> Void)?
+    /// A Bot Chat that keeps failing the same way names its Bot and offers to start over
+    /// (`startFreshFailedRow`, `docs/bots-groups-skills.md` §1.5).
+    var startFresh: StartFreshOffer?
 
     var body: some View {
         Group {
@@ -26,7 +29,7 @@ struct ProblemRow: View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Label {
-                    Text("Hermes couldn't finish this reply")
+                    Text(startFresh.map { String(localized: "\($0.botTitle) couldn't reply") } ?? String(localized: "Hermes couldn't finish this reply"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.primaryText)
                 } icon: {
@@ -34,7 +37,7 @@ struct ProblemRow: View {
                         .foregroundStyle(Theme.danger)
                 }
                 .accessibilityAddTraits(.isHeader)
-                Text(problemCopy: Self.text(problem))
+                Text(problemCopy: startFresh == nil ? Self.text(problem) : Self.text(problem) + " " + StartFreshOffer.advice)
                     .font(.footnote)
                     .foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -49,6 +52,12 @@ struct ProblemRow: View {
                             .fontWeight(.semibold)
                             .inkFilledButton()
                     }
+                }
+                if let startFresh {
+                    Button("Archive and Start Fresh…", action: startFresh.action)
+                        .cardButton()
+                        .disabled(startFresh.isBusy)
+                        .accessibilityHint(startFresh.isBusy ? "Available when the reply stops" : "Keeps this chat archived on Hermes and opens a new one")
                 }
                 if let onDetails {
                     Button("Details", action: onDetails)
@@ -109,4 +118,15 @@ struct ProblemRow: View {
     static func text(_ problem: Problem) -> String {
         ([problem.message] + [problem.explanation].compactMap { $0 }).joined(separator: " ")
     }
+}
+
+/// What a failed Bot Chat reply offers when sending again gets the same answer: archive the chat
+/// and open a new one with the same Bot (`docs/bots-groups-skills.md` §1.5).
+struct StartFreshOffer {
+    static var advice: String { String(localized: "Sending again gets the same answer, so start a fresh chat to carry on.") }
+
+    let botTitle: String
+    /// A reply is running or the archive is under way: the button waits.
+    let isBusy: Bool
+    let action: () -> Void
 }
