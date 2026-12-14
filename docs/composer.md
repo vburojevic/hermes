@@ -351,9 +351,12 @@ links, text, photos, PDFs and other files; on the Mac, `HermesMacShare` puts it 
 - **Hand-off.** On Open in Hermes the extension stages the share, then opens `<scheme>://share?id=`
   with `NSWorkspace`, which brings Hermes to the front. Hermes delivers it through
   `ShareInbox.deliver`, and drains anything left (`drainPending`) each time it becomes active.
-- **Debug only for now.** Release builds neither embed the extension nor name the App Group: a
-  release needs the extension's Developer ID profile and the group set up for Developer ID first.
-  Until then a Release Mac app has no Share menu entry and keeps no catalog.
+- **Release builds.** Release Mac builds embed the extension and name the group too. Each bundle
+  embeds its own Developer ID profile, "Hermes Developer ID" for the app and "Hermes Share
+  Developer ID" for the extension; both allow the team's `<team>.*` App Groups.
+  `Scripts/release.sh` re-signs the extension before the app that seals it, keeping its
+  entitlements, and refuses a build whose extension, profiles or group are missing
+  ([releasing.md](releasing.md)).
 - **Team-signed builds only.** macOS shields a group container from a build signed without the
   group's team, so the app and the extension use the group only when their own signature carries
   that team (`ShareStore.canUseAppGroup`). An ad-hoc Debug build keeps no catalog and its sheet

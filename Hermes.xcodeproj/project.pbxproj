@@ -2698,7 +2698,7 @@
 		598A0CD098E936A86A6CCAA8 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = "";
+				CODE_SIGN_ENTITLEMENTS = Share/Mac/Share.entitlements;
 				CODE_SIGN_IDENTITY = "Developer ID Application";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
@@ -2716,6 +2716,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(HERMES_APP_BUNDLE_ID).Share";
 				PRODUCT_NAME = HermesMacShare;
+				PROVISIONING_PROFILE_SPECIFIER = "Hermes Share Developer ID";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
 			};
@@ -2882,11 +2883,9 @@
 				ENABLE_PREVIEWS = YES;
 				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = YES;
 				ENABLE_RESOURCE_ACCESS_CAMERA = NO;
-				"EXCLUDED_SOURCE_FILE_NAMES[sdk=macosx*]" = HermesMacShare.appex;
 				GENERATE_INFOPLIST_FILE = YES;
 				HERMES_APPCAST_URL = "https://github.com/vburojevic/hermes-releases/releases/latest/download/appcast.xml";
 				HERMES_ICLOUD_KEY_VALUE_SYNC = YES;
-				"HERMES_SHARE_APP_GROUP[sdk=macosx*]" = "";
 				HERMES_SPARKLE_PUBLIC_KEY = "IUPLRKpg3gIVLpvG7a59SUTYCB6j707Jwmk9oYNlP4c=";
 				HERMES_URL_SCHEME = hermesapp;
 				INFOPLIST_FILE = App/Resources/Info.plist;
