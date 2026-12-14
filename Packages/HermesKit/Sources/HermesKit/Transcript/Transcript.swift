@@ -1204,24 +1204,24 @@ public enum TranscriptBuilder {
     /// own, named by its file, and keeps the whole path. A `MEDIA:` line in code is an example
     /// and stays as written; a path the app can't open becomes a note with its file's name.
     public static func cleanAssistantText(_ text: String) -> String {
-        guard text.contains("MEDIA:") else { return text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard text.containsBytes("MEDIA:") else { return text.trimmedWhitespaceAndNewlines() }
         var output: [String] = []
         var fences = CodeFences()
         var spaced = false
         for line in text.components(separatedBy: "\n") {
             let isCode = fences.isCode(line)
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let trimmed = line.trimmedWhitespace()
             guard !isCode, let path = AgentAudio.mediaPath(trimmed) else {
                 if spaced, !trimmed.isEmpty { output.append("") }
                 spaced = false
                 output.append(line)
                 continue
             }
-            if let last = output.last, !last.trimmingCharacters(in: .whitespaces).isEmpty { output.append("") }
+            if let last = output.last, !last.trimmedWhitespace().isEmpty { output.append("") }
             output.append(attachmentMarkdown(path))
             spaced = true
         }
-        return output.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return output.joined(separator: "\n").trimmedWhitespaceAndNewlines()
     }
 
     /// The Markdown for one file a reply sends: `![name](path)` for a picture, `[name](path)`

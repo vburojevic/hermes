@@ -143,7 +143,9 @@ final class ConversationModel: Identifiable {
     @ObservationIgnored private var newChatCreateKey = UUID().uuidString
     /// The name `/new <name>` gave this chat before it has a session: its create stores it.
     @ObservationIgnored var newChatTitle: String?
-    /// "Reconnecting…" while a detached run's event stream is down.
+    /// "Reconnecting…" while a detached run's event stream is down. Cleared only when set: every
+    /// streamed piece clears it, and a write redraws the chat as the words' own redraw waits
+    /// (`applyToLive`).
     private(set) var connectionNote: String? { didSet { syncDerivedState() } }
     /// Increments whenever a turn completes, for haptics and scroll anchoring.
     private(set) var completedTurns = 0
@@ -4477,7 +4479,7 @@ final class ConversationModel: Identifiable {
                 let subscription = Task { @MainActor [weak self] in
                     for try await event in client.runEvents(runID: runID, after: self?.live?.lastSeq) {
                         guard let self else { return }
-                        self.connectionNote = nil
+                        if self.connectionNote != nil { self.connectionNote = nil }
                         self.lastRunEventAt = .now
                         self.apply(event.event, seq: event.seq)
                         if self.live?.isFinished == true { return }
@@ -4532,7 +4534,7 @@ final class ConversationModel: Identifiable {
                 // and offers the sign-in, so this asks nothing more until it's done
                 // (`resumeIfNeeded` ends the wait); the run goes on on the gateway meanwhile
                 // (`docs/connecting-and-voice.md` §11.10).
-                connectionNote = nil
+                if connectionNote != nil { connectionNote = nil }
                 workspace?.checkConnectionNow()
                 skipBackoff = false
                 let pause = Task { try await Task.sleep(for: .seconds(3600)) }
@@ -4836,7 +4838,7 @@ final class ConversationModel: Identifiable {
     private func finishTurn(fetch: @escaping (String) async throws -> SessionTranscript) async {
         let wasStopping = isStopping
         isStopping = false
-        connectionNote = nil
+        if connectionNote != nil { connectionNote = nil }
         settleFallback?.cancel()
         guard let finished = live else { return }
         // Skills shows a skill Hermes wrote here without a refresh (docs/bots-groups-skills.md §3).
@@ -6756,7 +6758,7 @@ extension ConversationModel {
             beginRemoteTurn()
             Task { await readRemoteTurn() }
         }
-        connectionNote = nil
+        if connectionNote != nil { connectionNote = nil }
         if Self.turnEvents.contains(event.type) || event.type == "message.complete" {
             executionFence.event(event.executionGeneration, turn: live?.turn.id)
             turnGate.take()
@@ -8008,7 +8010,7 @@ extension ConversationModel {
     /// The access gateway refused the roster's socket: it waits for the sign-in and says nothing
     /// of reconnecting meanwhile (`docs/connecting-and-voice.md` §11.10).
     func botChatWaitsForSignIn() {
-        connectionNote = nil
+        if connectionNote != nil { connectionNote = nil }
     }
 
     /// The roster's socket is back: re-attach and catch up on what was missed.
@@ -8069,7 +8071,7 @@ extension ConversationModel {
             }
             let held = catchUpBuffer ?? []
             catchUpBuffer = nil
-            connectionNote = nil
+            if connectionNote != nil { connectionNote = nil }
             guard live != nil else {
                 // A transcript fetched moments ago (the socket connecting as the app starts) is
                 // current: only a real outage needs catching up. Idle either way: Up Next goes, by

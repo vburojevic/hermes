@@ -5,6 +5,9 @@ public struct LiveTurn: Sendable, Equatable {
     public var turn: AssistantTurn
     /// Text written since the last tool call; becomes narration or the answer.
     public private(set) var pendingText = ""
+    /// Whether `pendingText` has a `MEDIA:` line or the voice marker in it, kept as words arrive
+    /// so a snapshot of a reply without either (nearly every one) skips the line by line reading.
+    private var pendingMayHoldMedia = false
     public private(set) var runID: String?
     /// The effective session id, which compression can change mid-turn.
     public private(set) var sessionID: String?
@@ -46,6 +49,7 @@ public struct LiveTurn: Sendable, Equatable {
         turn.finishedAt = nil
         if let startedAt { turn.startedAt = startedAt }
         pendingText = turn.answer
+        pendingMayHoldMedia = Self.mayHoldMedia(turn.answer)
         turn.answer = ""
         self.turn = turn
         self.sessionID = sessionID
@@ -69,9 +73,13 @@ public struct LiveTurn: Sendable, Equatable {
     public var snapshot: AssistantTurn {
         var current = turn
         if !isFinished {
-            let media = AgentAudio.split(pendingText)
-            current.answer = TranscriptBuilder.cleanAssistantText(media.text)
-            current.audio += media.audio
+            if pendingMayHoldMedia {
+                let media = AgentAudio.split(pendingText)
+                current.answer = TranscriptBuilder.cleanAssistantText(media.text)
+                current.audio += media.audio
+            } else {
+                current.answer = pendingText.trimmedWhitespaceAndNewlines()
+            }
         }
         current.relateRewrites()
         return current
@@ -98,7 +106,7 @@ public struct LiveTurn: Sendable, Equatable {
             runID = id
 
         case .textDelta(let delta):
-            pendingText += delta
+            appendPending(delta)
             status = nil
             isCompacting = false
 
@@ -179,7 +187,7 @@ public struct LiveTurn: Sendable, Equatable {
             if turn.state == .waitingForApproval { turn.state = .streaming }
 
         case .finalText(let text):
-            pendingText = text
+            setPending(text)
 
         case .sessionChanged(let id):
             sessionID = id
@@ -193,7 +201,7 @@ public struct LiveTurn: Sendable, Equatable {
 
         case .completed(let output, let usage, let runtime):
             if let output, !output.isEmpty {
-                pendingText = output
+                setPending(output)
                 dropNarrationKeptAsReply(output)
             }
             self.usage = usage
@@ -229,12 +237,10 @@ public struct LiveTurn: Sendable, Equatable {
         case .reasoning(let text, let replacing):
             guard !text.isEmpty else { break }
             isCompacting = false
-            if case .reasoning(let id, let existing)? = turn.steps.last {
-                turn.steps[turn.steps.count - 1] = .reasoning(id: id, text: replacing ? text : existing + text)
-            } else {
-                flushNarration()
-                turn.steps.append(.reasoning(id: "\(turn.id)-s\(turn.steps.count)", text: text))
-            }
+            // A long chain of thought arrives in thousands of pieces: each grows the last step in place.
+            if let last = turn.steps.indices.last, turn.steps[last].addReasoning(text, replacing: replacing) { break }
+            flushNarration()
+            turn.steps.append(.reasoning(id: "\(turn.id)-s\(turn.steps.count)", text: text))
 
         case .toolDetails(let callID, let name, let diff, let output):
             guard let index = toolIndex(callID: callID, name: name), case .tool(var tool) = turn.steps[index] else { break }
@@ -485,7 +491,7 @@ public struct LiveTurn: Sendable, Equatable {
         let media = AgentAudio.split(pendingText)
         turn.answer = TranscriptBuilder.cleanAssistantText(media.text)
         turn.audio += media.audio
-        pendingText = ""
+        setPending("")
         approval = nil
         status = nil
         for index in turn.steps.indices {
@@ -524,9 +530,31 @@ public struct LiveTurn: Sendable, Equatable {
         if calledTools, onlyHousekeeping { turn.steps.remove(at: index) }
     }
 
+    /// The markers a snapshot reads lines for (`AgentAudio.split`, `cleanAssistantText`).
+    private static let mediaMarkers = ["MEDIA:", "[[audio_as_voice]]"]
+    private static let longestMediaMarker = mediaMarkers.map(\.utf8.count).max() ?? 0
+
+    private static func mayHoldMedia(_ text: String) -> Bool {
+        mediaMarkers.contains { text.containsBytes($0) }
+    }
+
+    private mutating func setPending(_ text: String) {
+        pendingText = text
+        pendingMayHoldMedia = Self.mayHoldMedia(text)
+    }
+
+    /// Adds streamed words, looking for a marker only in them and the bytes before them a marker
+    /// could start in, so the search costs the words, not the whole reply.
+    private mutating func appendPending(_ delta: String) {
+        let from = max(0, pendingText.utf8.count - (Self.longestMediaMarker - 1))
+        let held = pendingMayHoldMedia
+        pendingText += delta
+        pendingMayHoldMedia = held || Self.mediaMarkers.contains { pendingText.containsBytes($0, from: from) }
+    }
+
     private mutating func flushNarration() {
-        let text = pendingText.trimmingCharacters(in: .whitespacesAndNewlines)
-        pendingText = ""
+        let text = pendingText.trimmedWhitespaceAndNewlines()
+        setPending("")
         appendNarration(text)
     }
 
@@ -573,5 +601,17 @@ public struct EventReplay: Sendable, Equatable {
         latestSeq = (result["latest_seq"] ?? result["last_sequence"])?.truncatedIntValue
         let otherEpoch = sentEpoch != nil && epoch != nil && sentEpoch != epoch
         truncated = result["truncated"]?.boolValue == true || result["snapshot_required"]?.boolValue == true || otherEpoch
+    }
+}
+
+private extension AssistantStep {
+    /// Adds to a reasoning step's text where it lies: the text is taken out of the step first, so
+    /// it grows in place rather than being copied whole for every piece. False for other steps.
+    mutating func addReasoning(_ text: String, replacing: Bool) -> Bool {
+        guard case .reasoning(let id, var existing) = self else { return false }
+        self = .reasoning(id: id, text: "")
+        if replacing { existing = text } else { existing += text }
+        self = .reasoning(id: id, text: existing)
+        return true
     }
 }
