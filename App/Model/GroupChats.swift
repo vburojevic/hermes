@@ -694,6 +694,13 @@ final class GroupChatModel {
 
     // MARK: Actions
 
+    func receiveShared(text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let existing = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft = existing.isEmpty ? trimmed : "\(existing)\n\n\(trimmed)"
+    }
+
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, roster != nil else { return }

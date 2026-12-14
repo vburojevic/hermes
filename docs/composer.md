@@ -291,18 +291,29 @@ links, text, photos, PDFs and other files; on the Mac, `HermesMacShare` puts it 
 - A gateway without Bot Mode is one Bot (`ShareDestination.Kind.gateway`), named after the gateway,
   shown with the Hermes mark in the sheet and initials in the people row: a share to it starts a new
   chat there ("Starts a new chat on Home.").
+- A gateway with Bot Mode on also offers New chat (`Kind.newChat`): not a Bot, no face and no
+  suggestion; a share to it starts a new chat there, as New Chat (⌘N) does.
+- Each of its Bot teams (`Kind.room`) is a destination: text and links only (photos and files read
+  "Text and links only"); a share opens the team with the text in its composer, or a new chat if
+  the team was disbanded.
 - **The strip** (`ShareCatalog.strip`): the chat the person tapped in the share sheet's
   suggestions (an `INSendMessageIntent`, matched by `<gateway>/<handle>` (§8.7) or the older
   `<installation>/<handle>`, then handle or session; a gateway the catalog knows never matches
   another gateway's Bot),
-  then every Bot that can take what is shared, newest chat first, then the last chat picked here.
+  then every Bot that can take what is shared, newest chat first, then the last recent chat, team
+  or New chat picked here.
   More opens the picker.
 - **The default** (`defaultDestination`): the suggestion, then the last Bot or chat picked here
-  (`ShareStore.lastPickedDestinationID`), then the Bot with the newest chat, then the newest chat.
-- **The picker** ("Send to"): Bots, then recent chats, searchable (case and accent insensitive).
+  (`ShareStore.lastPickedDestinationID`), then the Bot with the newest chat, then the newest chat;
+  a team only when picked last; New chat only when picked last or when nothing else
+  can take it.
+- **The picker** ("Send to"): Bots, then Group chats, then Chats (New chat on each Bot Mode
+  gateway, then recent chats), searchable (case and accent insensitive).
   One that can't take what is shared stays in the list, dimmed, and says why ("Can’t read photos",
-  "Can’t take files"). A line under the strip says where it goes: "Goes to Ada’s Bot chat on
-  Home.", "Starts a new chat with Ada on Home." or "Goes to Notes on Home.".
+  "Can’t take files", "Text and links only"). A line under the strip says where it goes: "Goes to
+  Ada’s Bot chat on Home.", "Starts a new chat with Ada on Home.", "Goes to Notes on Home.",
+  "Starts a new chat on Home." (New chat) or "Goes to the Launch crew group chat on Home." (a
+  team).
 - When nothing can take what is shared, the To section says so ("No Bot or chat here can read
   photos", or files) and Open in Hermes stays off.
 

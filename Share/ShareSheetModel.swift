@@ -105,7 +105,7 @@ final class ShareSheetModel {
     /// Picks the first match in Send to, for Return in its search field.
     func chooseFirstMatch() {
         let sections = catalog.pickerSections(matching: search)
-        guard let first = (sections.bots + sections.chats).first(where: {
+        guard let first = (sections.bots + sections.rooms + sections.chats).first(where: {
             catalog.unavailableReason($0, for: requirements) == nil
         }) else { return }
         selectedID = first.id

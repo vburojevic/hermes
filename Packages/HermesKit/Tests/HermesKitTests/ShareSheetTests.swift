@@ -340,6 +340,7 @@ struct ShareSheetTests {
         ))
         let all = catalog.pickerSections()
         #expect(all.bots.map(\.title) == ["Ada", "Max", "Zoe"])
+        #expect(all.rooms.isEmpty)
         #expect(all.chats.count == 3)
 
         let cafe = catalog.pickerSections(matching: "  CAFE ")
@@ -356,6 +357,80 @@ struct ShareSheetTests {
         #expect(textOnly.hasEligibleDestination(for: .init(hasTextFiles: true)))
         #expect(ShareCatalog().isEmpty)
         #expect(!textOnly.hasMultipleGateways)
+    }
+
+    // MARK: - New chat and teams
+
+    private let teamGwA = UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!
+    private let teamNow = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func newChat(_ gateway: UUID, _ name: String) -> ShareDestination {
+        ShareDestination(gatewayID: gateway, gatewayName: name, kind: .newChat, title: "New chat")
+    }
+
+    private func room(_ gateway: UUID, _ id: String = "launch-crew-a1b2c3", title: String = "Launch Crew", at: Date? = nil) -> ShareDestination {
+        ShareDestination(
+            gatewayID: gateway, gatewayName: gateway == teamGwA ? "Home" : "Work", kind: .room(roomID: id),
+            title: title, updatedAt: at, supportsImages: false, supportsBinaryFiles: false
+        )
+    }
+
+    @Test func teamTakesTextAndLinksOnly() {
+        let team = room(teamGwA)
+        let catalog = ShareCatalog(destinations: [team], updatedAt: teamNow)
+        #expect(team.accepts(.init()))
+        let refused: [ShareContentRequirements] = [.init(hasImages: true), .init(hasBinaryFiles: true), .init(hasTextFiles: true)]
+        for requirements in refused {
+            #expect(!team.accepts(requirements))
+            #expect(catalog.unavailableReason(team, for: requirements) == .textOnly)
+        }
+    }
+
+    @Test func pickerListsTeamsThenNewChatBeforeRecentChats() {
+        let chat = ShareDestination(gatewayID: teamGwA, gatewayName: "Home", kind: .chat(sessionKey: "c-1"), title: "Notes", updatedAt: teamNow)
+        let fresh = newChat(teamGwA, "Home")
+        let team = room(teamGwA)
+        let catalog = ShareCatalog(destinations: [chat, team, fresh])
+
+        let all = catalog.pickerSections()
+        #expect(all.rooms.map(\.id) == [team.id])
+        #expect(all.chats.map(\.id) == [fresh.id, chat.id])
+
+        let launch = catalog.pickerSections(matching: "launch")
+        #expect(launch.bots.isEmpty && launch.chats.isEmpty)
+        #expect(launch.rooms.map(\.id) == [team.id])
+
+        let new = catalog.pickerSections(matching: "new")
+        #expect(new.bots.isEmpty && new.rooms.isEmpty)
+        #expect(new.chats.map(\.id) == [fresh.id])
+
+        let none = catalog.pickerSections(matching: "zzz")
+        #expect(none.bots.isEmpty && none.rooms.isEmpty && none.chats.isEmpty)
+    }
+
+    @Test func teamsAndNewChatJoinTheStripAndDefaultOnlyWhenPicked() {
+        var catalog = sampleCatalog()
+        let team = room(teamGwA, at: teamNow)
+        let fresh = newChat(teamGwA, "Home")
+        catalog.destinations += [team, fresh]
+
+        let strip = catalog.strip()
+        #expect(!strip.contains { $0.id == team.id || $0.id == fresh.id })
+        #expect(catalog.strip(lastPickedID: team.id).last?.id == team.id)
+        #expect(catalog.strip(lastPickedID: fresh.id).last?.id == fresh.id)
+        #expect(catalog.defaultDestination(lastPickedID: team.id)?.id == team.id)
+        #expect(catalog.defaultDestination()?.id == catalog.bots().first?.id)
+
+        let onlyThese = ShareCatalog(destinations: [team, fresh])
+        #expect(onlyThese.defaultDestination()?.id == fresh.id)
+        #expect(onlyThese.defaultDestination(for: .init(hasImages: true), lastPickedID: team.id)?.id == fresh.id)
+    }
+
+    @Test func newChatIsNeverASuggestion() {
+        let catalog = ShareCatalog(destinations: [newChat(teamGwA, "Home")])
+        #expect(catalog.suggestion(intentHandle: "new") == nil)
+        #expect(catalog.suggestion(intentCustomIdentifier: "\(teamGwA.uuidString)/new") == nil)
+        #expect(catalog.suggestion(conversationIdentifier: "\(teamGwA.uuidString)/new") == nil)
     }
 
     // MARK: - Composer details
