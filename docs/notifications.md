@@ -252,8 +252,8 @@ read them, and they reach Apple through our relay."
 
 | Hermes event | Notification | Category / actions | Interruption level | Thread | Design |
 |---|---|---|---|---|---|
-| Approval: `pre_approval_request` on the gateway or transport surface, or a card fill's `vault-payment` (plugin 1.4.3; not a coalesced follower) | "Hermes needs your OK" ("Ada needs your OK" for a Bot) · chat title · "Run `<command>` on `<gateway>`?" (one line, clipped at 80) | `APPROVAL`: Allow Once, Deny (destructive), More Options…. `OPEN` (no actions) for a command Hermes's safety check flagged (`smart_denied`), a card fill ("Fill your card on amazon.com?", surface `vault-payment` or a "Fill payment card '…'" command, [web.md](web.md) §4.3), and on the Mac for one the banner can't show whole | Time Sensitive | session | `notificationApproval`, `notificationExpanded`, `notificationActions` |
-| "Save to memory?" (an approval whose description starts with "Save to memory", Ask Before Saving on) | "Hermes wants to remember something" · chat · the entry | `MEMORY`: Save, Don't Save | Active | session | `notificationApproval` with memory copy ([memory.md](memory.md)) |
+| Approval: `pre_approval_request` on the gateway or transport surface, or a card fill's `vault-payment` (plugin 1.4.3; not a coalesced follower) | "Hermes needs your OK" ("Ada needs your OK" for a Bot) · chat title · "Run `<command>` on `<gateway>`?" (one line, clipped at 80) | `APPROVAL`: Allow Once, Deny (destructive), More Options…. `APPROVAL_APP`: Open in Hermes only, for a command Hermes's safety check flagged (`smart_denied`), a card fill ("Fill your card on amazon.com?", surface `vault-payment` or a "Fill payment card '…'" command, [web.md](web.md) §4.3), a command the notice doesn't carry whole, and on the Mac for one the banner can't show whole (§3) | Time Sensitive | session | `notificationApproval`, `notificationExpanded`, `notificationActions` |
+| "Save to memory?" (an approval whose description starts with "Save to memory", Ask Before Saving on) | "Hermes wants to remember something" · chat · the entry | `MEMORY`: Save, Don't Save; `APPROVAL_APP` for an entry the body can't show whole | Active | session | `notificationApproval` with memory copy ([memory.md](memory.md)) |
 | Question: `on_human_input_request` `clarify` | "Hermes has a question" · chat · the first question | `QUESTION`: up to 3 choices (for a single, single-select question), Reply… | Time Sensitive | session | `notificationQuestion`, `notificationExpandedQuestion`, `notificationActionsQuestion`, `notificationReplyField` |
 | Password: `on_human_input_request` for `sudo`, secrets and other value prompts | "Hermes needs a password" · chat · "For `<command>`" for sudo (never the value) | `PASSWORD` (`OPEN` on the wire): no actions; opens the chat with its card docked | Time Sensitive | session | `notificationApproval` text variant |
 | Turn finished: `pre_llm_call` → `on_session_end`, completed with text, when the turn ran at least the Replies threshold (30 s) or this device was watching the chat when it started and has left since | chat title (or the Bot) · the reply's first 4 lines | `REPLY`: Reply… | Active | session | `notification` |
@@ -530,17 +530,36 @@ Rules:
   600 characters, ending the cut with "…", and sends none when its redactor can't run, so a notice
   whose command is cut or empty is never answered from the notification either. Nor is a command
   Hermes's safety check flagged, or a card fill. Those open the chat, where the card shows the whole
-  command; the plugin sends both as `OPEN` even in the fallback notification, with no request id in
+  command; the plugin sends both as `OPEN` in the fallback notification, with no request id in
   the Live Activity (`notices.opens_only`; a card fill since plugin 1.4.3). From 1.4.4 a card fill
   is sealed as `smart_denied` too, so app builds from before card fills refuse its Allow as well.
 - From plugin 1.4.11 an approval also seals `command_is_exact`, true only when the preview is the
   command itself. Redaction, whitespace folded onto one line (a tab, a newline, a double space, a
   leading or trailing space), the 600-character clip and a cut to fit the 4096-byte payload each
   make it false, and a non-empty incomplete preview always ends in "…" so older app builds refuse
-  it too. Such a notice goes as `OPEN`, a memory save included; its Live Activity carries no
+  it too. Such a notice is answered in Hermes, a memory save included; its Live Activity carries no
   request id when the preview itself is incomplete. The app refuses Allow and Save for
   `command_is_exact: false` (`PushNotice.carriesWholeCommand`); a notice from an older plugin has
   no flag and is judged by its length and "…" as before.
+- A notice answered in Hermes (`PushNotice.answeredInApp`) goes as `APPROVAL_APP`. A locked phone
+  still reads "Needs your OK on Home Server", and its one action, **Open in Hermes** (foreground),
+  opens the chat with the card docked, like a tap. It has no Allow, Deny or Save: a flagged command
+  and a card fill are answered only on their card, and nothing is answered beside text the person
+  couldn't read whole. The long-press view shows what the notice carries and says why, in the
+  notice's own words (`PushNotice.InAppReason.guidance`). A card fill shows its card and site, and
+  a memory save its entry, as plain words, never in the command box or with a risk line. A command
+  the notice doesn't carry whole reads "A command needs your OK", and its box is labeled Preview,
+  since that text isn't the command itself. These states reuse `notificationExpanded`'s footnote
+  and boxes until the design project has its own variant.
+  - flagged: "Hermes's safety check flagged this command, so it's answered in Hermes. Open in
+    Hermes to read it whole and decide."
+  - a card fill: "A card fill is answered in Hermes, where Fill Card asks for Face ID. Open in Hermes
+    to decide."
+  - a command cut, not exact or too long for the Mac's banner: "This notification can't show the
+    whole command, so it's answered in Hermes. Open in Hermes to read it whole and decide."
+  - a memory entry it can't show whole: the same, about "the whole entry".
+  The relay's fallback notification (the service extension didn't run) keeps the plugin's `OPEN`:
+  the plugin names that category, and the app's pin of the plugin is unchanged.
 - Approval text is decoded through `VisibleText`, so invisible and reordering characters show as
   their codes (`⟨U+202E⟩`) on the notification, the expanded view and the Live Activity.
 - **More Options…** opens the chat with the approval card docked, showing every answer it allows
@@ -626,8 +645,10 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
 
 - An approval raised while the iPhone is locked reaches the Watch with Allow Once and Deny, and
   either one answers it from the wrist. A notice that opens the chat instead (a flagged command, a
-  card fill, a command that's cut or not shown whole) has no Allow Once there either: it's answered
-  on the chat's card in the app.
+  card fill, a command that's cut or not shown whole) has no Allow Once there either: the iPhone
+  offers it only Open in Hermes, and it's answered on the chat's card in the app. Whether watchOS
+  shows that action on the mirrored notice, which opens Hermes on the iPhone, hasn't been checked on
+  a paired Watch yet.
 - While the iPhone is awake and in use, watchOS doesn't mirror notifications to the Watch at all.
   That is watchOS's own rule, not the app's: to answer from the wrist, lock the iPhone first.
 - When a banner doesn't show the actions under it, expanding the notification, or long-pressing it
@@ -840,12 +861,12 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
   `BGTaskSchedulerPermittedIdentifiers`), `NSUserActivityTypes` → `INSendMessageIntent`, and
   `NSSupportsLiveActivities`.
 - iOS targets embedded in the app (`project.yml`): `HermesNotificationService` (opens notices, the
-  communication intent), `HermesNotificationContent` for the `APPROVAL`, `QUESTION` and `CARD`
-  categories and their slots (`notificationExpanded`: the command, Hermes's description of the risk,
-  how long is left; a question; a card's question), and `HermesWidgets` for the Live Activity.
+  communication intent), `HermesNotificationContent` for the `APPROVAL`, `APPROVAL_APP`, `QUESTION`
+  and `CARD` categories and their slots (`notificationExpanded`: the command, Hermes's description
+  of the risk, why it's answered in Hermes, how long is left; a question; a card's question), and `HermesWidgets` for the Live Activity.
 - Categories are registered at launch and whenever the gateways change (`NotificationCatalog`):
-  `APPROVAL`, `QUESTION`, `REPLY`, `MESSAGE`, `TASK`, `OPEN`, `PASSWORD`, `MEMORY`, `CARD` and
-  `BOARD`, each also once per gateway slot. A question's choices change per request: the payload
+  `APPROVAL`, `APPROVAL_APP`, `QUESTION`, `REPLY`, `MESSAGE`, `TASK`, `OPEN`, `PASSWORD`, `MEMORY`,
+  `CARD` and `BOARD`, each also once per gateway slot. A question's choices change per request: the payload
   carries them and the content extension sets them as the expanded notification's actions
   (`extensionContext.notificationActions`).
 - Mac: the same categories, without hidden-preview text. A local question with choices gets its own
@@ -856,7 +877,9 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
 
 - With the app closed, an approval on a gateway with the plugin reaches the Lock Screen within 5 s,
   and Allow Once from the Lock Screen (after Face ID) lets Hermes continue.
-- A flagged (`smart_denied`) command's notification has no Allow; it opens the chat.
+- A flagged (`smart_denied`) command's notification has no Allow: it reads "Needs your OK" when
+  locked, offers Open in Hermes, which opens the chat with the card docked, and its long-press view
+  says the safety check flagged it. So does a card fill's, with its own words.
 - A long or multi-line command shows whole in the long-press view; on the Mac its banner has no
   Allow.
 - Answering on the Mac removes the iPhone notification within 5 s, and vice versa.

@@ -345,7 +345,10 @@ came about, the run's events say `approval.settled` with its `prompt_id` and gen
 elsewhere" allows it on another device after 5 s, then runs the command for 20 s (the card's answer
 in that time finds nothing waiting), and "approve timeout" stops waiting after 20 s (`timeout_s`)
 and denies the command. "approve script" asks for a 20-line heredoc, taller than the card's
-command box (docs/quick-actions.md §1), so the box caps its height and scrolls. With "legacy" in
+command box (docs/quick-actions.md §1), so the box caps its height and scrolls. "approve flagged"
+asks for a command Hermes's safety check flagged (`smart_denied`, once and deny only, on the
+session stream too), so the card offers Allow Once and Deny and its notice only Open in Hermes
+(docs/notifications.md §3). With "legacy" in
 the message (say "approve elsewhere legacy") the events are an older gateway's:
 `approval.responded` after this device's answer, and nothing when another device answers.
 
