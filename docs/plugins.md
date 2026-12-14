@@ -71,16 +71,15 @@ The design is the Elyx project's `docs/plugins.md`; its frames are named below.
   reaches it) and that every pinned hook is named on the review. A version changed in `Tools/` but
   not yet published has its list ahead of the pin until it's published. A pin that adds access shows
   the consent card: push 1.4.7 added `on_session_delete` ("Knows when chats are deleted or
-  archived"). The pins are push 1.4.11 and widgets 1.6.1. Push 1.4.11 opens the app for an approval
+  archived"). The pins are push 1.4.11 and widgets 1.7.0. Push 1.4.11 opens the app for an approval
   whose preview isn't the whole command ([notifications.md](notifications.md) §3) with 1.4.10's
-  access, and widgets 1.6.1 reads chats through Hermes's storage interface (§6.5) with 1.6.0's
-  access, so the app moves every profile to them without the consent card. Push 1.4.10 read chats
-  through that interface too (§5.5), with 1.4.9's access. Widgets 1.6.0 added the `client` command
-  (the model learns which app and device sent each turn, §6) with 1.5.0's access, so a profile with
-  1.5.0 moves quietly too. Widgets 1.7.0, not yet published, has its capability list recorded ahead
-  of the pin: the `client` command takes the rich-media render names with 1.6.1's access, and the
-  app sends a copy older than 1.7.0 only the five names it knows (§6). A new app plugin is one
-  entry and a What's New row.
+  access, and widgets 1.7.0's `client` command takes the rich-media render names with 1.6.1's
+  access, so the app moves every profile to them without the consent card; it sends a copy older
+  than 1.7.0 only the five names it knows (§6). Push 1.4.10 read chats through Hermes's storage
+  interface (§5.5), with 1.4.9's access, and so did widgets 1.6.1 (§6.5) with 1.6.0's. Widgets 1.6.0
+  added the `client` command (the model learns which app and device sent each turn, §6) with
+  1.5.0's access, so a profile with 1.5.0 moves quietly too. A new app plugin is one entry and a
+  What's New row.
 - **When it looks.** When Bot Mode connects (at most hourly) it reads every profile's plugins
   (`plugins.manage {action: list, profile}` for each profile in `profiles.list`, the root as
   `default`). A plugin is missing, older than the app's minimum version, turned off, or current.
@@ -220,7 +219,7 @@ quietly. 1.4.0 makes a payload a routine's agent typed into its report into the 
 with the same access, and the app updates to it the same way. So does 1.5.0, which adds the source
 and slider glyphs, `unit_one` and `from_now`, so does 1.6.0, which adds the `client` command, and
 so does 1.6.1, which reads a compacted chat's earlier sessions through Hermes's storage interface,
-and so will 1.7.0, whose `client` command takes the rich-media render names.
+and so does 1.7.0, whose `client` command takes the rich-media render names.
 
 ## 3. Updating
 
@@ -405,9 +404,9 @@ older copy's cards as before, since every new field is optional.
 1.6.0 adds the `client` command, which tells a chat's model which Hermes app
 sent the turn and what it draws ([widgets.md](widgets.md) §11). It uses the `pre_llm_call` hook
 1.5.0 already registers, so its access is the same and the app updates to it quietly; an older copy
-answers "unknown command 'client'". 1.6.1, the pinned version, reads a compacted chat's earlier
+answers "unknown command 'client'". 1.6.1 reads a compacted chat's earlier
 sessions through Hermes's storage interface (§6.5) with 1.6.0's access, so the app updates to it
-quietly as well. 1.7.0 (not yet published) lets `client` name everything the app draws: videos,
+quietly as well. 1.7.0, the pinned version, lets `client` name everything the app draws: videos,
 files and documents from the gateway, display math, Mermaid, SVG, preview pages and link cards
 next to 1.6.x's five. It drops a name it doesn't know instead of refusing the command, and its
 line to the model grows to at most 500 characters. Its access is 1.6.1's. A 1.6.x copy refuses
