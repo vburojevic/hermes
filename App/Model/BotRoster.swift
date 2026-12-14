@@ -316,6 +316,8 @@ final class BotRoster {
         self.client = Self.makeClient(botID: botID, link: link, credential: credential, store: store)
         watermarks = UserDefaults.standard.dictionary(forKey: Self.watermarkKey(botID)) as? [String: Double] ?? [:]
         folds = RosterFolds(folded: Set(UserDefaults.standard.stringArray(forKey: Self.foldsKey(botID)) ?? []))
+        freshStarts = (UserDefaults.standard.dictionary(forKey: Self.freshStartsKey(botID)) as? [String: Double] ?? [:])
+            .mapValues { Date(timeIntervalSince1970: $0) }
         #if os(macOS)
         // Coming to the front with a Bot Chat open is reading it (`isInFront`).
         activationObserver = NotificationCenter.default.addObserver(
@@ -2433,6 +2435,8 @@ final class BotRoster {
     // MARK: - Bot Chats
 
     func conversation(for name: String) -> ConversationModel {
+        // Read so views showing a Bot's chat move to the new one after a fresh start (§1.5).
+        _ = freshStarts[name]
         if let existing = conversations[name] { return existing }
         let conversation = ConversationModel(roster: self, botName: name, workspace: workspace)
         conversations[name] = conversation
@@ -2465,6 +2469,70 @@ final class BotRoster {
             // background, behind other apps or a locked screen is news (`docs/inbox.md` §4).
             if openBot == name, Self.isInFront { markRead(name) }
         }
+    }
+
+    // MARK: - Archive and Start Fresh (docs/bots-groups-skills.md §1.5)
+
+    /// Where a Bot's Archive and Start Fresh stands, by profile name: asking, archiving, or what
+    /// went wrong. The chat screen shows the alert, the toast or the error from it.
+    enum StartFreshStep: Equatable {
+        case confirming
+        case archiving
+        case failed(String)
+    }
+
+    var startFresh: [String: StartFreshStep] = [:]
+
+    /// When each Bot's chat last started fresh on this device, for the divider at its top.
+    private(set) var freshStarts: [String: Date] = [:] {
+        didSet {
+            UserDefaults.standard.set(freshStarts.mapValues(\.timeIntervalSince1970), forKey: Self.freshStartsKey(botID))
+        }
+    }
+
+    static func freshStartsKey(_ id: UUID) -> String { "botFreshStarts.\(id.uuidString)" }
+
+    /// The gateway was removed: the dividers it kept go with it.
+    static func forgetFreshStarts(_ id: UUID) {
+        UserDefaults.standard.removeObject(forKey: freshStartsKey(id))
+    }
+
+    /// An archive is under way for this Bot: its chat's buttons wait for it.
+    func isStartingFresh(_ name: String) -> Bool { startFresh[name] == .archiving }
+
+    /// Archives the Bot's chat on Hermes and opens a new one in its place. The Bot keeps its
+    /// memory, skills and settings; the archived chat stays on Hermes with all its messages. A
+    /// refusal leaves everything as it was and says why. Only while no reply runs.
+    func archiveAndStartFresh(_ name: String) async {
+        let old = conversations[name]
+        guard !isStartingFresh(name), old?.isWorking != true else { return }
+        startFresh[name] = .archiving
+        do {
+            if let id = try await resolveBotChat(name) ?? old?.sessionID {
+                let client = client
+                try await BotChatArchive(
+                    setArchived: { try await client.setArchived($0, storedSessionID: id, profile: name) },
+                    title: { try await client.sessionTitle(storedSessionID: id, profile: name) }
+                ).run()
+            }
+        } catch {
+            let failure = BotChatArchive.Failure(error)
+            // The chat went away on its own: Try Again looks for the Bot's chat afresh.
+            if failure == .notFound { await refresh() }
+            startFresh[name] = .failed(failure.localizedDescription)
+            return
+        }
+        // What the person was writing goes to the new chat with them.
+        let draft = old?.draft ?? ""
+        await old?.letGoForFreshStart()
+        conversations[name] = nil
+        // The archived chat leaves the roster before the new one looks for the Bot's chat.
+        await refresh()
+        freshStarts[name] = .now
+        let fresh = conversation(for: name)
+        fresh.draft = draft
+        startFresh[name] = nil
+        fresh.loadIfNeeded()
     }
 
     // MARK: - Editing Bots

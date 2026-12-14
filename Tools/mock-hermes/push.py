@@ -1265,8 +1265,8 @@ def install(backend_globals, gateway_module=None, relay_mode="simctl", gateway_n
 
     original_finish = backend_globals["finish"]
 
-    def finish(sid, stored, text, status="complete", error=None):
-        result = original_finish(sid, stored, text, status=status, error=error)
+    def finish(sid, stored, text, status="complete", error=None, **extra):
+        result = original_finish(sid, stored, text, status=status, error=error, **extra)
         with LOCK:
             turn = STATE["turns"].pop(sid, None)
         if turn:

@@ -1004,6 +1004,13 @@ Roster sections ([bots-groups-skills.md](bots-groups-skills.md) §1.2a):
 come in `profiles.list`, with Scout shown and in no section, so the sidebar shows Group chats, the three sections and Other Bots. Without it no Bot
 has a section and the sidebar is one "Your Bots" list.
 
+Archive and Start Fresh ([bots-groups-skills.md](bots-groups-skills.md) §1.5): archiving a Bot
+Chat on the mock retires its "Bot Chat" name, as Hermes does since #139779, so the Bot's next
+message opens a new chat. `backend.py --keeps-bot-chat-title` is a Hermes before that: the archived
+chat keeps its name, a lookup by title still finds it, and the app puts it back and says Hermes
+needs an update. "no result" in a Bot Chat fails the turn as a provider that refuses the chat as it
+stands (`error_surface` with `retryable: false`), so its failure row offers Archive and Start Fresh.
+
 Bot Mode's numbers ([inbox.md](inbox.md) §5, [bots-groups-skills.md](bots-groups-skills.md) §2):
 `backend.py --group-counts` adds two group chats to Launch crew. Ada and Ops are in all three.
 "Design review" has four members: Ada, Ops, Scout (hidden in the mock's roster) and Intern, a

@@ -468,6 +468,7 @@ final class AppModel {
         TranscriptCache.removeAll(gateway: botID)
         KeptTurns().removeAll(gateway: botID)
         RosterCache.remove(botID)
+        BotRoster.forgetFreshStarts(botID)
         SessionsCache.remove(botID)
         LastLinesCache.remove(botID)
         ModelOptionsCache.remove(botID)

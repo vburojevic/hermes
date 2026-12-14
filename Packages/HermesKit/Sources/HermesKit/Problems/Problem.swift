@@ -155,9 +155,12 @@ public struct Problem: Sendable, Equatable {
         return first.uppercased() + line.dropFirst()
     }
 
-    /// The headline as a sentence, for places that show one line.
+    /// The headline as a sentence, for places that show one line. A headline that already ends
+    /// one, inside a closing quote or bracket too (`OpenRouter said: "No result."`), gets no
+    /// second period.
     public var message: String {
-        guard let last = headline.last, !".?…:".contains(last) else { return headline }
+        let ending = headline.reversed().drop { "\"'”’»)]".contains($0) }
+        guard let last = ending.first, !".?!…:".contains(last) else { return headline }
         return headline + "."
     }
 

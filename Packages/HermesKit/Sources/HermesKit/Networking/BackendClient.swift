@@ -406,9 +406,32 @@ public actor BackendClient {
     }
 
     private func setUnread(_ unread: Bool, storedSessionID: String, profile: String?) async throws {
+        try await editSession(["unread": .bool(unread)], storedSessionID: storedSessionID, profile: profile)
+    }
+
+    /// Archives or unarchives a stored session, the edit Hermes Desktop's Archive makes. Archiving a
+    /// Bot Chat retires its name on a Hermes with #139779, so the Bot's next chat is a fresh one
+    /// (`docs/bots-groups-skills.md` §1.5). A missing session throws `Failure.http(404, …)`.
+    public func setArchived(_ archived: Bool, storedSessionID: String, profile: String?) async throws {
+        try await editSession(["archived": .bool(archived)], storedSessionID: storedSessionID, profile: profile,
+                              requireSession: true)
+    }
+
+    /// A stored session's title as Hermes keeps it (the raw row), nil when it has none.
+    public func sessionTitle(storedSessionID: String, profile: String) async throws -> String? {
+        let (data, _) = try await send(path: "api/sessions/\(Self.escape(storedSessionID))",
+                                       query: [URLQueryItem(name: "profile", value: profile)])
+        return try JSONValue.decode(data)["title"]?.stringValue
+    }
+
+    /// The dashboard's session edit (`PATCH /api/sessions/{id}`), fenced on the session's current
+    /// revision as Hermes Desktop sends it. `requireSession` makes a missing session an error
+    /// instead of nothing to do.
+    private func editSession(_ fields: [String: JSONValue], storedSessionID: String, profile: String?,
+                             requireSession: Bool = false) async throws {
         let id = Self.escape(storedSessionID)
         let profileQuery = Self.profileQuery(profile)
-        var plain: [String: JSONValue] = ["unread": .bool(unread)]
+        var plain = fields
         if let profile { plain["profile"] = .string(profile) }
         for attempt in 0..<2 {
             let data: Data
@@ -419,7 +442,10 @@ public actor BackendClient {
                 return
             }
             let snapshot = try JSONValue.decode(data)
-            guard snapshot["exists"]?.boolValue == true, let revision = snapshot["runtime_revision"]?.doubleValue else { return }
+            guard snapshot["exists"]?.boolValue == true, let revision = snapshot["runtime_revision"]?.doubleValue else {
+                if requireSession { throw Failure.http(404, "not_found") }
+                return
+            }
             var body = plain
             body["request_id"] = .string(UUID().uuidString)
             body["expected_revision"] = .number(revision)
