@@ -101,8 +101,6 @@ struct PluginRegistryTests {
     /// access, so the pin moved to it quietly.
     @Test func push1411KeepsTheSameAccess() throws {
         let push = AppPlugin.push
-        #expect(push.version == "1.4.11" && push.minimumVersion == "1.4.11")
-        #expect(push.ref == "b53aacf061b8bdfbf51fc0954b0f45b324a01564")
         let older = try #require(push.capabilities["1.4.10"]), newer = try #require(push.capabilities["1.4.11"])
         #expect(!newer.widens(older))
         #expect(newer == older)
@@ -204,8 +202,10 @@ struct PluginRegistryTests {
         let widgets = AppPlugin.widgets
         #expect(widgets.widening(from: "1.1.0")?.hooks == ["pre_llm_call"], "1.1.1 added pre_llm_call")
         #expect(widgets.widening(from: "1.1.1") == nil)
-        #expect(AppPlugin.push.widening(from: "1.0.0")?.hooks == ["on_session_delete"], "1.4.7 added on_session_delete")
-        #expect(AppPlugin.push.widening(from: "1.4.7") == nil)
+        #expect(AppPlugin.push.widening(from: "1.0.0")?.hooks == ["on_session_delete", "kanban_task_claimed", "subagent_start", "subagent_stop"],
+                "1.4.7 added on_session_delete, 1.5.0 the Board work and helper hooks")
+        #expect(AppPlugin.push.widening(from: "1.4.7")?.hooks == ["kanban_task_claimed", "subagent_start", "subagent_stop"])
+        #expect(AppPlugin.push.widening(from: "1.5.0") == nil)
         let unknown = AppPlugin.push.widening(from: "0.9.0")
         #expect(unknown?.hooks.count == AppPlugin.push.pinnedCapabilities.hooks.count, "an unknown version can't be compared")
         let lines = CapabilityWords.consentLines(for: widgets.widening(from: "1.1.0")!, gateway: "Studio Mac")
@@ -244,40 +244,23 @@ struct PluginRegistryTests {
         #expect(survey.plan().map(\.profile) == ["default", "ada", "ops"], "older copies update and new Bots get it")
     }
 
-    /// Push 1.4.6 installed: 1.4.7 hears of deleted chats, so it waits for the person's tap.
-    @Test func push147WaitsForTheConsentCard() async {
+    /// Push 1.4.6 installed: the 1.5.0 pin hears of deleted chats (1.4.7) and of picked-up cards and
+    /// helpers (1.5.0), so it waits for the person's tap.
+    @Test func push150FromBefore147WaitsForTheConsentCard() async {
         let survey = await survey(["default": [row("hermes-app-push", version: "1.4.6")]], plugins: [.push])
         #expect(survey.plan().isEmpty)
-        #expect(survey.held()[.push]?.hooks == ["on_session_delete"])
+        #expect(survey.held()[.push]?.hooks == ["on_session_delete", "kanban_task_claimed", "subagent_start", "subagent_stop"])
         #expect(survey.plan(consented: ["hermes-app-push": AppPlugin.push.version]).map(\.profile) == ["default", "ada", "ops"])
     }
 
-    /// Push 1.4.7 installed: 1.4.8 has the same access, so it updates without asking.
-    @Test func push148MovesQuietlyFrom147() async {
-        let survey = await survey(["default": [row("hermes-app-push", version: "1.4.7")]], plugins: [.push])
-        #expect(survey.held().isEmpty)
-        #expect(survey.plan().map(\.profile) == ["default", "ada", "ops"])
-    }
-
-    /// Push 1.4.8 installed: 1.4.9 has the same access, so it updates without asking.
-    @Test func push149MovesQuietlyFrom148() async {
-        let survey = await survey(["default": [row("hermes-app-push", version: "1.4.8")]], plugins: [.push])
-        #expect(survey.held().isEmpty)
-        #expect(survey.plan().map(\.profile) == ["default", "ada", "ops"])
-    }
-
-    /// Push 1.4.9 installed: 1.4.10 has the same access, so it updates without asking.
-    @Test func push1410MovesQuietlyFrom149() async {
-        let survey = await survey(["default": [row("hermes-app-push", version: "1.4.9")]], plugins: [.push])
-        #expect(survey.held().isEmpty)
-        #expect(survey.plan().map(\.profile) == ["default", "ada", "ops"])
-    }
-
-    /// Push 1.4.10 installed: 1.4.11 has the same access, so it updates without asking.
-    @Test func push1411MovesQuietlyFrom1410() async {
-        let survey = await survey(["default": [row("hermes-app-push", version: "1.4.10")]], plugins: [.push])
-        #expect(survey.held().isEmpty)
-        #expect(survey.plan().map(\.profile) == ["default", "ada", "ops"])
+    /// Push 1.4.7 to 1.4.11 installed: the 1.5.0 pin adds only Board work's and the helpers' hooks, so it
+    /// waits for the person's tap, and their yes moves every profile.
+    @Test(arguments: ["1.4.7", "1.4.8", "1.4.9", "1.4.10", "1.4.11"])
+    func push150WaitsForTheConsentCard(installed: String) async {
+        let survey = await survey(["default": [row("hermes-app-push", version: installed)]], plugins: [.push])
+        #expect(survey.plan().isEmpty)
+        #expect(survey.held()[.push]?.hooks == ["kanban_task_claimed", "subagent_start", "subagent_stop"])
+        #expect(survey.plan(consented: ["hermes-app-push": "1.5.0"]).map(\.profile) == ["default", "ada", "ops"])
     }
 
     /// Widgets 1.6.1 installed: 1.7.0 has the same access, so it updates without asking.

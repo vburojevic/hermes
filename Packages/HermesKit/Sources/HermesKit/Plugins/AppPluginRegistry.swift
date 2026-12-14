@@ -74,7 +74,7 @@ extension AppPlugin {
     /// Settings → Setup → Priority); 1.2.1 sent no notice for a turn that ends in "[SILENT]".
     public static let push = AppPlugin(
         name: "hermes-app-push", repo: "vburojevic/hermes-app-push",
-        ref: "b53aacf061b8bdfbf51fc0954b0f45b324a01564", version: "1.4.11", minimumVersion: "1.4.11",
+        ref: "2e11deceab2a5679810fbf5fc17b2bfa44e397aa", version: "1.5.0", minimumVersion: "1.5.0",
         capabilities: ["1.0.0": pushAccess, "1.1.0": pushAccess, "1.2.0": pushAccess, "1.2.1": pushAccess, "1.3.0": pushAccess,
                        "1.3.1": pushAccess, "1.3.2": pushAccess, "1.4.0": pushAccess, "1.4.1": pushAccess, "1.4.2": pushAccess,
                        "1.4.3": pushAccess, "1.4.4": pushAccess, "1.4.5": pushAccess, "1.4.6": pushAccess,
@@ -177,8 +177,10 @@ extension AppPlugin {
                                names: ["pre_llm_call", "post_llm_call", "on_session_end", "pre_tool_call"]),
                 CapabilityLine(.sees, String(localized: "Knows when chats are deleted or archived"),
                                names: ["on_session_delete"]),
-                CapabilityLine(.sees, String(localized: "Sees Bot messages in group chats and Board cards that need you"),
-                               names: ["on_room_member_activity", "kanban_task_completed", "kanban_task_blocked"]),
+                CapabilityLine(.sees, String(localized: "Sees Bot messages in group chats, and Board cards a Bot picks up or that need you"),
+                               names: ["on_room_member_activity", "kanban_task_claimed", "kanban_task_completed", "kanban_task_blocked"]),
+                CapabilityLine(.sees, String(localized: "Knows when helpers start and stop"),
+                               names: ["subagent_start", "subagent_stop"]),
                 CapabilityLine(.tools, String(localized: "Adds /app-push for this app, and a delivery for scheduled tasks"),
                                names: ["command app-push", "platform apppush"]),
                 CapabilityLine(.network, String(localized: "Sends encrypted notices to push.hermesapp.dev, which hands them to Apple"),
