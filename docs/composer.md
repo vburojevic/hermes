@@ -295,17 +295,19 @@ links, text, photos, PDFs and other files; on the Mac, `HermesMacShare` puts it 
   suggestion; a share to it starts a new chat there, as New Chat (⌘N) does.
 - Each of its Bot teams (`Kind.room`) is a destination: text and links only (photos and files read
   "Text and links only"); a share opens the team with the text in its composer, or a new chat if
-  the team was disbanded.
+  the team was disbanded. Its row and tile show the team's picture, two member faces as in the
+  inbox (`GroupAvatar`), which `PushCenter.renderRoomFaces` saves to `PushShared.roomFaceURL`
+  whenever the faces it shows change; a team with no known member keeps the `person.3` glyph.
 - **The strip** (`ShareCatalog.strip`): the chat the person tapped in the share sheet's
   suggestions (an `INSendMessageIntent`, matched by `<gateway>/<handle>` (§8.7) or the older
   `<installation>/<handle>`, then handle or session; a gateway the catalog knows never matches
-  another gateway's Bot),
+  another gateway's Bot; a group intent (a team) is matched by its conversation id alone),
   then every Bot that can take what is shared, newest chat first, then the last recent chat, team
   or New chat picked here.
   More opens the picker.
 - **The default** (`defaultDestination`): the suggestion, then the last Bot or chat picked here
   (`ShareStore.lastPickedDestinationID`), then the Bot with the newest chat, then the newest chat;
-  a team only when picked last; New chat only when picked last or when nothing else
+  a team only when suggested or picked last; New chat only when picked last or when nothing else
   can take it.
 - **The picker** ("Send to"): Bots, then Group chats, then Chats (New chat on each Bot Mode
   gateway, then recent chats), searchable (case and accent insensitive).
@@ -390,7 +392,11 @@ share goes to a Bot in one tap. Code: `ShareSuggestions` (the app), `ShareSugges
   donates nothing); on a gateway without Bot Mode, the gateway as its one Bot. Slash commands and
   the first-run kickoff don't donate, and gateway chats in Bot Mode aren't Bots. A Bot's reply
   notice (`NotificationService.communicate`) names the Bot the same way, so each Bot is one
-  suggestion however it was donated. A card's button answer
+  suggestion however it was donated. Each message the person sends to a team
+  (`GroupChatModel.send`, `sendSpoken`, Reply… on a room notice) donates the team as an outgoing
+  group conversation with its members, the team's name and its picture (§8.2), as
+  `<gateway-uuid>/room/<id>`; a room notice names the team the same way, picture included, so
+  each team is one suggestion. A card's button answer
   doesn't donate. Both record the Bot in `PushShared.shareSuggestions` (the App
   Group) before donating, so the app can delete what either donated.
 - **What it carries:** the Bot's name, handle and face, and `<gateway-uuid>/<handle>`
@@ -401,7 +407,9 @@ share goes to a Bot in one tap. Code: `ShareSuggestions` (the app), `ShareSugges
   of gateways the app no longer has (unless its gateways couldn't be read), and on each gateway
   those of Bots it no longer offers. A Bot Mode roster counts only once its live list has arrived
   with any Bot, hidden ones included, so a reconnect deletes nothing and hiding the last shown Bot
-  deletes its suggestion. A suggestion naming a gateway that's gone
+  deletes its suggestion. A disbanded team's suggestion is deleted once the room list is read and
+  holds fewer than 100 rooms; while it's unread, group chats are unavailable or the list is a full
+  page of 100, every team donated on the gateway is kept. A suggestion naming a gateway that's gone
   picks no Bot in the sheet. Removing a gateway (`AppModel.removeBot`) deletes its suggestions at once. Deletions are
   by group; a Bot stays in the ledger until its deletion succeeds, so a failure is retried.
 - **What iOS decides:** the row is ranked by iOS from these donations and the person's other

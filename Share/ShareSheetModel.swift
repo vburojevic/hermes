@@ -112,12 +112,18 @@ final class ShareSheetModel {
         showsPicker = false
     }
 
+    /// A Bot's face, or a team's picture (two member faces, as in the inbox); nil leaves the glyph.
     func face(for destination: ShareDestination) -> ShareImage? {
-        guard let handle = destination.botHandle else { return nil }
         if let cached = faces[destination.id] { return cached }
-        guard let url = PushShared.current.faceURL(gateway: destination.gatewayID, bot: handle),
-              let image = ShareImage(contentsOfFile: url.path)
-        else { return nil }
+        let url: URL?
+        if case .room(let roomID) = destination.kind {
+            url = PushShared.current.roomFaceURL(gateway: destination.gatewayID, room: roomID)
+        } else if let handle = destination.botHandle {
+            url = PushShared.current.faceURL(gateway: destination.gatewayID, bot: handle)
+        } else {
+            return nil
+        }
+        guard let url, let image = ShareImage(contentsOfFile: url.path) else { return nil }
         faces[destination.id] = image
         return image
     }

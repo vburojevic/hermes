@@ -16,6 +16,16 @@ public enum ShareSuggestionID {
         return profileName
     }
 
+    /// A Bot team's handle under its gateway: "room/<roomID, lowercased>".
+    public static func roomKey(_ roomID: String) -> String {
+        "room/" + roomID.lowercased()
+    }
+
+    /// "<GATEWAY-UUID>/room/<roomID, lowercased>": a Bot team, named like a Bot on its gateway.
+    public static func room(gateway: UUID, roomID: String) -> String {
+        conversation(gateway: gateway, handle: roomKey(roomID))
+    }
+
     /// Splits a suggestion id back into its gateway and handle, or nil when it isn't one.
     public static func parse(_ id: String) -> (gateway: UUID, handle: String)? {
         guard let slash = id.firstIndex(of: "/"), let gateway = UUID(uuidString: String(id[..<slash])) else { return nil }
@@ -35,6 +45,11 @@ public struct ShareSuggestionLedger: Codable, Equatable, Sendable {
 
     public mutating func record(gateway: UUID, handle: String) {
         handles[gateway.uuidString, default: []].insert(handle.lowercased())
+    }
+
+    /// The handles (Bots) and room keys (teams) donated on `gateway`.
+    public func keys(gateway: UUID) -> Set<String> {
+        handles[gateway.uuidString] ?? []
     }
 
     /// Every group donated on `gateway`, sorted.

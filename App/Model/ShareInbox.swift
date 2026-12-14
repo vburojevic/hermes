@@ -167,7 +167,16 @@ final class ShareInbox {
                     present: [ShareSuggestionID.gatewayHandle(profileName: workspace.bot.profileName)]
                 )
             } else if let roster = workspace.roster, roster.hasLiveList, !roster.profiles.isEmpty {
-                ShareSuggestions.forgetMissing(gateway: workspace.id, present: Set(roster.visibleBots.map(\.name)))
+                let bots = Set(roster.visibleBots.map(\.name))
+                let rooms = roster.groupRooms
+                // A team counts as gone only while the room list is known whole; otherwise every
+                // team donated on the gateway stays.
+                let whole = rooms.hasListed && rooms.isAvailable && rooms.listIsComplete
+                ShareSuggestions.forgetMissing(
+                    gateway: workspace.id,
+                    present: whole ? bots.union(rooms.rooms.map { ShareSuggestionID.roomKey($0.id) }) : bots,
+                    keepingRooms: !whole
+                )
             }
         }
     }

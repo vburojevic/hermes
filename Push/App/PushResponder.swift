@@ -277,6 +277,9 @@ enum PushResponder {
                     "payload": .object(["text": .string(text), "thread_id": .string("main")]),
                 ])
             }
+            if let roster = workspace.roster, let team = roster.groupRooms.room(room) {
+                ShareSuggestions.sent(toRoom: team, in: roster)
+            }
             return
         }
         guard let chat = notice.chatID else { throw Failure.unknownGateway }

@@ -200,7 +200,7 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
     /// Picks the initial destination for a share sheet: the chat the person tapped in the share
     /// sheet's suggestions (`INSendMessageIntent`), then the last Bot, chat, team or New chat
     /// picked in the sheet, then the Bot with the newest chat, then the newest chat, then the first
-    /// New chat. A team is the default only when picked last.
+    /// New chat. A team is the default only when suggested or picked last.
     public func defaultDestination(
         for requirements: ShareContentRequirements = .init(),
         lastPickedID: String? = nil,
@@ -236,7 +236,7 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
         conversationIdentifier: String? = nil
     ) -> ShareDestination? {
         match(
-            in: bots(for: requirements) + recentChats(for: requirements),
+            in: bots(for: requirements) + rooms(for: requirements) + recentChats(for: requirements),
             intentHandle: intentHandle,
             intentCustomIdentifier: intentCustomIdentifier,
             conversationIdentifier: conversationIdentifier
@@ -255,7 +255,7 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
         let eligibleChats = recentChats(for: requirements)
         let eligibleRooms = rooms(for: requirements)
         var result: [ShareDestination] = []
-        if let suggestedID, let suggested = (eligibleBots + eligibleChats).first(where: { $0.id == suggestedID }) {
+        if let suggestedID, let suggested = (eligibleBots + eligibleRooms + eligibleChats).first(where: { $0.id == suggestedID }) {
             result.append(suggested)
         }
         for bot in eligibleBots where !result.contains(where: { $0.id == bot.id }) {
@@ -310,16 +310,25 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
                 || (!prefix.isEmpty && destinations.contains(where: { Self.isGateway($0, prefix) })) {
                 return candidates.first { Self.isGateway($0, prefix) && Self.matchesHandle($0, handle) }
             }
-            if fallsBackToHandle, let byHandle = candidates.first(where: { Self.matchesHandle($0, handle) }) {
+            // A team matches only by its gateway-scoped id or its notification's `room:<id>`.
+            if fallsBackToHandle, let byHandle = candidates.first(where: { !$0.isRoom && Self.matchesHandle($0, handle) }) {
                 return byHandle
             }
         }
         if let handle = intentHandle?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !handle.isEmpty {
-            if let byHandle = candidates.first(where: { Self.matchesHandle($0, handle) }) {
+            if let byHandle = candidates.first(where: { !$0.isRoom && Self.matchesHandle($0, handle) }) {
                 return byHandle
             }
         }
         if let conversation = conversationIdentifier, !conversation.isEmpty {
+            // An older team notification names its room "room:<id>" with no gateway: only a team
+            // matches it, the newest active first, never a Bot or chat by session suffix.
+            if conversation.hasPrefix("room:") {
+                return candidates.first { destination in
+                    guard case .room(let roomID) = destination.kind else { return false }
+                    return conversation == "room:\(roomID)"
+                }
+            }
             if let bySession = candidates.first(where: { destination in
                 switch destination.kind {
                 case .bot(_, let sessionID):
@@ -346,6 +355,11 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
 
     private static func matchesHandle(_ destination: ShareDestination, _ handle: String) -> Bool {
         if let botHandle = destination.botHandle?.lowercased(), botHandle == handle { return true }
+        if case .room(let roomID) = destination.kind {
+            return ShareSuggestionID.roomKey(roomID) == handle
+        }
+        // A team's key names a team, never a Bot or chat that happens to bear it as a title.
+        if handle.hasPrefix("room/") { return false }
         if case .bot(let profile, _) = destination.kind, profile.lowercased() == handle { return true }
         return destination.title.lowercased() == handle
     }

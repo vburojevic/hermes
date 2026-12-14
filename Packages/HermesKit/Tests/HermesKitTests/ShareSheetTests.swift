@@ -362,6 +362,7 @@ struct ShareSheetTests {
     // MARK: - New chat and teams
 
     private let teamGwA = UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!
+    private let teamGwB = UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!
     private let teamNow = Date(timeIntervalSince1970: 1_700_000_000)
 
     private func newChat(_ gateway: UUID, _ name: String) -> ShareDestination {
@@ -431,6 +432,32 @@ struct ShareSheetTests {
         #expect(catalog.suggestion(intentHandle: "new") == nil)
         #expect(catalog.suggestion(intentCustomIdentifier: "\(teamGwA.uuidString)/new") == nil)
         #expect(catalog.suggestion(conversationIdentifier: "\(teamGwA.uuidString)/new") == nil)
+    }
+
+    @Test func teamMatchesByItsGatewayScopedOrLegacyIDOnly() {
+        let onA = room(teamGwA, at: teamNow)
+        let onB = room(teamGwB, at: teamNow.addingTimeInterval(60))
+        let catalog = ShareCatalog(destinations: [onA, onB])
+
+        #expect(catalog.suggestion(conversationIdentifier: ShareSuggestionID.room(gateway: teamGwA, roomID: "Launch-Crew-A1B2C3"))?.id == onA.id)
+        #expect(catalog.suggestion(conversationIdentifier: ShareSuggestionID.room(gateway: teamGwB, roomID: "launch-crew-a1b2c3"))?.id == onB.id)
+
+        // An older notification's "room:<id>" picks the newest active team, never a Bot whose
+        // session ends the same way.
+        let bot = ShareDestination(
+            gatewayID: teamGwA, gatewayName: "Home", kind: .bot(profile: "ada", sessionID: "launch-crew-a1b2c3"),
+            title: "Ada", botHandle: "ada", updatedAt: teamNow.addingTimeInterval(120)
+        )
+        let withBot = ShareCatalog(destinations: [bot, onA, onB])
+        let legacy = withBot.suggestion(conversationIdentifier: "room:launch-crew-a1b2c3")
+        #expect(legacy?.id == onB.id)
+        #expect(catalog.suggestion(conversationIdentifier: "room:launch-crew-a1b2c3")?.id == onB.id)
+
+        #expect(catalog.suggestion(intentHandle: "Launch Crew") == nil)
+        #expect(catalog.suggestion(
+            for: .init(hasImages: true),
+            conversationIdentifier: ShareSuggestionID.room(gateway: teamGwA, roomID: "launch-crew-a1b2c3")
+        ) == nil)
     }
 
     // MARK: - Composer details

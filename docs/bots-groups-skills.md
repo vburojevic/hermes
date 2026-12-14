@@ -528,7 +528,8 @@ side.
 | Rename | `groups.rename {room_id, event_id, name}` | Group Settings. Renaming keeps the history. |
 | Delete Group | `groups.disband {room_id, cancel_id}` | Permanent for every member; confirmed with an alert. |
 
-A team is a share destination ([composer.md](composer.md) §8.2).
+A team is a share destination and, once messaged, a group contact in the system share sheet
+([composer.md](composer.md) §8.2, §8.7).
 
 A room's row counts its members' messages since this device last read it ([inbox.md](inbox.md)
 §1), and shows the count unless the room is open, also when it's still selected after going back

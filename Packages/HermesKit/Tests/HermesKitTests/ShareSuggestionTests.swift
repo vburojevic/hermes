@@ -78,4 +78,18 @@ struct ShareSuggestionTests {
         ledger.remove(groups: ledger.missing(gateway: gwA, present: []))
         #expect(ledger.handles[gwA.uuidString] == nil)
     }
+
+    @Test func ledgerKeepsTeamsBesideBots() {
+        var ledger = ShareSuggestionLedger()
+        ledger.record(gateway: gwA, handle: "ada")
+        ledger.record(gateway: gwA, handle: "room/launch-crew")
+
+        #expect(ledger.keys(gateway: gwA) == ["ada", "room/launch-crew"])
+        #expect(ledger.keys(gateway: gwB).isEmpty)
+        #expect(ledger.missing(gateway: gwA, present: ["ada"]) == ["\(gwA.uuidString)/room/launch-crew"])
+        #expect(ledger.missing(gateway: gwA, present: ["ada", "room/launch-crew"]).isEmpty)
+
+        ledger.remove(groups: ["\(gwA.uuidString)/room/launch-crew"])
+        #expect(ledger.keys(gateway: gwA) == ["ada"])
+    }
 }

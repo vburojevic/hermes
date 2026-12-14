@@ -168,6 +168,10 @@ final class PushCenter {
     @ObservationIgnored private var registering: Set<UUID> = []
     @ObservationIgnored private var wasOnline: [UUID: Bool] = [:]
     @ObservationIgnored private var facesRenderedAt: [UUID: Date] = [:]
+    /// What `renderRoomFaces` last brought the disk up to, per gateway (teams, their faces, and
+    /// whether the list was complete), and when it last looked at the disk.
+    @ObservationIgnored private var roomFacesState: [UUID: String] = [:]
+    @ObservationIgnored private var roomFacesCheckedAt: [UUID: Date] = [:]
     /// What `shareBotChats` last wrote, per gateway.
     @ObservationIgnored private var sharedBotChats: [UUID: [String: String]] = [:]
     @ObservationIgnored private var loop: Task<Void, Never>?
@@ -303,6 +307,9 @@ final class PushCenter {
             if online, facesRenderedAt[workspace.id].map({ Date.now.timeIntervalSince($0) > 600 }) ?? true {
                 renderFaces(for: workspace)
             }
+            // Every pass, not every 10 min: a team appears long after the gateway's first, and an
+            // up-to-date one costs nothing.
+            if online { renderRoomFaces(for: workspace) }
             if online { shareBotChats(of: workspace) }
             let stale = registeredAt[workspace.id].map { Date.now.timeIntervalSince($0) > 3600 } ?? true
             if stale, !registering.contains(workspace.id) {
@@ -1510,16 +1517,7 @@ final class PushCenter {
                Date.now.timeIntervalSince(fresh) < 86_400 { continue }
             // The notification avatar (36 pt): the body's 40 × 40 box, at 3×.
             let size: CGFloat = 36
-            let renderer = ImageRenderer(content: Group {
-                if let photo = appearance.imageURL.flatMap(FaceImageCache.image(for:)) {
-                    Image(platformImage: photo).resizable().scaledToFill()
-                        .frame(width: size, height: size)
-                        .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
-                } else {
-                    StillFace(look: appearance.look, size: size)
-                }
-            }
-            .frame(width: size, height: size, alignment: .top))
+            let renderer = ImageRenderer(content: Self.stillFace(appearance, size: size, height: size))
             renderer.scale = 3
             guard let data = renderer.uiImage?.pngData() else { continue }
             do {
@@ -1533,4 +1531,106 @@ final class PushCenter {
         if restyle { shared.defaults.set(style, forKey: styleKey) }
         #endif
     }
+
+    /// Saves each listed team's picture for the share sheet and the team's donations and notices.
+    /// Touches the disk only when a team, its faces or the list's completeness change, or every 10 min.
+    func renderRoomFaces(for workspace: BotWorkspace) {
+        #if os(iOS)
+        // An empty roster (still loading) knows no member: nothing to draw or delete yet.
+        guard let roster = workspace.roster, !roster.profiles.isEmpty else { return }
+        let rooms = roster.groupRooms
+        guard rooms.isAvailable else { return }
+        let complete = rooms.hasListed && rooms.listIsComplete
+        let teams = rooms.rooms.map { room in
+            // The first known member in front, the second behind (`InboxRows` with no one working).
+            let shown = Array(room.members.lazy.filter { !$0.isPeer }
+                .compactMap { roster.bot(named: $0.profile).map(roster.appearance(for:)) }
+                .prefix(2))
+            let signature = shown.map { appearance in
+                "\(appearance.id):\(String(describing: appearance.look)):\(appearance.imageURL.map { String($0.suffix(64)) } ?? "")"
+            }.joined(separator: "|")
+            return (id: room.id, shown: shown, signature: signature)
+        }
+        let state = "\(complete)\n" + teams.map { "\($0.id)\t\($0.signature)" }.joined(separator: "\n")
+        if roomFacesState[workspace.id] == state,
+           let at = roomFacesCheckedAt[workspace.id], Date.now.timeIntervalSince(at) < 600 { return }
+        roomFacesCheckedAt[workspace.id] = .now
+        var handled = true
+        let stored = shared.roomFaceSignatures(gateway: workspace.id)
+        var signatures = stored
+        for team in teams {
+            guard let url = shared.roomFaceURL(gateway: workspace.id, room: team.id) else { continue }
+            guard let front = team.shown.first else {
+                signatures[team.id] = nil
+                if FileManager.default.fileExists(atPath: url.path) { try? FileManager.default.removeItem(at: url) }
+                continue
+            }
+            if team.signature == stored[team.id], FileManager.default.fileExists(atPath: url.path) { continue }
+            // A photo the cache doesn't hold yet (asking fetches it) would draw the shape instead:
+            // left for a later pass.
+            if team.shown.contains(where: { $0.imageURL != nil && $0.imageURL.flatMap(FaceImageCache.image(for:)) == nil }) {
+                handled = false
+                continue
+            }
+            let back = team.shown.count > 1 ? team.shown[1] : nil
+            let renderer = ImageRenderer(content: Self.stillGroupAvatar(front: front, back: back, size: 40))
+            renderer.scale = 3
+            guard let data = renderer.uiImage?.pngData() else { handled = false; continue }
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: url, options: .atomic)
+                signatures[team.id] = team.signature
+            } catch {
+                // Without the file the sheet shows the glyph and iOS draws the members; drawn again next pass.
+                Self.logQuiet("a team's picture", error)
+                handled = false
+            }
+        }
+        // Only a complete list proves a team is gone.
+        if complete {
+            let listed = Set(teams.map(\.id))
+            for id in signatures.keys where !listed.contains(id) { signatures[id] = nil }
+            let kept = Set(teams.compactMap { shared.roomFaceURL(gateway: workspace.id, room: $0.id)?.lastPathComponent })
+            if let folder = shared.roomFaceURL(gateway: workspace.id, room: "")?.deletingLastPathComponent(),
+               let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+                for file in files where !kept.contains(file.lastPathComponent) { try? FileManager.default.removeItem(at: file) }
+            }
+        }
+        if signatures != stored { shared.setRoomFaceSignatures(signatures, gateway: workspace.id) }
+        roomFacesState[workspace.id] = handled ? state : nil
+        #endif
+    }
+
+    #if os(iOS)
+    /// `GroupAvatar`'s layout drawn still: `ImageRenderer` draws the live `BotFace` as a placeholder.
+    private static func stillGroupAvatar(front: BotAppearance, back: BotAppearance?, size: CGFloat) -> some View {
+        let face = size * 0.65
+        return ZStack(alignment: .topLeading) {
+            if let back {
+                stillFace(back, size: face, height: FacePainter.height(forWidth: face)).offset(x: size * 0.35)
+            }
+            FaceHalo(appearance: front, size: face, width: 5)
+                .offset(y: size * 0.3)
+                .blendMode(.destinationOut)
+            stillFace(front, size: face, height: FacePainter.height(forWidth: face)).offset(y: size * 0.3)
+        }
+        .compositingGroup()
+        .frame(width: size, height: size, alignment: .topLeading)
+    }
+
+    /// A Bot's photo (a rounded square at the top), else its still face, in a `size` × `height` box.
+    @ViewBuilder
+    private static func stillFace(_ appearance: BotAppearance, size: CGFloat, height: CGFloat) -> some View {
+        Group {
+            if let photo = appearance.imageURL.flatMap(FaceImageCache.image(for:)) {
+                Image(platformImage: photo).resizable().scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
+            } else {
+                StillFace(look: appearance.look, size: size)
+            }
+        }
+        .frame(width: size, height: height, alignment: .top)
+    }
+    #endif
 }
