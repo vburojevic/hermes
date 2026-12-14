@@ -18,6 +18,8 @@ final class GroupRooms {
     /// The gateway's room list has been read at least once, so a room it doesn't hold isn't one
     /// still on its way (a notice tapped as the app starts waits for this, `docs/notifications.md` §3).
     @ObservationIgnored private(set) var hasListed = false
+    /// The latest `groups.list` answered with fewer than the 100 rooms asked for, so nothing is hidden.
+    private(set) var listIsComplete = false
     /// What the gateway said about rooms (`groups.capabilities.driver`), and what each roster poll
     /// reads for them (`docs/bots-groups-skills.md` §2).
     private(set) var availability = GroupRoomsAvailability()
@@ -80,11 +82,14 @@ final class GroupRooms {
         }
         // A gateway without group chats isn't asked for them on every roster poll.
         var listed: [GroupRoom]?
+        var complete = false
         if availability.readsList,
            let result = try? await roster.request("groups.list", ["limit": .number(100)]),
            case .array(let rows)? = result["rooms"] {
             listed = rows.compactMap(GroupRoom.parse).filter { $0.disbandedAt == nil }
+            complete = rows.count < 100
         }
+        listIsComplete = complete
         // A list read that fails keeps the rooms already shown.
         let next = availability.rooms(shown: rooms, listed: listed)
         if next != rooms { rooms = next }
@@ -694,12 +699,20 @@ final class GroupChatModel {
 
     // MARK: Actions
 
+    func receiveShared(text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let existing = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft = existing.isEmpty ? trimmed : "\(existing)\n\n\(trimmed)"
+    }
+
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, roster != nil else { return }
         draftReferences = []
         draft = ""
         post(text)
+        if let roster { ShareSuggestions.sent(toRoom: room, in: roster) }
     }
 
     /// A voice message's transcript (`docs/voice.md` §2): group chats carry text, so the words
@@ -708,6 +721,7 @@ final class GroupChatModel {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         post(text)
+        if let roster { ShareSuggestions.sent(toRoom: room, in: roster) }
     }
 
     /// Shows the message at once and sends it; a busy or away Mac only makes it wait.

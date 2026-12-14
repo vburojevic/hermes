@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import Synchronization
@@ -226,6 +227,15 @@ public final class PushShared: @unchecked Sendable {
         unreadLists[appID.uuidString] = nil
         recentReads[appID.uuidString] = nil
         countableLists[appID.uuidString] = nil
+    }
+
+    // MARK: Share suggestions
+
+    /// Written by the app and the Notification Service. A write racing the other
+    /// process can lose an entry; that suggestion then stays until iOS ages it out.
+    public var shareSuggestions: ShareSuggestionLedger {
+        get { decode(ShareSuggestionLedger.self, "share.suggestions") ?? ShareSuggestionLedger() }
+        set { encode(newValue, "share.suggestions") }
     }
 
     // MARK: Badge
@@ -547,6 +557,25 @@ public final class PushShared: @unchecked Sendable {
         let safe = bot.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
         guard !safe.isEmpty else { return nil }
         return container?.appending(path: "Faces/\(appID.uuidString)/\(safe).png")
+    }
+
+    /// A Bot team's picture (two member faces, as in the inbox), rendered by the app for the share
+    /// sheet and the team's donations and notices.
+    /// Named by a readable stem and a hash of the raw id, so ids that read alike ("ops.1" and
+    /// "ops1", "Team-A" and "team-a") never share a file.
+    public func roomFaceURL(gateway appID: UUID, room roomID: String) -> URL? {
+        let stem = roomID.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        let hash = SHA256.hash(data: Data(roomID.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        return container?.appending(path: "Faces/\(appID.uuidString)/rooms/\(stem.isEmpty ? "x" : stem)-\(hash).png")
+    }
+
+    /// What each team's picture was drawn from, by room id, so it's drawn again only when that changes.
+    public func roomFaceSignatures(gateway appID: UUID) -> [String: String] {
+        decode([String: String].self, "faces.rooms.\(appID.uuidString)") ?? [:]
+    }
+
+    public func setRoomFaceSignatures(_ signatures: [String: String], gateway appID: UUID) {
+        encode(signatures, "faces.rooms.\(appID.uuidString)")
     }
 
     /// The Bots' names by profile, so a notice that only knows the profile can say who's asking.

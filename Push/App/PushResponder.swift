@@ -277,6 +277,9 @@ enum PushResponder {
                     "payload": .object(["text": .string(text), "thread_id": .string("main")]),
                 ])
             }
+            if let roster = workspace.roster, let team = roster.groupRooms.room(room) {
+                ShareSuggestions.sent(toRoom: team, in: roster)
+            }
             return
         }
         guard let chat = notice.chatID else { throw Failure.unknownGateway }
@@ -294,6 +297,7 @@ enum PushResponder {
                 let reply = PromptSubmitContract(sessionID: try await resume(), text: text, queued: false, profile: profile)
                 return try await PromptSubmitContract.submittingOnce(reply, send: submit, resume: resume)
             })
+            if let roster = workspace.roster { ShareSuggestions.sent(toBot: profile, in: roster) }
             return
         }
         guard let apiKey else { throw Failure.unknownGateway }
@@ -301,6 +305,7 @@ enum PushResponder {
         _ = try await client.startRun(
             sessionID: chat, input: text, model: nil, reasoningEffort: nil, idempotencyKey: UUID().uuidString
         )
+        ShareSuggestions.sent(toGateway: workspace)
     }
 
     // MARK: - Connections
