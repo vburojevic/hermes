@@ -1072,6 +1072,19 @@ enrol Face ID with `xcrun simctl spawn <udid> notifyutil -s com.apple.BiometricK
 1` (then `-p` the same name) and pass a check with `notifyutil -p
 com.apple.BiometricKit_Sim.pearl.match`.
 
+Boards from Hermes Desktop (`Tools/mock-hermes/genui.py`, [chat.md](chat.md) §3,
+[setup.md](setup.md) §4.26) play on the backend mock, in gateway runs, socket chats and Bot Chat
+alike. "Desktop board" makes the reply end with a `::blocks{…}` line for a stored board, which the
+app reads through Bot Mode and draws. Its live version 2 holds every block kind the app draws in
+four tabs: Budget (KPIs, stats, a bar and one with no value, badges, a link, a picture, a
+button, a calculator), Days (a pickable table, a form), Before you go (a checklist) and Notes
+(actions, a simulation, a folded section and a timeline, which the app shows as text), then follow-ups and a linked board. Version 1, picked from the
+board's menu, is one total. "desktop board gone" names a board that was deleted, so the app shows
+its quiet line instead. `--genui installed|disabled|absent` starts the plugin enabled, turned
+off (Hermes answers "Plugin not found") or not installed (Hermes answers "Not Found"); `POST
+/api/mock/genui {plugin?, writer?}` changes that and whether the text writer loads while it runs,
+and `POST /api/mock/genui/reset` puts the boards, their saved state and the plugin back.
+
 UI tests (`HermesUITests`, `UITests/`) run against the mock: start it first, then
 
 ```sh

@@ -47,8 +47,13 @@ public struct TranscriptDirective: Hashable, Sendable {
         guard found.count == 1, let only = found.first, only.name == "blocks",
               only.range == trimmed.startIndex..<trimmed.endIndex,
               let id = only.attributes["id"],
-              boardID.firstMatch(in: id, range: NSRange(id.startIndex..., in: id)) != nil
+              isBoardID(id)
         else { return nil }
         return id
+    }
+
+    /// Whether `id` is shaped like a hermes-genui board id: eight lowercase hex digits.
+    public static func isBoardID(_ id: String) -> Bool {
+        boardID.firstMatch(in: id, range: NSRange(id.startIndex..., in: id)) != nil
     }
 }

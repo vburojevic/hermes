@@ -95,6 +95,9 @@ public enum ReplySegment: Hashable, Sendable {
     /// (`docs/widgets.md` §2). It keeps its place as a plain "couldn't show this card", never code
     /// and never drawn. Only where inline blocks draw or with `typedAsText`.
     case unreadable
+    /// A board from Hermes Desktop (`::blocks{id="…"}`, the hermes-genui plugin): shown as its
+    /// Markdown text, or a quiet line where that can't be read (`docs/chat.md` §3).
+    case blocks(id: String)
     /// A page from the gateway (`::preview{file="…"}`), shown in a sandbox once the person says
     /// yes for the chat (`docs/chat.md` §3b).
     case preview(PreviewDirective)
@@ -106,7 +109,7 @@ public enum ReplySplitter {
     ///   - inlineWidgets: ` ```widget ` blocks draw as widgets (a delivery the plugin processed, or
     ///     the debug setting); otherwise they stay code.
     ///   - streaming: the text is still arriving: a last line that could become a directive is held
-    ///     back, so `::widget{…}` and `::preview{…}` never show raw.
+    ///     back, so `::widget{…}`, `::blocks{…}` and `::preview{…}` never show raw.
     ///   - typedAsText: a routine's delivery: a ` ```json ` (or undrawn ` ```widget `) block that is
     ///     a widget's payload reads as its words (`typedWidget`), never as code.
     public static func split(_ text: String, inlineWidgets: Bool = false, streaming: Bool = false, typedAsText: Bool = false) -> [ReplySegment] {
@@ -114,7 +117,7 @@ public enum ReplySplitter {
         // told so by a scan of their bytes before anything is split.
         let lastLine = text.lastIndex(of: "\n").map { text[text.index(after: $0)...] } ?? text[...]
         let holdsLastLine = streaming && !text.hasSuffix("\n") && couldBecomeDirective(lastLine)
-        guard holdsLastLine || text.containsBytes("::widget{") || text.containsBytes("::preview{") || ((inlineWidgets || typedAsText) && text.containsBytes("widget"))
+        guard holdsLastLine || text.containsBytes("::widget{") || text.containsBytes("::blocks{") || text.containsBytes("::preview{") || ((inlineWidgets || typedAsText) && text.containsBytes("widget"))
                 || (typedAsText && text.containsBytes("\"type\"")) else {
             return [.markdown(text)]
         }
@@ -125,6 +128,7 @@ public enum ReplySplitter {
         var prose: [Substring] = []
         var fence: Fence?
         var seen: Set<String> = []
+        var boards: Set<String> = []
         var pages: Set<String> = []
 
         func flushProse() {
@@ -187,6 +191,12 @@ public enum ReplySplitter {
                 segments.append(.widget(directive))
                 continue
             }
+            if let id = TranscriptDirective.boardID(inLine: line) {
+                guard boards.insert(id).inserted else { continue } // the same board twice shows once
+                flushProse()
+                segments.append(.blocks(id: id))
+                continue
+            }
             if let page = PreviewDirective.parse(line) {
                 guard pages.insert(page.file).inserted else { continue } // the same page twice shows once
                 if pages.count > PreviewDirective.maxPerReply {
@@ -228,13 +238,14 @@ public enum ReplySplitter {
     private static func couldBecomeDirective(_ line: Substring) -> Bool {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard let first = trimmed.first, first == ":" else { return false }
-        return ["::widget{", "::preview{"].contains { trimmed.hasPrefix($0) || $0.hasPrefix(trimmed) }
+        return ["::widget{", "::blocks{", "::preview{"].contains { trimmed.hasPrefix($0) || $0.hasPrefix(trimmed) }
     }
 
     /// The text with each widget as words: a directive as its `alt`, an inline block as its
-    /// `fallback_text`, a page as its path. What Copy, Share and Read Aloud take.
+    /// `fallback_text`, a page as its path. A board from Hermes Desktop is left out: its text is
+    /// fetched, never in the reply. What Copy, Share and Read Aloud take.
     public static func readableText(_ text: String, typedAsText: Bool = false) -> String {
-        guard text.containsBytes("::widget{") || text.containsBytes("::preview{") || text.containsBytes("```widget") || typedAsText else { return text }
+        guard text.containsBytes("::widget{") || text.containsBytes("::blocks{") || text.containsBytes("::preview{") || text.containsBytes("```widget") || typedAsText else { return text }
         return split(text, inlineWidgets: true, typedAsText: typedAsText).compactMap { segment -> String? in
             switch segment {
             case .markdown(let markdown): markdown
@@ -242,7 +253,7 @@ public enum ReplySplitter {
             case .inline(let json): json["fallback_text"]?.stringValue
             case .typed(let json): typedWords(json)
             case .preview(let page): page.file
-            case .unreadable: nil
+            case .unreadable, .blocks: nil
             }
         }.joined(separator: "\n\n")
     }

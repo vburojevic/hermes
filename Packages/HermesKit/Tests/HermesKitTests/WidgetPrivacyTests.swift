@@ -69,6 +69,27 @@ struct WidgetPrivacyTests {
         #expect(LastLine.of([.assistant(turn)])?.text == "Sent a widget")
     }
 
+    @Test func previewsLeaveBoardsOut() {
+        let reply = "I put the budget on a board.\n\n::blocks{id=\"670759fe\"}\n\nWant a cheaper train?"
+        #expect(WidgetPrivacy.previewText(reply) == "I put the budget on a board.\n\nWant a cheaper train?")
+        #expect(WidgetPrivacy.hasBoards(reply))
+        #expect(!WidgetPrivacy.hasWidgets(reply))
+        let turn = AssistantTurn(id: "t1", answer: reply)
+        #expect(LastLine.of([.assistant(turn)])?.text.contains("::blocks") == false)
+    }
+
+    @Test func aReplyThatIsOnlyABoardSaysSo() {
+        let turn = AssistantTurn(id: "t1", answer: "::blocks{id=\"670759fe\"}")
+        #expect(turn.previewText == "Sent a board")
+        #expect(LastLine.of([.assistant(turn)])?.text == "Sent a board")
+    }
+
+    @Test func aBoardTagInsideASentenceStaysInThePreview() {
+        let reply = "Desktop writes ::blocks{id=\"670759fe\"} for a board."
+        #expect(WidgetPrivacy.previewText(reply) == reply)
+        #expect(!WidgetPrivacy.hasBoards(reply))
+    }
+
     @Test func anAnswerReadsAsWhatItDidWithoutItsWords() {
         let answer = WidgetAnswer(widgetID: "w_form000001", rev: 1, action: "submit", words: "Blood pressure 120/80", mid: "m-9")
         let line = LastLine.of([.user(UserEntry(id: "u1", text: answer.message))])

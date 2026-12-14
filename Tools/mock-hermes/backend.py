@@ -4616,6 +4616,9 @@ def main():
     parser.add_argument("--widgets-version", choices=["1.7.0", "1.6.1", "1.6.0", "1.5.0"], default="1.6.1",
                         help="the widgets plugin's version: 1.5.0 has no `/app-widgets client`, "
                              "1.7.0 takes rich-media render names (widgets.py)")
+    parser.add_argument("--genui", choices=["installed", "disabled", "absent"], default="installed",
+                        help="the hermes-genui plugin's boards (genui.py): installed (the default), turned off "
+                             "(404 Plugin not found) or not installed (404 Not Found)")
     args = parser.parse_args()
     CONFIG["password"] = args.password
     if args.webapp_gateway and not args.password:
@@ -4836,6 +4839,13 @@ def main():
         if args.long_chat:
             # After the widgets plugin, which stores the cards one of them shows.
             gateway.seed_landing_chats(widgets)
+    # Boards from Hermes Desktop (docs/chat.md §3): the hermes-genui plugin's routes, and the
+    # "desktop board" reply after the widgets plugin, so its word comes first.
+    _spec = _util.spec_from_file_location("mock_genui", _pathlib.Path(__file__).resolve().parent / "genui.py")
+    _genui = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(_genui)
+    _genui.install(globals(), gateway if args.gateway_port else None, chats if args.gateway_port else None,
+                   start=args.genui)
     if CONFIG.get("session_authority"):
         install_authority_dispatch()  # after every plugin, so it sees each one's commands
     if not args.quiet_world:

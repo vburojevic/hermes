@@ -297,12 +297,13 @@ public struct AssistantTurn: Identifiable, Hashable, Sendable {
     }
 
     /// The turn as the chat list, a notification or the Live Activity shows it: its words
-    /// without widgets, not even their `alt` (`docs/widgets.md` §8), or pages (`docs/chat.md` §3b),
-    /// and the files it sends as their names (`docs/chat.md` §2).
+    /// without widgets, not even their `alt` (`docs/widgets.md` §8), boards (`docs/chat.md` §3) or
+    /// pages (`docs/chat.md` §3b), and the files it sends as their names (`docs/chat.md` §2).
     public var previewText: String {
         let source = answer.isEmpty ? narration : answer
         let words = TranscriptBuilder.attachmentNames(WidgetPrivacy.previewText(source))
         if words.isEmpty, WidgetPrivacy.hasWidgets(source) { return String(localized: "Sent a widget") }
+        if words.isEmpty, WidgetPrivacy.hasBoards(source) { return String(localized: "Sent a board") }
         if words.isEmpty, WidgetPrivacy.hasPages(source) { return String(localized: "Sent a page") }
         return words
     }

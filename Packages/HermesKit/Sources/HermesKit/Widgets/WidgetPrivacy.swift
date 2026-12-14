@@ -15,10 +15,11 @@ public enum WidgetPrivacy {
     // MARK: - Previews
 
     /// A reply as the chat list, a notification or the Live Activity shows it: its words without
-    /// its widgets, empty when it's only widgets. Never a widget's `alt`: a private widget's
-    /// title is still private, and the directive doesn't say which ones are.
+    /// its widgets or boards, empty when it's only those. Never a widget's `alt`: a private
+    /// widget's title is still private, and the directive doesn't say which ones are.
     public static func previewText(_ text: String) -> String {
-        guard text.containsBytes("::widget{") || text.containsBytes("::preview{") || text.containsBytes("```widget") || text.containsBytes("~~~widget") else { return text }
+        guard text.containsBytes("::widget{") || text.containsBytes("::preview{") || text.containsBytes("```widget")
+            || text.containsBytes("~~~widget") || text.containsBytes("::blocks{") else { return text }
         return ReplySplitter.split(text, inlineWidgets: true).compactMap { segment -> String? in
             if case .markdown(let markdown) = segment { markdown } else { nil }
         }
@@ -30,9 +31,18 @@ public enum WidgetPrivacy {
     public static func hasWidgets(_ text: String) -> Bool {
         ReplySplitter.split(text, inlineWidgets: true).contains { segment in
             switch segment {
-            case .markdown, .preview: false
+            case .markdown, .blocks, .preview: false
             default: true
             }
+        }
+    }
+
+    /// Whether a reply had boards from Hermes Desktop that `previewText` left out
+    /// (`docs/chat.md` §3).
+    public static func hasBoards(_ text: String) -> Bool {
+        guard text.containsBytes("::blocks{") else { return false }
+        return ReplySplitter.split(text, inlineWidgets: true).contains { segment in
+            if case .blocks = segment { true } else { false }
         }
     }
 
@@ -123,6 +133,9 @@ public enum WidgetPrivacy {
             case .unreadable:
                 // Nothing in it could be read: an empty block keeps its place and none of it.
                 "```widget\n```"
+            case .blocks(let id):
+                // A board's tag carries no content of its own: it stays as written.
+                #"::blocks{id=""# + id + #""}"#
             }
         }.joined(separator: "\n\n")
     }

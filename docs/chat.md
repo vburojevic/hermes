@@ -692,6 +692,50 @@ code with syntax colours, a language label and Copy, horizontal rules, and image
   service link is a card (§3a). Inline `$…$` stays as words.
 - **Bots and gateway files** named in a reply draw as pills (`mentionInline`,
   [commands-and-references.md](commands-and-references.md) §3).
+- **Boards from Hermes Desktop**: the community hermes-genui plugin writes `::blocks{id="…"}` on
+  a line of its own into Desktop and dashboard replies, and Desktop draws a board there. The app
+  reads directives with Desktop's grammar (`TranscriptDirective`) and draws the board natively in
+  its place (`BoardSlot`, `GenuiBoardView`), read through the chat's Bot Mode with its profile
+  (setup in [setup.md](setup.md) §4.26). Skeleton rows hold its place while it is read, never a
+  spinner and never the raw tag: while a reply streams, a last line that could still become one
+  is held back, as for widgets. A board read in the last minute shows at once; an older one shows
+  while it is read again.
+  - **What it draws**: the header (title, version, date, a full screen button and a menu), then
+    every block genui stores: text, stats and KPIs, badges, bars (one with no value reads "No
+    data" over an empty track), callouts, lists, progress, tiles, rows, columns and grids,
+    sections that fold, tabs, tables, checklists, up to three action buttons, calculators,
+    simulations and forms. A picture shows its place and caption without loading anything from
+    the server it names; a tap opens its page. A simulation is drawn as a calculator: a slider
+    for its time, which starts at the end, one for each input, and each pile worked out where
+    they stand; its fixed values don't move. Nesting stops eight containers deep. Under the
+    blocks come "Ask next" follow-ups, which fold away once a tap on the board sends a message,
+    and the boards this one links to, which open in a sheet. A block the app can't draw shows
+    its text with "Shown as text · open in Hermes Desktop to see it drawn".
+  - **Fallbacks**: the board's Markdown text, as Phase 1 showed it, when the blocks route fails
+    or isn't there (an older plugin) or the board has nothing the app can draw. The quiet line "A
+    board from Hermes Desktop. Open it there." when even the text can't be read: without Bot
+    Mode, in a group chat, with the plugin off or not installed, for a board that's gone, a
+    writer that won't load or a read that failed.
+  - **Versions**: the menu lists them newest first. An older one shows under a banner, "An
+    earlier version, from 14:05", with Show Latest; its ticks and sliders move but aren't saved.
+    Copy as Text and Share as Markdown take the board's Markdown text.
+  - **Saved state**: checklist ticks and calculator sliders save with the board (`PUT /state`,
+    20 KB at most, inside a request of 32 KB at most, as the plugin's `core/store.py` and
+    `dashboard/plugin_api.py` set them), so Desktop and the app show the same, and a footer says "Saved with the
+    board". Ticks are kept by the checklist's path in the board, slider values under `app:` and
+    that path. When Desktop keeps a board's ticks in its own living keys (`k:`), the app never
+    writes them: its ticks move but aren't saved. Nothing saves when the state couldn't be read.
+    A save that fails puts the tick or slider back and says "Couldn't save that change".
+  - **Sending**: a tap follows genui's send rules (`GenuiSend`). Words over 120 characters, and
+    every ask that fills the composer, go to the composer for the person to send. Words starting
+    with `/`, `@` or `!`, or holding an @-reference, are never sent by themselves, even from a
+    follow-up, and an action button that would send them isn't drawn. Follow-ups and picked table rows are sent whatever their length. A form sends its
+    answers when every required field is filled. The block says what happened: "Sent to chat."
+    or "In the composer. Press Send.". Links open through `WebLink` after "Open example.com?",
+    and only on the web.
+  - **Elsewhere**: inside code, within a sentence or with an id that isn't the plugin's eight hex
+    digits, the tag stays text. Copy, Share and Read Aloud leave it out, and so do the chat list,
+    notifications and the Live Activity; a reply that is only a board reads "Sent a board" there.
 - **Streaming**: finished paragraphs are parsed once and kept (`MarkdownDocument.Stream`), and the
   search for the next safe cut carries on from where it stopped, so an update parses only the text
   after the last safe cut and never scans the finished part again. A code block still arriving
