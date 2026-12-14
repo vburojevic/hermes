@@ -1054,7 +1054,7 @@ final class BotWorkspace: Identifiable {
     /// tree, which reaches further back).
     /// - Parameter projectID: the project home it was opened from, so Back returns to it.
     func open(_ session: HermesSession, fromProject projectID: String? = nil) {
-        if openCanonicalBotChat(session.id, lineageRoot: session.lineageRootID) != nil { return }
+        if openCanonicalBotChat(session.id, lineageRoot: session.lineageRootID, fromProject: projectID) != nil { return }
         list(session)
         if let projectID {
             select(.session(session.stableID), fromProject: projectID)
@@ -1064,12 +1064,17 @@ final class BotWorkspace: Identifiable {
     }
 
     @discardableResult
-    func openCanonicalBotChat(_ id: String, lineageRoot: String? = nil) -> ConversationModel? {
+    func openCanonicalBotChat(_ id: String, lineageRoot: String? = nil,
+                              fromProject projectID: String? = nil) -> ConversationModel? {
         guard let roster, let profile = roster.profiles.first(where: {
             $0.canonicalSession?.matches(sessionID: id, lineageRoot: lineageRoot) == true
         })?.name else { return nil }
-        sidebarMode = .bots
-        pick(.bot(profile))
+        if let projectID {
+            select(.bot(profile), fromProject: projectID)
+        } else {
+            sidebarMode = .bots
+            pick(.bot(profile))
+        }
         return roster.conversation(for: profile)
     }
 

@@ -85,8 +85,8 @@ public enum DetailRoute: Hashable, Sendable {
     public init(selection: SidebarItem?, mode: SidebarMode, hasBotMode: Bool, parentProject: String? = nil) {
         switch selection {
         case nil where mode == .bots && hasBotMode: self = .botsHome
-        case nil, .session: self = parentProject.map(DetailRoute.projectChat) ?? .chat
-        case .bot, .botChat: self = .chat
+        case nil, .session, .bot: self = parentProject.map(DetailRoute.projectChat) ?? .chat
+        case .botChat: self = .chat
         case .tasks: self = .tasks
         case .skills: self = .skills
         case .group(let id): self = .group(id)
@@ -183,6 +183,7 @@ public struct CompactNavigation: Equatable, Sendable {
     public mutating func selectionChanged(to item: SidebarItem?, keepsPlace: Bool, fromProject project: String? = nil) {
         parentProject = switch item {
         case .session, nil: project ?? (keepsPlace && item != nil ? parentProject : nil)
+        case .bot: project
         default: nil
         }
         guard item != nil, !keepsPlace else { return }
