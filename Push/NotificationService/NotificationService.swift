@@ -165,9 +165,13 @@ nonisolated final class NotificationService: UNNotificationServiceExtension, @un
             // No face file yet (the app draws them) leaves the system's initials: nothing to report.
             image = INImage(imageData: data)
         }
+        // A Bot's reply in its own chat carries the Bot's suggestion id (`docs/composer.md` §8.6), so
+        // the share sheet shows one suggestion per Bot, however it was donated, and removing the Bot
+        // removes it. A room's message stays a conversation of its own.
+        let suggestionID = notice.kind == .reply ? gateway.map { ShareSuggestionID.conversation(gateway: $0.appID, handle: handle) } : nil
         let sender = INPerson(
             personHandle: INPersonHandle(value: handle, type: .unknown), nameComponents: nil, displayName: name,
-            image: image, contactIdentifier: nil, customIdentifier: "\(notice.gateway?.id ?? "")/\(handle)"
+            image: image, contactIdentifier: nil, customIdentifier: suggestionID ?? "\(notice.gateway?.id ?? "")/\(handle)"
         )
         let room = notice.kind == .message && !notice.subtitle.isEmpty ? notice.subtitle : nil
         var recipients: [INPerson]?
@@ -181,10 +185,15 @@ nonisolated final class NotificationService: UNNotificationServiceExtension, @un
         let intent = INSendMessageIntent(
             recipients: recipients, outgoingMessageType: .outgoingMessageText, content: content.body,
             speakableGroupName: room.map { INSpeakableString(spokenPhrase: $0) },
-            conversationIdentifier: content.threadIdentifier, serviceName: nil, sender: sender, attachments: nil
+            conversationIdentifier: suggestionID ?? content.threadIdentifier, serviceName: nil, sender: sender, attachments: nil
         )
         let interaction = INInteraction(intent: intent, response: nil)
         interaction.direction = .incoming
+        if let suggestionID, let gateway {
+            interaction.groupIdentifier = suggestionID
+            // Recorded first, so the app can delete it with the Bot or its gateway.
+            shared.shareSuggestions.record(gateway: gateway.appID, handle: handle)
+        }
         do {
             try await interaction.donate()
         } catch {

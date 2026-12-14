@@ -66,9 +66,23 @@ final class ShareInbox {
                 }
             }
 
-            let recent = workspace.sessions
-                .filter { !$0.archived }
-                .prefix(25)
+            let live = workspace.sessions.filter { !$0.archived }
+            let recent = live.prefix(25)
+            // A gateway without Bot Mode is one Bot: a share starts a new chat on it (§8.2).
+            if workspace.bot.backend == nil {
+                destinations.append(ShareDestination(
+                    gatewayID: workspace.id,
+                    gatewayName: gatewayName,
+                    installationID: installationID,
+                    kind: .gateway,
+                    title: gatewayName,
+                    botHandle: ShareSuggestionID.gatewayHandle(profileName: workspace.bot.profileName),
+                    updatedAt: live.compactMap { $0.lastActive ?? $0.startedAt }.max(),
+                    supportsImages: supportsImages,
+                    supportsBinaryFiles: supportsBinaryFiles,
+                    isPrimaryBot: false
+                ))
+            }
             for session in recent {
                 let rawTitle = session.title?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let rawPreview = session.preview?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -90,11 +104,34 @@ final class ShareInbox {
             }
         }
 
+        reconcileSuggestions(in: app)
+
         let preferred = app.selectedBotID
         guard destinations != lastSyncedDestinations || preferred != lastPreferredGatewayID else { return }
         lastSyncedDestinations = destinations
         lastPreferredGatewayID = preferred
         ShareStore.current.saveCatalog(ShareCatalog(destinations: destinations, preferredGatewayID: preferred))
+    }
+
+    /// Deletes share suggestions for Bots that are gone (§8.6): every gateway no longer in the app,
+    /// and on each gateway the Bots it no longer offers. A Bot Mode roster only counts once its
+    /// live list arrived with any Bot at all, so a reconnect or a failed read deletes nothing; a
+    /// roster whose Bots are all hidden offers none.
+    private func reconcileSuggestions(in app: AppModel) {
+        // The gateways load with the app; when they couldn't be read, none counts as gone.
+        if app.storageError == nil {
+            ShareSuggestions.forgetGateways(notIn: Set(app.workspaces.keys))
+        }
+        for workspace in app.workspaces.values {
+            if workspace.bot.backend == nil {
+                ShareSuggestions.forgetMissing(
+                    gateway: workspace.id,
+                    present: [ShareSuggestionID.gatewayHandle(profileName: workspace.bot.profileName)]
+                )
+            } else if let roster = workspace.roster, roster.hasLiveList, !roster.profiles.isEmpty {
+                ShareSuggestions.forgetMissing(gateway: workspace.id, present: Set(roster.visibleBots.map(\.name)))
+            }
+        }
     }
 
     /// Opens the Bot or chat a staged share names and stages it in that chat's composer, unsent.
@@ -181,6 +218,9 @@ final class ShareInbox {
         case .chat(let sessionKey):
             workspace.sidebarMode = .chats
             workspace.selection = .session(sessionKey)
+        case .gateway:
+            workspace.sidebarMode = .chats
+            workspace.startNewChat()
         }
 
         let loaded = await loadAttachments(for: share)

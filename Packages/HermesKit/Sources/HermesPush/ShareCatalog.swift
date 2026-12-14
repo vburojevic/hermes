@@ -26,13 +26,17 @@ public struct ShareDestination: Codable, Sendable, Hashable, Identifiable {
     public enum Kind: Codable, Sendable, Hashable {
         case bot(profile: String, sessionID: String?)
         case chat(sessionKey: String)
+        /// A gateway without Bot Mode, offered as one Bot: a share starts a new chat on it
+        /// (`docs/composer.md` §8.2). Its handle is in `botHandle`.
+        case gateway
     }
 
     public var id: String
     public var gatewayID: UUID
     public var gatewayName: String
-    /// The gateway's push installation id when known, used to match `INSendMessageIntent`
-    /// donations from `NotificationService`.
+    /// The gateway's push installation id when known. Suggestions name a Bot as
+    /// "<installationID>/<handle>" (older push donations) or "<gatewayID>/<handle>"
+    /// (`ShareSuggestionID`); `ShareCatalog` matches either.
     public var installationID: String?
     public var kind: Kind
     public var title: String
@@ -70,11 +74,16 @@ public struct ShareDestination: Codable, Sendable, Hashable, Identifiable {
             self.id = "\(gatewayID.uuidString)/bot/\(profile)"
         case .chat(let sessionKey):
             self.id = "\(gatewayID.uuidString)/chat/\(sessionKey)"
+        case .gateway:
+            self.id = "\(gatewayID.uuidString)/gateway"
         }
     }
 
     public var isBot: Bool {
-        if case .bot = kind { true } else { false }
+        switch kind {
+        case .bot, .gateway: true
+        case .chat: false
+        }
     }
 
     /// Whether this destination can accept all attachments in `requirements`.
@@ -241,19 +250,21 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
         intentCustomIdentifier: String?,
         conversationIdentifier: String?
     ) -> ShareDestination? {
-        // `NotificationService` sets `customIdentifier` to "<installationID>/<handle>".
-        if let custom = intentCustomIdentifier, let slash = custom.firstIndex(of: "/") {
-            let installation = String(custom[..<slash])
-            let handle = String(custom[custom.index(after: slash)...]).lowercased()
-            if !handle.isEmpty {
-                if !installation.isEmpty, let exact = candidates.first(where: {
-                    $0.installationID == installation && Self.matchesHandle($0, handle)
-                }) {
-                    return exact
-                }
-                if let byHandle = candidates.first(where: { Self.matchesHandle($0, handle) }) {
-                    return byHandle
-                }
+        // A suggestion names its Bot as "<gateway>/<handle>": the gateway is the app's id for it
+        // (`ShareSuggestionID`) or, from older push donations, its push installation id. A gateway
+        // this catalog knows scopes the match to it, so two gateways' "default" never cross. So
+        // does the app's id of a gateway that's gone: its Bot matches nothing rather than another's.
+        for (identifier, fallsBackToHandle) in [(intentCustomIdentifier, true), (conversationIdentifier, false)] {
+            guard let identifier, let slash = identifier.firstIndex(of: "/") else { continue }
+            let prefix = String(identifier[..<slash])
+            let handle = String(identifier[identifier.index(after: slash)...]).lowercased()
+            guard !handle.isEmpty else { continue }
+            if ShareSuggestionID.parse(identifier) != nil
+                || (!prefix.isEmpty && destinations.contains(where: { Self.isGateway($0, prefix) })) {
+                return candidates.first { Self.isGateway($0, prefix) && Self.matchesHandle($0, handle) }
+            }
+            if fallsBackToHandle, let byHandle = candidates.first(where: { Self.matchesHandle($0, handle) }) {
+                return byHandle
             }
         }
         if let handle = intentHandle?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !handle.isEmpty {
@@ -271,12 +282,19 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
                 case .chat(let key):
                     guard !key.isEmpty else { return false }
                     return key == conversation || conversation.hasSuffix(":\(key)")
+                case .gateway:
+                    return false
                 }
             }) {
                 return bySession
             }
         }
         return nil
+    }
+
+    private static func isGateway(_ destination: ShareDestination, _ prefix: String) -> Bool {
+        destination.installationID == prefix
+            || destination.gatewayID.uuidString.caseInsensitiveCompare(prefix) == .orderedSame
     }
 
     private static func matchesHandle(_ destination: ShareDestination, _ handle: String) -> Bool {

@@ -574,6 +574,8 @@ private struct ShareDestinationsSection: View {
             line = "Starts a new chat with \(destination.title) on \(destination.gatewayName)"
         case .chat:
             line = "Goes to \(destination.title) on \(destination.gatewayName)"
+        case .gateway:
+            line = "Starts a new chat on \(destination.gatewayName)"
         }
         if destination.id == model.suggested?.id {
             return line + ", the chat you picked in the share sheet."
@@ -832,7 +834,7 @@ private enum ShareRowCopy {
         switch destination.kind {
         case .bot(_, let sessionID) where sessionID?.isEmpty == false:
             return "Bot chat · \(destination.gatewayName)"
-        case .bot:
+        case .bot, .gateway:
             return "New chat · \(destination.gatewayName)"
         case .chat:
             guard let date = destination.updatedAt else { return destination.gatewayName }
@@ -847,7 +849,7 @@ private enum ShareRowCopy {
         switch destination.kind {
         case .bot(_, let sessionID) where sessionID?.isEmpty == false:
             return "\(destination.title), Bot chat on \(destination.gatewayName)"
-        case .bot:
+        case .bot, .gateway:
             return "\(destination.title), new chat on \(destination.gatewayName)"
         case .chat:
             return "\(destination.title), chat on \(destination.gatewayName)"
