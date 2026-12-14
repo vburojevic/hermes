@@ -84,6 +84,19 @@ nonisolated final class NotificationService: UNNotificationServiceExtension, @un
         if let gateway {
             notice.nameBot(chats: shared.botChats(gateway: gateway.appID), names: shared.botNames(gateway: gateway.appID))
         }
+        if let gateway, notice.kind == .reply, notice.roomID == nil, let profile = notice.profile,
+           let chat = notice.sessionID ?? notice.chatID,
+           shared.botChats(gateway: gateway.appID)[chat] == profile,
+           let target = BotWidget.Target(gatewayID: gateway.appID, profile: profile),
+           BotWidgetDirectoryStore(defaults: shared.defaults).read().bot(target) != nil {
+            let store = BotWidgetReplyStore(defaults: shared.defaults)
+            let showDetails = shared.preferences.showDetails
+            let before = store.read(target: target, showDetails: showDetails)
+            store.write(notice.body, at: notice.sentAt ?? .now, target: target, writer: .notification, showDetails: showDetails)
+            if before != store.read(target: target, showDetails: showDetails) {
+                await BotWidgetReload.matching(target)
+            }
+        }
         let presentation = NoticePresentation(
             notice, gatewayName: gateway?.name, slot: gateway?.slot,
             showDetails: shared.preferences.showDetails
