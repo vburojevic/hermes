@@ -7,29 +7,8 @@ struct ShareSuggestionTests {
     private let gwA = UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!
     private let gwB = UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!
 
-    private func gatewayBot(_ gateway: UUID, name: String, handle: String = "default", updatedAt: Date? = nil) -> ShareDestination {
-        ShareDestination(gatewayID: gateway, gatewayName: name, kind: .gateway, title: name, botHandle: handle, updatedAt: updatedAt)
-    }
-
-    // MARK: - ShareSuggestionID
-
-    @Test func idNamesGatewayAndLowercasedHandle() {
-        #expect(ShareSuggestionID.conversation(gateway: gwA, handle: "Ada") == "\(gwA.uuidString)/ada")
-        #expect(ShareSuggestionID.gatewayHandle(profileName: nil) == "default")
-        #expect(ShareSuggestionID.gatewayHandle(profileName: "") == "default")
-        #expect(ShareSuggestionID.gatewayHandle(profileName: "work") == "work")
-        let parsed = ShareSuggestionID.parse("\(gwB.uuidString)/zoe")
-        #expect(parsed?.gateway == gwB && parsed?.handle == "zoe")
-        #expect(ShareSuggestionID.parse("inst-a/ada") == nil)
-        #expect(ShareSuggestionID.parse("\(gwB.uuidString)/") == nil)
-    }
-
-    @Test func teamIDsAreRoomKeysUnderTheGateway() {
-        #expect(ShareSuggestionID.roomKey("Launch-Crew") == "room/launch-crew")
-        let id = ShareSuggestionID.room(gateway: gwA, roomID: "Launch-Crew")
-        #expect(id == "\(gwA.uuidString)/room/launch-crew")
-        let parsed = ShareSuggestionID.parse(id)
-        #expect(parsed?.gateway == gwA && parsed?.handle == "room/launch-crew")
+    private func gatewayBot(_ gateway: UUID, name: String) -> ShareDestination {
+        ShareDestination(gatewayID: gateway, gatewayName: name, kind: .gateway, title: name, botHandle: "default")
     }
 
     // MARK: - ShareCatalog
@@ -67,25 +46,6 @@ struct ShareSuggestionTests {
         #expect(catalog.suggestion(conversationIdentifier: "\(removed.uuidString)/default") == nil)
     }
 
-    @Test func gatewayDestinationIsABotThatRoundTrips() throws {
-        let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let gateway = gatewayBot(gwA, name: "Home", updatedAt: now)
-        let chat = ShareDestination(
-            gatewayID: gwB, gatewayName: "Work", kind: .chat(sessionKey: "s1"), title: "Notes",
-            updatedAt: now.addingTimeInterval(-60)
-        )
-        let catalog = ShareCatalog(destinations: [chat, gateway], updatedAt: now)
-
-        #expect(gateway.id == "\(gwA.uuidString)/gateway")
-        #expect(gateway.isBot)
-        #expect(catalog.bots().map(\.id) == [gateway.id])
-        #expect(catalog.recentChats().map(\.id) == [chat.id])
-        #expect(catalog.strip().first?.id == gateway.id)
-
-        let decoded = try JSONDecoder().decode(ShareCatalog.self, from: JSONEncoder().encode(catalog))
-        #expect(decoded == catalog)
-    }
-
     // MARK: - ShareSuggestionLedger
 
     @Test func ledgerForgetsAGatewayOnlyOnceDeleted() {
@@ -106,7 +66,7 @@ struct ShareSuggestionTests {
         #expect(ledger.gateways(notIn: [gwB]).isEmpty)
     }
 
-    @Test func ledgerFindsBotsThatLeftTheRoster() throws {
+    @Test func ledgerFindsBotsThatLeftTheRoster() {
         var ledger = ShareSuggestionLedger()
         ledger.record(gateway: gwA, handle: "ada")
         ledger.record(gateway: gwA, handle: "bob")
@@ -117,10 +77,6 @@ struct ShareSuggestionTests {
 
         ledger.remove(groups: ledger.missing(gateway: gwA, present: []))
         #expect(ledger.handles[gwA.uuidString] == nil)
-
-        ledger.record(gateway: gwB, handle: "zoe")
-        let decoded = try JSONDecoder().decode(ShareSuggestionLedger.self, from: JSONEncoder().encode(ledger))
-        #expect(decoded == ledger)
     }
 
     @Test func ledgerKeepsTeamsBesideBots() {

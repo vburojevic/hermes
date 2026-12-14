@@ -96,13 +96,11 @@ public struct ShareDestination: Codable, Sendable, Hashable, Identifiable {
         }
     }
 
-    /// Whether this destination can accept all attachments in `requirements`. A team takes text
-    /// and links only.
+    /// Whether this destination can accept all attachments in `requirements`.
     public func accepts(_ requirements: ShareContentRequirements) -> Bool {
         unavailableReason(for: requirements) == nil
     }
 
-    /// Why this destination can't take what is shared, or nil when it can.
     func unavailableReason(for requirements: ShareContentRequirements) -> ShareUnavailableReason? {
         if isRoom, requirements.hasImages || requirements.hasBinaryFiles || requirements.hasTextFiles { return .textOnly }
         if requirements.hasImages, !supportsImages { return .cantReadPhotos }
@@ -192,7 +190,6 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
             .sorted(by: newestThenPreferred)
     }
 
-    /// Newest first (no time last), then the preferred gateway's, then by title.
     private func newestThenPreferred(_ lhs: ShareDestination, _ rhs: ShareDestination) -> Bool {
         let lhsDate = lhs.updatedAt ?? .distantPast
         let rhsDate = rhs.updatedAt ?? .distantPast

@@ -277,7 +277,6 @@ enum PushResponder {
                     "payload": .object(["text": .string(text), "thread_id": .string("main")]),
                 ])
             }
-            // A reply is a message the person sent the team (§8.7).
             if let roster = workspace.roster, let team = roster.groupRooms.room(room) {
                 ShareSuggestions.sent(toRoom: team, in: roster)
             }
@@ -298,7 +297,6 @@ enum PushResponder {
                 let reply = PromptSubmitContract(sessionID: try await resume(), text: text, queued: false, profile: profile)
                 return try await PromptSubmitContract.submittingOnce(reply, send: submit, resume: resume)
             })
-            // A reply is a message the person sent the Bot (`docs/composer.md` §8.7).
             if let roster = workspace.roster { ShareSuggestions.sent(toBot: profile, in: roster) }
             return
         }

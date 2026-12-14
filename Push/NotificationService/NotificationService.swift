@@ -178,10 +178,7 @@ nonisolated final class NotificationService: UNNotificationServiceExtension, @un
             // No face file yet (the app draws them) leaves the system's initials: nothing to report.
             image = INImage(imageData: data)
         }
-        // A Bot's reply in its own chat carries the Bot's suggestion id (`docs/composer.md` §8.7), so
-        // the share sheet shows one suggestion per Bot, however it was donated, and removing the Bot
-        // removes it. A room's message carries its team's id the same way, so each team is one
-        // suggestion; its sender keeps the id it had.
+        // The same id the app donates (`docs/composer.md` §8.7), so each Bot or team is one suggestion.
         var suggestion: (id: String, key: String)?
         var roomPictureURL: URL?
         if let gateway {

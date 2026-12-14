@@ -8,17 +8,8 @@ import Intents
 
 /// Bots and Bot teams in the iOS share sheet's suggestions row (`docs/composer.md` §8.7).
 ///
-/// A message the person sends to a Bot donates one outgoing `INSendMessageIntent` naming that Bot
-/// (`ShareSuggestionID`), never what they wrote; a message to a team donates the team as a group
-/// conversation with its members and its picture. iOS ranks the row from those donations; tapping a suggestion
-/// opens the Share Extension with the Bot or team picked (`ShareCatalog.suggestion`). The Bots and
-/// teams donated, here and by the Notification Service, are kept in `PushShared.shareSuggestions`,
-/// so their suggestions are deleted when the gateway goes, the Bot leaves its roster or the team
-/// is disbanded (`ShareInbox.syncCatalog`).
-///
 /// Donations and deletions run one at a time in the order asked, so a deletion never races a
-/// donation of the same Bot, and none of it ever holds up a send. The Share Extension is iOS
-/// only, so on the Mac every call does nothing.
+/// donation of the same Bot. On the Mac every call does nothing.
 @MainActor
 enum ShareSuggestions {
     private static let log = Logger(subsystem: "co.caffeinatedcode.hermes", category: "share")
@@ -83,7 +74,6 @@ enum ShareSuggestions {
         #endif
     }
 
-    /// The person sent a message to `handle` on `gateway`, shown as `title`.
     private static func donate(gateway: UUID, handle: String, title: String) {
         #if os(iOS)
         let id = ShareSuggestionID.conversation(gateway: gateway, handle: handle)
@@ -108,8 +98,6 @@ enum ShareSuggestions {
     }
 
     #if os(iOS)
-    /// Records `key` (a Bot's handle or a team's room key) under `gateway` and donates what
-    /// `build` makes, in line.
     private static func donate(gateway: UUID, key: String, build: @escaping @MainActor () async -> INInteraction) {
         // Recorded before it's queued: a deletion asked for while it waits then finds it, and a
         // donation the ledger doesn't know could never be deleted.
@@ -129,12 +117,10 @@ enum ShareSuggestions {
     }
     #endif
 
-    /// Deletes every suggestion donated on `gateway` (it was removed).
     static func forget(gateway: UUID) {
         delete { $0.groups(gateway: gateway) }
     }
 
-    /// Deletes the suggestions on gateways the app no longer has.
     static func forgetGateways(notIn known: Set<UUID>) {
         delete { ledger in ledger.gateways(notIn: known).flatMap { ledger.groups(gateway: $0) } }
     }

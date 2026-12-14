@@ -570,7 +570,6 @@ private struct ShareDestinationsSection: View {
                         ShareMoreRow { openPicker() }
                     }
                 } else {
-                    // More stays in sight at the end, however many tiles scroll beside it.
                     HStack(alignment: .top, spacing: 4) {
                         ScrollViewReader { proxy in
                             ScrollView(.horizontal, showsIndicators: false) {
@@ -591,7 +590,6 @@ private struct ShareDestinationsSection: View {
                                 .padding(.leading, 12)
                                 .padding(.vertical, 14)
                             }
-                            // The picked tile is always in sight, even past the first few or picked in Send to.
                             .onAppear { proxy.scrollTo(model.selectedID) }
                             .onChange(of: model.selectedID) { _, id in
                                 withAnimation(reduceMotion ? nil : .smooth) { proxy.scrollTo(id) }

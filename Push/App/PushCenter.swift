@@ -1532,10 +1532,8 @@ final class PushCenter {
         #endif
     }
 
-    /// Saves each listed team's picture (`GroupAvatar`'s layout, as the inbox shows it at rest) where the
-    /// extensions find it: the share sheet, and the team's donations and notices. It runs on every
-    /// pass but touches the disk only when a team, its faces or the list's completeness change, or
-    /// 10 min on (a deleted file); then a team is drawn again when its faces changed or its file is missing.
+    /// Saves each listed team's picture for the share sheet and the team's donations and notices.
+    /// Touches the disk only when a team, its faces or the list's completeness change, or every 10 min.
     func renderRoomFaces(for workspace: BotWorkspace) {
         #if os(iOS)
         // An empty roster (still loading) knows no member: nothing to draw or delete yet.
@@ -1562,7 +1560,6 @@ final class PushCenter {
         var signatures = stored
         for team in teams {
             guard let url = shared.roomFaceURL(gateway: workspace.id, room: team.id) else { continue }
-            // No known member: no file, and the sheet keeps its glyph.
             guard let front = team.shown.first else {
                 signatures[team.id] = nil
                 if FileManager.default.fileExists(atPath: url.path) { try? FileManager.default.removeItem(at: url) }
@@ -1600,7 +1597,6 @@ final class PushCenter {
             }
         }
         if signatures != stored { shared.setRoomFaceSignatures(signatures, gateway: workspace.id) }
-        // A team left for later keeps the next pass on the disk.
         roomFacesState[workspace.id] = handled ? state : nil
         #endif
     }

@@ -80,7 +80,6 @@ final class ShareInbox {
 
             let live = workspace.sessions.filter { !$0.archived }
             let recent = live.prefix(25)
-            // A gateway without Bot Mode is one Bot: a share starts a new chat on it (§8.2).
             if workspace.bot.backend == nil {
                 destinations.append(ShareDestination(
                     gatewayID: workspace.id,
@@ -95,7 +94,6 @@ final class ShareInbox {
                     isPrimaryBot: false
                 ))
             } else {
-                // A Bot Mode gateway offers a new chat and its teams besides its Bots (§8.2).
                 destinations.append(ShareDestination(
                     gatewayID: workspace.id,
                     gatewayName: gatewayName,
@@ -155,11 +153,8 @@ final class ShareInbox {
         store.saveCatalog(ShareCatalog(destinations: destinations, preferredGatewayID: preferred))
     }
 
-    /// Deletes share suggestions for Bots and teams that are gone (§8.7): every gateway no longer in
-    /// the app, and on each gateway the Bots it no longer offers and, once its room list is known
-    /// whole, the teams it no longer has. A Bot Mode roster only counts once its
-    /// live list arrived with any Bot at all, so a reconnect or a failed read deletes nothing; a
-    /// roster whose Bots are all hidden offers none.
+    /// Deletes share suggestions for Bots and teams that are gone (§8.7). A Bot Mode roster counts
+    /// only once its live list arrived with any Bot, so a reconnect or a failed read deletes nothing.
     private func reconcileSuggestions(in app: AppModel) {
         // The gateways load with the app; when they couldn't be read, none counts as gone.
         if app.storageError == nil {
@@ -258,7 +253,6 @@ final class ShareInbox {
 
         let loading = {
             if (workspace.roster.map { !$0.hasLiveList } == true) || !workspace.hasFetchedSessions { return true }
-            // A team opens once the gateway's rooms are listed.
             if case .room = share.destination.kind, workspace.roster?.groupRooms.hasListed != true { return true }
             return false
         }

@@ -701,8 +701,6 @@ final class GroupChatModel {
 
     // MARK: Actions
 
-    /// Adds shared text to the composer, unsent, after anything already typed (`docs/composer.md`
-    /// §8.4), as `ConversationModel.receiveShared` does. Group chats carry text only.
     func receiveShared(text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }

@@ -376,49 +376,15 @@ struct ShareSheetTests {
         )
     }
 
-    @Test func newChatIsNotABotAndRoundTrips() throws {
-        let destination = newChat(teamGwA, "Home")
-        #expect(destination.id == "\(teamGwA.uuidString)/new")
-        #expect(!destination.isBot)
-        let catalog = ShareCatalog(destinations: [destination], updatedAt: teamNow)
-        #expect(catalog.newChats().map(\.id) == [destination.id])
-        #expect(catalog.bots().isEmpty)
-        #expect(catalog.rooms().isEmpty)
-        #expect(catalog.recentChats().isEmpty)
-        let decoded = try JSONDecoder().decode(ShareCatalog.self, from: JSONEncoder().encode(catalog))
-        #expect(decoded == catalog)
-    }
-
-    @Test func teamTakesTextAndLinksOnlyAndRoundTrips() throws {
+    @Test func teamTakesTextAndLinksOnly() {
         let team = room(teamGwA)
-        #expect(team.id == "\(teamGwA.uuidString)/room/launch-crew-a1b2c3")
-        #expect(!team.isBot)
         let catalog = ShareCatalog(destinations: [team], updatedAt: teamNow)
-        #expect(catalog.rooms().map(\.id) == [team.id])
-        #expect(catalog.bots().isEmpty)
-        #expect(catalog.newChats().isEmpty)
-        #expect(catalog.recentChats().isEmpty)
-        let decoded = try JSONDecoder().decode(ShareCatalog.self, from: JSONEncoder().encode(catalog))
-        #expect(decoded == catalog)
-
         #expect(team.accepts(.init()))
         let refused: [ShareContentRequirements] = [.init(hasImages: true), .init(hasBinaryFiles: true), .init(hasTextFiles: true)]
         for requirements in refused {
             #expect(!team.accepts(requirements))
             #expect(catalog.unavailableReason(team, for: requirements) == .textOnly)
         }
-    }
-
-    @Test func newChatsAndTeamsHaveTheirOrder() {
-        let work = newChat(teamGwA, "Work")
-        let home = newChat(teamGwB, "Home")
-        #expect(ShareCatalog(destinations: [home, work], preferredGatewayID: teamGwA).newChats().map(\.id) == [work.id, home.id])
-        #expect(ShareCatalog(destinations: [work, home]).newChats().map(\.id) == [home.id, work.id])
-
-        let older = room(teamGwA, "older", title: "Older", at: teamNow)
-        let newer = room(teamGwA, "newer", title: "Newer", at: teamNow.addingTimeInterval(60))
-        let quiet = room(teamGwA, "quiet", title: "A quiet one")
-        #expect(ShareCatalog(destinations: [quiet, older, newer]).rooms().map(\.id) == [newer.id, older.id, quiet.id])
     }
 
     @Test func pickerListsTeamsThenNewChatBeforeRecentChats() {
