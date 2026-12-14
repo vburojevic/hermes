@@ -289,7 +289,7 @@ final class BotWorkspace: Identifiable {
     /// A row picked in the sidebar: the row that is already selected shows its screen again.
     func pick(_ item: SidebarItem?) {
         if detailPass.pick(item, current: selection) { selection = item }
-        navigation.show()
+        navigation.showPickedItem()
     }
 
     /// "Message <Bot>" from the Home Screen (`docs/bots-groups-skills.md` §1.1): the Bot's chat,

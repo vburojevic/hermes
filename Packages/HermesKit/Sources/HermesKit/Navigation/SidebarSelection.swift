@@ -199,6 +199,12 @@ public struct CompactNavigation: Equatable, Sendable {
         if let home = homeUnderList, parentProject != home { homeUnderList = nil }
     }
 
+    /// A pick starts outside the project even when the item is already selected.
+    public mutating func showPickedItem() {
+        parentProject = nil
+        show()
+    }
+
     /// A collapsed window went back from a chat or a Board to the project's home under it.
     public mutating func poppedToProject(_ projectID: String) {
         homeUnderList = projectID
