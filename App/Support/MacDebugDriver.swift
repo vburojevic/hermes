@@ -36,7 +36,8 @@ import HermesPush
 /// one. `stopnotifications gateway <name>` does what Stop Notifications on that gateway's
 /// notification page does once confirmed, `setup gateway <name>` what Set Up… on its row does, and
 /// `checkagain gateway <name>` what Check Again on its row does, for a gateway on this Mac only;
-/// `push` logs each gateway's notification state, the badge's count and the Dock's label. `look
+/// `push` logs each gateway's notification state, the badge's count and the Dock's label;
+/// `shares` publishes the Share menu's destinations and stages the shares waiting for Hermes. `look
 /// light|dark|system` sets the app's appearance for the run, without touching the Appearance
 /// setting. Each step logs `HERMES_MAC_DRIVE` with its result and the Settings window's title,
 /// which is the page it shows, to `-HERMES_MAC_DRIVE_LOG <file>` too when it's given.
@@ -163,6 +164,11 @@ enum MacDebugDriver {
                 result = checkAgain(argument, in: app)
             case "push":
                 result = pushState(in: app)
+            case "shares":
+                // What Hermes does with the Share menu's folder as it resigns and becomes active:
+                // publishes the destinations, then stages any share waiting there (composer.md §8.6).
+                ShareInbox.shared.syncCatalog(from: app)
+                ShareInbox.shared.drainPending(in: app)
             case "look":
                 result = look(argument)
             default:

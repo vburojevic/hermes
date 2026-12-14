@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS)
+import Security
+#endif
 
 /// One image or file copied into the App Group container by the Share Extension.
 public struct StagedShareAttachment: Codable, Sendable, Equatable, Identifiable {
@@ -59,8 +62,48 @@ public struct StagedShare: Codable, Sendable, Equatable, Identifiable {
 }
 
 /// Persists `ShareCatalog` and staged shares in the App Group shared with the Share Extension.
+///
+/// On iPhone and iPad the catalog lives in the App Group's defaults. On the Mac the app is not
+/// sandboxed, so its suite defaults are not the extension's: there the catalog and the last pick
+/// are files in the Shares folder of the group container instead (`docs/composer.md` §8.6).
 public final class ShareStore: @unchecked Sendable {
+    #if os(macOS)
+    public static let current: ShareStore = {
+        if let group = Bundle.main.object(forInfoDictionaryKey: shareAppGroupInfoKey) as? String,
+           canUseAppGroup(group, signingTeamID: ownSigningTeamID()),
+           let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) {
+            return ShareStore(directory: container.appending(path: sharesFolder, directoryHint: .isDirectory))
+        }
+        return ShareStore(shared: .current)
+    }()
+
+    /// The team in this process's own code signature; nil for an ad-hoc signed build.
+    private static func ownSigningTeamID() -> String? {
+        var code: SecCode?
+        var staticCode: SecStaticCode?
+        var info: CFDictionary?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+              SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+              SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info)
+                == errSecSuccess,
+              let info = info as? [String: Any]
+        else { return nil }
+        return info[kSecCodeInfoTeamIdentifier as String] as? String
+    }
+    #else
     public static let current = ShareStore(shared: .current)
+    #endif
+
+    /// The Info.plist key that names the Mac app's and Mac Share extension's App Group.
+    public static let shareAppGroupInfoKey = "HermesShareAppGroup"
+
+    /// Whether a Mac build may use its team-prefixed App Group: only when its signature carries
+    /// that team. macOS protects a group container from a build without one (an ad-hoc Debug
+    /// build), so such a build stays off it and keeps no catalog (`docs/composer.md` §8.6).
+    public static func canUseAppGroup(_ group: String, signingTeamID: String?) -> Bool {
+        guard let signingTeamID, !signingTeamID.isEmpty else { return false }
+        return group.hasPrefix(signingTeamID + ".") && group.count > signingTeamID.count + 1
+    }
 
     /// Shares left unclaimed longer than this are cleaned up automatically.
     public static let maxShareAge: TimeInterval = 7 * 86_400
@@ -69,8 +112,11 @@ public final class ShareStore: @unchecked Sendable {
     private static let lastPickedKey = "share.lastPicked"
     private static let sharesFolder = "Shares"
     private static let manifestFilename = "share.json"
+    private static let catalogFilename = "catalog.json"
+    private static let lastPickedFilename = "last-picked.txt"
 
-    private let defaults: UserDefaults
+    /// Nil when the store keeps everything in files in `baseDirectory` (the Mac).
+    private let defaults: UserDefaults?
     private let baseDirectory: URL?
     private let fileManager: FileManager
 
@@ -87,10 +133,18 @@ public final class ShareStore: @unchecked Sendable {
         self.fileManager = fileManager
     }
 
+    /// A store kept entirely in `directory`, catalog included, so two processes that share only a
+    /// folder (the Mac app and its Share extension) see the same catalog and shares.
+    public init(directory: URL, fileManager: FileManager = .default) {
+        self.defaults = nil
+        self.baseDirectory = directory
+        self.fileManager = fileManager
+    }
+
     // MARK: Catalog
 
     public func catalog() -> ShareCatalog {
-        guard let data = defaults.data(forKey: Self.catalogKey),
+        guard let data = defaults.map({ $0.data(forKey: Self.catalogKey) }) ?? readFile(Self.catalogFilename),
               let decoded = try? JSONDecoder().decode(ShareCatalog.self, from: data)
         else { return ShareCatalog() }
         return decoded
@@ -98,14 +152,40 @@ public final class ShareStore: @unchecked Sendable {
 
     public func saveCatalog(_ catalog: ShareCatalog) {
         guard let data = try? JSONEncoder().encode(catalog) else { return }
-        defaults.set(data, forKey: Self.catalogKey)
+        if let defaults {
+            defaults.set(data, forKey: Self.catalogKey)
+        } else {
+            writeFile(Self.catalogFilename, data: data)
+        }
     }
 
     /// The id of the Bot or chat last opened from the share sheet, its default next time
     /// (`docs/composer.md` §8.2).
     public var lastPickedDestinationID: String? {
-        get { defaults.string(forKey: Self.lastPickedKey) }
-        set { defaults.set(newValue, forKey: Self.lastPickedKey) }
+        get {
+            if let defaults { return defaults.string(forKey: Self.lastPickedKey) }
+            return readFile(Self.lastPickedFilename).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        set {
+            if let defaults {
+                defaults.set(newValue, forKey: Self.lastPickedKey)
+            } else if let newValue {
+                writeFile(Self.lastPickedFilename, data: Data(newValue.utf8))
+            } else if let baseDirectory {
+                try? fileManager.removeItem(at: baseDirectory.appending(path: Self.lastPickedFilename))
+            }
+        }
+    }
+
+    private func readFile(_ name: String) -> Data? {
+        guard let baseDirectory else { return nil }
+        return try? Data(contentsOf: baseDirectory.appending(path: name))
+    }
+
+    private func writeFile(_ name: String, data: Data) {
+        guard let baseDirectory else { return }
+        try? fileManager.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        try? data.write(to: baseDirectory.appending(path: name), options: .atomic)
     }
 
     // MARK: Staged shares

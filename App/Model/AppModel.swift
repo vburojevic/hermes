@@ -791,6 +791,15 @@ final class AppModel {
                 self?.retryUnreadBots()
                 for workspace in self?.shownWorkspaces ?? [] { workspace.cameToFront() }
                 self?.frontMoved()
+                // A share the Mac Share menu left while Hermes stayed open (`docs/composer.md` §8.6).
+                if let self { ShareInbox.shared.drainPending(in: self) }
+            }
+        }
+        // The person shares from Finder or another app, so the Mac Share menu's destinations are
+        // brought up to date as Hermes goes behind them (`docs/composer.md` §8.6).
+        center.addObserver(forName: NSApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if let self { ShareInbox.shared.syncCatalog(from: self) }
             }
         }
         // Behind other apps or a locked screen nobody reads the open chat (`BotRoster.isInFront`).

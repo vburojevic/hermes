@@ -2,8 +2,8 @@ import Foundation
 import HermesKit
 import HermesPush
 
-/// Bridges the iOS Share Extension (and the "Send to Bot" shortcut) with the main app
-/// (`docs/composer.md` §8).
+/// Bridges the Share extensions on iPhone, iPad and Mac (and the "Send to Bot" shortcut) with the
+/// main app (`docs/composer.md` §8).
 ///
 /// The app keeps the Share Extension's destination catalog up to date in the App Group
 /// (`syncCatalog`), and stages any share the person opened in Hermes (`deliver`, `drainPending`)
@@ -26,7 +26,19 @@ final class ShareInbox {
     /// active opens right away instead of waiting for the next activation.
     private weak var app: AppModel?
 
-    private init() {}
+    /// Where the catalog and staged shares live: the App Group the Share extension shares.
+    private let store: ShareStore
+
+    private init() {
+        #if DEBUG
+        // Proof runs point the app at a throwaway folder instead of a real group container.
+        if let path = UserDefaults.standard.string(forKey: "HERMES_SHARE_DIRECTORY"), !path.isEmpty {
+            store = ShareStore(directory: URL(filePath: path, directoryHint: .isDirectory))
+            return
+        }
+        #endif
+        store = .current
+    }
 
     /// Publishes the current gateways' Bots and recent chats into the App Group so the Share
     /// Extension can show a live destination picker without connecting to a gateway first.
@@ -94,13 +106,13 @@ final class ShareInbox {
         guard destinations != lastSyncedDestinations || preferred != lastPreferredGatewayID else { return }
         lastSyncedDestinations = destinations
         lastPreferredGatewayID = preferred
-        ShareStore.current.saveCatalog(ShareCatalog(destinations: destinations, preferredGatewayID: preferred))
+        store.saveCatalog(ShareCatalog(destinations: destinations, preferredGatewayID: preferred))
     }
 
     /// Opens the Bot or chat a staged share names and stages it in that chat's composer, unsent.
     func deliver(id: UUID, in app: AppModel, window: UUID? = nil) {
         guard !delivering.contains(id) else { return }
-        guard let share = ShareStore.current.load(id: id) else { return }
+        guard let share = store.load(id: id) else { return }
         delivering.insert(id)
         let previous = lastDelivery
         lastDelivery = Task { [weak self] in
@@ -114,7 +126,7 @@ final class ShareInbox {
     /// to Hermes on Open in Hermes) and any pending "Send to Bot" shortcut request.
     func drainPending(in app: AppModel) {
         self.app = app
-        for share in ShareStore.current.pendingShares() {
+        for share in store.pendingShares() {
             deliver(id: share.id, in: app)
         }
         if let shortcut = pendingShortcut {
@@ -160,9 +172,9 @@ final class ShareInbox {
 
     private func runDelivery(_ share: StagedShare, in app: AppModel, window: UUID?) async {
         // An earlier delivery in line may have staged this share already.
-        guard ShareStore.current.load(id: share.id) != nil else { return }
+        guard store.load(id: share.id) != nil else { return }
         guard let workspace = app.workspaces[share.destination.gatewayID] else {
-            ShareStore.current.remove(id: share.id)
+            store.remove(id: share.id)
             return
         }
         app.select(share.destination.gatewayID, in: window)
@@ -185,14 +197,14 @@ final class ShareInbox {
 
         let loaded = await loadAttachments(for: share)
         // Removed once read into memory, so a relaunch or a second link never stages it twice.
-        ShareStore.current.remove(id: share.id)
+        store.remove(id: share.id)
 
         workspace.currentConversation.receiveShared(text: share.composedText, images: loaded.images, files: loaded.files)
     }
 
     private func loadAttachments(for share: StagedShare) async -> (images: [ImageAttachment], files: [FileAttachment]) {
         let items: [(StagedShareAttachment, URL)] = share.attachments.compactMap { attachment in
-            guard let url = ShareStore.current.attachmentURL(for: attachment, shareID: share.id) else { return nil }
+            guard let url = store.attachmentURL(for: attachment, shareID: share.id) else { return nil }
             return (attachment, url)
         }
         let rawData: [(StagedShareAttachment, Data)] = await Task.detached(priority: .userInitiated) {
