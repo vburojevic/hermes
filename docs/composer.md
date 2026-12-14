@@ -288,8 +288,13 @@ links, text, photos, PDFs and other files; on the Mac, `HermesMacShare` puts it 
 - The app writes its Bots and recent chats to the App Group (`ShareInbox.syncCatalog`, saved as a
   `ShareCatalog`), so the sheet never connects to a gateway. Faces come from the App Group too:
   `PushCenter.renderFaces` draws them for every online gateway, push on or off.
+- A gateway without Bot Mode is one Bot (`ShareDestination.Kind.gateway`), named after the gateway,
+  shown with the Hermes mark in the sheet and initials in the people row: a share to it starts a new
+  chat there ("Starts a new chat on Home.").
 - **The strip** (`ShareCatalog.strip`): the chat the person tapped in the share sheet's
-  suggestions (an `INSendMessageIntent`, matched by `<installation>/<handle>`, handle or session),
+  suggestions (an `INSendMessageIntent`, matched by `<gateway>/<handle>` (§8.7) or the older
+  `<installation>/<handle>`, then handle or session; a gateway the catalog knows never matches
+  another gateway's Bot),
   then every Bot that can take what is shared, newest chat first, then the last chat picked here.
   More opens the picker.
 - **The default** (`defaultDestination`): the suggestion, then the last Bot or chat picked here
@@ -360,3 +365,34 @@ links, text, photos, PDFs and other files; on the Mac, `HermesMacShare` puts it 
   shows Set Up; `-HERMES_SHARE_DIRECTORY` covers the app side ([development.md](development.md)).
 - **Faces.** The push layer has no App Group on the Mac, so a Bot shows the Hermes mark on its circle
   instead of its face.
+
+### 8.7 Share suggestions
+
+On iPhone and iPad, Bots the person messages show in the system share sheet's suggestions row, so a
+share goes to a Bot in one tap. Code: `ShareSuggestions` (the app), `ShareSuggestionID` and
+`ShareSuggestionLedger` (`HermesPush`).
+
+- **What donates:** each message the person sends to a Bot donates one outgoing
+  `INSendMessageIntent` naming that Bot: typed, voice, queued and held messages, steers and
+  redirects (`ConversationModel.start`, `holdForNextTurn`, `steer`, `redirect`) and Reply… from a notification
+  (`PushResponder.reply`). In a Bot Chat that's its Bot while it's on the roster (a hidden Bot
+  donates nothing); on a gateway without Bot Mode, the gateway as its one Bot. Slash commands and
+  the first-run kickoff don't donate, and gateway chats in Bot Mode aren't Bots. A Bot's reply
+  notice (`NotificationService.communicate`) names the Bot the same way, so each Bot is one
+  suggestion however it was donated. A card's button answer
+  doesn't donate. Both record the Bot in `PushShared.shareSuggestions` (the App
+  Group) before donating, so the app can delete what either donated.
+- **What it carries:** the Bot's name, handle and face, and `<gateway-uuid>/<handle>`
+  (`ShareSuggestionID`, the app's own id for the gateway) as its custom identifier, conversation
+  and group. A message sent donates never what was written: its intent's content is empty. A
+  reply notice carries the notice's text as before, since the notification shows it.
+- **Removal:** `ShareInbox.syncCatalog` (each activation and push refresh) deletes the suggestions
+  of gateways the app no longer has (unless its gateways couldn't be read), and on each gateway
+  those of Bots it no longer offers. A Bot Mode roster counts only once its live list has arrived
+  with any Bot, hidden ones included, so a reconnect deletes nothing and hiding the last shown Bot
+  deletes its suggestion. A suggestion naming a gateway that's gone
+  picks no Bot in the sheet. Removing a gateway (`AppModel.removeBot`) deletes its suggestions at once. Deletions are
+  by group; a Bot stays in the ledger until its deletion succeeds, so a failure is retried.
+- **What iOS decides:** the row is ranked by iOS from these donations and the person's other
+  apps; a Bot may not appear even after messages, and the row isn't in the Simulator. Check it on
+  a device. Donations and deletions log under `co.caffeinatedcode.hermes`, category `share`.

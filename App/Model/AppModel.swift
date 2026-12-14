@@ -478,6 +478,7 @@ final class AppModel {
         let certificate = bots.first { $0.id == botID }?.access?.clientCertificate?.fingerprint
         updated.removeAll { $0.id == botID }
         try store.save(updated)
+        ShareSuggestions.forget(gateway: botID)
         try? store.removeAPIKey(for: botID)
         try? store.setBackendCredential(nil, for: botID)
         GatewayAccessRegistry.shared.forget(botID)
