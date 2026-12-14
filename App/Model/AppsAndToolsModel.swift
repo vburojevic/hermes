@@ -286,12 +286,9 @@ final class AppsAndToolsModel {
             await withTaskGroup(of: (String, Result<ConnectorToolList, any Error>).self) { group in
                 for row in rows where row.connected {
                     group.addTask {
-                        // Built first and returned once: at -O, Swift 6.4 drops the key from a tuple
-                        // returned both in a `do` that awaits and in its `catch` (swiftlang/swift#92698),
-                        // and the loop below then read a string nobody wrote, which crashed Skills.
-                        let list: Result<ConnectorToolList, any Error>
-                        do { list = .success(try await client.tools(of: row.connector)) } catch { list = .failure(error) }
-                        return (row.connector, list)
+                        // One return (`Result.awaiting`): a `do` and a `catch` that each returned the
+                        // tuple lost its key at -O, and Skills crashed reading it.
+                        (row.connector, await .awaiting { try await client.tools(of: row.connector) })
                     }
                 }
                 for await (slug, list) in group {

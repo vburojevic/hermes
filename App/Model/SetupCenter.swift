@@ -476,12 +476,10 @@ final class SetupCenter {
                 Task {
                     // Passwords (`docs/web.md` §3): an older Hermes answers "unknown method".
                     let sources: Result<[VaultSource], any Error>? = await self.read(.vault) {
-                        do {
-                            return .success(try await VaultClient(profile: profile) { method, params in
+                        await .awaiting {
+                            try await VaultClient(profile: profile) { method, params in
                                 try await roster.request(method, params, timeout: .seconds(20))
-                            }.sources())
-                        } catch {
-                            return .failure(error)
+                            }.sources()
                         }
                     }
                     switch sources {
@@ -505,11 +503,7 @@ final class SetupCenter {
                     // Read like the roster's poll does (`docs/bots-groups-skills.md` §2): a failed
                     // check is no answer, and an older Hermes's "unknown method" is one.
                     let read: Result<JSONValue, any Error> = await self.read(.groups) {
-                        do {
-                            return .success(try await roster.request("groups.capabilities", timeout: .seconds(20)))
-                        } catch {
-                            return .failure(error)
-                        }
+                        await .awaiting { try await roster.request("groups.capabilities", timeout: .seconds(20)) }
                     }
                     var groups = GroupRoomsAvailability()
                     groups.capabilitiesRead(read)

@@ -245,25 +245,31 @@ extension ConnectionCheck.Environment {
         var signIn: (@Sendable (Problem.Context) async -> Problem?)?
         if let apiKey, !apiKey.isEmpty {
             signIn = { context in
+                // One return, not one in the `do` and one in its `catch` (`Result.awaiting`).
+                let problem: Problem?
                 do {
                     _ = try await HermesClient(baseURL: url, apiKey: apiKey).capabilities()
-                    return nil
+                    problem = nil
                 } catch {
-                    return Problem.of(error, in: context)
+                    problem = Problem.of(error, in: context)
                 }
+                return problem
             }
         }
         return .live(
             answer: { context in
+                let problem: Problem?
                 do {
                     let health = try await HermesClient(baseURL: url, apiKey: "").health()
                     if let platform = health.platform, platform != "hermes-agent" {
-                        return Problem.notHermes(in: context, detail: nil)
+                        problem = Problem.notHermes(in: context, detail: nil)
+                    } else {
+                        problem = nil
                     }
-                    return nil
                 } catch {
-                    return Problem.of(error, in: context)
+                    problem = Problem.of(error, in: context)
                 }
+                return problem
             },
             signIn: signIn
         )
@@ -275,22 +281,27 @@ extension ConnectionCheck.Environment {
         var signIn: (@Sendable (Problem.Context) async -> Problem?)?
         if signsIn {
             signIn = { context in
+                // One return, not one in the `do` and one in its `catch` (`Result.awaiting`).
+                let problem: Problem?
                 do {
                     _ = try await client.recentSessions(limit: 1, profile: nil)
-                    return nil
+                    problem = nil
                 } catch {
-                    return Problem.of(error, in: context)
+                    problem = Problem.of(error, in: context)
                 }
+                return problem
             }
         }
         return .live(
             answer: { context in
+                let problem: Problem?
                 do {
                     _ = try await client.status()
-                    return nil
+                    problem = nil
                 } catch {
-                    return Problem.of(error, in: context)
+                    problem = Problem.of(error, in: context)
                 }
+                return problem
             },
             signIn: signIn
         )
