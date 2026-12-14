@@ -21,9 +21,12 @@ Fix the cause and release both again under a new build number, never one platfor
   iCloud key-value entitlement that keeps plugins hidden from Suggested in sync (docs/plugins.md
   §9.3). The share extension's is "Hermes Share App Store". Internal testers get every build
   automatically, and every build goes to the public beta too (§Public TestFlight below).
-- **Mac → a notarized DMG with Sparkle.** Developer ID signed (Sparkle's nested code re-signed
-  inside-out with the Hardened Runtime) with the "Hermes Developer ID" profile, which allows the
-  same iCloud key-value entitlement and is embedded in the app, notarized and stapled, then
+- **Mac → a notarized DMG with Sparkle.** Developer ID signed (Sparkle's nested code and the Share
+  extension re-signed inside-out with the Hardened Runtime) with the "Hermes Developer ID" profile,
+  which allows the same iCloud key-value entitlement and is embedded in the app. The Share extension
+  embeds its own "Hermes Share Developer ID" profile; both allow the team-prefixed App Group the
+  app and the extension share (docs/composer.md §8.6). The release checks both profiles and the
+  group's entitlements, then the app is notarized and stapled, then
   published with its `appcast.xml` as a release on
   [vburojevic/hermes-releases](https://github.com/vburojevic/hermes-releases). The app reads
   `…/releases/latest/download/appcast.xml`. That repository stays where it is: every Mac build has

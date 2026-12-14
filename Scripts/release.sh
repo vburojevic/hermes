@@ -68,8 +68,12 @@ IOS_PROFILES=(
   "$BUNDLE_ID.Widgets|Hermes Widgets App Store"
   "$BUNDLE_ID.Share|Hermes Share App Store"
 )
-# The Mac app's Developer ID profile, for the same iCloud key-value entitlement (project.yml, Release).
+# The Mac app's Developer ID profile, for the same iCloud key-value entitlement, and its Share
+# extension's (docs/composer.md §8.6); both allow the team-prefixed App Group the two share
+# (project.yml, Release).
 MAC_PROFILE="Hermes Developer ID"
+MAC_SHARE_PROFILE="Hermes Share Developer ID"
+MAC_SHARE_GROUP="$TEAM_ID.$BUNDLE_ID"
 PROFILES_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 INFISICAL_PROJECT="2afda67b-d54c-4256-808e-a6027fc22c15"
 ESCROW="/shared/apple/signing-caf73-20261005-e4rd77v8r4"
@@ -366,9 +370,10 @@ archive() { # <iOS|macOS>
   log "archive $1"
   # Both sign by hand with the escrowed identities, so no development certificate is ever minted:
   # iOS with project.yml's App Store profiles (push needs the production aps-environment), the Mac
-  # with Developer ID and project.yml's Developer ID profile (the iCloud key-value entitlement needs
-  # one), re-signed after export below. The profile stays set on the app target alone: given here,
-  # it would reach every target the archive builds, and not all of them can take a profile.
+  # with Developer ID and project.yml's Developer ID profiles (the iCloud key-value entitlement and
+  # the Share extension's App Group need them), re-signed after export below. Each profile stays set
+  # on its own target: given here, it would reach every target the archive builds, and not all of
+  # them can take a profile.
   local style=()
   [ "$1" = macOS ] && style=(CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=$DEVID_SHA")
   "${XCB[@]}" archive -project Hermes.xcodeproj -scheme Hermes -configuration Release \
@@ -484,10 +489,12 @@ fi
 
 # --- macOS → notarized DMG + Sparkle ---------------------------------------------------------------
 if [ $MAC = 1 ]; then
-  log "Developer ID profile"
+  log "Developer ID profiles"
   mkdir -p "$PROFILES_DIR"
   install_profile "$MAC_PROFILE" provisionprofile
   echo " → $BUNDLE_ID"
+  install_profile "$MAC_SHARE_PROFILE" provisionprofile
+  echo " → $BUNDLE_ID.Share"
   archive macOS
   log "export macOS (Developer ID)"
   cat > "$OUT/ExportOptions-macOS.plist" <<EOF
@@ -499,7 +506,10 @@ if [ $MAC = 1 ]; then
   <key>teamID</key><string>$TEAM_ID</string>
   <key>signingStyle</key><string>manual</string>
   <key>signingCertificate</key><string>$DEVID_SHA</string>
-  <key>provisioningProfiles</key><dict><key>$BUNDLE_ID</key><string>$MAC_PROFILE</string></dict>
+  <key>provisioningProfiles</key><dict>
+    <key>$BUNDLE_ID</key><string>$MAC_PROFILE</string>
+    <key>$BUNDLE_ID.Share</key><string>$MAC_SHARE_PROFILE</string>
+  </dict>
 </dict></plist>
 EOF
   "${XCB[@]}" -exportArchive -archivePath "$OUT/Hermes-macOS.xcarchive" -exportPath "$OUT/mac" \
@@ -518,21 +528,38 @@ EOF
     # bash 3.2 (macOS) treats an empty array as unbound under set -u, hence the +-expansion.
     codesign --force --options runtime --timestamp ${extra[@]+"${extra[@]}"} --sign "$DEVID_SHA" "$component"
   done
+  # The Share extension (docs/composer.md §8.6) goes before the app that seals it, keeping its own
+  # entitlements: the sandbox, read-only access to what was shared and the App Group.
+  SHARE_APPEX="$APP/Contents/PlugIns/HermesMacShare.appex"
+  [ -d "$SHARE_APPEX" ] || { echo "Hermes.app: no HermesMacShare.appex"; exit 1; }
+  [ "$(ls -d "$APP"/Contents/PlugIns/*.appex | wc -l | tr -d ' ')" = 1 ] || { echo "expected 1 Mac extension"; exit 1; }
+  codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$DEVID_SHA" "$SHARE_APPEX"
   codesign --force --options runtime --timestamp --preserve-metadata=entitlements,requirements,flags --sign "$DEVID_SHA" "$APP"
   codesign --verify --deep --strict "$APP"
+  embedded_profile() { # <bundle> <profile name> — the bundle embeds the Developer ID profile so named
+    local embedded
+    [ -f "$1/Contents/embedded.provisionprofile" ] || { echo "$(basename "$1"): no embedded.provisionprofile"; exit 1; }
+    embedded="$(security cms -D -i "$1/Contents/embedded.provisionprofile" 2>/dev/null | plutil -extract Name raw -o - - 2>/dev/null || true)"
+    [ "$embedded" = "$2" ] || { echo "$(basename "$1"): the embedded profile isn't \"$2\""; exit 1; }
+  }
   # Hidden plugins sync through iCloud key-value storage (docs/plugins.md §9.3): the re-signed app
   # keeps the entitlement, and embeds the Developer ID profile that allows it, or it won't launch.
-  [ -f "$APP/Contents/embedded.provisionprofile" ] || { echo "Hermes.app: no embedded.provisionprofile"; exit 1; }
-  embedded="$(security cms -D -i "$APP/Contents/embedded.provisionprofile" 2>/dev/null | plutil -extract Name raw -o - - 2>/dev/null || true)"
-  [ "$embedded" = "$MAC_PROFILE" ] || { echo "Hermes.app: the embedded profile isn't \"$MAC_PROFILE\""; exit 1; }
+  embedded_profile "$APP" "$MAC_PROFILE"
+  embedded_profile "$SHARE_APPEX" "$MAC_SHARE_PROFILE"
   expect "$APP" com.apple.developer.ubiquity-kvstore-identifier "$TEAM_ID.$BUNDLE_ID"
   # The microphone entitlement comes from a build setting (project.yml); it must survive the file.
   expect "$APP" com.apple.security.device.audio-input true
   echo "iCloud key-value entitlement ok (macOS, $MAC_PROFILE)"
+  # The app and its Share extension hand shares over through the team-prefixed App Group.
+  expect "$APP" com.apple.security.application-groups:0 "$MAC_SHARE_GROUP"
+  expect "$SHARE_APPEX" com.apple.security.application-groups:0 "$MAC_SHARE_GROUP"
+  expect "$SHARE_APPEX" com.apple.security.app-sandbox true
+  expect "$SHARE_APPEX" com.apple.security.files.user-selected.read-only true
+  echo "Share menu ok (macOS, $MAC_SHARE_PROFILE, App Group $MAC_SHARE_GROUP)"
   # The loader must find the embedded framework (the trap that once shipped dead DMGs).
   RPATHS="$(otool -l "$APP/Contents/MacOS/Hermes" | awk '/LC_RPATH/ {getline; getline; print $2}')"
   case "$RPATHS" in *"@executable_path/../Frameworks"*) ;; *) echo "missing @executable_path/../Frameworks rpath"; exit 1 ;; esac
-  for component in "$APP" "$SPARKLE" "$SV/XPCServices/Installer.xpc" "$SV/Autoupdate"; do
+  for component in "$APP" "$SHARE_APPEX" "$SPARKLE" "$SV/XPCServices/Installer.xpc" "$SV/Autoupdate"; do
     flags="$(codesign -dvv "$component" 2>&1 || true)"
     case "$flags" in *"runtime"*) ;; *) echo "no Hardened Runtime on $component"; exit 1 ;; esac
     case "$flags" in *"TeamIdentifier=$TEAM_ID"*) ;; *) echo "not signed by team $TEAM_ID: $component"; exit 1 ;; esac

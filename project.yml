@@ -164,8 +164,9 @@ targets:
           INFOPLIST_KEY_CFBundleDisplayName: Hermes
           ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
           # iOS releases sign by hand with the App Store profiles (Scripts/release.sh downloads them):
-          # the app and its three extensions each have one. The Mac signs by hand with Developer ID
-          # and its Developer ID profile, which carries the iCloud key-value entitlement.
+          # the app and its four extensions each have one. The Mac signs by hand with Developer ID
+          # and its Developer ID profile, which carries the iCloud key-value entitlement and the
+          # team-prefixed App Group the Share extension shares with it (composer.md §8.6).
           "CODE_SIGN_STYLE[sdk=iphoneos*]": Manual
           "CODE_SIGN_IDENTITY[sdk=iphoneos*]": Apple Distribution
           "PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]": Hermes App Store iCloud
@@ -173,10 +174,6 @@ targets:
           "CODE_SIGN_STYLE[sdk=macosx*]": Manual
           "CODE_SIGN_IDENTITY[sdk=macosx*]": Developer ID Application
           "PROVISIONING_PROFILE_SPECIFIER[sdk=macosx*]": Hermes Developer ID
-          # The Mac Share menu waits for its release signing (the extension's Developer ID profile
-          # and the App Group), so Release neither embeds it nor names the group (composer.md §8.6).
-          "HERMES_SHARE_APP_GROUP[sdk=macosx*]": ""
-          "EXCLUDED_SOURCE_FILE_NAMES[sdk=macosx*]": HermesMacShare.appex
           # Mac updates: the appcast rides along with each GitHub release; the EdDSA public key
           # pairs with Infisical prod /hermes/ci/SPARKLE_ED_PRIVATE_KEY (never rotate).
           HERMES_APPCAST_URL: https://github.com/vburojevic/hermes-releases/releases/latest/download/appcast.xml
@@ -344,9 +341,8 @@ targets:
           HERMES_URL_SCHEME: hermesapp
           CODE_SIGN_STYLE: Manual
           CODE_SIGN_IDENTITY: Developer ID Application
-          # Not embedded in Release yet (see the app's Release settings), so it builds without the
-          # App Group, which would need a profile.
-          CODE_SIGN_ENTITLEMENTS: ""
+          # Its own Developer ID profile allows the team-prefixed App Group (Scripts/release.sh).
+          PROVISIONING_PROFILE_SPECIFIER: Hermes Share Developer ID
           ENABLE_USER_SELECTED_FILES: readonly
 
   # UI tests against the mock gateway (docs/development.md): start Tools/mock-hermes/backend.py first.
