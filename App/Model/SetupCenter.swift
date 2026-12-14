@@ -112,6 +112,7 @@ final class SetupCenter {
         facts.access = workspace.bot.access
         if case .failed(let error) = workspace.connection { facts.accessRefusal = error.accessRefusal }
         if let projects = workspace.projects, projects.hasLoaded, !projects.isAvailable { facts.projectsMissing = true }
+        if workspace.roster?.chatsSupport == .unsupported { facts.botChatsMissing = true }
         return facts
     }
 
@@ -147,6 +148,7 @@ final class SetupCenter {
             GatewaySetup.checkpoints(facts),
             GatewaySetup.tasks(facts),
             GatewaySetup.projects(facts),
+            GatewaySetup.botChats(facts),
             GatewaySetup.board(facts),
             GatewaySetup.groupChats(facts),
             GatewaySetup.botReplies(facts),

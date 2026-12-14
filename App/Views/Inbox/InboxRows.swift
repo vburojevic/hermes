@@ -94,26 +94,48 @@ struct BotInboxRow: View {
         let draft = RowDraft.shown(roster.botConversations[bot.name].flatMap { $0.hasDraftText ? $0.draft : nil },
                                    key: key, open: unread.openKey)
         let lastLine = unread.lastLines[key]
-        let date = roster.rowTime(for: bot)
-        let mood = ActivityLine.faceMood(for: line, justReplied: workspace.activity.justReplied.contains(bot.name), muted: muted,
+        // The Bot's other chats roll into its row: the face works while any runs, their unread
+        // adds up, the hand shows for any that needs you, the time is the newest
+        // (`docs/bots-groups-skills.md` §1.2b).
+        let rollup = (roster.otherChats[bot.name] ?? []).isEmpty ? nil : roster.chatsRollup(
+            bot.name,
+            botChat: BotChatState(needsYou: line?.needsYou ?? false, running: line?.isLive ?? false, unread: badge, muted: muted),
+            botChatTime: roster.rowTime(for: bot)
+        )
+        let lead = line == nil ? rollup?.lead : nil
+        let leadLine = lead.flatMap { workspace.activity.line(for: BotChats.key(bot.name, chatID: $0.id)) }
+        let needsYou = rollup?.needsYou ?? (line?.needsYou ?? false)
+        let shownBadge = rollup?.unread ?? badge
+        let date = rollup?.time ?? roster.rowTime(for: bot)
+        let mood = ActivityLine.faceMood(for: line ?? leadLine, justReplied: workspace.activity.justReplied.contains(bot.name), muted: muted,
                                          otherwise: roster.faceMood(for: bot.name))
         HStack(spacing: 12) {
-            BotFace(appearance: roster.appearance(for: bot), size: InboxMetrics.faceSize, mood: mood, needsYou: line?.needsYou ?? false)
+            BotFace(appearance: roster.appearance(for: bot), size: InboxMetrics.faceSize, mood: mood, needsYou: needsYou)
                 .opacity(bot.meta.isHidden ? 0.75 : 1)
             InboxRowLayout(
                 title: bot.title,
                 date: date,
                 strong: true,
-                emphasizeTime: badge.isUnread || (line?.isLive ?? false),
+                emphasizeTime: shownBadge.isUnread || (line?.isLive ?? false) || (rollup?.running ?? false),
                 live: false,
                 routine: { if case .routine = line { true } else { false } }(),
                 muted: muted,
                 pinned: bot.meta.isPinned,
-                badge: badge,
-                needsYou: line?.needsYou ?? false
+                badge: shownBadge,
+                needsYou: needsYou
             ) {
                 if let line {
                     ActivityLineView(line: line)
+                } else if let lead, let leadLine {
+                    // "<chat title> · <what it's doing>" for the chat that needs you, else the running one.
+                    HStack(spacing: 0) {
+                        Text("\(lead.displayTitle) · ")
+                            .font(InboxMetrics.lineFont)
+                            .foregroundStyle(Theme.secondaryText)
+                            .lineLimit(1)
+                            .layoutPriority(-1)
+                        ActivityLineView(line: leadLine)
+                    }
                 } else if let draft {
                     RowPreview(prefix: String(localized: "Draft:"), prefixIsInk: true, text: LastLine.flatten(draft), bright: false)
                 } else if let lastLine {
@@ -124,7 +146,7 @@ struct BotInboxRow: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(ChatInboxRow.spoken(title: bot.title, badge: badge, muted: muted, pinned: bot.meta.isPinned, line: line,
+        .accessibilityLabel(ChatInboxRow.spoken(title: bot.title, badge: shownBadge, muted: muted, pinned: bot.meta.isPinned, line: line ?? leadLine,
                                                 date: date, preview: lastLine?.text ?? bot.preview))
     }
 }

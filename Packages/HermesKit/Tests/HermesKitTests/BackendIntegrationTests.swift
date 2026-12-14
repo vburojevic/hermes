@@ -556,6 +556,20 @@ struct BackendIntegrationTests {
         #expect(try await client.readMark(storedSessionID: chat.resolvedID, profile: bot.name).readUntil != nil)
     }
 
+    /// A Bot's other chat is renamed through its stored row, since the session authority has no
+    /// `session.title` (`docs/bots-groups-skills.md` §1.2b).
+    @Test func renamesAChatThroughItsStoredRow() async throws {
+        let (client, socket) = try await connect()
+        defer { Task { await socket.close() } }
+        let created = try await socket.request("session.create", ["profile": .string("researcher")])
+        let stored = try #require(created["stored_session_id"]?.stringValue)
+        try await client.setTitle("Speculative decoding intro", storedSessionID: stored, profile: "researcher")
+        #expect(try await client.sessionTitle(storedSessionID: stored, profile: "researcher") == "Speculative decoding intro")
+        await #expect(throws: BackendClient.Failure.self) {
+            try await client.setTitle("Nope", storedSessionID: "no-such-chat", profile: "researcher")
+        }
+    }
+
     @Test func badTokenIsRejected() async throws {
         let socket = GatewaySocket(url: URL(string: baseURL.absoluteString.replacingOccurrences(of: "http", with: "ws") + "/api/ws?token=wrong")!)
         await #expect(throws: (any Error).self) { try await socket.connect() }

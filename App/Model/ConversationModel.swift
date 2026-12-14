@@ -20,7 +20,10 @@ final class ConversationModel: Identifiable {
     /// Identity that survives compression rotations (lineage root, or the first session id).
     private(set) var stableKey: String?
     /// The chat's key in the inbox (`UnreadStore`): its Bot, or its session.
-    var inboxKey: String? { botName.map(UnreadStore.botKey) ?? stableKey }
+    var inboxKey: String? {
+        if isOtherBotChat { return stableKey }
+        return botName.map(UnreadStore.botKey) ?? stableKey
+    }
     /// ⌘↓ (Jump to Latest): bumped, the transcript goes to the end.
     var jumpToLatestRequests = 0
     /// The transcript is scrolled up from the end (⌘↓ is offered only then, so at the end it still
@@ -678,7 +681,7 @@ final class ConversationModel: Identifiable {
 
     /// Where this chat's queue is kept: a new chat's under its key on the device until Hermes makes it.
     private var queueKey: String? {
-        if let botName, let roster { return "bot-\(roster.botID.uuidString)-\(botName)" }
+        if let botStoreKey { return botStoreKey }
         return stableKey ?? waitingChat?.key
     }
 
@@ -877,6 +880,47 @@ final class ConversationModel: Identifiable {
     @ObservationIgnored private var firstTurnStarted = false
 
     var isBotChat: Bool { botName != nil }
+
+    /// One of the Bot's other chats (`docs/bots-groups-skills.md` §1.2b), not its Bot Chat: a
+    /// stored chat, or a new one Hermes makes on the first send. It runs over the Bot's socket like
+    /// the Bot Chat, but never looks for or makes the Bot Chat.
+    private(set) var isOtherBotChat = false
+
+    /// One of the Bot's other chats: `chatID` is its stored id, `nil` for a new chat.
+    convenience init(roster: BotRoster, botName: String, chatID: String?, workspace: BotWorkspace?) {
+        self.init(roster: roster, botName: botName, workspace: workspace)
+        isOtherBotChat = true
+        sessionID = chatID
+        let key = BotChats.key(botName, chatID: chatID)
+        stableKey = key
+        goal = UserDefaults.standard.string(forKey: "goal.\(key)")
+        queue = FollowUpQueueStore.load(key: "bot-\(roster.botID.uuidString)-\(key)")
+        keptFromBefore = FollowUpQueueStore.loadOutbox(key: "bot-\(roster.botID.uuidString)-\(key)")
+    }
+
+    /// Where a Bot's chat keeps its queue and transcript on the device: the Bot Chat under the
+    /// Bot's name, another chat under its own key.
+    private var botStoreKey: String? {
+        guard let botName, let roster else { return nil }
+        if isOtherBotChat, let stableKey { return "bot-\(roster.botID.uuidString)-\(stableKey)" }
+        return "bot-\(roster.botID.uuidString)-\(botName)"
+    }
+
+    /// Lets go of this chat's live session on the gateway, so Hermes can delete the chat (it
+    /// refuses while any session holds it). Only when idle.
+    func letGoOfSession() async {
+        guard !isWorking, !isFinishing, let roster = gatewayRoster, let runtime = runtimeSessionID else { return }
+        if (try? await roster.sessionAuthority()) == true {
+            if let subscription = attachedSubscriptionID {
+                _ = try? await roster.request("session.detach", SessionMutation.detachParams(
+                    sessionID: runtime, subscriptionID: subscription, profile: gatewayProfile))
+            }
+        } else {
+            _ = try? await CheckpointsClient { method, params in try await roster.request(method, params) }.closeSession(sessionID: runtime)
+        }
+        runtimeSessionID = nil
+        attachedSubscriptionID = nil
+    }
 
     // MARK: - Transport
 
@@ -1216,7 +1260,7 @@ final class ConversationModel: Identifiable {
         case .loaded, .failed:
             return true
         case .idle, .loading:
-            guard let botName else { return true } // a new chat has nothing to load
+            guard let botName, !isOtherBotChat else { return true } // a new chat has nothing to load
             // The gateway's own list: the device's copy can be missing a Bot Chat made since.
             return roster?.hasLiveList == true && roster?.bot(named: botName)?.canonicalSession == nil
         }
@@ -1713,6 +1757,10 @@ final class ConversationModel: Identifiable {
     /// chat lost track of isn't settled: the roster keeps asking after it (`BotRoster.chatLostTurn`).
     private func announceSettledTurn(lost: Bool = false) {
         guard let botName, let roster else { return }
+        if isOtherBotChat {
+            roster.otherChatsMayHaveMoved(botName)
+            return
+        }
         if lost {
             roster.chatLostTurn(botName, rows: rawMessages)
         } else {
@@ -1885,7 +1933,7 @@ final class ConversationModel: Identifiable {
 
     /// Where this chat's transcript is kept on the device: per gateway, per chat.
     private var cacheKey: String? {
-        if let botName, let roster { return "bot-\(roster.botID.uuidString)-\(botName)" }
+        if let botStoreKey { return botStoreKey }
         guard let workspace, let stableKey else { return nil }
         return "\(workspace.bot.id.uuidString)-\(stableKey)"
     }
@@ -4947,7 +4995,7 @@ final class ConversationModel: Identifiable {
         if let botName {
             seenActivity = .now
             seenChat = nil // the next roster read describes this turn
-            roster?.turnFinished(in: botName)
+            if isOtherBotChat { roster?.otherChatsMayHaveMoved(botName) } else { roster?.turnFinished(in: botName) }
         } else {
             workspace?.turnFinished(in: self)
         }
@@ -5620,7 +5668,10 @@ extension ConversationModel {
             async let shown: Void = opening ? showKept(kept) : ()
             do {
                 let stored: String?
-                if !roster.isConnected, roster.bot(named: botName)?.canonicalSession == nil {
+                if isOtherBotChat {
+                    // Another chat is its own stored id; a new one has nothing to load yet.
+                    stored = sessionID
+                } else if !roster.isConnected, roster.bot(named: botName)?.canonicalSession == nil {
                     // Opened before the roster came (a launch, from the device): the id the chat
                     // had, else the kept copy's. Without either, the roster calls back once online.
                     stored = sessionID ?? kept?.sessionID
@@ -5811,6 +5862,7 @@ extension ConversationModel {
         if let runtimeSessionID { return runtimeSessionID }
         guard let botName else { return try await ensureChatRuntime() }
         guard let roster else { throw GatewaySocket.Failure.notConnected }
+        if isOtherBotChat { return try await ensureOtherChatRuntime(botName, roster: roster) }
         if sessionID == nil {
             // Fails closed: a lookup error must never mint a second Bot Chat.
             sessionID = try await roster.resolveBotChat(botName)
@@ -5835,6 +5887,37 @@ extension ConversationModel {
             // named the chat from `session.create`'s `title`.
         }
         return runtime
+    }
+
+    /// Another chat of the Bot's: resumed, or for a new chat made now, on its first send, in the
+    /// Bot's profile and untitled, so Hermes titles it from the conversation (`docs/bots-groups-skills.md` §1.2b).
+    private func ensureOtherChatRuntime(_ botName: String, roster: BotRoster) async throws -> String {
+        if sessionID != nil { return try await attachForSend() }
+        // The same key on every try, under the name each dispatcher reads, so a create whose
+        // answer was lost gets this chat back instead of a second one in the Bot's list.
+        let requestKey = newChatCreateKey
+        let created = try await roster.request { sessionAuthority in
+            SessionCall(method: "session.create", params: [
+                "profile": .string(botName), "follow_profile_config": .bool(true),
+                sessionAuthority ? "request_id" : "idempotency_key": .string(requestKey),
+            ])
+        }
+        guard let runtime = created["session_id"]?.stringValue else {
+            throw Problem.undecodable(method: "session.create")
+        }
+        runtimeSessionID = runtime
+        replayCursor = ReplayCursor()
+        if let stored = created["stored_session_id"]?.stringValue {
+            sessionID = stored
+            roster.otherChatCreated(botName, chat: self, id: stored)
+        }
+        return runtime
+    }
+
+    /// The new chat got its stored id: it's kept under that from now on.
+    func rekeyOtherChat(_ key: String) {
+        guard isOtherBotChat, stableKey != key else { return }
+        stableKey = key
     }
 
     /// `messageID` is the message's submission id, the same on every try (`PromptSubmitContract`).

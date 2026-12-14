@@ -417,6 +417,14 @@ public actor BackendClient {
                               requireSession: true)
     }
 
+    /// Renames a stored session, the edit Hermes Desktop's Rename makes. The session authority has
+    /// no `session.title`, so a chat is renamed here, without resuming it
+    /// (`docs/bots-groups-skills.md` §1.2b). A missing session throws `Failure.http(404, …)`.
+    public func setTitle(_ title: String, storedSessionID: String, profile: String?) async throws {
+        try await editSession(["title": .string(title)], storedSessionID: storedSessionID, profile: profile,
+                              requireSession: true)
+    }
+
     /// A stored session's title as Hermes keeps it (the raw row), nil when it has none.
     public func sessionTitle(storedSessionID: String, profile: String) async throws -> String? {
         let (data, _) = try await send(path: "api/sessions/\(Self.escape(storedSessionID))",
@@ -456,6 +464,26 @@ public actor BackendClient {
             } catch Failure.http(409, let detail?) where ["revision_conflict", "stale_generation"].contains(detail) && attempt == 0 {
                 continue
             }
+        }
+    }
+
+    /// A Bot's other chats (`GET /api/profiles/sessions?profile=<bot>`, newest first, archived and
+    /// hidden ones left out; `docs/bots-groups-skills.md` §1.2b). Nil when this Hermes has no such
+    /// route (older than the route), so the app can say New Chat needs a newer Hermes.
+    public func botChats(profile: String, excluding: Set<String>, limit: Int = 50) async throws -> [BotOtherChat]? {
+        let query = [
+            URLQueryItem(name: "profile", value: profile),
+            URLQueryItem(name: "archived", value: "exclude"),
+            URLQueryItem(name: "order", value: "recent"),
+            // Left out by Hermes, so a busy routine's runs don't fill the page the chats should.
+            URLQueryItem(name: "exclude_sources", value: BotChats.excludedSources.sorted().joined(separator: ",")),
+            URLQueryItem(name: "limit", value: String(min(500, max(1, limit)))),
+        ]
+        do {
+            let (data, _) = try await send(path: "api/profiles/sessions", query: query)
+            return BotChats.chats(from: try JSONValue.decode(data), profile: profile, excluding: excluding)
+        } catch Failure.http(404, let detail?) where Self.isUnroutedPath(detail) {
+            return nil
         }
     }
 

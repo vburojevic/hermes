@@ -148,8 +148,26 @@ extension BotWorkspace {
         let key = UnreadStore.botKey(bot.name)
         // A row answered inline stays under Needs You until its result has shown.
         if filter == .needsYou, inlineAnswers[key] != nil { return true }
-        return filter.matches(unread: unread.badge(for: key).isUnread, activity: activity.line(for: key),
-                              runningElsewhere: roster?.isBusy(bot.name) == true)
+        if filter.matches(unread: unread.badge(for: key).isUnread, activity: activity.line(for: key),
+                          runningElsewhere: roster?.isBusy(bot.name) == true) { return true }
+        // A Bot whose other chat matches shows, once (`docs/bots-groups-skills.md` §1.2b).
+        return filter != .all && !matchingChats(of: bot.name, filter: filter, query: "").isEmpty
+    }
+
+    /// A Bot's other chats a filter and a search keep, newest first.
+    func matchingChats(of name: String, filter: InboxFilter, query: String) -> [BotOtherChat] {
+        guard let roster else { return [] }
+        return (roster.otherChats[name] ?? []).filter { chat in
+            guard chat.matches(query) else { return false }
+            guard filter != .all else { return true }
+            let state = roster.chatState(name, chat)
+            return filter.matches(unread: state.unread.isUnread, needsYou: state.needsYou, running: state.running)
+        }
+    }
+
+    /// A Bot a search finds by its name or by one of its other chats.
+    func botMatches(_ bot: BotProfile, query: String) -> Bool {
+        bot.matchesInboxQuery(query) || (!query.isEmpty && !matchingChats(of: bot.name, filter: .all, query: query).isEmpty)
     }
 
     /// The Bots the Bots filter shows. Hidden Bots show only under All.
