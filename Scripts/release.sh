@@ -28,8 +28,15 @@ set -euo pipefail
 umask 022
 export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 ASC_BYPASS_KEYCHAIN=1
 cd "$(dirname "$0")/.."
-# Builds share the Mac with other work, so they use at most half its cores.
-JOBS=$(( $(sysctl -n hw.ncpu) / 2 )); [ "$JOBS" -ge 1 ] || JOBS=1
+# A GitHub Actions runner is a machine of its own with only a few cores, and the release has to fit
+# its job timeout, so it builds with all of them. On a Mac shared with other work, builds use at most
+# half its cores.
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  JOBS=$(sysctl -n hw.ncpu)
+else
+  JOBS=$(( $(sysctl -n hw.ncpu) / 2 ))
+fi
+[ "$JOBS" -ge 1 ] || JOBS=1
 
 IOS=1 MAC=1 DRY_RUN=0
 BUILD_NUMBER="$(date -u +%y%m%d%H%M)"
