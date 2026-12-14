@@ -30,6 +30,9 @@ enum BotQuickActions {
 struct BotShortcutRequest: Equatable {
     let id = UUID()
     let target: BotMessageShortcut.Target
+    /// The Bot widget's Chat: opens the Bot Chat without the keyboard, and a Bot that's gone
+    /// shows the Bots list (`docs/bots-groups-skills.md` §1.1a).
+    var fromWidget = false
 }
 
 /// Each window's scene delegate, for the quick action that launched or woke it. SwiftUI keeps its

@@ -130,6 +130,44 @@ seen starts its own turn ([chat.md](chat.md) §4c).
   and the Mac's help tag shows both whole. On iPhone and iPad the title keeps its size at the
   accessibility text sizes, and a long press shows it in the Large Content Viewer.
 
+### 1.1a The Bot widget
+
+On iPhone and iPad a Bot has a widget (`BotHomeWidget`) in two sizes: small on the Home Screen
+(the face, the name, Chat and Talk) and rectangular on the Lock Screen (the face, the name and one
+line of its newest reply; tapping it opens the Bot Chat). The Mac has no Bot widget.
+
+- **Picking the Bot.** Edit Widget lists the shown Bots of every gateway the app knows
+  (`BotWidgetSelection`, hidden Bots left out), naming the gateway when more than one is listed.
+  A widget nobody configured shows the last-used gateway's own Bot (its default profile), else
+  that gateway's first shown Bot, else the first Bot of any gateway. A widget names its gateway
+  and profile, never a position.
+- **Chat** opens the Bot Chat on the widget's gateway, the window switching there first, the same
+  way as "Message <Bot>" (§1.1) but without raising the keyboard. It never starts a new chat or
+  opens one of the Bot's other chats (§1.2b); a Bot that has never been messaged says hello. **Talk** starts a call with the Bot on that gateway ([voice.md](voice.md) §4.4);
+  while it waits, the call never starts on another gateway's Bot of the same name.
+- **The face** is the Bot's own look or photo, drawn still (bot-faces.md §5), in the last mood the
+  app saw: idle, working or sleeping. WidgetKit draws a working face idle after 5 minutes, so a
+  widget the app no longer updates never looks busy for good.
+- **The reply line** is the first line of the Bot Chat's newest finished answer, Markdown removed,
+  at most 120 characters. The app writes it when an answer finishes in a Bot Chat it has loaded;
+  while the app is closed, a reply notice for the Bot Chat writes it from the Notification Service
+  extension. The newer of the two wins. A reply too short to send a notice leaves the line as it
+  was until the app next loads the chat. Only the Bot Chat writes it, never the Bot's other chats
+  or a group chat.
+- **Privacy.** Show Message Text decides the line ([notifications.md](notifications.md)): Always
+  shows it on the Lock Screen, When Unlocked hides it while the device is locked
+  (`privacySensitive`), and Never stores no reply text at all; switching to Never deletes every
+  stored line. Every change to the setting redraws the widgets at once. The widget's data lives in the App Group: the Bots' names, looks and moods, and
+  these lines, never a key or a transcript.
+- **Removed Bots and gateways.** A Bot removed from its gateway keeps its last face and name on
+  the widget, without a reply line. On the Lock Screen it opens nothing; on the Home Screen Chat
+  shows the Bots list, and Talk says "There's no Bot with that name on this gateway." Removing a
+  gateway forgets its Bots' widget data, and a widget set to one of its Bots shows the default Bot
+  above instead. Only when the app knows no Bot at all does the widget say "No gateway yet" and
+  "Add Gateway"; a tap opens the app.
+- **Hermes calls.** None of its own: the widget reads what the app already knows from the roster
+  and the chats, and refreshes only when the app or the extension changes what it shows.
+
 ### 1.2 The roster, the grid and unread
 
 - **Filters:** the sidebar's filter button narrows the Bots list to Unread, Needs You or Running,
@@ -616,6 +654,12 @@ Not built yet: hub search, browse, inspect and install (`skills.manage {action: 
   keeps the new title on every device, Archive drops the row, and Delete is refused while the chat
   runs ("Stop the chat to delete it."). With `--older-hermes-chats` no Bot shows a chats line and
   New Chat says to update Hermes.
+- The Bot widget on iPhone, small and rectangular, light and dark: Edit Widget lists the shown
+  Bots of each gateway; Chat opens the Bot Chat on the widget's gateway with no new session; Talk
+  calls that Bot there; the Lock Screen line is the Bot Chat's newest answer, hidden while locked
+  unless Show Message Text is Always (switching from Always hides it at once), and gone with
+  Never. A removed Bot keeps its face and name; a removed gateway's widget shows the default Bot;
+  with no gateway the widget says "No gateway yet".
 - A new Bot appears with the shape and colour picked, its Bot Chat says hello, and Desktop shows
   the same face.
 - Two clients editing the same Bot's look at once both land, or the second gets "Someone else

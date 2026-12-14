@@ -1,4 +1,5 @@
 import Foundation
+import HermesPush
 
 /// `@mention` handling for Bot Chats, matching Hermes Desktop's composer middleware:
 /// mentions are resolved against the roster and explained to the agent in a note
@@ -251,23 +252,6 @@ public enum BotMentions {
     /// A light Markdown strip for one-line previews and spoken labels. Hermes flattens previews by turning
     /// newlines into spaces, so a list also arrives as "…is in: - First item".
     public static func stripMarkdown(_ text: String) -> String {
-        var output = text
-        for (regex, template) in markdownRules {
-            output = regex.stringByReplacingMatches(in: output, range: NSRange(output.startIndex..., in: output), withTemplate: template)
-        }
-        return output.trimmingCharacters(in: .whitespaces)
-    }
-
-    /// Compiled once: the roster builds every Bot's preview on each poll, and compiling eight
-    /// patterns per Bot per poll was most of that work. NSRegularExpression is thread-safe.
-    private static let markdownRules: [(NSRegularExpression, String)] = [
-        ("(?m)^\\s*(?:[-*+•]|\\d{1,3}[.)])\\s+", ""),  // list markers starting a line
-        ("(?m)^\\s*>\\s?", ""),                       // block quotes
-        ("(?m)^\\s*#{1,6}\\s+", ""),                   // headings
-        ("([:.!?])\\s+[-*+•]\\s+", "$1 "),             // a list flattened onto one line
-        ("`{1,3}", ""), ("\\*\\*|__", ""), ("(^|\\s)[*_]([^*_]+)[*_]", "$1$2"),
-        ("\\[([^\\]]+)\\]\\([^)]*\\)", "$1"), ("\\s+", " "),
-    ].map { pattern, template in
-        (try! NSRegularExpression(pattern: pattern), template)
+        BotWidgetText.stripMarkdown(text)
     }
 }

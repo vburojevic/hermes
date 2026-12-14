@@ -362,6 +362,9 @@ struct TalkEntry: ViewModifier {
     /// Where a call would go: the gateway, its Bot Mode connection (where a Bot's voice comes
     /// from), and for a Bot, whether its roster has it.
     private static func facts(for callee: PendingCall.Callee, app: AppModel) -> PendingCall.Facts {
+        if let gateway = TalkCenter.shared.widgetGateway, app.currentWorkspace?.id != gateway {
+            return PendingCall.Facts(hasGateway: false, botMode: .notSetUp)
+        }
         guard let workspace = app.currentWorkspace else { return PendingCall.Facts(hasGateway: false, botMode: .notSetUp) }
         guard let roster = workspace.roster else { return PendingCall.Facts(hasGateway: true, botMode: .notSetUp) }
         guard roster.isConnected else { return PendingCall.Facts(hasGateway: true, botMode: .connecting) }
@@ -374,6 +377,7 @@ struct TalkEntry: ViewModifier {
 
     private static func start(_ callee: PendingCall.Callee, app: AppModel) {
         guard let workspace = app.currentWorkspace else { return }
+        guard TalkCenter.shared.widgetGateway == nil || TalkCenter.shared.widgetGateway == workspace.id else { return }
         let conversation: ConversationModel
         if let name = callee.botName {
             guard let roster = workspace.roster else { return }

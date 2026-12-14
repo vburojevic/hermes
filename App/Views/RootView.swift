@@ -257,10 +257,25 @@ struct RootView: View {
             Text(app.currentWorkspace?.unread.refusal?.message ?? "")
         }
         .onOpenURL { url in
+            #if os(iOS) && HERMES_PUSH
+            if let target = BotWidget.Target(chatURL: url, acceptedSchemes: PairingLink.acceptedSchemes) {
+                quickActionScene.request = BotShortcutRequest(
+                    target: .init(gatewayID: target.gatewayID, profile: target.profile), fromWidget: true)
+                return
+            }
+            #endif
             if !openShareLink(url), !openChatLink(url), !openBoardLink(url) { router.open(url) }
         }
         #if os(iOS) && HERMES_PUSH
         .task(id: quickActionScene.request) { await openBotShortcut(quickActionScene.request) }
+        .task(id: TalkCenter.shared.widgetRequest) {
+            guard let target = TalkCenter.shared.widgetRequest else { return }
+            TalkCenter.shared.widgetRequest = nil
+            guard app.workspaces[target.gatewayID] != nil else { return }
+            app.select(target.gatewayID, in: router.windowID)
+            guard app.currentWorkspace?.id == target.gatewayID else { return }
+            TalkCenter.shared.requestWidget(target)
+        }
         #endif
         #if os(iOS)
         .modifier(WindowNoticeOverlay(notice: $router.windowNotice))
@@ -442,10 +457,21 @@ struct RootView: View {
             case .wait:
                 break
             case .open(let profile):
-                windowWorkspace?.messageBot(profile)
+                if request?.fromWidget == true, let workspace = windowWorkspace {
+                    // The widget's Chat: the Bot Chat, which makes no session until a message
+                    // is sent, and never one of the Bot's other chats (§1.1a).
+                    workspace.sidebarMode = .bots
+                    workspace.pick(.bot(profile))
+                } else {
+                    windowWorkspace?.messageBot(profile)
+                }
                 quickActionScene.request = nil
                 return
             case .unavailable:
+                if request?.fromWidget == true {
+                    windowWorkspace?.sidebarMode = .bots
+                    windowWorkspace?.selection = nil
+                }
                 quickActionScene.request = nil
                 return
             }

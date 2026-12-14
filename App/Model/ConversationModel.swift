@@ -37,6 +37,7 @@ final class ConversationModel: Identifiable {
             lastLineVersion &+= 1
             syncDerivedState()
             refreshWidgetFacts()
+            publishBotWidgetReply()
         }
     }
     /// Counts changes to what the chat list's last line is read from (`rowLastLine`): the rows,
@@ -44,6 +45,8 @@ final class ConversationModel: Identifiable {
     @ObservationIgnored private(set) var lastLineVersion = 0
     @ObservationIgnored private var announcedLineVersion = 0
     @ObservationIgnored private var lineSawFinishedTurn = false
+    /// When the answer the Bot widget last heard about finished (`publishBotWidgetReply`).
+    @ObservationIgnored private var widgetReplyMark: Date?
     private(set) var loadState: LoadState = .idle
     /// The user message of the turn in flight, shown until the server transcript has it.
     private(set) var pendingUser: UserEntry? { didSet { lastLineVersion &+= 1; syncDerivedState(); refreshWidgetFacts() } }
@@ -8421,6 +8424,28 @@ extension ConversationModel {
         if facts != widgetFacts { widgetFacts = facts }
     }
 
+    /// The Bot widget's reply line follows the Bot Chat's newest finished answer
+    /// (`docs/bots-groups-skills.md` §1.1a). Rows change with every update, so it does nothing
+    /// until a newer answer has finished, and only then reads the shared store.
+    fileprivate func publishBotWidgetReply() {
+        #if os(iOS)
+        guard let botName, !isOtherBotChat, let roster else { return }
+        guard let turn = items.lastAssistantAnswer, let at = turn.finishedAt,
+              at != widgetReplyMark else { return }
+        widgetReplyMark = at
+        guard let target = BotWidget.Target(gatewayID: roster.botID, profile: botName) else { return }
+        let shared = PushShared.current
+        guard BotWidgetDirectoryStore(defaults: shared.defaults).read().bot(target) != nil else { return }
+        let showDetails = shared.preferences.showDetails
+        let store = BotWidgetReplyStore(defaults: shared.defaults)
+        let before = store.read(target: target, showDetails: showDetails)
+        store.write(turn.answer, at: at, target: target, writer: .app, showDetails: showDetails)
+        if before != store.read(target: target, showDetails: showDetails) {
+            Task { await BotWidgetReload.matching(target) }
+        }
+        #endif
+    }
+
     /// How this chat's widgets reach the store and send their answers; one per chat.
     var widgetHost: WidgetHost? {
         guard let widgets = workspace?.widgets else { return nil }
@@ -8554,5 +8579,18 @@ extension ConversationModel {
         await widgets.announceClient(runtime: runtime, storedID: stored, text: text, profile: gatewayProfile) { method, params in
             try await roster.request(method, params)
         }
+    }
+}
+
+private extension Array where Element == TranscriptItem {
+    /// The newest assistant turn that finished with an answer.
+    var lastAssistantAnswer: AssistantTurn? {
+        for item in reversed() {
+            if case .assistant(let turn) = item, case .complete = turn.state,
+               !turn.answer.isEmpty, turn.finishedAt != nil {
+                return turn
+            }
+        }
+        return nil
     }
 }

@@ -1,6 +1,8 @@
 import ActivityKit
+import AppIntents
 import HermesPush
 import SwiftUI
+import UIKit
 import WidgetKit
 
 @main
@@ -9,6 +11,148 @@ struct HermesWidgets: WidgetBundle {
         TurnActivityWidget()
         TalkActivityWidget()
         TalkControl()
+        BotHomeWidget()
+    }
+}
+
+struct BotWidgetEntry: TimelineEntry {
+    let date: Date
+    let entity: WidgetBotEntity?
+    let bot: BotWidget?
+    let reply: String?
+    /// The reply line hides on a locked device unless Show Message Text is Always.
+    let replyHidesWhenLocked: Bool
+    let isActive: Bool
+}
+
+struct BotWidgetProvider: AppIntentTimelineProvider {
+    private func entry(_ configuration: BotWidgetConfiguration, at date: Date) -> BotWidgetEntry {
+        let directory = BotWidgetDirectoryStore(defaults: PushShared.current.defaults).read()
+        // A picked Bot stays, even once removed from its gateway; only a forgotten gateway falls
+        // back to the default Bot (docs/bots-groups-skills.md §1.1a).
+        let selected = configuration.bot?.target.flatMap { directory.cachedBot($0) }
+            ?? directory.defaultBot(lastGateway: directory.lastGateway)
+        var bot = selected
+        if let fallback = bot?.idleFallback, fallback.date <= date {
+            bot?.mood = .idle
+        }
+        let entity = bot.map { WidgetBotEntity(bot: $0, subtitle: configuration.bot?.subtitle) }
+        let showDetails = PushShared.current.preferences.showDetails
+        let reply = bot.flatMap {
+            directory.bot($0.target) == nil ? nil :
+                BotWidgetReplyStore(defaults: PushShared.current.defaults)
+                    .read(target: $0.target, showDetails: showDetails)?.text
+        }
+        return BotWidgetEntry(date: date, entity: entity, bot: bot, reply: reply,
+                              replyHidesWhenLocked: showDetails != .always,
+                              isActive: bot.map { directory.bot($0.target) != nil } ?? false)
+    }
+    func placeholder(in context: Context) -> BotWidgetEntry {
+        let target = BotWidget.Target(gatewayID: UUID(), profile: "default")!
+        let bot = BotWidget(target: target, name: "Hermes", look: FaceLook(profile: "default"), mood: .idle, moodAt: .now)
+        return BotWidgetEntry(date: .now, entity: WidgetBotEntity(bot: bot, subtitle: nil), bot: bot, reply: nil,
+                              replyHidesWhenLocked: true, isActive: true)
+    }
+    func snapshot(for configuration: BotWidgetConfiguration, in context: Context) async -> BotWidgetEntry {
+        entry(configuration, at: .now)
+    }
+    func timeline(for configuration: BotWidgetConfiguration, in context: Context) async -> Timeline<BotWidgetEntry> {
+        let now = Date.now
+        let current = entry(configuration, at: now)
+        if let fallback = current.bot?.idleFallback, fallback.date > now {
+            return Timeline(entries: [current, entry(configuration, at: fallback.date)], policy: .never)
+        }
+        return Timeline(entries: [current], policy: .never)
+    }
+}
+
+/// A Bot on the Home Screen (Chat, Talk) and the Lock Screen (its newest reply line)
+/// (`docs/bots-groups-skills.md` §1.1a).
+struct BotHomeWidget: Widget {
+    var body: some WidgetConfiguration {
+        AppIntentConfiguration(kind: "BotHomeWidget", intent: BotWidgetConfiguration.self, provider: BotWidgetProvider()) { entry in
+            BotWidgetView(entry: entry)
+                .containerBackground(.background, for: .widget)
+        }
+        .configurationDisplayName("Bot")
+        .description("Chat or talk to a Bot.")
+        .supportedFamilies([.systemSmall, .accessoryRectangular])
+    }
+}
+
+private struct BotWidgetView: View {
+    let entry: BotWidgetEntry
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View {
+        if family == .accessoryRectangular {
+            HStack(spacing: 8) {
+                face(size: 42)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.entity?.title ?? "No gateway yet").font(.headline).lineLimit(1)
+                    if let reply = entry.reply, !reply.isEmpty {
+                        Text(reply).font(.caption).lineLimit(2).privacySensitive(entry.replyHidesWhenLocked)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .widgetURL(entry.isActive ? entry.bot?.target.chatURL(scheme: Self.scheme) : nil)
+        } else {
+            VStack(alignment: .leading, spacing: 5) {
+                face(size: 48)
+                Spacer(minLength: 0)
+                Text(entry.entity?.title ?? "No gateway yet").font(.headline).lineLimit(1).minimumScaleFactor(0.7)
+                if let entity = entry.entity {
+                    HStack(spacing: 6) {
+                        if let target = entity.target {
+                            Link(destination: target.chatURL(scheme: Self.scheme)) {
+                                Text("Chat").frame(maxWidth: .infinity).padding(.vertical, 6)
+                                    .background(.fill.tertiary, in: .capsule)
+                            }
+                            .accessibilityLabel("Chat with \(entity.title)")
+                        }
+                        Button(intent: WidgetTalkIntent(bot: entity)) {
+                            Text("Talk").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .font(.caption.weight(.semibold))
+                } else {
+                    Text("Add Gateway").font(.caption.weight(.semibold))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }
+    }
+
+    private static var scheme: String {
+        #if DEBUG
+        "hermesapp-dev"
+        #else
+        "hermesapp"
+        #endif
+    }
+
+    @ViewBuilder private func face(size: CGFloat) -> some View {
+        let bot = entry.bot
+        let look = bot?.look ?? FaceLook(profile: "default")
+        let mood: FaceMood = switch bot?.mood {
+        case .working: .working
+        case .sleeping, nil: .sleeping
+        default: .idle
+        }
+        if bot?.isPhoto == true, let target = bot?.target,
+           let url = PushShared.current.faceURL(gateway: target.gatewayID, bot: target.profile),
+           let image = UIImage(contentsOfFile: url.path) {
+            Image(uiImage: image).resizable().widgetAccentedRenderingMode(.fullColor)
+                .scaledToFit().frame(width: size, height: size).accessibilityHidden(true)
+        } else if family == .systemSmall,
+                  let image = ImageRenderer(content: StillFace(look: look, mood: mood, size: size, time: 0.6)).uiImage {
+            Image(uiImage: image).resizable().widgetAccentedRenderingMode(.fullColor)
+                .scaledToFit().frame(width: size, height: size).accessibilityHidden(true)
+        } else {
+            StillFace(look: look, mood: mood, size: size, time: 0.6)
+        }
     }
 }
 
