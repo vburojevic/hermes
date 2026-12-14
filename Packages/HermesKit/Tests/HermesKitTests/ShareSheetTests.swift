@@ -308,6 +308,7 @@ struct ShareSheetTests {
         ))
         let all = catalog.pickerSections()
         #expect(all.bots.map(\.title) == ["Ada", "Max", "Zoe"])
+        #expect(all.rooms.isEmpty)
         #expect(all.chats.count == 3)
 
         let cafe = catalog.pickerSections(matching: "  CAFE ")
@@ -324,6 +325,141 @@ struct ShareSheetTests {
         #expect(textOnly.hasEligibleDestination(for: .init(hasTextFiles: true)))
         #expect(ShareCatalog().isEmpty)
         #expect(!textOnly.hasMultipleGateways)
+    }
+
+    // MARK: - New chat and teams
+
+    private let teamGwA = UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!
+    private let teamGwB = UUID(uuidString: "00000000-0000-0000-0000-00000000000B")!
+    private let teamNow = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func newChat(_ gateway: UUID, _ name: String) -> ShareDestination {
+        ShareDestination(gatewayID: gateway, gatewayName: name, kind: .newChat, title: "New chat")
+    }
+
+    private func room(_ gateway: UUID, _ id: String = "launch-crew-a1b2c3", title: String = "Launch Crew", at: Date? = nil) -> ShareDestination {
+        ShareDestination(
+            gatewayID: gateway, gatewayName: gateway == teamGwA ? "Home" : "Work", kind: .room(roomID: id),
+            title: title, updatedAt: at, supportsImages: false, supportsBinaryFiles: false
+        )
+    }
+
+    @Test func newChatIsNotABotAndRoundTrips() throws {
+        let destination = newChat(teamGwA, "Home")
+        #expect(destination.id == "\(teamGwA.uuidString)/new")
+        #expect(!destination.isBot)
+        let catalog = ShareCatalog(destinations: [destination], updatedAt: teamNow)
+        #expect(catalog.newChats().map(\.id) == [destination.id])
+        #expect(catalog.bots().isEmpty)
+        #expect(catalog.rooms().isEmpty)
+        #expect(catalog.recentChats().isEmpty)
+        let decoded = try JSONDecoder().decode(ShareCatalog.self, from: JSONEncoder().encode(catalog))
+        #expect(decoded == catalog)
+    }
+
+    @Test func teamTakesTextAndLinksOnlyAndRoundTrips() throws {
+        let team = room(teamGwA)
+        #expect(team.id == "\(teamGwA.uuidString)/room/launch-crew-a1b2c3")
+        #expect(!team.isBot)
+        let catalog = ShareCatalog(destinations: [team], updatedAt: teamNow)
+        #expect(catalog.rooms().map(\.id) == [team.id])
+        #expect(catalog.bots().isEmpty)
+        #expect(catalog.newChats().isEmpty)
+        #expect(catalog.recentChats().isEmpty)
+        let decoded = try JSONDecoder().decode(ShareCatalog.self, from: JSONEncoder().encode(catalog))
+        #expect(decoded == catalog)
+
+        #expect(team.accepts(.init()))
+        let refused: [ShareContentRequirements] = [.init(hasImages: true), .init(hasBinaryFiles: true), .init(hasTextFiles: true)]
+        for requirements in refused {
+            #expect(!team.accepts(requirements))
+            #expect(catalog.unavailableReason(team, for: requirements) == .textOnly)
+        }
+    }
+
+    @Test func newChatsAndTeamsHaveTheirOrder() {
+        let work = newChat(teamGwA, "Work")
+        let home = newChat(teamGwB, "Home")
+        #expect(ShareCatalog(destinations: [home, work], preferredGatewayID: teamGwA).newChats().map(\.id) == [work.id, home.id])
+        #expect(ShareCatalog(destinations: [work, home]).newChats().map(\.id) == [home.id, work.id])
+
+        let older = room(teamGwA, "older", title: "Older", at: teamNow)
+        let newer = room(teamGwA, "newer", title: "Newer", at: teamNow.addingTimeInterval(60))
+        let quiet = room(teamGwA, "quiet", title: "A quiet one")
+        #expect(ShareCatalog(destinations: [quiet, older, newer]).rooms().map(\.id) == [newer.id, older.id, quiet.id])
+    }
+
+    @Test func pickerListsTeamsThenNewChatBeforeRecentChats() {
+        let chat = ShareDestination(gatewayID: teamGwA, gatewayName: "Home", kind: .chat(sessionKey: "c-1"), title: "Notes", updatedAt: teamNow)
+        let fresh = newChat(teamGwA, "Home")
+        let team = room(teamGwA)
+        let catalog = ShareCatalog(destinations: [chat, team, fresh])
+
+        let all = catalog.pickerSections()
+        #expect(all.rooms.map(\.id) == [team.id])
+        #expect(all.chats.map(\.id) == [fresh.id, chat.id])
+
+        let launch = catalog.pickerSections(matching: "launch")
+        #expect(launch.bots.isEmpty && launch.chats.isEmpty)
+        #expect(launch.rooms.map(\.id) == [team.id])
+
+        let new = catalog.pickerSections(matching: "new")
+        #expect(new.bots.isEmpty && new.rooms.isEmpty)
+        #expect(new.chats.map(\.id) == [fresh.id])
+
+        let none = catalog.pickerSections(matching: "zzz")
+        #expect(none.bots.isEmpty && none.rooms.isEmpty && none.chats.isEmpty)
+    }
+
+    @Test func teamsAndNewChatJoinTheStripAndDefaultOnlyWhenPicked() {
+        var catalog = sampleCatalog()
+        let team = room(teamGwA, at: teamNow)
+        let fresh = newChat(teamGwA, "Home")
+        catalog.destinations += [team, fresh]
+
+        let strip = catalog.strip()
+        #expect(!strip.contains { $0.id == team.id || $0.id == fresh.id })
+        #expect(catalog.strip(lastPickedID: team.id).last?.id == team.id)
+        #expect(catalog.strip(lastPickedID: fresh.id).last?.id == fresh.id)
+        #expect(catalog.defaultDestination(lastPickedID: team.id)?.id == team.id)
+        #expect(catalog.defaultDestination()?.id == catalog.bots().first?.id)
+
+        let onlyThese = ShareCatalog(destinations: [team, fresh])
+        #expect(onlyThese.defaultDestination()?.id == fresh.id)
+        #expect(onlyThese.defaultDestination(for: .init(hasImages: true), lastPickedID: team.id)?.id == fresh.id)
+    }
+
+    @Test func newChatIsNeverASuggestion() {
+        let catalog = ShareCatalog(destinations: [newChat(teamGwA, "Home")])
+        #expect(catalog.suggestion(intentHandle: "new") == nil)
+        #expect(catalog.suggestion(intentCustomIdentifier: "\(teamGwA.uuidString)/new") == nil)
+        #expect(catalog.suggestion(conversationIdentifier: "\(teamGwA.uuidString)/new") == nil)
+    }
+
+    @Test func teamMatchesByItsGatewayScopedOrLegacyIDOnly() {
+        let onA = room(teamGwA, at: teamNow)
+        let onB = room(teamGwB, at: teamNow.addingTimeInterval(60))
+        let catalog = ShareCatalog(destinations: [onA, onB])
+
+        #expect(catalog.suggestion(conversationIdentifier: ShareSuggestionID.room(gateway: teamGwA, roomID: "Launch-Crew-A1B2C3"))?.id == onA.id)
+        #expect(catalog.suggestion(conversationIdentifier: ShareSuggestionID.room(gateway: teamGwB, roomID: "launch-crew-a1b2c3"))?.id == onB.id)
+
+        // An older notification's "room:<id>" picks the newest active team, never a Bot whose
+        // session ends the same way.
+        let bot = ShareDestination(
+            gatewayID: teamGwA, gatewayName: "Home", kind: .bot(profile: "ada", sessionID: "launch-crew-a1b2c3"),
+            title: "Ada", botHandle: "ada", updatedAt: teamNow.addingTimeInterval(120)
+        )
+        let withBot = ShareCatalog(destinations: [bot, onA, onB])
+        let legacy = withBot.suggestion(conversationIdentifier: "room:launch-crew-a1b2c3")
+        #expect(legacy?.id == onB.id)
+        #expect(catalog.suggestion(conversationIdentifier: "room:launch-crew-a1b2c3")?.id == onB.id)
+
+        #expect(catalog.suggestion(intentHandle: "Launch Crew") == nil)
+        #expect(catalog.suggestion(
+            for: .init(hasImages: true),
+            conversationIdentifier: ShareSuggestionID.room(gateway: teamGwA, roomID: "launch-crew-a1b2c3")
+        ) == nil)
     }
 
     // MARK: - Composer details

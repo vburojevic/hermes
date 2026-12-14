@@ -82,6 +82,36 @@ final class ShareInbox {
                     supportsBinaryFiles: supportsBinaryFiles,
                     isPrimaryBot: false
                 ))
+            } else {
+                // A Bot Mode gateway offers a new chat and its teams besides its Bots (§8.2).
+                destinations.append(ShareDestination(
+                    gatewayID: workspace.id,
+                    gatewayName: gatewayName,
+                    installationID: installationID,
+                    kind: .newChat,
+                    title: String(localized: "New chat"),
+                    botHandle: nil,
+                    updatedAt: nil,
+                    supportsImages: supportsImages,
+                    supportsBinaryFiles: supportsBinaryFiles,
+                    isPrimaryBot: false
+                ))
+                if let rooms = workspace.roster?.groupRooms, rooms.isAvailable {
+                    for room in rooms.rooms {
+                        destinations.append(ShareDestination(
+                            gatewayID: workspace.id,
+                            gatewayName: gatewayName,
+                            installationID: installationID,
+                            kind: .room(roomID: room.id),
+                            title: room.name,
+                            botHandle: nil,
+                            updatedAt: rooms.lines[room.id]?.at ?? room.updatedAt,
+                            supportsImages: false,
+                            supportsBinaryFiles: false,
+                            isPrimaryBot: false
+                        ))
+                    }
+                }
             }
             for session in recent {
                 let rawTitle = session.title?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -113,8 +143,9 @@ final class ShareInbox {
         ShareStore.current.saveCatalog(ShareCatalog(destinations: destinations, preferredGatewayID: preferred))
     }
 
-    /// Deletes share suggestions for Bots that are gone (§8.6): every gateway no longer in the app,
-    /// and on each gateway the Bots it no longer offers. A Bot Mode roster only counts once its
+    /// Deletes share suggestions for Bots and teams that are gone (§8.6): every gateway no longer in
+    /// the app, and on each gateway the Bots it no longer offers and, once its room list is known
+    /// whole, the teams it no longer has. A Bot Mode roster only counts once its
     /// live list arrived with any Bot at all, so a reconnect or a failed read deletes nothing; a
     /// roster whose Bots are all hidden offers none.
     private func reconcileSuggestions(in app: AppModel) {
@@ -129,7 +160,16 @@ final class ShareInbox {
                     present: [ShareSuggestionID.gatewayHandle(profileName: workspace.bot.profileName)]
                 )
             } else if let roster = workspace.roster, roster.hasLiveList, !roster.profiles.isEmpty {
-                ShareSuggestions.forgetMissing(gateway: workspace.id, present: Set(roster.visibleBots.map(\.name)))
+                let bots = Set(roster.visibleBots.map(\.name))
+                let rooms = roster.groupRooms
+                // A team counts as gone only while the room list is known whole; otherwise every
+                // team donated on the gateway stays.
+                let whole = rooms.hasListed && rooms.isAvailable && rooms.listIsComplete
+                ShareSuggestions.forgetMissing(
+                    gateway: workspace.id,
+                    present: whole ? bots.union(rooms.rooms.map { ShareSuggestionID.roomKey($0.id) }) : bots,
+                    keepingRooms: !whole
+                )
             }
         }
     }
@@ -205,7 +245,10 @@ final class ShareInbox {
         app.select(share.destination.gatewayID, in: window)
 
         let loading = {
-            (workspace.roster.map { !$0.hasLiveList } == true) || !workspace.hasFetchedSessions
+            if (workspace.roster.map { !$0.hasLiveList } == true) || !workspace.hasFetchedSessions { return true }
+            // A team opens once the gateway's rooms are listed.
+            if case .room = share.destination.kind, workspace.roster?.groupRooms.hasListed != true { return true }
+            return false
         }
         for _ in 0..<20 where loading() {
             try? await Task.sleep(for: .milliseconds(250))
@@ -218,7 +261,21 @@ final class ShareInbox {
         case .chat(let sessionKey):
             workspace.sidebarMode = .chats
             workspace.selection = .session(sessionKey)
-        case .gateway:
+        case .gateway, .newChat:
+            workspace.sidebarMode = .chats
+            workspace.startNewChat()
+        case .room(let roomID):
+            if share.attachments.isEmpty, let chat = workspace.roster?.groupRooms.chat(for: roomID) {
+                // Switched only once the team takes it: a detour through Bots would reopen, and mark
+                // read, whatever was last selected there.
+                workspace.sidebarMode = .bots
+                workspace.selection = .group(roomID)
+                ShareStore.current.remove(id: share.id)
+                chat.receiveShared(text: share.composedText)
+                return
+            }
+            // The team was disbanded, or the share carries what a team can't take: a new chat on
+            // the gateway gets it instead, so nothing is lost.
             workspace.sidebarMode = .chats
             workspace.startNewChat()
         }

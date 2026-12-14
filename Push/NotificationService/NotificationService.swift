@@ -167,14 +167,28 @@ nonisolated final class NotificationService: UNNotificationServiceExtension, @un
         }
         // A Bot's reply in its own chat carries the Bot's suggestion id (`docs/composer.md` §8.6), so
         // the share sheet shows one suggestion per Bot, however it was donated, and removing the Bot
-        // removes it. A room's message stays a conversation of its own.
-        let suggestionID = notice.kind == .reply ? gateway.map { ShareSuggestionID.conversation(gateway: $0.appID, handle: handle) } : nil
+        // removes it. A room's message carries its team's id the same way, so each team is one
+        // suggestion; its sender keeps the id it had.
+        var suggestion: (id: String, key: String)?
+        var roomPictureURL: URL?
+        if let gateway {
+            if notice.kind == .reply {
+                suggestion = (ShareSuggestionID.conversation(gateway: gateway.appID, handle: handle), handle)
+            } else if notice.kind == .message, let roomID = notice.roomID, !roomID.isEmpty {
+                suggestion = (ShareSuggestionID.room(gateway: gateway.appID, roomID: roomID), ShareSuggestionID.roomKey(roomID))
+                roomPictureURL = shared.roomFaceURL(gateway: gateway.appID, room: roomID)
+            }
+        }
+        let botSuggestionID = notice.kind == .reply ? suggestion?.id : nil
         let sender = INPerson(
             personHandle: INPersonHandle(value: handle, type: .unknown), nameComponents: nil, displayName: name,
-            image: image, contactIdentifier: nil, customIdentifier: suggestionID ?? "\(notice.gateway?.id ?? "")/\(handle)"
+            image: image, contactIdentifier: nil, customIdentifier: botSuggestionID ?? "\(notice.gateway?.id ?? "")/\(handle)"
         )
         let room = notice.kind == .message && !notice.subtitle.isEmpty ? notice.subtitle : nil
         var recipients: [INPerson]?
+        // The team's picture (the app draws it, `PushCenter.renderRoomFaces`), on its name: none
+        // without a name or a file, and iOS draws the members.
+        let picture = room == nil ? nil : roomPictureURL.flatMap { try? Data(contentsOf: $0) }.map { INImage(imageData: $0) }
         if room != nil {
             let me = INPerson(
                 personHandle: INPersonHandle(value: "me", type: .unknown), nameComponents: nil, displayName: nil,
@@ -185,17 +199,23 @@ nonisolated final class NotificationService: UNNotificationServiceExtension, @un
         let intent = INSendMessageIntent(
             recipients: recipients, outgoingMessageType: .outgoingMessageText, content: content.body,
             speakableGroupName: room.map { INSpeakableString(spokenPhrase: $0) },
-            conversationIdentifier: suggestionID ?? content.threadIdentifier, serviceName: nil, sender: sender, attachments: nil
+            conversationIdentifier: suggestion?.id ?? content.threadIdentifier, serviceName: nil, sender: sender, attachments: nil
         )
+        if let picture { intent.setImage(picture, forParameterNamed: \.speakableGroupName) }
         let interaction = INInteraction(intent: intent, response: nil)
         interaction.direction = .incoming
-        if let suggestionID, let gateway {
-            interaction.groupIdentifier = suggestionID
-            // Recorded first, so the app can delete it with the Bot or its gateway.
-            shared.shareSuggestions.record(gateway: gateway.appID, handle: handle)
+        if let suggestion, let gateway {
+            interaction.groupIdentifier = suggestion.id
+            // Recorded first, so the app can delete it with the Bot, the team or its gateway.
+            shared.shareSuggestions.record(gateway: gateway.appID, handle: suggestion.key)
         }
         do {
             try await interaction.donate()
+            // Recorded again once donated: a cleanup in the app between the two can't leave a
+            // suggestion it no longer knows to delete.
+            if let suggestion, let gateway {
+                shared.shareSuggestions.record(gateway: gateway.appID, handle: suggestion.key)
+            }
         } catch {
             // Siri suggestions miss this one; the notification itself still shows the Bot.
             let failure = error as NSError

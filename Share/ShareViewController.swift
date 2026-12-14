@@ -64,6 +64,12 @@ final class ShareViewController: UIViewController {
 
     private func intentHint() -> ShareIntentHint {
         guard let intent = extensionContext?.intent as? INSendMessageIntent else { return ShareIntentHint() }
+        // A group intent names its conversation; its recipients are members (§8.6). A team's id
+        // marks one too, for a team notice whose room came without a name.
+        let namesTeam = intent.conversationIdentifier.flatMap(ShareSuggestionID.parse)?.handle.hasPrefix("room/") == true
+        if intent.speakableGroupName != nil || namesTeam {
+            return ShareIntentHint(conversationIdentifier: intent.conversationIdentifier)
+        }
         let recipient = intent.recipients?.first { !$0.isMe } ?? intent.sender
         return ShareIntentHint(
             handle: recipient?.personHandle?.value,
@@ -235,19 +241,25 @@ final class ShareSheetModel {
     /// Picks the first match in Send to, for Return in its search field.
     func chooseFirstMatch() {
         let sections = catalog.pickerSections(matching: search)
-        guard let first = (sections.bots + sections.chats).first(where: {
+        guard let first = (sections.bots + sections.rooms + sections.chats).first(where: {
             catalog.unavailableReason($0, for: requirements) == nil
         }) else { return }
         selectedID = first.id
         showsPicker = false
     }
 
+    /// A Bot's face, or a team's picture (two member faces, as in the inbox); nil leaves the glyph.
     func face(for destination: ShareDestination) -> UIImage? {
-        guard let handle = destination.botHandle else { return nil }
         if let cached = faces[destination.id] { return cached }
-        guard let url = PushShared.current.faceURL(gateway: destination.gatewayID, bot: handle),
-              let image = UIImage(contentsOfFile: url.path)
-        else { return nil }
+        let url: URL?
+        if case .room(let roomID) = destination.kind {
+            url = PushShared.current.roomFaceURL(gateway: destination.gatewayID, room: roomID)
+        } else if let handle = destination.botHandle {
+            url = PushShared.current.faceURL(gateway: destination.gatewayID, bot: handle)
+        } else {
+            return nil
+        }
+        guard let url, let image = UIImage(contentsOfFile: url.path) else { return nil }
         faces[destination.id] = image
         return image
     }

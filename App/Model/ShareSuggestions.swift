@@ -1,18 +1,20 @@
 import Foundation
+import HermesKit
 import HermesPush
 import os
 #if os(iOS)
 import Intents
 #endif
 
-/// Bots in the iOS share sheet's suggestions row (`docs/composer.md` §8.6).
+/// Bots and Bot teams in the iOS share sheet's suggestions row (`docs/composer.md` §8.6).
 ///
 /// A message the person sends to a Bot donates one outgoing `INSendMessageIntent` naming that Bot
-/// (`ShareSuggestionID`), never what they wrote. iOS ranks the row from those donations; tapping a
-/// suggestion opens the Share Extension with the Bot picked (`ShareCatalog.suggestion`). The Bots
-/// donated, here and by the Notification Service, are kept in `PushShared.shareSuggestions`, so
-/// their suggestions are deleted when the gateway goes or the Bot leaves its roster
-/// (`ShareInbox.syncCatalog`).
+/// (`ShareSuggestionID`), never what they wrote; a message to a team donates the team as a group
+/// conversation with its members and its picture. iOS ranks the row from those donations; tapping a suggestion
+/// opens the Share Extension with the Bot or team picked (`ShareCatalog.suggestion`). The Bots and
+/// teams donated, here and by the Notification Service, are kept in `PushShared.shareSuggestions`,
+/// so their suggestions are deleted when the gateway goes, the Bot leaves its roster or the team
+/// is disbanded (`ShareInbox.syncCatalog`).
 ///
 /// Donations and deletions run one at a time in the order asked, so a deletion never races a
 /// donation of the same Bot, and none of it ever holds up a send. The Share Extension is iOS
@@ -38,17 +40,55 @@ enum ShareSuggestions {
         )
     }
 
+    /// The person sent a message to the team `room` (`GroupChatModel.send`, a reply on its notice).
+    static func sent(toRoom room: GroupRoom, in roster: BotRoster) {
+        #if os(iOS)
+        let gateway = roster.botID
+        let id = ShareSuggestionID.room(gateway: gateway, roomID: room.id)
+        // A member on another computer gets no face and no custom id: its profile name may be a
+        // local Bot's.
+        let members: [(name: String, handle: String, profile: String?, faceURL: URL?)] = room.members.map { member in
+            (
+                member.name, member.handle,
+                member.isPeer ? nil : member.profile,
+                member.isPeer ? nil : PushShared.current.faceURL(gateway: gateway, bot: member.profile)
+            )
+        }
+        let name = room.name
+        let pictureURL = PushShared.current.roomFaceURL(gateway: gateway, room: room.id)
+        donate(gateway: gateway, key: ShareSuggestionID.roomKey(room.id)) {
+            let faceURLs = members.map(\.faceURL)
+            let (faces, picture) = await Task.detached {
+                (faceURLs.map { $0.flatMap { try? Data(contentsOf: $0) } }, pictureURL.flatMap { try? Data(contentsOf: $0) })
+            }.value
+            let recipients = zip(members, faces).map { member, face in
+                INPerson(
+                    personHandle: INPersonHandle(value: member.handle, type: .unknown), nameComponents: nil,
+                    displayName: member.name, image: face.map { INImage(imageData: $0) }, contactIdentifier: nil,
+                    customIdentifier: member.profile.map { ShareSuggestionID.conversation(gateway: gateway, handle: $0) }
+                )
+            }
+            let intent = INSendMessageIntent(
+                recipients: recipients, outgoingMessageType: .outgoingMessageText, content: nil,
+                speakableGroupName: INSpeakableString(spokenPhrase: name), conversationIdentifier: id,
+                serviceName: nil, sender: nil, attachments: nil
+            )
+            // The team's picture, as in the inbox (`PushCenter.renderRoomFaces`); without it iOS draws the members.
+            if let picture { intent.setImage(INImage(imageData: picture), forParameterNamed: \.speakableGroupName) }
+            let interaction = INInteraction(intent: intent, response: nil)
+            interaction.direction = .outgoing
+            interaction.groupIdentifier = id
+            return interaction
+        }
+        #endif
+    }
+
     /// The person sent a message to `handle` on `gateway`, shown as `title`.
     private static func donate(gateway: UUID, handle: String, title: String) {
         #if os(iOS)
         let id = ShareSuggestionID.conversation(gateway: gateway, handle: handle)
         let faceURL = PushShared.current.faceURL(gateway: gateway, bot: handle)
-        // Recorded before it's queued: a deletion asked for while it waits then finds it, and a
-        // donation the ledger doesn't know could never be deleted.
-        PushShared.current.shareSuggestions.record(gateway: gateway, handle: handle)
-        enqueue {
-            // Again in line: a deletion queued before this one may have just forgotten the Bot.
-            PushShared.current.shareSuggestions.record(gateway: gateway, handle: handle)
+        donate(gateway: gateway, key: handle) {
             // No face file yet (gateways without Bot Mode have none) leaves the system's initials.
             let face = await Task.detached { faceURL.flatMap { try? Data(contentsOf: $0) } }.value
             let person = INPerson(
@@ -62,6 +102,22 @@ enum ShareSuggestions {
             let interaction = INInteraction(intent: intent, response: nil)
             interaction.direction = .outgoing
             interaction.groupIdentifier = id
+            return interaction
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    /// Records `key` (a Bot's handle or a team's room key) under `gateway` and donates what
+    /// `build` makes, in line.
+    private static func donate(gateway: UUID, key: String, build: @escaping @MainActor () async -> INInteraction) {
+        // Recorded before it's queued: a deletion asked for while it waits then finds it, and a
+        // donation the ledger doesn't know could never be deleted.
+        PushShared.current.shareSuggestions.record(gateway: gateway, handle: key)
+        enqueue {
+            // Again in line: a deletion queued before this one may have just forgotten it.
+            PushShared.current.shareSuggestions.record(gateway: gateway, handle: key)
+            let interaction = await build()
             do {
                 try await interaction.donate()
                 log.debug("donated a share suggestion")
@@ -70,8 +126,8 @@ enum ShareSuggestions {
                 log.notice("a share suggestion wasn't donated: \(failure.domain, privacy: .public) \(failure.code, privacy: .public)")
             }
         }
-        #endif
     }
+    #endif
 
     /// Deletes every suggestion donated on `gateway` (it was removed).
     static func forget(gateway: UUID) {
@@ -83,9 +139,14 @@ enum ShareSuggestions {
         delete { ledger in ledger.gateways(notIn: known).flatMap { ledger.groups(gateway: $0) } }
     }
 
-    /// Deletes the suggestions on `gateway` for Bots not in `present`.
-    static func forgetMissing(gateway: UUID, present: Set<String>) {
-        delete { $0.missing(gateway: gateway, present: present) }
+    /// Deletes the suggestions on `gateway` for Bots not in `present`. With `keepingRooms`, every
+    /// team the ledger holds when the deletion runs stays, so a team donated meanwhile is kept too.
+    static func forgetMissing(gateway: UUID, present: Set<String>, keepingRooms: Bool = false) {
+        delete { ledger in
+            guard keepingRooms else { return ledger.missing(gateway: gateway, present: present) }
+            let rooms = ledger.keys(gateway: gateway).filter { $0.hasPrefix(ShareSuggestionID.roomKey("")) }
+            return ledger.missing(gateway: gateway, present: present.union(rooms))
+        }
     }
 
     private static func delete(_ groups: @escaping @MainActor (ShareSuggestionLedger) -> [String]) {

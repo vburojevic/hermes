@@ -24,6 +24,14 @@ struct ShareSuggestionTests {
         #expect(ShareSuggestionID.parse("\(gwB.uuidString)/") == nil)
     }
 
+    @Test func teamIDsAreRoomKeysUnderTheGateway() {
+        #expect(ShareSuggestionID.roomKey("Launch-Crew") == "room/launch-crew")
+        let id = ShareSuggestionID.room(gateway: gwA, roomID: "Launch-Crew")
+        #expect(id == "\(gwA.uuidString)/room/launch-crew")
+        let parsed = ShareSuggestionID.parse(id)
+        #expect(parsed?.gateway == gwA && parsed?.handle == "room/launch-crew")
+    }
+
     // MARK: - ShareCatalog
 
     @Test func gatewayPrefixKeepsSameHandleOnItsGateway() {
@@ -113,5 +121,19 @@ struct ShareSuggestionTests {
         ledger.record(gateway: gwB, handle: "zoe")
         let decoded = try JSONDecoder().decode(ShareSuggestionLedger.self, from: JSONEncoder().encode(ledger))
         #expect(decoded == ledger)
+    }
+
+    @Test func ledgerKeepsTeamsBesideBots() {
+        var ledger = ShareSuggestionLedger()
+        ledger.record(gateway: gwA, handle: "ada")
+        ledger.record(gateway: gwA, handle: "room/launch-crew")
+
+        #expect(ledger.keys(gateway: gwA) == ["ada", "room/launch-crew"])
+        #expect(ledger.keys(gateway: gwB).isEmpty)
+        #expect(ledger.missing(gateway: gwA, present: ["ada"]) == ["\(gwA.uuidString)/room/launch-crew"])
+        #expect(ledger.missing(gateway: gwA, present: ["ada", "room/launch-crew"]).isEmpty)
+
+        ledger.remove(groups: ["\(gwA.uuidString)/room/launch-crew"])
+        #expect(ledger.keys(gateway: gwA) == ["ada"])
     }
 }
