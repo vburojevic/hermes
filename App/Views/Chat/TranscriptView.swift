@@ -185,6 +185,10 @@ struct TranscriptView: View {
                         // VoiceOver reading back reached it: the earlier page comes in, as for
                         // a reader scrolling up to it (`docs/chat.md` §1).
                         .accessibilityFocused($voiceOverOn, equals: .loading)
+                } else if let date = conversation.startedFreshAt {
+                    // The chat before this one was archived from here (`startFreshDivider`,
+                    // `docs/bots-groups-skills.md` §1.5).
+                    StartedFreshDivider(date: date)
                 }
                 ForEach(rows, id: \.key) { shown in
                     RowEdges(spacing: Self.rowSpacing) {

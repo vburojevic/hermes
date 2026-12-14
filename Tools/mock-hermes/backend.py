@@ -15,6 +15,8 @@ Scripted Bot Chat behaviour by message content:
   "approve" + "clarify" -> an approval in front of a question, both waiting at once, each answered by its id
   contains "disk"     -> surveys Docker disk usage, then asks to prune it
   contains "fail"     -> the turn fails
+  contains "no result" -> the provider refuses the chat as it stands, and says another try fails the same way:
+                         the failure row offers Archive and Start Fresh
   contains "slow"     -> a long multi-tool turn (good for testing stop and reconnect); with "compact",
                          Hermes compacts for 8 s after its first step (a steer then waits for the next turn)
   contains "ponder"   -> thinks for about 14 s before a word (the live line's elapsed time)
@@ -598,7 +600,8 @@ def profile_row(profile, include_sessions=True):
         mine = [s for s in STORED.values() if s["profile"] == profile["name"]]
         human = sorted((s for s in mine if not s["hidden"] and s["source"] != "kanban"), key=lambda s: -freshest(s))
         workers = sorted((s for s in mine if s["source"] == "kanban"), key=lambda s: -s["last_active"])
-        canonical = next((s for s in mine if s["title"] == BOT_CHAT), None)
+        # An archived Bot Chat is reported absent (`methods_profiles.py`), with its name or without.
+        canonical = next((s for s in mine if s["title"] == BOT_CHAT and not s.get("archived")), None)
         row["last_session"] = session_ref(human[0]) if human else None
         row["worker_session"] = session_ref(workers[0]) if workers else None
         row["canonical_session"] = session_ref(canonical, canonical=True) if canonical else None
@@ -1502,7 +1505,7 @@ def persisted_turn(rows, final_row):
     return receipt
 
 
-def finish(sid, stored, text, status="complete", error=None):
+def finish(sid, stored, text, status="complete", error=None, error_surface=None):
     if RUNTIME[sid].get("dead"):
         with LOCK:
             HELD_SAVES.pop(stored, None)  # nor what a busy database held back
@@ -1523,6 +1526,8 @@ def finish(sid, stored, text, status="complete", error=None):
     payload = {"text": text, "status": status, "usage": {"input_tokens": 1830, "output_tokens": 212, "total_tokens": 2042}}
     if error:
         payload["error"] = error
+    if error_surface:
+        payload["error_surface"] = error_surface
     with LOCK:
         held = stored in HELD_SAVES
         receipt = persisted_turn(list(STORED[stored]["messages"]), final_row) if stored in STORED and not held else None
@@ -1869,6 +1874,15 @@ def run_turn(sid, text):
                  0.6, url, risk=findings)
         stream(sid, PAGE_RISKS_ANSWER)
         return finish(sid, stored, PAGE_RISKS_ANSWER)
+
+    if "no result" in visible.lower():
+        # A chat the provider refuses as it stands (a tool call stored without its result): every
+        # try fails the same way, so the Bot's chat offers to start fresh (docs/bots-groups-skills.md §1.5).
+        time.sleep(0.4)
+        return finish(sid, stored, "", status="error",
+                      error="OpenRouter said: \"A tool call in this chat has no result.\"",
+                      error_surface={"layer": "provider", "code": "unknown", "retryable": False,
+                                     "provider": "openrouter", "provider_label": "OpenRouter"})
 
     if "fail" in visible.lower():
         stream(sid, "Let me try that")
@@ -3836,7 +3850,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(404, {"detail": "Session not found"})
                 return self.send_json(200, {"id": sid, "title": session["title"], "profile": profile,
                                             "started_at": session["started_at"], "last_activity_at": session["last_active"],
-                                            "last_read_at": session.get("last_read_at"),
+                                            "last_read_at": session.get("last_read_at"), "archived": int(session.get("archived", False)),
+                                            "hidden": int(session["hidden"]),
                                             "runtime_revision": session.get("revision", 0), "runtime_generation": 0})
         self.send_json(404, {"detail": "Not Found"})
 
@@ -3926,6 +3941,15 @@ class Handler(BaseHTTPRequestHandler):
                 session["last_read_at"] = 0.0 if body["unread"] else time.time()
             if "title" in body:
                 session["title"] = body["title"]
+            for key in ("archived", "hidden", "pinned"):
+                if key in body:
+                    session[key] = bool(body[key])
+            if body.get("archived") is True and session["title"] == BOT_CHAT and not CONFIG.get("keeps_bot_chat_title"):
+                # Hermes retires an archived Bot Chat's name (#139779,
+                # `_retire_canonical_bot_chat_in_transaction`): untitled and un-hidden, an ordinary
+                # archived chat, so the Bot's next message opens a new "Bot Chat".
+                session["title"] = None
+                session["hidden"] = False
             return self.send_json(200, {"ok": True, "title": session.get("title"), **flags})
 
     def do_POST(self):
@@ -4564,6 +4588,9 @@ def main():
                         help="two seeded chats look live (one writing, one waiting for an approval): inbox.py")
     parser.add_argument("--plain-edits", action="store_true",
                         help="session edits without revision fences, like Hermes from 2026-10-16 (no mutation-snapshot)")
+    parser.add_argument("--keeps-bot-chat-title", action="store_true",
+                        help="Hermes before #139779: archiving a Bot Chat keeps its \"Bot Chat\" name, so a lookup by "
+                             "title finds the archived chat again (Archive and Start Fresh refuses it)")
     parser.add_argument("--push-relay", default="simctl",
                         help="where push notices go (push.py): simctl (the simulator that registered), a relay URL, "
                              "or none (no plugin)")
@@ -4630,6 +4657,7 @@ def main():
     CONFIG["image_refs"] = args.image_refs
     CONFIG["slow_status"] = args.slow_status
     CONFIG["plain_edits"] = args.plain_edits
+    CONFIG["keeps_bot_chat_title"] = args.keeps_bot_chat_title
     CONFIG["long_bot_chats"] = args.long_bot_chats
     CONFIG["roster_sections"] = args.roster_sections
     CONFIG["seed_bot_chat"] = args.seed_bot_chat

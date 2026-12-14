@@ -39,6 +39,7 @@ the Bot "Hermes", with the handle `@hermes`. A Bot's look and organisation live 
 | Compact | `session.compress {session_id}`; Hermes 1.0 (the session authority) answers that -32601 and compacts with `session.mutate {operation: "compress", payload: {}}`, fenced ([sessions-and-models.md](sessions-and-models.md) §3) | In a Bot Chat, `/new`, `/reset`, `/compact` and `/compress` all compact. The transcript reloads and a note says what happened ("Bot Chats are one continuous conversation, so this one was compacted instead."). A refusal shows "Couldn't compact this chat" with Details, whose card has Try Again. |
 | Routines | `cron.manage` with `profile` | See §1.3. |
 | Bot-to-Bot messages | No client call | The agent uses its `message_agent` tool (`target`, `message`; tools/bot_mode_dm.py). Its step in the sender's chat shows the words it sent and, once the delivery's background process finishes, the reply it carried back ([chat.md](chat.md) §2a). The receiving Bot Chat stores `Message from 🤖 Name (@handle): …`; the app shows it as the sender's card (`AgentMessageRow`, `botMessageCard`), long text folded and a machine-style handoff as a one-line brief. The receiving Bot answers in a one-shot `hermes -p <bot> chat` that sends no events: its row, tile, face and chat show it working from its stored rows ([chat.md](chat.md), a turn going on elsewhere). |
+| Archive and Start Fresh | `GET /api/sessions/<id>/mutation-snapshot?profile=`, then `PATCH /api/sessions/<id> {archived: true, request_id, expected_revision, expected_generation, profile}`; the title read back with `GET /api/sessions/<id>?profile=` | See §1.5. Refusals: 409 `session_busy`, 404, 503 `storage_unavailable` or `runtime_draining`, 403. |
 | Mark a Bot Chat read on every device | `GET /api/sessions/<id>/mutation-snapshot?profile=`, then `PATCH /api/sessions/<id> {unread: false, request_id, expected_revision, expected_generation, profile}`; read back with `GET /api/sessions/<id>?profile=` (`last_read_at`) | See §1.2. |
 
 Not built yet:
@@ -315,6 +316,80 @@ cards". Group headers are headings ("Needs you, 2 cards"). A row reads its title
 ("Running for 6 minutes", "No word for 9 minutes", "Done 2 hours ago"), its board when there are
 several, and offers Open Chat and Mark Done as actions; saving, it reads "<title>, Done, saving".
 
+### 1.5 Archive and Start Fresh
+
+A Bot Chat is one continuous chat, and `/new` only compacts it (§1). When the chat itself is what
+fails (a provider that refuses it as it stands, for example a tool call stored without its
+result), every message fails the same way. Archive and Start Fresh archives the chat on Hermes and
+opens a new one in its place, as Archive does in Hermes Desktop: the old chat stays on Hermes with
+all its messages, under Archived there, and the Bot keeps its memory, skills and settings
+(`BotRoster.archiveAndStartFresh`, `BotChatArchive` in HermesKit; design `startFreshFailedRow`,
+`startFreshMenu`, `startFreshAlert`, `startFreshToast`, `startFreshErrorAlert`,
+`startFreshDivider`).
+
+**Where it's offered.**
+
+- The Bot's menu in the chat's toolbar, after Compact Chat and a separator: "Archive and Start
+  Fresh…" with the archivebox glyph. While a reply runs it's dimmed with "Stop the reply first"
+  under it (a help tag on the Mac). It's dimmed in a chat that has no session yet.
+- The failure row under a turn that failed in a way sending again repeats: `run.failed` with no
+  actions, because Hermes's `error_surface` says `retryable: false` and it isn't the provider's
+  key or sign-in (those keep their own fix, [setup.md](setup.md) §4.3). The row's title is "<Bot>
+  couldn't reply", the reason ends "Sending again gets the same answer, so start a fresh chat to
+  carry on.", and a bordered "Archive and Start Fresh…" button comes before Details, with the hint
+  "Keeps this chat archived on Hermes and opens a new one". While a reply runs it's dimmed, with
+  the hint "Available when the reply stops". Other chats keep the ordinary row
+  ([chat.md](chat.md) §2).
+
+**Confirm.** An alert, "Archive this chat and start fresh?", says "This chat stays archived on
+Hermes with all its messages. <Bot> keeps its memory, skills and settings, and a new chat opens."
+with Cancel and Start Fresh (the default button, Return on the Mac).
+
+**What the app does.**
+
+1. Finds the Bot's chat as opening it does (§1, the lookup that fails closed), else the open
+   chat's own session.
+2. Archives it with the fenced session edit ([sessions-and-models.md](sessions-and-models.md) §3:
+   the mutation snapshot, then `PATCH` with its revision and generation, a conflict read again and
+   retried; a Hermes without the fences gets a plain `PATCH`).
+3. Reads the title back. Hermes with #139779 retires an archived Bot Chat's "Bot Chat" name in
+   the same edit (`hermes_state_titles.py` `_retire_canonical_bot_chat_in_transaction`), and
+   `profiles.list` reports an archived chat absent, so the Bot's next message creates a new "Bot
+   Chat". An older Hermes keeps the name, and the lookup by title would open the archived chat
+   again: the app unarchives it, so nothing changed, and says Hermes needs an update. A title that
+   can't be read leaves the archive standing.
+4. Lets the old chat go on this device: its socket session, queued messages and cached transcript.
+   What the person was writing moves to the new chat.
+5. Reads the roster again and opens the Bot's chat, which is new and created on the first message
+   (§1, Open a Bot's chat).
+
+While it archives, a glass capsule under the toolbar says "Starting fresh…" beside a spinner
+(VoiceOver announces "Starting fresh"), and the chat's menu item and row button wait for it. So
+does Send, and Up Next with it (`ComposerSend`): sent now, a message would land in the chat being
+archived. The field stays open, and what's typed moves to the new chat.
+
+**The fresh chat.** Above its first exchange a divider reads "Started fresh · earlier chat
+archived · 14:06", with the archivebox glyph; VoiceOver reads "Started fresh at 14:06. The earlier
+chat is archived on Hermes." It isn't a button. The time is kept per gateway on this device
+(`botFreshStarts.<gateway id>` in the app's defaults, dropped with the gateway), so other devices
+show the new chat without it. An empty fresh chat shows the Bot's hello screen, without the divider.
+
+**Refusals.** Nothing changes, and an alert "Couldn't archive the chat with <Bot>" gives the reason
+with OK and Try Again (the default):
+
+| Hermes answers | The alert says |
+|---|---|
+| 409 `session_busy` | A reply is still running. Stop the reply first. |
+| 404 | Hermes doesn't have this chat anymore (the roster is read again, so Try Again finds the Bot's current chat). |
+| 503 `storage_unavailable`, `runtime_draining` | The gateway's database didn't take the change. |
+| 403 or another refusal | Hermes's own words. |
+| The name stayed (a Hermes before #139779) | This version of Hermes keeps an archived chat as the Bot's chat. Update Hermes to start fresh. If unarchiving failed too, it says the chat is archived and can be unarchived in Hermes Desktop. |
+
+Mock: "no result" in a Bot Chat fails the turn as a provider that refuses the chat, so the row
+offers Archive and Start Fresh. `backend.py --keeps-bot-chat-title` is a Hermes before #139779.
+`POST /api/mock/fail {"status": 503, "message": "storage_unavailable", "path":
+"/api/sessions/<id>"}` refuses the archive ([development.md](development.md)).
+
 ## 2. Group chats (rooms)
 
 A group chat is a room hosted by the gateway (`groups.*`): two to six Bots who take turns on the
@@ -511,6 +586,13 @@ Not built yet: hub search, browse, inspect and install (`skills.manage {action: 
   card where it was with "Couldn't mark it done." and Hermes's reason. A Bot with no cards, and a
   gateway without the backend, show no line. On iPhone, iPad in both orientations and the Mac,
   in light and dark, at the largest text size and with Increase Contrast.
+- Archive and Start Fresh, from the Bot's menu or from the failure row after "no result", archives
+  the chat on Hermes (Desktop shows it under Archived, untitled, with all its messages), shows
+  "Starting fresh…" while it runs, and opens an empty chat for the same Bot; the next message
+  creates a new "Bot Chat", whose top shows the "Started fresh" divider. Cancel changes nothing.
+  The menu item is dimmed while a reply runs. With `--keeps-bot-chat-title`, or the archive
+  refused with `/api/mock/fail`, the error alert shows and the old chat is still the Bot's chat.
+  On iPhone, iPad and Mac, in light and dark.
 - Use on a skill puts it in the tray of the last chat, or of a new chat.
 - Opening Skills a second time asks the gateway for nothing and shows the list at once; the first
   time it shows placeholder rows until the list arrives.
