@@ -44,9 +44,11 @@ import Testing
         #expect(AppPushClient.offersBoardWorkUpdate(installed: installed, pinned: pinned) == offers)
     }
 
-    /// With the pin on the published 1.4.11 there is no update to offer, so no gateway row shows one.
-    @Test func noBoardWorkUpdateWhileThePinIsOlder() {
-        #expect(!AppPushClient.offersBoardWorkUpdate(installed: "1.4.11"))
+    /// With the pin on the published 1.5.0, a gateway still on 1.4.11 is offered the update, and one
+    /// already on 1.5.0 isn't.
+    @Test func thePinnedPluginOffersTheBoardWorkUpdate() {
+        #expect(AppPushClient.offersBoardWorkUpdate(installed: "1.4.11"))
+        #expect(!AppPushClient.offersBoardWorkUpdate(installed: "1.5.0"))
     }
 
     @Test func theStartTokenGoesWithTheAppsGatewayID() {
@@ -99,8 +101,8 @@ import Testing
         #expect(items.first { $0.name == "card" }?.value == "t&2")
     }
 
-    /// Plugin 1.5.0 hears of cards being picked up and of helpers: more access, so the pin waits for
-    /// the consent card, and it stays on the published 1.4.11 until 1.5.0 is published.
+    /// Plugin 1.5.0 hears of cards being picked up and of helpers: more access, so moving to its
+    /// published commit waits for the consent card.
     @Test func push150AsksBeforeItHearsOfPickedUpCardsAndHelpers() throws {
         let push = AppPlugin.push
         let older = try #require(push.capabilities["1.4.11"]), newer = try #require(push.capabilities["1.5.0"])
@@ -108,6 +110,7 @@ import Testing
         #expect(newer.additions(since: older) == PluginCapabilities(hooks: ["kanban_task_claimed", "subagent_start", "subagent_stop"]))
         let lines = CapabilityWords.consentLines(for: newer.additions(since: older), gateway: "Studio Mac")
         #expect(lines.map(\.words) == ["Knows when helpers start and stop", "Sees group chat messages and Board cards"])
-        #expect(push.version == "1.4.11" && push.minimumVersion == "1.4.11")
+        #expect(push.version == "1.5.0" && push.minimumVersion == "1.5.0")
+        #expect(push.ref == "2e11deceab2a5679810fbf5fc17b2bfa44e397aa")
     }
 }
