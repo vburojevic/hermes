@@ -31,6 +31,32 @@ The first public beta, for iPhone, iPad and Mac.
   notifications, pairing links only Hermes opens, and content that can't approve commands or reach
   your network.
 
+### Build 2612141507 (December 14, 2026)
+
+- **Inbox:** chats you open in the app stay under This App
+- **Inbox:** filter Bots and answer simple Needs You requests from the list, told only once Hermes has the answer
+- **Inbox:** a chat left open while Hermes is away shows its news on its row, the counts and the badge, and the badge keeps news still being counted
+- **Talk:** a quiet sound while Hermes works, and saying goodbye ends the call
+- **Bots:** Compact Chat works in Bot Chats on Hermes 1.0
+- **Bots:** the roster groups Bots into the sections set in Hermes Desktop, and each section folds
+- **Bots:** a Bot's chat can be archived on Hermes and started fresh, from its menu or a reply that keeps failing
+- **Bots:** a Bot keeps several chats, with New Chat and its other chats under it in the Bots list
+- **Skills:** see skills that are off and turn them on or off
+- **Up Next:** queued messages have Edit and Remove on their rows
+- **Chat:** files Hermes sends show as pictures and links that open in the Inspector, with Save, Share and Quick Look
+- **Chat:** boards from Hermes Desktop show as their text instead of a raw tag
+- **Notifications:** a gateway row with push on always opens its page, and offers the Board work update only when there is one
+- **Notifications:** a long-pressed card fill or memory save reads as words, and a cut command is labeled Preview
+- **Share:** at the largest text sizes the file card stacks its name over the Too large tag
+- **Share:** the Mac Share menu sends files, links and text to a Bot or chat in Hermes
+- **Development:** a launch flag opens a group chat's notice, as a tap would
+- **Widgets:** the app tells Hermes it draws formulas, diagrams, SVGs, pages, link cards, videos, documents and files
+- **Widgets:** the app installs widgets plugin 1.7.0, so Hermes sends formulas, diagrams and link cards
+- **Widgets:** a Bot widget for the Home Screen and the Lock Screen
+- **Setup:** connection checks keep their answers whole in optimized builds
+- **Access:** gateways send extra headers you add, like Hermes Desktop
+- **Plugins:** the app installs push plugin 1.5.0 for Live Activity Board work and helper counts
+
 ### Build 2612120704 (December 12, 2026)
 
 - **Push:** open incomplete approval previews in the app
