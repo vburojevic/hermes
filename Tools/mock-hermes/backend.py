@@ -15,6 +15,8 @@ Scripted Bot Chat behaviour by message content:
   "approve" + "clarify" -> an approval in front of a question, both waiting at once, each answered by its id
   contains "disk"     -> surveys Docker disk usage, then asks to prune it
   contains "fail"     -> the turn fails
+  contains "no result" -> the provider refuses the chat as it stands, and says another try fails the same way:
+                         the failure row offers Archive and Start Fresh
   contains "slow"     -> a long multi-tool turn (good for testing stop and reconnect); with "compact",
                          Hermes compacts for 8 s after its first step (a steer then waits for the next turn)
   contains "ponder"   -> thinks for about 14 s before a word (the live line's elapsed time)
@@ -542,6 +544,8 @@ def seed():
     add_profile("scout", description="", meta={"hidden": True, "created": (NOW - 40 * DAY) * 1000})
     if CONFIG.get("roster_sections"):
         file_into_sections()
+    if CONFIG.get("bot_chats"):
+        seed_bot_chats()
 
 
 # Roster sections as Hermes Desktop files them (`apps/desktop/src/plugins/hermes-bots/user-sections.ts`):
@@ -598,7 +602,8 @@ def profile_row(profile, include_sessions=True):
         mine = [s for s in STORED.values() if s["profile"] == profile["name"]]
         human = sorted((s for s in mine if not s["hidden"] and s["source"] != "kanban"), key=lambda s: -freshest(s))
         workers = sorted((s for s in mine if s["source"] == "kanban"), key=lambda s: -s["last_active"])
-        canonical = next((s for s in mine if s["title"] == BOT_CHAT), None)
+        # An archived Bot Chat is reported absent (`methods_profiles.py`), with its name or without.
+        canonical = next((s for s in mine if s["title"] == BOT_CHAT and not s.get("archived")), None)
         row["last_session"] = session_ref(human[0]) if human else None
         row["worker_session"] = session_ref(workers[0]) if workers else None
         row["canonical_session"] = session_ref(canonical, canonical=True) if canonical else None
@@ -1502,7 +1507,7 @@ def persisted_turn(rows, final_row):
     return receipt
 
 
-def finish(sid, stored, text, status="complete", error=None):
+def finish(sid, stored, text, status="complete", error=None, error_surface=None):
     if RUNTIME[sid].get("dead"):
         with LOCK:
             HELD_SAVES.pop(stored, None)  # nor what a busy database held back
@@ -1523,6 +1528,8 @@ def finish(sid, stored, text, status="complete", error=None):
     payload = {"text": text, "status": status, "usage": {"input_tokens": 1830, "output_tokens": 212, "total_tokens": 2042}}
     if error:
         payload["error"] = error
+    if error_surface:
+        payload["error_surface"] = error_surface
     with LOCK:
         held = stored in HELD_SAVES
         receipt = persisted_turn(list(STORED[stored]["messages"]), final_row) if stored in STORED and not held else None
@@ -1869,6 +1876,15 @@ def run_turn(sid, text):
                  0.6, url, risk=findings)
         stream(sid, PAGE_RISKS_ANSWER)
         return finish(sid, stored, PAGE_RISKS_ANSWER)
+
+    if "no result" in visible.lower():
+        # A chat the provider refuses as it stands (a tool call stored without its result): every
+        # try fails the same way, so the Bot's chat offers to start fresh (docs/bots-groups-skills.md §1.5).
+        time.sleep(0.4)
+        return finish(sid, stored, "", status="error",
+                      error="OpenRouter said: \"A tool call in this chat has no result.\"",
+                      error_surface={"layer": "provider", "code": "unknown", "retryable": False,
+                                     "provider": "openrouter", "provider_label": "OpenRouter"})
 
     if "fail" in visible.lower():
         stream(sid, "Let me try that")
@@ -2851,6 +2867,133 @@ def method_session_list(params):
         return {"sessions": [session_ref(s) for s in mine[:limit]]}
 
 
+# A Bot's other chats (docs/bots-groups-skills.md §1.2b): Hermes' cross-profile session list
+# (hermes_cli/web_routers/profiles.py `list_profile_sessions`), its archive and its delete
+# (tui_gateway/methods_session.py). `--older-hermes-chats` leaves the list out, as Hermes before it.
+PROFILE_SESSION_ORDERS = ("created", "recent")
+PROFILE_SESSION_ARCHIVED = ("exclude", "only", "include")
+
+
+def profile_sessions(query, body):
+    def one(name, default):
+        return (query.get(name) or [default])[0]
+    archived = one("archived", "exclude")
+    if archived not in PROFILE_SESSION_ARCHIVED:
+        return 400, {"detail": "archived must be one of: exclude, only, include"}
+    order = one("order", "created")
+    if order not in PROFILE_SESSION_ORDERS:
+        return 400, {"detail": "order must be one of: created, recent"}
+    try:
+        limit = int(one("limit", "20"))
+        offset = int(one("offset", "0"))
+    except ValueError:
+        return 422, {"detail": "limit and offset must be integers"}
+    if not 0 <= limit <= 500 or offset < 0:
+        return 422, {"detail": "limit must be 0-500 and offset 0 or more"}
+    profile = one("profile", "all").strip() or "all"
+    if profile != "all" and profile not in PROFILES:
+        return 404, {"detail": f"Profile '{profile}' not found"}
+    with LOCK:
+        rows = [s for s in STORED.values() if (profile == "all" or s["profile"] == profile) and not s["hidden"]
+                and s["source"] != "kanban"]
+        # Comma-separated, as Hermes' `_csv_list`: a caller's own sources only, or all but these.
+        only = {v.strip() for v in one("sources", one("source", "")).split(",") if v.strip()}
+        excluded = {v.strip() for v in one("exclude_sources", "").split(",") if v.strip()}
+        rows = [s for s in rows if (not only or s["source"] in only) and s["source"] not in excluded]
+        if archived == "exclude":
+            rows = [s for s in rows if not s.get("archived")]
+        elif archived == "only":
+            rows = [s for s in rows if s.get("archived")]
+        key = (lambda s: freshest(s)) if order == "recent" else (lambda s: s["started_at"])
+        rows.sort(key=lambda s: (-key(s), s["id"]))
+        totals = {}
+        for s in rows:
+            totals[s["profile"]] = totals.get(s["profile"], 0) + 1
+        page = [{"id": s["id"], "source": s["source"], "title": s["title"], "started_at": s["started_at"],
+                 "last_active": freshest(s), "message_count": len(s["messages"]), "preview": preview_of(s),
+                 "profile": s["profile"], "archived": bool(s.get("archived")), "pinned": bool(s.get("pinned"))}
+                for s in rows[offset:offset + limit]]
+    return 200, {"sessions": page, "total": len(rows), "profile_totals": totals, "limit": limit, "offset": offset,
+                 "errors": [], "storage": []}
+
+
+def stored_for(params):
+    """The stored chat a `session.archive`/`session.delete` names: its live runtime id first, then
+    the stored id, in the profile it names (default: the stored chat's own)."""
+    sid = params.get("session_id") or params.get("session_key") or ""
+    if not sid:
+        raise RPCError(4006, "session_id required")
+    runtime = RUNTIME.get(sid)
+    stored = runtime["stored"] if runtime and not runtime.get("dead") else sid
+    session = STORED.get(stored)
+    profile = (params.get("profile") or "").strip()
+    if session is None or (profile and session["profile"] != profile):
+        return stored, None
+    return stored, session
+
+
+def sessions_changed():
+    """Hermes' `sessions.changed`, for a change its database watcher in the mock doesn't see."""
+    frame = {"jsonrpc": "2.0", "method": "event", "params": {"type": "sessions.changed", "session_id": "", "payload": {}}}
+    with LOCK:
+        peers = list(CLIENTS)
+    for peer in peers:
+        try:
+            peer.send(frame)
+        except OSError:
+            pass
+
+
+def method_session_archive(params):
+    with LOCK:
+        stored, session = stored_for(params)
+        if session is None:
+            raise RPCError(4001, "session not found")
+        session["archived"] = params.get("archived", True) is not False
+        session["revision"] = session.get("revision", 0) + 1
+        answer = {"archived": session["archived"], "session_key": stored}
+    sessions_changed()
+    return answer
+
+
+def method_session_delete(params):
+    with LOCK:
+        stored, session = stored_for(params)
+        if session is None:
+            raise RPCError(4007, "session not found")
+        # Hermes refuses while any live session of its process holds the chat (methods_session.py:1167);
+        # the app closes its own first.
+        if any(r.get("stored") == stored and not r.get("dead") for r in RUNTIME.values()):
+            raise RPCError(4023, "cannot delete an active session")
+        STORED.pop(stored, None)
+        return {"deleted": stored}
+
+
+def seed_bot_chats():
+    """`--bot-chats`: Research Buddy keeps six chats beside its Bot Chat, one of them working now,
+    and Ada one (docs/development.md)."""
+    topics = [
+        ("KV cache papers", "Compare the three KV cache papers from this week", "All three keep quality at 32k; the 4-bit one halves memory.", 20 * 60),
+        ("MLX vs llama.cpp", "Benchmark MLX against llama.cpp on an M4", "MLX is 1.4× faster on prompt processing, even on generation.", 3 * HOUR),
+        (None, "Find a good intro to speculative decoding", "Start with the Leviathan paper, then the Medusa write-up.", 9 * HOUR),
+        ("Grant reading list", "Five papers for the grant background section", "Here are five, with one line on why each matters.", 2 * DAY),
+        ("Agent memory survey", "Summarize the agent memory survey", "Episodic memory wins on long tasks; retrieval wins on cost.", 4 * DAY),
+        ("Citation check", "Check the citations in my draft", "Two citations point at preprints that were since withdrawn.", 6 * DAY),
+    ]
+    for title, asked, answered, ago in topics:
+        chat = add_session("researcher", title, source="tui", started=NOW - ago - 60)
+        add_message(chat, "user", asked, NOW - ago - 60)
+        add_message(chat, "assistant", answered, NOW - ago)
+        if title == "KV cache papers":
+            # Working now, in parallel with the Bot Chat: Hermes lists it as `working`.
+            runtime = RUNTIME[new_runtime(chat, "researcher", title=title)]
+            runtime.update({"running": True, "turn_started": time.time() - 60,
+                            "live_text": "Reading the 4-bit KV cache paper", "prompt": "Now check their benchmarks"})
+    chat = add_session("writer", "Launch post draft", source="tui", started=NOW - 5 * HOUR)
+    add_message(chat, "user", "Draft the launch post", NOW - 5 * HOUR)
+    add_message(chat, "assistant", "Here is a first draft, three short paragraphs.", NOW - 5 * HOUR + 30)
+
+
 def queue_snapshot(runtime):
     """What a resume says waits on the chat. The session authority lists every admission not yet
     settled, the running turn's (`started`) first, then each held message (`queued`), one each and
@@ -3475,6 +3618,8 @@ METHODS = {
     "session.create": method_session_create,
     "session.title": method_session_title,
     "session.list": method_session_list,
+    "session.archive": method_session_archive,
+    "session.delete": method_session_delete,
     "session.resume": method_session_resume,
     "session.activate": method_session_activate,
     "session.interrupt": method_session_interrupt,
@@ -3606,6 +3751,9 @@ class Handler(BaseHTTPRequestHandler):
         fail = current_failure()
         if fail and fail["status"] == 401 and not fail["page"]:
             return False  # `POST /api/mock/fail {"status": 401}`: the session token or sign-in refused
+        url = urlparse(self.path)
+        if "FILE_TICKET" in globals() and FILE_TICKET(self.command, url.path, parse_qs(url.query)):
+            return True  # media.py: a file ticket admits its one download or stream without a session token
         if CONFIG["password"]:
             self.note_cookie_names()
             if WEBAPP["gateway"] and self.webapp_refusal() is None:
@@ -3833,7 +3981,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(404, {"detail": "Session not found"})
                 return self.send_json(200, {"id": sid, "title": session["title"], "profile": profile,
                                             "started_at": session["started_at"], "last_activity_at": session["last_active"],
-                                            "last_read_at": session.get("last_read_at"),
+                                            "last_read_at": session.get("last_read_at"), "archived": int(session.get("archived", False)),
+                                            "hidden": int(session["hidden"]),
                                             "runtime_revision": session.get("revision", 0), "runtime_generation": 0})
         self.send_json(404, {"detail": "Not Found"})
 
@@ -3923,6 +4072,15 @@ class Handler(BaseHTTPRequestHandler):
                 session["last_read_at"] = 0.0 if body["unread"] else time.time()
             if "title" in body:
                 session["title"] = body["title"]
+            for key in ("archived", "hidden", "pinned"):
+                if key in body:
+                    session[key] = bool(body[key])
+            if body.get("archived") is True and session["title"] == BOT_CHAT and not CONFIG.get("keeps_bot_chat_title"):
+                # Hermes retires an archived Bot Chat's name (#139779,
+                # `_retire_canonical_bot_chat_in_transaction`): untitled and un-hidden, an ordinary
+                # archived chat, so the Bot's next message opens a new "Bot Chat".
+                session["title"] = None
+                session["hidden"] = False
             return self.send_json(200, {"ok": True, "title": session.get("title"), **flags})
 
     def do_POST(self):
@@ -4495,6 +4653,10 @@ def main():
     parser.add_argument("--roster-sections", action="store_true",
                         help="file the Bots into Desktop's roster sections: Hermes in Home, Ada and Ops in Work, "
                              "Research Buddy in Research, Scout shown with none")
+    parser.add_argument("--bot-chats", action="store_true",
+                        help="give Research Buddy six chats beside its Bot Chat, one working now, and Ada one")
+    parser.add_argument("--older-hermes-chats", action="store_true",
+                        help="a Hermes without the cross-profile session list: a Bot's other chats can't be listed")
     parser.add_argument("--seed-bot-chat", metavar="JSON", help="load Ops's Bot Chat from a local export of message rows")
     parser.add_argument("--gateway-port", type=int,
                         help="also serve the API-server mock (server.py) on this port, sharing its sessions with "
@@ -4561,6 +4723,9 @@ def main():
                         help="two seeded chats look live (one writing, one waiting for an approval): inbox.py")
     parser.add_argument("--plain-edits", action="store_true",
                         help="session edits without revision fences, like Hermes from 2026-10-16 (no mutation-snapshot)")
+    parser.add_argument("--keeps-bot-chat-title", action="store_true",
+                        help="Hermes before #139779: archiving a Bot Chat keeps its \"Bot Chat\" name, so a lookup by "
+                             "title finds the archived chat again (Archive and Start Fresh refuses it)")
     parser.add_argument("--push-relay", default="simctl",
                         help="where push notices go (push.py): simctl (the simulator that registered), a relay URL, "
                              "or none (no plugin)")
@@ -4583,8 +4748,12 @@ def main():
                              "a 199-event room (chats.py)")
     parser.add_argument("--no-widgets", action="store_true",
                         help="a gateway without the hermes-app-widgets plugin (widgets.py)")
-    parser.add_argument("--widgets-version", choices=["1.6.1", "1.6.0", "1.5.0"], default="1.6.1",
-                        help="the widgets plugin's version: 1.5.0 has no `/app-widgets client` (widgets.py)")
+    parser.add_argument("--widgets-version", choices=["1.7.0", "1.6.1", "1.6.0", "1.5.0"], default="1.7.0",
+                        help="the widgets plugin's version: 1.7.0 (the pin) takes rich-media render names, "
+                             "1.6.x refuses them and 1.5.0 has no `/app-widgets client` (widgets.py)")
+    parser.add_argument("--genui", choices=["installed", "disabled", "absent"], default="installed",
+                        help="the hermes-genui plugin's boards (genui.py): installed (the default), turned off "
+                             "(404 Plugin not found) or not installed (404 Not Found)")
     args = parser.parse_args()
     CONFIG["password"] = args.password
     if args.webapp_gateway and not args.password:
@@ -4626,8 +4795,14 @@ def main():
     CONFIG["image_refs"] = args.image_refs
     CONFIG["slow_status"] = args.slow_status
     CONFIG["plain_edits"] = args.plain_edits
+    CONFIG["keeps_bot_chat_title"] = args.keeps_bot_chat_title
     CONFIG["long_bot_chats"] = args.long_bot_chats
     CONFIG["roster_sections"] = args.roster_sections
+    CONFIG["bot_chats"] = args.bot_chats
+    # An older Hermes answers its `/api/*` catch-all instead (hermes_cli/web_server.py).
+    HTTP_ROUTES[("GET", "/api/profiles/sessions")] = (
+        (lambda query, body: (404, {"detail": "No such API endpoint: /api/profiles/sessions"}))
+        if args.older_hermes_chats else profile_sessions)
     CONFIG["seed_bot_chat"] = args.seed_bot_chat
     CONFIG["group_counts"] = args.group_counts
     if args.token:
@@ -4684,6 +4859,7 @@ def main():
         spec = importlib.util.spec_from_file_location("mock_app_plugins", here / "app_plugins.py")
         app_plugins = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(app_plugins)
+        # An older --widgets-version keeps the pinned list, so the app doesn't offer an update in its scenarios.
         app_plugins.install(globals(), mode=args.app_plugins or ("missing" if args.push_relay == "none" else "current"),
                             gateway_module=gateway)
         # Hermes's catalog, its feed and the hub's installed states (docs/plugins.md §4): wraps both.
@@ -4713,6 +4889,11 @@ def main():
         inspector = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(inspector)
         inspector.install(globals(), gateway, chats, projects, dev_port=args.dev_port)
+        # Files a reply sends (docs/chat.md §2): on top of the Inspector's project and its downloads.
+        spec = importlib.util.spec_from_file_location("mock_media", here / "media.py")
+        media = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(media)
+        media.install(globals(), chats, inspector)
         spec = importlib.util.spec_from_file_location("mock_learned", here / "learned.py")
         learned = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(learned)
@@ -4796,6 +4977,13 @@ def main():
         if args.long_chat:
             # After the widgets plugin, which stores the cards one of them shows.
             gateway.seed_landing_chats(widgets)
+    # Boards from Hermes Desktop (docs/chat.md §3): the hermes-genui plugin's routes, and the
+    # "desktop board" reply after the widgets plugin, so its word comes first.
+    _spec = _util.spec_from_file_location("mock_genui", _pathlib.Path(__file__).resolve().parent / "genui.py")
+    _genui = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(_genui)
+    _genui.install(globals(), gateway if args.gateway_port else None, chats if args.gateway_port else None,
+                   start=args.genui)
     if CONFIG.get("session_authority"):
         install_authority_dispatch()  # after every plugin, so it sees each one's commands
     if not args.quiet_world:

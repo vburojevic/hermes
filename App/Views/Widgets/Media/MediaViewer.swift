@@ -41,6 +41,38 @@ struct MediaViewerRequest: Identifiable {
         self.gatewayHosts = gatewayHosts
         transitionID = MediaViewerPresenter.transitionID(payload: payload.id, tile: index)
     }
+
+    /// A picture file on the gateway that a reply shows: the viewer opens it alone, with Save and
+    /// Share, read through the backend like a card's (`docs/chat.md` §2).
+    init(replyPicture path: String, references: ReferenceContext, gatewayHosts: Set<String>) {
+        self.init(replyFile: path, kind: .image, references: references, gatewayHosts: gatewayHosts)
+    }
+
+    /// A picture or video file on the gateway that a reply sends; a video streams in the viewer
+    /// like a card's (`docs/chat.md` §3a).
+    init(replyFile path: String, kind: WidgetMedia.Kind, references: ReferenceContext, gatewayHosts: Set<String>) {
+        let name = (path as NSString).lastPathComponent
+        let encoded = path.addingPercentEncoding(withAllowedCharacters: Self.addressAllowed) ?? path
+        let media = WidgetMedia(src: "hermes-file:" + encoded, alt: name, kind: kind)
+        items = [MediaViewerItem(id: 0, media: media, caption: nil, credit: nil)]
+        start = 0
+        title = name
+        isPrivate = false
+        webAllowed = false
+        allowWeb = {}
+        self.references = references
+        self.gatewayHosts = gatewayHosts
+        transitionID = Self.replyTransitionID(path)
+    }
+
+    static func replyTransitionID(_ path: String) -> String { "reply-\(path)" }
+
+    /// A path as a `hermes-file:` address keeps its `#` and `%` (`WidgetFile.path` decodes it).
+    private static let addressAllowed: CharacterSet = {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "#%")
+        return allowed
+    }()
 }
 
 /// Opens and closes the full-screen viewer over the whole window, whichever chat or sheet the

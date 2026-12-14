@@ -84,6 +84,19 @@ nonisolated final class NotificationService: UNNotificationServiceExtension, @un
         if let gateway {
             notice.nameBot(chats: shared.botChats(gateway: gateway.appID), names: shared.botNames(gateway: gateway.appID))
         }
+        if let gateway, notice.kind == .reply, notice.roomID == nil, let profile = notice.profile,
+           let chat = notice.sessionID ?? notice.chatID,
+           shared.botChats(gateway: gateway.appID)[chat] == profile,
+           let target = BotWidget.Target(gatewayID: gateway.appID, profile: profile),
+           BotWidgetDirectoryStore(defaults: shared.defaults).read().bot(target) != nil {
+            let store = BotWidgetReplyStore(defaults: shared.defaults)
+            let showDetails = shared.preferences.showDetails
+            let before = store.read(target: target, showDetails: showDetails)
+            store.write(notice.body, at: notice.sentAt ?? .now, target: target, writer: .notification, showDetails: showDetails)
+            if before != store.read(target: target, showDetails: showDetails) {
+                await BotWidgetReload.matching(target)
+            }
+        }
         let presentation = NoticePresentation(
             notice, gatewayName: gateway?.name, slot: gateway?.slot,
             showDetails: shared.preferences.showDetails
@@ -165,7 +178,7 @@ nonisolated final class NotificationService: UNNotificationServiceExtension, @un
             // No face file yet (the app draws them) leaves the system's initials: nothing to report.
             image = INImage(imageData: data)
         }
-        // A Bot's reply in its own chat carries the Bot's suggestion id (`docs/composer.md` §8.6), so
+        // A Bot's reply in its own chat carries the Bot's suggestion id (`docs/composer.md` §8.7), so
         // the share sheet shows one suggestion per Bot, however it was donated, and removing the Bot
         // removes it. A room's message carries its team's id the same way, so each team is one
         // suggestion; its sender keeps the id it had.

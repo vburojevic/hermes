@@ -155,9 +155,12 @@ public struct Problem: Sendable, Equatable {
         return first.uppercased() + line.dropFirst()
     }
 
-    /// The headline as a sentence, for places that show one line.
+    /// The headline as a sentence, for places that show one line. A headline that already ends
+    /// one, inside a closing quote or bracket too (`OpenRouter said: "No result."`), gets no
+    /// second period.
     public var message: String {
-        guard let last = headline.last, !".?…:".contains(last) else { return headline }
+        let ending = headline.reversed().drop { "\"'”’»)]".contains($0) }
+        guard let last = ending.first, !".?!…:".contains(last) else { return headline }
         return headline + "."
     }
 
@@ -742,6 +745,12 @@ extension Problem {
                 "access.tokenRejected", .access, "§6.2", headline: String(localized: "\(host) refused the service token"),
                 cause: String(localized: "The client ID or secret is wrong, or the token isn't allowed for this application, or it expired."),
                 fix: [String(localized: "Check the client ID and secret in Edit Gateway → Access against the access gateway's settings.")],
+                actions: [.access, .copyDetails], status: String(localized: "Sign-in needed"))
+        case .headersRejected:
+            return Problem(
+                "access.headersRejected", .access, "§6.2", headline: String(localized: "\(host) refused the app's headers"),
+                cause: String(localized: "An extra header's name or value is wrong, or the access gateway doesn't allow them for this application."),
+                fix: [String(localized: "Check the extra headers in Edit Gateway → Access against the access gateway's settings.")],
                 actions: [.access, .copyDetails], status: String(localized: "Sign-in needed"))
         case .certificateNeeded:
             return Problem(

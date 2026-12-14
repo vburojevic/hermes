@@ -248,6 +248,8 @@ final class BotWorkspace: Identifiable {
     private func openSelection() {
         let bot: String? = if navigation.showsDetail, case .bot(let name) = selection { name } else { nil }
         if roster?.openBot != bot { roster?.openBot = bot }
+        let chat: String? = if navigation.showsDetail, case .botChat(let name, let id) = selection { BotChats.key(name, chatID: id) } else { nil }
+        if roster?.openChatKey != chat { roster?.openChatKey = chat }
         if let key = unread.openKey {
             activity.opened(key)
             // Marked unread by hand: opening it clears the dot (`docs/inbox.md` §4).
@@ -756,9 +758,41 @@ final class BotWorkspace: Identifiable {
         case .bot(let name):
             if let roster { return roster.conversation(for: name) }
             return draft
+        case .botChat(let name, let id):
+            if let roster { return roster.chatConversation(name, chatID: id) }
+            return draft
         default:
             return draft
         }
+    }
+
+    /// A new chat with a Bot got its id from Hermes: the selection follows it, in place
+    /// (`docs/bots-groups-skills.md` §1.2b).
+    func otherChatCreated(_ name: String, id: String) {
+        guard selection == .botChat(name, nil) else { return }
+        reselect(.botChat(name, id))
+    }
+
+    /// The Bot whose chat is open, for ⌘N's New Chat with <Bot> (`docs/bots-groups-skills.md` §1.2b).
+    var openBotName: String? {
+        switch selection {
+        case .bot(let name), .botChat(let name, _): name
+        default: nil
+        }
+    }
+
+    /// A fresh chat with a Bot. Nothing is made on Hermes until the first send, so opening it
+    /// and leaving never adds an empty chat.
+    func startChat(with name: String) {
+        sidebarMode = .bots
+        pick(.botChat(name, nil))
+        composerFocusRequest = roster?.chatConversation(name, chatID: nil).id
+    }
+
+    /// A chat was archived or deleted: its screen goes back to the Bot Chat.
+    func otherChatRemoved(_ name: String, id: String) {
+        guard selection == .botChat(name, id) else { return }
+        reselect(.bot(name))
     }
 
     /// A chat this window already has open, by its id (an Inspector tab's own window).
@@ -886,6 +920,7 @@ final class BotWorkspace: Identifiable {
         var all = conversations.map { ($0.key, $0.value) }
         if let roster {
             all += roster.botConversations.map { (UnreadStore.botKey($0.key), $0.value) }
+            all += roster.loadedChatConversations.map { ($0.key, $0.value) }
         }
         return all
     }
@@ -896,6 +931,12 @@ final class BotWorkspace: Identifiable {
         if let roster, let bot = roster.profiles.first(where: { $0.canonicalSession?.id == id || $0.canonicalSession?.resolvedID == id }) {
             return UnreadStore.botKey(bot.name)
         }
+        // Another of a Bot's chats: its line goes to that chat's row (`docs/bots-groups-skills.md` §1.2b).
+        if let roster {
+            for (name, chats) in roster.otherChats where chats.contains(where: { $0.id == id }) {
+                return BotChats.key(name, chatID: id)
+            }
+        }
         return allSessions.first { $0.id == id || $0.stableID == id }?.stableID ?? id
     }
 
@@ -904,7 +945,7 @@ final class BotWorkspace: Identifiable {
         if filtersBots {
             let query = searchText.trimmingCharacters(in: .whitespaces)
             return inboxGroups.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }.map { .group($0.id) }
-                + inboxBots.filter { $0.matchesInboxQuery(query) }.map { .bot($0.name) }
+                + inboxBots.filter { botMatches($0, query: query) }.map { .bot($0.name) }
         }
         return inboxSessions.map { .session($0.stableID) }
     }
@@ -995,6 +1036,16 @@ final class BotWorkspace: Identifiable {
     /// Mac the sidebar comes out beside it.
     func showChatList() {
         sidebarMode = .chats
+        navigation.dismiss()
+        chatListRequests += 1
+    }
+
+    /// All Chats from a Bot's title menu (`docs/bots-groups-skills.md` §1.2b): the Bots list with
+    /// that Bot unfolded. On iPhone the list comes back over the chat; on iPad and Mac the sidebar
+    /// comes out beside it. No sheet.
+    func showAllChats(of name: String) {
+        roster?.chatFolds.setOpen(name, true)
+        sidebarMode = .bots
         navigation.dismiss()
         chatListRequests += 1
     }

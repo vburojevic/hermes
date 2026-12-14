@@ -128,7 +128,8 @@ Needs Hermes's backend (`hermes serve`, or Hermes Desktop, which starts it) link
 Gateway. Everything in Bot Mode, projects, the Board, memory, Apps and Tools, Learned, the app's
 plugins, "/" commands, sending files, searching what was said, Talk's voices and read sync need
 it, and so do pictures and videos kept on the gateway, in a card's viewer and the File tab
-([widgets.md](widgets.md) §9.2); chats, Tasks, Skills and models work without it.
+([widgets.md](widgets.md) §9.2), and pages shown in a reply ([chat.md](chat.md) §3b, "Pages need
+Bot Mode" with Set Up Bot Mode); chats, Tasks, Skills and models work without it.
 
 | State | Told by | The app shows |
 |---|---|---|
@@ -249,6 +250,19 @@ in their note (`BotModeLinkButton`: Memory, Apps and Tools, Set Up Push).
 While the app is still asking Bot Mode how it is, such a page shows the feature's glyph and name
 and one line, "Checking Bot Mode on <gateway>…", in the message's place, never a bare spinner.
 The words show at once; the spinner beside them waits its half second (`Spinner`).
+
+### 4.1a A Bot's other chats
+
+Needs Bot Mode (§4.1) and a Hermes whose backend lists a profile's sessions
+(`GET /api/profiles/sessions`). [bots-groups-skills.md](bots-groups-skills.md) §1.2b.
+
+| State | Told by | The app shows |
+|---|---|---|
+| Ready | the list answers (`BotChatsSupport.supported`) | Each Bot's other chats under its row, New Chat |
+| Partly set up | the route answers 404 (`BotChatsSupport.unsupported`, an older Hermes) | No chats line; New Chat disabled, with "New chats need a newer Hermes on <gateway>." Fallback: the Bot Chat |
+
+Set up: `hermes update` on the gateway's computer. Settings → Setup lists it as "A Bot's other
+chats" (`GatewaySetup.botChats`).
 
 ### 4.2 Hermes Agent
 
@@ -807,10 +821,11 @@ Hidden for every other gateway.
 
 | State | Told by | The app shows |
 |---|---|---|
-| Ready | Access settings saved, the gateway answers | What's set ("Service token", "Browser sign-in", "Certificate", "Service token, certificate"), Edit Access… |
+| Ready | Access settings saved, the gateway answers | What's set ("Service token", "Browser sign-in", "Certificate", "Service token, certificate", "2 headers", "Browser sign-in, 1 header"), Edit Access… |
 | Not set up | An access gateway turned the app away (`signInNeeded`) | Its line, Edit Access…, and the steps: choose Browser sign-in and sign in on its page, or create a service token in the access gateway's dashboard and enter it in Edit Gateway → Access |
 | Not set up | Browser sign-in is chosen and nobody signed in (`signInNeeded`), or the sign-in ran out (`signInExpired`) | Its line ("Sign in again to reach …"), Sign In…, and the step: choose Sign In… in Edit Gateway → Access and sign in on the access gateway's page |
 | Not set up | It refused the token sent (`tokenRejected`) | Its line, Edit Access…, and the steps: check the token hasn't expired and a policy allows it, then enter it again |
+| Not set up | It refused a request that carried only extra headers (`headersRejected`) | Its line, Edit Access…, and the steps: check which headers the access gateway expects and that their values are current, then check the names under Extra headers and enter their values again |
 | Not set up | A proxy wants a client certificate and none is set (`certificateNeeded`) | Its line, Edit Access…, and the steps: get a .p12 or .pfx for this device, then import it under Client certificate |
 | Not set up | The proxy refused the certificate (`certificateRejected`) | Its line, Edit Access…, and the steps: ask for one the proxy accepts, then replace it |
 | Not set up | The proxy refused a certificate that ran out (`certificateExpired`) | "The certificate expired", Edit Access…, and the steps: ask for a current one, then replace it |
@@ -842,6 +857,31 @@ start`, with Copy, and count as things to set up; Starting doesn't. While it say
 `SetupCenter` reads `/api/status` again every 4 s (`SessionRelay.rereadEvery`) until it doesn't,
 at most 30 times (two minutes, `rereadLimit`), and Check Again reads it at once. Setup reads
 `/api/status` for the row even while Bot Mode is stopped on a 4513, so the row tells why.
+
+### 4.26 Boards from Hermes Desktop
+
+Boards come from the community hermes-genui plugin, which Desktop and the dashboard use: it
+writes `::blocks{id="…"}` into their replies, and other platforms get text instead. The app reads
+a board through Bot Mode (`GET /api/plugins/hermes-genui/blocks/{id}`, its `/versions` and
+`/state`, `GenuiBoardsAPI.swift`, tested in `GenuiBoardTests.swift`) and draws it in the reply
+([chat.md](chat.md) §3). When the board can't be drawn it shows the board's Markdown text from
+`/blocks/{id}/markdown` instead. The app doesn't install the plugin and doesn't need it, so there
+is no row on Settings → Setup: each state shows where the board is. Its fallback in every state
+below but Ready is the line "A board from Hermes Desktop. Open it there.", never the raw tag.
+
+| State | Told by (`GenuiBoard.unavailable`) | The step elsewhere |
+|---|---|---|
+| Ready | 200 `{blocks, stored, version, updated_at}`, or 200 `{"markdown": "…"}` from the text route | None: the board draws in the reply, or its text shows |
+| Not set up: no Bot Mode | Bot Mode not linked or offline, or a group chat | Link Bot Mode (§4.1) |
+| Not set up: plugin off | 404 "Plugin not found" (`hermes-genui` in `plugins.disabled`) | `hermes plugins enable hermes-genui`, then a restart |
+| Not set up: not installed | 404 "Not Found" or "No such API endpoint" | Install hermes-genui from its repository: `hermes plugins install <repository> --enable`, then a restart |
+| Gone | 404 `{"error": "not found"}`: another profile's board, or deleted | None: it lives in Desktop, if anywhere |
+| Can't read | 400 (an id or version the plugin refuses), or 500 "text writer unavailable" | Update hermes-genui |
+| Can't check | Offline, signed out, busy | Read again when the chat shows the reply again |
+
+The mock serves each state ([development.md](development.md), "desktop board"): `--genui
+installed|disabled|absent` on the backend, `POST /api/mock/genui {"plugin", "writer"}` while it
+runs.
 
 ## 5. Mocks and launch flags
 

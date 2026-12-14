@@ -256,9 +256,10 @@ needs the camera. Talk's setup is [voice.md](voice.md) §6.1.
 ## 8. Sharing into Hermes
 
 On iPhone and iPad, the `HermesShare` Share Extension puts Hermes in the system share sheet for
-links, text, photos, PDFs and other files. Code: `Share/` (the sheet), `HermesPush`'s
-`ShareCatalog`, `ShareStore`, `ShareLink` and `ShareMessageComposer` (shared with the extension),
-and `App/Model/ShareInbox.swift` (the app's side). The design is the Share Sheet board.
+links, text, photos, PDFs and other files; on the Mac, `HermesMacShare` puts it in the Share menu
+(§8.6). Code: `Share/` (the sheet, shared by both), `HermesPush`'s `ShareCatalog`, `ShareStore`,
+`ShareLink` and `ShareMessageComposer` (shared with the extensions), and
+`App/Model/ShareInbox.swift` (the app's side). The design is the Share Sheet board.
 
 ### 8.1 What the sheet shows
 
@@ -297,7 +298,7 @@ and `App/Model/ShareInbox.swift` (the app's side). The design is the Share Sheet
   inbox (`GroupAvatar`), which `PushCenter.renderRoomFaces` saves to `PushShared.roomFaceURL`
   whenever the faces it shows change; a team with no known member keeps the `person.3` glyph.
 - **The strip** (`ShareCatalog.strip`): the chat the person tapped in the share sheet's
-  suggestions (an `INSendMessageIntent`, matched by `<gateway>/<handle>` (§8.6) or the older
+  suggestions (an `INSendMessageIntent`, matched by `<gateway>/<handle>` (§8.7) or the older
   `<installation>/<handle>`, then handle or session; a gateway the catalog knows never matches
   another gateway's Bot; a group intent (a team) is matched by its conversation id alone),
   then every Bot that can take what is shared, newest chat first, then the last recent chat, team
@@ -345,7 +346,39 @@ and `App/Model/ShareInbox.swift` (the app's side). The design is the Share Sheet
 - The Shortcuts action Send to Bot (`SendToBotIntent`) opens the chosen Bot's chat, or the primary
   Bot's, with the message waiting in the composer. It never sends either.
 
-### 8.6 Share suggestions
+### 8.6 The Mac Share menu
+
+- **Same sheet.** The Mac Share extension (`Share/Mac/MacShareViewController.swift`) hosts the same
+  `ShareSheetView`, `ShareSheetModel` and `ShareItemLoader` as iPhone and iPad, at 480 × 600 pt: what
+  came in, To, Note, the bottom bar's line and Open in Hermes, Set Up and the notices, with the same
+  words. `ShareSession` (`Share/ShareSession.swift`) runs a share on both platforms: loading,
+  staging, the hand-off and discarding what a closed sheet leaves; the controllers only host it.
+  A Mac share sheet has no navigation bar, so the title and ✕ are drawn at the top of the sheet.
+  ✕ and Escape cancel; ⌘Return opens in Hermes.
+- **What it takes.** Files from Finder (up to 10), images (up to 50 offered, 10 go), text, and a web
+  page or link from Safari and other apps, as on iOS. Files are read through the security scope the
+  Share menu grants; the extension is sandboxed with read-only access to what the person shared.
+- **The App Group.** The Mac app isn't sandboxed and has no `HERMES_APP_GROUP`, so the extension and
+  the app share the team-prefixed group `<team>.<app bundle id>` (`HERMES_SHARE_APP_GROUP`, named to
+  both through the `HermesShareAppGroup` Info key). A non-sandboxed app's suite defaults aren't the
+  extension's, so on the Mac `ShareStore` keeps the catalog (`catalog.json`) and the last pick
+  (`last-picked.txt`) as files in the group's `Shares` folder, next to the staged shares.
+- **Keeping it current.** The app writes the catalog each time it goes behind another app (resign
+  active), which is when the person reaches for the Share menu in Finder or another app.
+- **Hand-off.** On Open in Hermes the extension stages the share, then opens `<scheme>://share?id=`
+  with `NSWorkspace`, which brings Hermes to the front. Hermes delivers it through
+  `ShareInbox.deliver`, and drains anything left (`drainPending`) each time it becomes active.
+- **Debug only for now.** Release builds neither embed the extension nor name the App Group: a
+  release needs the extension's Developer ID profile and the group set up for Developer ID first.
+  Until then a Release Mac app has no Share menu entry and keeps no catalog.
+- **Team-signed builds only.** macOS shields a group container from a build signed without the
+  group's team, so the app and the extension use the group only when their own signature carries
+  that team (`ShareStore.canUseAppGroup`). An ad-hoc Debug build keeps no catalog and its sheet
+  shows Set Up; `-HERMES_SHARE_DIRECTORY` covers the app side ([development.md](development.md)).
+- **Faces.** The push layer has no App Group on the Mac, so a Bot shows the Hermes mark on its circle
+  instead of its face.
+
+### 8.7 Share suggestions
 
 On iPhone and iPad, Bots the person messages show in the system share sheet's suggestions row, so a
 share goes to a Bot in one tap. Code: `ShareSuggestions` (the app), `ShareSuggestionID` and

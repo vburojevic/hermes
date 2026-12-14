@@ -16,7 +16,7 @@ struct PreviewTabView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            URLBar(controller: controller)
+            URLBar(inspector: inspector, controller: controller)
                 .padding(.horizontal, 10)
                 .padding(.bottom, 6)
             Divider().overlay(Theme.hairline)
@@ -64,8 +64,10 @@ struct PreviewTabView: View {
     }
 }
 
-/// `urlBar`: back, forward, reload, the address (and where it runs), open outside.
+/// `urlBar`: back, forward, reload, the address (and where it runs), Share (and Save for a
+/// gateway file), open outside.
 private struct URLBar: View {
+    let inspector: InspectorModel
     let controller: PreviewController
 
     @State private var editing = false
@@ -81,6 +83,7 @@ private struct URLBar: View {
                 if controller.isLoading { controller.webView.stopLoading() } else { controller.reload() }
             }
             field
+            share
             button("safari", label: "Open in Browser", enabled: externalURL != nil) {
                 if let externalURL { openURL(externalURL) }
             }
@@ -95,6 +98,27 @@ private struct URLBar: View {
             .lineLimit(1)
             .truncationMode(.middle)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// A gateway file the tab opened is shared and saved as itself, read whole only when asked
+    /// for; a web page is shared as its address.
+    @ViewBuilder
+    private var share: some View {
+        if case .gatewayFile(let path) = controller.target.kind, let backend = inspector.backend {
+            let profile = inspector.profile
+            FileSaveShare(file: SharedFile(name: ProjectPath.lastComponent(path)) {
+                try await backend.downloadPicture(path, profile: profile).0
+            }, readProblem: { Problem.fileOpen($0, in: inspector.problemContext) })
+        } else if let externalURL {
+            ShareLink(item: externalURL) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.primaryText)
+            }
+            .buttonStyle(IconButtonStyle(size: 30))
+            .accessibilityLabel("Share")
+            .help("Share")
+        }
     }
 
     private var externalURL: URL? {

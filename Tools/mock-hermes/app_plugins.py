@@ -47,8 +47,8 @@ APPS = {
                        "prompts, finished replies, scheduled tasks, background work and group chats.",
     },
     "hermes-app-widgets": {
-        "repo": "vburojevic/hermes-app-widgets", "version": "1.6.1",
-        "published": "79a6f96acc473680f83605b473cb2291535d05b3",
+        "repo": "vburojevic/hermes-app-widgets", "version": "1.7.0",
+        "published": "69fa1c3a3fc3b1eb5ec41d3b42790413aa69566f",
         "activation": {"activated_now": {"hooks": ["pre_llm_call", "subagent_start"],
                                          "gateway_transforms": ["transform_llm_output", "pre_gateway_dispatch"],
                                          "gateway_commands": ["app-widgets"]},

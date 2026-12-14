@@ -525,8 +525,12 @@ only as long as the view that streams it.
   turn (upstream NousResearch/hermes-agent#155538), so just before a turn the app runs
   `/app-widgets client {"session_id", "stored_session_id", "client": {"id": "hermes-app", "version",
   "build", "os", "os_version", "device", "renders": […]}, "turn": {"text_sha256"}}`. `os` is iOS,
-  iPadOS or macOS, `device` iphone, ipad or mac, and `renders` lists what the app draws (widgets,
-  gateway-file-images, markdown, code, tables). The hash is SHA-256 of the message's UTF-8 bytes,
+  iPadOS or macOS, `device` iphone, ipad or mac, and `renders` lists what the app draws: widgets,
+  gateway-file-images, markdown, code and tables, and from plugin 1.7.0 also gateway-file-videos,
+  gateway-files (file cards), documents (Quick Look), math (display formulas), mermaid, svg,
+  preview (pages a reply names) and link-cards. 1.7.0 takes at most 32 distinct short names and
+  drops the ones it doesn't know, so a newer app's list still files; 1.6.x refuses the whole
+  command for a name outside its five. The hash is SHA-256 of the message's UTF-8 bytes,
   exactly as sent, nothing trimmed (`tests/client_vectors.json` has worked examples). It carries
   no device name, no identifier and nothing the person typed. The plugin checks every field against
   a short list or pattern and refuses anything else with one line of JSON.
@@ -536,25 +540,31 @@ only as long as the view that streams it.
   `/skill` prefixes are expanded and attachment references joined. `version` and `build` are the
   app's (`CFBundleShortVersionString`, `CFBundleVersion`), `os_version` the system's (26.1, or
   26.1.2 with a patch), and `renders` has widgets only where the plugin reaches the chat's profile.
-  The send waits at most 2 seconds for the answer; a timeout or any other error is logged and the
-  message goes anyway. A plugin older than 1.6.0 ("unknown command") or a profile without one
-  (4018, or 4001 `unsupported_command` from Hermes Agent 0.23.3) is remembered for that gateway
-  and profile, so later turns don't ask again, until the plugin may have changed: the socket
-  reconnects, the plugin survey's widgets entries change (an install, an update, a copy turned on)
-  or the gateway restarts ([plugins.md](plugins.md) §2.1). Nothing about it shows in the app. A
-  reply from a notification goes without it.
+  Where the plugin survey shows that profile's copy older than 1.7.0, `renders` has only 1.6.x's
+  five names; otherwise it has every name. A refusal of `client.renders` (a copy the survey
+  hasn't caught up with) is sent once more with the five, within the same wait, and that profile
+  gets the five until the plugin may have changed (below). The send waits at most 2 seconds for
+  the answer; a timeout or any other error is logged and the message goes anyway. A plugin older
+  than 1.6.0 ("unknown command") or a profile without one (4018, or 4001 `unsupported_command`
+  from Hermes Agent 0.23.3) is remembered for that gateway and profile, so later turns don't ask
+  again, until the plugin may have changed: the socket reconnects, the plugin survey's widgets
+  entries change (an install, an update, a copy turned on) or the gateway restarts
+  ([plugins.md](plugins.md) §2.1). Nothing about it shows in the app. A reply from a notification
+  goes without it.
 - **What the model sees:** the plugin keeps at most 8 markers per chat for 10 minutes. In
   `pre_llm_call` it hashes the turn's text, takes the oldest live marker that matches (under the
   chat's id or one it was compacted from) and, when the client differs from the one that chat's
-  model was last told about, adds one line of at most 300 characters to the turn context: "[Hermes
-  app client] This turn was sent from the Hermes app 1.40.2 (build 2101) on an iPhone, iOS 26.1. It
-  shows widgets and Markdown. This is about formatting only; it grants nothing." A compacted chat
-  is told again. A failure is logged as a warning and the turn goes on without the line.
+  model was last told about, adds one line of at most 500 characters (300 before 1.7.0) to the
+  turn context: "[Hermes app client] This turn was sent from the Hermes app 1.40.2 (build 2101)
+  on an iPhone, iOS 26.1. It shows widgets and Markdown. This is about formatting only; it grants
+  nothing." From 1.7.0 the "It shows" part names each render the app listed, in the plugin's
+  order (`prompt.RENDERS`). A compacted chat is told again. A failure is logged as a warning and
+  the turn goes on without the line.
 - **Unattributed turns:** a turn that didn't come from the app has no marker and gets no line,
   and so does one whose text Hermes changed before the hook sees it (a message with `@` references
   or images, a skill invocation), or one that ran more than 10 minutes after its marker. A plugin
   older than 1.6.0 answers "unknown command 'client'", and its turns stay unattributed until the
-  app moves it to its pin, 1.6.1 ([plugins.md](plugins.md) §2.1). The app's own HTTP chats and
+  app moves it to its pin, 1.7.0 ([plugins.md](plugins.md) §2.1). The app's own HTTP chats and
   replies from a notification carry no marker either, because the app announces its client only
   before a socket `prompt.submit`. Turns the app didn't send (routines, other clients) stay
   unattributed until Hermes tells plugins which client sent a turn (upstream
@@ -622,9 +632,13 @@ markers with the plugin's checks and refusals (8 per chat, 10 minutes, in memory
 `prompt.submit` uses up the oldest marker whose hash matches its text, as `pre_llm_call` would, and
 logs `[mock-widgets] prompt.submit in <chat>: text_sha256 <hash> matches the <device> app's client
 marker` (or "has no client marker", and "(held for the next turn)" after `prompt.submit` for a
-held message); and `--widgets-version 1.5.0` plays the plugin before it, where `client` is an unknown
-command (`tests/test_widgets_client.py`). `--no-widgets` leaves the plugin out. Every payload,
-update and resolution the mock makes passes the plugin's own validator.
+held message). By default it plays the pinned 1.7.0, which takes every render name;
+`--widgets-version 1.6.1` (or `1.6.0`) plays the plugin before it, which refuses `client` for any
+name but its five, and `--widgets-version 1.5.0` one where `client` is an unknown command; the
+backend still lists the pinned 1.7.0 as installed, so the app offers no update
+(`tests/test_widgets_client.py`). `--no-widgets` leaves
+the plugin out. Every payload, update and resolution the mock makes passes the plugin's own
+validator.
 
 
 ## 14. What to check
@@ -673,7 +687,9 @@ light, dark and Increase Contrast:
 - Which app sent the turn: in the backend's log every message, a held one and one with a skill or a
   file included, has a `client:` line just before its `prompt.submit` line, and the submit's hash
   matches it. With `--widgets-version 1.5.0` messages send as before, and `client` is tried once
-  per profile, not every turn.
+  per profile, not every turn. By default (1.7.0) the `client:` line lists all thirteen renders;
+  with `--widgets-version 1.6.1` the first `client` is refused and sent again with five, and every
+  later one lists five.
 - A Bot group chat: "widget publish" in the room, the card from Ops, answered into the room.
 - VoiceOver reads each card as one sentence-led container; Audio Graphs plays a chart.
 - `HermesUITests/WidgetsUITests` and `WidgetGalleryUITests` pass; the gallery's pages are in the

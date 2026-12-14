@@ -72,7 +72,8 @@ struct ChatFailureRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let presenter {
-                ProblemRow(presenter: presenter, onDetails: Self.hasDetails(problem, presenter) ? { details = true } : nil)
+                ProblemRow(presenter: presenter, onDetails: Self.hasDetails(problem, presenter) ? { details = true } : nil,
+                           startFresh: startFresh)
                     .overlay(alignment: .topTrailing) { DismissProblem(action: conversation.dismissTurnError) }
             }
             if signingIn {
@@ -108,6 +109,17 @@ struct ChatFailureRow: View {
                     #endif
             }
         }
+    }
+
+    /// A Bot Chat whose reply fails the same way every time offers Archive and Start Fresh
+    /// (`startFreshFailedRow`, `docs/bots-groups-skills.md` §1.5).
+    private var startFresh: StartFreshOffer? {
+        guard fixed == nil, conversation.startsFresh(after: failure),
+              let roster = conversation.roster, let name = conversation.botName else { return nil }
+        return StartFreshOffer(
+            botTitle: conversation.botTitle(name) ?? name,
+            isBusy: conversation.isWorking || roster.isStartingFresh(name)
+        ) { roster.startFresh[name] = .confirming }
     }
 
     /// Details opens the card when there's more than the row shows: steps, what Hermes checked,
@@ -365,5 +377,88 @@ private struct DismissProblem: View {
         .padding(.top, 2)
         .padding(.trailing, 2)
         .accessibilityLabel("Dismiss")
+    }
+}
+
+/// Archive and Start Fresh's two alerts (`startFreshAlert`, `startFreshErrorAlert`,
+/// `docs/bots-groups-skills.md` §1.5): the ask before, and what went wrong with Try Again. Start
+/// Fresh is the default and not destructive: the old chat stays on Hermes whole.
+struct StartFreshAlerts: ViewModifier {
+    let roster: BotRoster?
+    let botName: String?
+    let botTitle: String?
+
+    private var step: BotRoster.StartFreshStep? {
+        botName.flatMap { roster?.startFresh[$0] }
+    }
+
+    private var failure: String? {
+        if case .failed(let message) = step { message } else { nil }
+    }
+
+    private var title: String { botTitle ?? botName ?? "" }
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                String(localized: "Archive this chat and start fresh?"),
+                isPresented: binding { $0 == .confirming }
+            ) {
+                Button(String(localized: "Cancel"), role: .cancel) {}
+                Button(String(localized: "Start Fresh"), action: start)
+                    .keyboardShortcut(.defaultAction)
+            } message: {
+                Text("This chat stays archived on Hermes with all its messages. \(title) keeps its memory, skills and settings, and a new chat opens.")
+            }
+            .alert(
+                String(localized: "Couldn't archive the chat with \(title)"),
+                isPresented: binding { if case .failed = $0 { true } else { false } },
+                presenting: failure
+            ) { _ in
+                Button(String(localized: "OK"), role: .cancel) {}
+                Button(String(localized: "Try Again"), action: start)
+                    .keyboardShortcut(.defaultAction)
+            } message: { message in
+                Text(message)
+            }
+    }
+
+    /// Shown while the step matches; closing it clears only that step, so a Try Again that's
+    /// already archiving keeps its toast.
+    private func binding(_ matches: @escaping (BotRoster.StartFreshStep) -> Bool) -> Binding<Bool> {
+        Binding(
+            get: { step.map(matches) ?? false },
+            set: { shown in
+                guard !shown, let roster, let botName, let step = roster.startFresh[botName], matches(step) else { return }
+                roster.startFresh[botName] = nil
+            }
+        )
+    }
+
+    private func start() {
+        guard let roster, let botName else { return }
+        // Archiving from here on: closing the alert leaves it alone.
+        roster.startFresh[botName] = nil
+        Task { await roster.archiveAndStartFresh(botName) }
+    }
+}
+
+/// The archive on its way, under the toolbar (`startFreshToast`): the app's own waiting, so a
+/// spinner, on one capsule of Liquid Glass. VoiceOver hears "Starting fresh".
+struct StartFreshToast: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            Spinner()
+            Text("Starting fresh…")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.primaryText)
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 40)
+        .glassEffect(.regular, in: .capsule)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Starting fresh")
+        .accessibilityIdentifier("startFreshToast")
+        .task { AccessibilityNotification.Announcement(String(localized: "Starting fresh")).post() }
     }
 }

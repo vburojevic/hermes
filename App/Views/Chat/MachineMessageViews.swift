@@ -1,6 +1,36 @@
 import HermesKit
 import SwiftUI
 
+/// `startFreshDivider` (`docs/bots-groups-skills.md` §1.5): the top of a Bot's chat that started
+/// fresh, saying the earlier chat is archived on Hermes. Not a button: the app has no archive to open.
+struct StartedFreshDivider: View {
+    let date: Date
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let time = date.formatted(date: .omitted, time: .shortened)
+        HStack(spacing: 12) {
+            Rectangle().fill(Theme.hairline).frame(height: 1)
+            HStack(spacing: 6) {
+                Image(systemName: "archivebox")
+                Text("Started fresh · earlier chat archived · \(time)")
+            }
+            .font(Theme.Typography.caption)
+            .foregroundStyle(Theme.tertiaryText)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .layoutPriority(1)
+            Rectangle().fill(Theme.hairline).frame(height: 1)
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Started fresh at \(time). The earlier chat is archived on Hermes.")
+        .accessibilityIdentifier("startFreshDivider")
+    }
+}
+
 /// `compactionDivider` (`docs/chat.md` §2a): where Hermes compacted the chat, a quiet divider in
 /// place of its handoff summary, which nobody wrote, with the time it did. Folded by default; it
 /// opens to the summary's own words as plain text, read-only, without Hermes's instructions to

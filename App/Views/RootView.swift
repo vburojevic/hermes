@@ -77,6 +77,21 @@ struct RootView: View {
                         case let page? where page.hasPrefix("bot:"):
                             workspace.sidebarMode = .bots
                             workspace.openAtLaunch(.bot(String(page.dropFirst(4))))
+                        case let page? where page.hasPrefix("botchat:"):
+                            // `-HERMES_OPEN botchat:<bot>:<chat id>` opens one of a Bot's other
+                            // chats; `botchat:<bot>:new` opens New Chat (docs/bots-groups-skills.md §1.2b).
+                            workspace.sidebarMode = .bots
+                            let parts = page.dropFirst(8).split(separator: ":", maxSplits: 1).map(String.init)
+                            if parts.count == 2 {
+                                for _ in 0..<40 where workspace.roster?.isConnected != true {
+                                    try? await Task.sleep(for: .milliseconds(250))
+                                }
+                                if parts[1] == "new" {
+                                    workspace.startChat(with: parts[0])
+                                } else {
+                                    workspace.pick(.botChat(parts[0], parts[1]))
+                                }
+                            }
                         case let page? where page.hasPrefix("group:"):
                             workspace.sidebarMode = .bots
                             let id = String(page.dropFirst(6))
@@ -126,6 +141,10 @@ struct RootView: View {
                             }
                             workspace.startNewChat(inProject: String(page.dropFirst(13)))
                         default: break
+                        }
+                        // `-HERMES_BOT_CHATS_OPEN <bot>` shows that Bot's other chats open in the Bots list.
+                        if let bot = UserDefaults.standard.string(forKey: "HERMES_BOT_CHATS_OPEN") {
+                            workspace.roster?.chatFolds.setOpen(bot, true)
                         }
                         // What the flags opened settles like a restored selection.
                         workspace.settleLaunchSelection()
@@ -238,10 +257,25 @@ struct RootView: View {
             Text(app.currentWorkspace?.unread.refusal?.message ?? "")
         }
         .onOpenURL { url in
+            #if os(iOS) && HERMES_PUSH
+            if let target = BotWidget.Target(chatURL: url, acceptedSchemes: PairingLink.acceptedSchemes) {
+                quickActionScene.request = BotShortcutRequest(
+                    target: .init(gatewayID: target.gatewayID, profile: target.profile), fromWidget: true)
+                return
+            }
+            #endif
             if !openShareLink(url), !openChatLink(url), !openBoardLink(url) { router.open(url) }
         }
         #if os(iOS) && HERMES_PUSH
         .task(id: quickActionScene.request) { await openBotShortcut(quickActionScene.request) }
+        .task(id: TalkCenter.shared.widgetRequest) {
+            guard let target = TalkCenter.shared.widgetRequest else { return }
+            TalkCenter.shared.widgetRequest = nil
+            guard app.workspaces[target.gatewayID] != nil else { return }
+            app.select(target.gatewayID, in: router.windowID)
+            guard app.currentWorkspace?.id == target.gatewayID else { return }
+            TalkCenter.shared.requestWidget(target)
+        }
         #endif
         #if os(iOS)
         .modifier(WindowNoticeOverlay(notice: $router.windowNotice))
@@ -423,10 +457,21 @@ struct RootView: View {
             case .wait:
                 break
             case .open(let profile):
-                windowWorkspace?.messageBot(profile)
+                if request?.fromWidget == true, let workspace = windowWorkspace {
+                    // The widget's Chat: the Bot Chat, which makes no session until a message
+                    // is sent, and never one of the Bot's other chats (§1.1a).
+                    workspace.sidebarMode = .bots
+                    workspace.pick(.bot(profile))
+                } else {
+                    windowWorkspace?.messageBot(profile)
+                }
                 quickActionScene.request = nil
                 return
             case .unavailable:
+                if request?.fromWidget == true {
+                    windowWorkspace?.sidebarMode = .bots
+                    windowWorkspace?.selection = nil
+                }
                 quickActionScene.request = nil
                 return
             }
@@ -1203,6 +1248,7 @@ private struct BotSheets: ViewModifier {
                     .frame(width: 480).frame(minHeight: 420, idealHeight: 600)
                     #endif
                 }
+                .modifier(BotChatPrompts(roster: roster))
                 .sheet(item: Binding(get: { roster.routinesBot.map(BotSheetTarget.init) }, set: { roster.routinesBot = $0?.name })) { target in
                     RoutinesView(roster: roster, botName: target.name, focus: roster.routinesFocus,
                                  gatewayProfile: workspace.bot.profileName, openRun: { run, routine in

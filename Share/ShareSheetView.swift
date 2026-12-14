@@ -1,51 +1,108 @@
 import HermesPush
 import SwiftUI
-import UIKit
 
-/// The Share Extension's sheet (`docs/composer.md` §8.1): what is shared, the Bot or chat it goes
-/// to and an optional note. Open in Hermes hands it to the app; nothing is ever sent from here.
+/// The Share extension's sheet on iPhone, iPad and Mac (`docs/composer.md` §8.1, §8.6): what is
+/// shared, the Bot or chat it goes to and an optional note. Open in Hermes hands it to the app;
+/// nothing is ever sent from here.
 struct ShareSheetView: View {
     @Bindable var model: ShareSheetModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        #if os(macOS)
+        // A Mac share sheet has no navigation bar, so its title and ✕ sit at the top of the sheet.
+        VStack(spacing: 0) {
+            ShareTitleBar(title: title) { leadingButton }
+            pages
+        }
+        .background(Palette.sheetBackground)
+        #else
         NavigationStack {
-            ZStack {
-                Palette.sheetBackground.ignoresSafeArea()
-                if model.needsSetUp {
-                    ShareSetUpView(onOpen: model.onSetUp)
-                } else if model.showsPicker {
-                    SharePickerPage(model: model)
-                        .transition(reduceMotion ? .opacity : .move(edge: .trailing))
-                } else {
-                    ShareMainPage(model: model)
-                        .transition(reduceMotion ? .opacity : .move(edge: .leading))
+            pages
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) { leadingButton }
                 }
+        }
+        #endif
+    }
+
+    private var title: String {
+        model.showsPicker ? "Send to" : "Send to Hermes"
+    }
+
+    private var pages: some View {
+        ZStack {
+            Palette.sheetBackground.ignoresSafeArea()
+            if model.needsSetUp {
+                ShareSetUpView(onOpen: model.onSetUp)
+            } else if model.showsPicker {
+                SharePickerPage(model: model)
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+            } else {
+                ShareMainPage(model: model)
+                    .transition(reduceMotion ? .opacity : .move(edge: .leading))
             }
-            .animation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.3), value: model.showsPicker)
-            .navigationTitle(model.showsPicker ? "Send to" : "Send to Hermes")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if model.showsPicker {
-                        Button {
-                            model.showsPicker = false
-                        } label: {
-                            Image(systemName: "chevron.left")
-                        }
-                        .accessibilityLabel("Back")
-                        .keyboardShortcut(.cancelAction)
-                    } else {
-                        Button(role: .close) {
-                            model.onCancel()
-                        }
-                        .keyboardShortcut(.cancelAction)
-                    }
-                }
+        }
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.3), value: model.showsPicker)
+    }
+
+    @ViewBuilder private var leadingButton: some View {
+        if model.showsPicker {
+            Button {
+                model.showsPicker = false
+            } label: {
+                Image(systemName: "chevron.left")
             }
+            .accessibilityLabel("Back")
+            .keyboardShortcut(.cancelAction)
+        } else {
+            #if os(macOS)
+            // On the Mac a close-role button draws the word Close; the design's ✕ is the glyph.
+            Button {
+                model.onCancel()
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .accessibilityLabel("Close")
+            .keyboardShortcut(.cancelAction)
+            #else
+            Button(role: .close) {
+                model.onCancel()
+            }
+            .keyboardShortcut(.cancelAction)
+            #endif
         }
     }
 }
+
+#if os(macOS)
+/// The sheet's title with its ✕ or Back at the leading edge, as the navigation bar shows them on
+/// iPhone and iPad.
+private struct ShareTitleBar<Leading: View>: View {
+    let title: String
+    @ViewBuilder var leading: Leading
+
+    var body: some View {
+        ZStack {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(Palette.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+            HStack {
+                leading
+                    .buttonStyle(.borderless)
+                    .controlSize(.large)
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 6)
+    }
+}
+#endif
 
 // MARK: - Main page
 
@@ -72,6 +129,7 @@ private struct ShareMainPage: View {
                             axis: .vertical
                         )
                         .lineLimit(1...8)
+                        .textFieldStyle(.plain)
                         .font(.body)
                         .foregroundStyle(Palette.textPrimary)
                         .padding(.horizontal, 16)
@@ -251,7 +309,7 @@ private struct ShareTextCard: View {
 
 private struct SharePhotoStrip: View {
     let photos: [StagedShareAttachment]
-    let thumbnails: [UUID: UIImage]
+    let thumbnails: [UUID: ShareImage]
     @ScaledMetric(relativeTo: .body) private var thumbSize = 60.0
 
     private var countLine: String {
@@ -287,12 +345,12 @@ private struct SharePhotoStrip: View {
         .accessibilityLabel(photos.count == 1 ? "1 photo" : "\(photos.count) photos")
     }
 
-    private func thumbnail(_ image: UIImage?) -> some View {
+    private func thumbnail(_ image: ShareImage?) -> some View {
         Rectangle()
             .fill(Palette.surface)
             .overlay {
                 if let image {
-                    Image(uiImage: image).resizable().scaledToFill()
+                    Image(shareImage: image).resizable().scaledToFill()
                 }
             }
             .frame(width: thumbSize, height: thumbSize)
@@ -627,12 +685,12 @@ private struct ShareDestinationTile<Avatar: View>: View {
 /// A Bot's face, or a glyph for a chat, a New chat or a team, on the same footprint.
 private struct ShareAvatar: View {
     let destination: ShareDestination
-    let face: UIImage?
+    let face: ShareImage?
     var diameter: CGFloat = 46
 
     var body: some View {
         if let face {
-            Image(uiImage: face)
+            Image(shareImage: face)
                 .resizable()
                 .scaledToFit()
                 .frame(width: diameter * 36 / 46, height: diameter * 40 / 46)
@@ -741,6 +799,7 @@ private struct ShareSearchField: View {
                 text: $text,
                 prompt: Text("Search Bots and chats").foregroundStyle(Palette.textPlaceholder)
             )
+            .textFieldStyle(.plain)
             .foregroundStyle(Palette.textPrimary)
             .submitLabel(.done)
             .autocorrectionDisabled()

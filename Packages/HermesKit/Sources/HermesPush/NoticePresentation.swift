@@ -147,7 +147,8 @@ public struct NoticePresentation: Sendable, Equatable {
     public static func category(for notice: PushNotice) -> NotificationCatalog.Category {
         switch notice.kind {
         case .approval:
-            if notice.isMemorySave { notice.savesInBanner ? .memory : .open } else { notice.answersInBanner ? .approval : .open }
+            // One answered only in Hermes still reads "Needs your OK" when locked, and offers Open in Hermes.
+            if notice.answeredInApp != nil { .approvalInApp } else if notice.isMemorySave { .memory } else { .approval }
         case .question: .question
         case .password: .password
         case .reply: .reply
@@ -230,6 +231,42 @@ extension PushNotice {
         #else
         return command.count <= 240
         #endif
+    }
+
+    /// Why this approval is answered only on its card in Hermes, never from its notification, or
+    /// nil when the notification answers it (`docs/notifications.md` §3).
+    public var answeredInApp: InAppReason? {
+        guard kind == .approval else { return nil }
+        if isMemorySave { return savesInBanner ? nil : .entryNotWhole }
+        // A card fill is sealed as flagged too (plugin 1.4.4), but it's still the card fill.
+        if isPaymentFill { return .cardFill }
+        if smartDenied { return .flagged }
+        return answersInBanner ? nil : .commandNotWhole
+    }
+
+    public enum InAppReason: Sendable, Equatable {
+        /// Hermes's safety check flagged the command (`smart_denied`).
+        case flagged
+        /// A card fill, answered on its card with Face ID.
+        case cardFill
+        /// The notification can't show the whole command: cut, not exact, or too long for the Mac's banner.
+        case commandNotWhole
+        /// The notification can't show the whole memory entry.
+        case entryNotWhole
+
+        /// What the expanded notification says about why it has no Allow.
+        public var guidance: String {
+            switch self {
+            case .flagged:
+                String(localized: "Hermes's safety check flagged this command, so it's answered in Hermes. Open in Hermes to read it whole and decide.", bundle: .module)
+            case .cardFill:
+                String(localized: "A card fill is answered in Hermes, where Fill Card asks for Face ID. Open in Hermes to decide.", bundle: .module)
+            case .commandNotWhole:
+                String(localized: "This notification can't show the whole command, so it's answered in Hermes. Open in Hermes to read it whole and decide.", bundle: .module)
+            case .entryNotWhole:
+                String(localized: "This notification can't show the whole entry, so it's answered in Hermes. Open in Hermes to read it whole and decide.", bundle: .module)
+            }
+        }
     }
 
     /// The command (or memory entry) arrived whole. The push plugin clips it at 600 characters and

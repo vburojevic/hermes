@@ -41,7 +41,7 @@ struct GatewayAccessRow: View {
         } header: {
             Text("Access")
         } footer: {
-            Text("For a gateway behind an access gateway or a proxy that asks for a certificate.")
+            Text("For an access gateway, extra headers, or a proxy that asks for a certificate.")
         }
     }
 }
@@ -79,7 +79,7 @@ struct GatewayAccessPage: View {
 }
 
 /// The fields: how the app passes the access gateway, the service token's ID, secret and header
-/// names, and the client certificate. The view that holds them presents the import
+/// names, the extra headers, and the client certificate. The view that holds them presents the import
 /// (`certificateImport`), so the status card's Replace… opens the same one.
 struct GatewayAccessSections: View {
     @Binding var draft: GatewayAccessDraft
@@ -160,12 +160,99 @@ struct GatewayAccessSections: View {
             }
         }
 
+        ExtraHeadersSection(draft: $draft)
         ClientCertificateSection(draft: $draft, importCertificate: importCertificate)
     }
 
     /// A saved secret shows as unchanged: it's never read back into the field.
     private var secretPrompt: String {
         draft.hasSavedSecret ? String(localized: "Unchanged") : String(localized: "Required")
+    }
+}
+
+/// Extra headers (`docs/connecting-and-voice.md` §11.11): any number of names and values the app
+/// sends with every request to the gateway and its Bot Mode backend, as Hermes Desktop does. A
+/// saved value is never read back into its field.
+struct ExtraHeadersSection: View {
+    @Binding var draft: GatewayAccessDraft
+
+    var body: some View {
+        Section {
+            ForEach($draft.extraHeaders) { $header in
+                ExtraHeaderRow(header: $header) {
+                    let id = header.id
+                    withAnimation(Theme.spring) { draft.removeHeader(id) }
+                }
+            }
+            Button {
+                withAnimation(Theme.spring) { draft.addHeader() }
+            } label: {
+                Label("Add Header", systemImage: "plus")
+            }
+            .disabled(!draft.canAddHeader)
+        } header: {
+            Text("Extra headers")
+        } footer: {
+            Text("Sent with every request to the gateway and Bot Mode, such as CF-Access-Client-Id. Values are kept in this device's Keychain.")
+        }
+    }
+}
+
+/// One extra header: its name, its value behind an eye, and Remove.
+private struct ExtraHeaderRow: View {
+    @Binding var header: GatewayAccessDraft.ExtraHeader
+    let remove: () -> Void
+    @State private var revealsValue = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                TextField("Name", text: $header.name, prompt: Text(verbatim: "CF-Access-Client-Id"))
+                    .font(.system(.body, design: .monospaced))
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                Button(role: .destructive, action: remove) {
+                    Image(systemName: "minus.circle.fill")
+                        .foregroundStyle(Theme.danger)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(removeLabel)
+            }
+            HStack {
+                Group {
+                    if revealsValue {
+                        TextField("Value", text: $header.value, prompt: Text(valuePrompt))
+                    } else {
+                        SecureField("Value", text: $header.value, prompt: Text(valuePrompt))
+                    }
+                }
+                .textContentType(.password)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+                Button {
+                    revealsValue.toggle()
+                } label: {
+                    Image(systemName: revealsValue ? "eye" : "eye.slash")
+                        .foregroundStyle(Theme.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(revealsValue ? "Hide value" : "Show value")
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var valuePrompt: String {
+        header.hasSavedValue ? String(localized: "Unchanged") : String(localized: "Required")
+    }
+
+    private var removeLabel: String {
+        let name = header.name.trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? String(localized: "Remove header") : String(localized: "Remove \(name)")
     }
 }
 
@@ -316,6 +403,11 @@ struct AccessStatusSection: View {
 
     private var detail: String {
         if let refusal { return refusal.detail(gateway: name) }
+        if settings?.method == GatewayAccess.Method.none, settings?.access?.usesExtraHeaders == true {
+            return settings?.usesClientCertificate == true
+                ? String(localized: "Headers and certificate accepted. Hermes answered with its key.")
+                : String(localized: "Headers accepted. Hermes answered with its key.")
+        }
         if settings?.method == .browserSignIn {
             return settings?.usesClientCertificate == true
                 ? String(localized: "Sign-in and certificate accepted. Hermes answered with its key.")

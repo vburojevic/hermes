@@ -612,6 +612,24 @@ class OpenRequests(MockCase):
         self.call("POST", f"/v1/runs/{run['run_id']}/stop", port=self.gateway)
         self.until_open(before)
 
+    def test_a_flagged_runs_approval_offers_once_and_deny_only(self):
+        """"approve flagged": Hermes's safety check flagged the command, so its prompt is `smart_denied`
+        with once and deny only, and an answer for the session is refused (docs/notifications.md §3)."""
+        before = self.open_requests()
+        run, polled = self.waiting_run("approve flagged cleanup")
+        self.until_open(before + 1)
+        prompt = polled["pending_controls"][0]
+        self.assertEqual((prompt["smart_denied"], prompt["choices"]), (True, ["once", "deny"]))
+        self.assertIn("sudo bash", prompt["command"])
+        answer = {"request_id": prompt["prompt_id"], "execution_generation": prompt["execution_generation"]}
+        status, _ = self.call("POST", f"/v1/runs/{run['run_id']}/approval", {**answer, "choice": "session"},
+                              port=self.gateway)
+        self.assertEqual(status, 400)
+        status, _ = self.call("POST", f"/v1/runs/{run['run_id']}/approval", {**answer, "choice": "deny"},
+                              port=self.gateway)
+        self.assertEqual(status, 200)
+        self.until_open(before)
+
     def test_a_restart_under_a_waiting_card_takes_it_off_the_open_count(self):
         """A restart ends the wait with no hook: plugin 1.4.8 drops a request whose process is gone (#86)."""
         before = self.open_requests()

@@ -19,8 +19,8 @@ struct BotRosterSections: View {
         // A filter narrows the list to the Bots and group chats it matches; hidden Bots show only
         // under All (`docs/inbox.md` §5a).
         let filter = workspace.botInboxFilter
-        let visible = workspace.inboxBots.filter { $0.matchesInboxQuery(query) }
-        let hidden = filter == .all ? roster.hiddenBots.filter { $0.matchesInboxQuery(query) } : []
+        let visible = workspace.inboxBots.filter { workspace.botMatches($0, query: query) }
+        let hidden = filter == .all ? roster.hiddenBots.filter { workspace.botMatches($0, query: query) } : []
         let rooms = workspace.inboxGroups.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
         // Sections or one flat list is decided on the whole roster, so headings don't come and go
         // while a search or filter narrows it (`docs/bots-groups-skills.md` §1.2a).
@@ -41,6 +41,7 @@ struct BotRosterSections: View {
                 if showsHidden || !query.isEmpty {
                     ForEach(hidden) { bot in
                         botRow(bot)
+                        otherChats(bot)
                     }
                 }
             }
@@ -76,6 +77,7 @@ struct BotRosterSections: View {
             }
             ForEach(group.bots) { bot in
                 botRow(bot)
+                otherChats(bot)
             }
         }
     }
@@ -97,6 +99,11 @@ struct BotRosterSections: View {
     }
 
     // MARK: Rows
+
+    /// A Bot's other chats under its row, folded or open (`docs/bots-groups-skills.md` §1.2b).
+    private func otherChats(_ bot: BotProfile) -> some View {
+        BotOtherChatRows(roster: roster, bot: bot, workspace: workspace, query: query) { actionError = $0 }
+    }
 
     private func botRow(_ bot: BotProfile) -> some View {
         let item = SidebarItem.bot(bot.name)
@@ -133,7 +140,20 @@ struct BotRosterSections: View {
         .accessibilityAction(named: isUnread ? Text("Mark as Read") : Text("Mark as Unread")) { toggleRead(key, isUnread: isUnread) }
         .accessibilityAction(named: bot.meta.isPinned ? Text("Unpin") : Text("Pin")) { togglePin(bot) }
         .accessibilityAction(named: muted ? Text("Unmute") : Text("Mute")) { toggleMute(key, muted: muted) }
+        #if os(macOS)
+        // Right Arrow opens a Bot's other chats under it, Left Arrow folds them (§1.2b).
+        .onKeyPress(.rightArrow) { foldChats(of: bot.name, open: true) }
+        .onKeyPress(.leftArrow) { foldChats(of: bot.name, open: false) }
+        #endif
     }
+
+    #if os(macOS)
+    private func foldChats(of name: String, open: Bool) -> KeyPress.Result {
+        guard !(roster.otherChats[name] ?? []).isEmpty, roster.chatFolds.isOpen(name, narrowed: false) != open else { return .ignored }
+        withAnimation(Theme.spring) { roster.chatFolds.setOpen(name, open) }
+        return .handled
+    }
+    #endif
 
     private func toggleRead(_ key: String, isUnread: Bool) {
         if isUnread { workspace.unread.markRead(key) } else { workspace.unread.markUnread(key) }
@@ -482,6 +502,226 @@ extension RosterSection {
         case .groupChats: String(localized: "Group chats")
         case .named(_, let name): name
         case .other: String(localized: "Other Bots")
+        }
+    }
+}
+
+// MARK: - A Bot's other chats
+
+/// Under a Bot's row: "4 more chats", folded by default, and once open the chats newest first,
+/// Show N More and New Chat (`docs/bots-groups-skills.md` §1.2b). A filter or search opens it with
+/// only the chats it matches.
+struct BotOtherChatRows: View {
+    let roster: BotRoster
+    let bot: BotProfile
+    @Bindable var workspace: BotWorkspace
+    let query: String
+    var onError: (HermesError) -> Void = { _ in }
+
+    @State private var showsAll = false
+
+    var body: some View {
+        let filter = workspace.botInboxFilter
+        let narrowed = filter != .all || !query.isEmpty
+        let chats = narrowed ? workspace.matchingChats(of: bot.name, filter: filter, query: query) : (roster.otherChats[bot.name] ?? [])
+        let isOpen = roster.chatFolds.isOpen(bot.name, narrowed: narrowed && !chats.isEmpty)
+        if !chats.isEmpty {
+            if !narrowed {
+                foldRow(count: chats.count, isOpen: isOpen)
+            }
+            if isOpen {
+                let shown = BotChats.openRows(chats, showAll: showsAll || narrowed)
+                ForEach(shown.rows) { chat in
+                    BotOtherChatRow(roster: roster, bot: bot, chat: chat, workspace: workspace, onError: onError)
+                }
+                if shown.more > 0 {
+                    plainRow(String(localized: "Show \(shown.more) More"), systemImage: "ellipsis", id: "more") {
+                        withAnimation(Theme.spring) { showsAll = true }
+                    }
+                }
+                if !narrowed {
+                    plainRow(String(localized: "New Chat"), systemImage: "plus", id: "new") {
+                        workspace.startChat(with: bot.name)
+                    }
+                }
+            }
+        }
+    }
+
+    /// "4 more chats": still words, and a chevron that turns as it opens.
+    private func foldRow(count: Int, isOpen: Bool) -> some View {
+        let words = BotChats.foldedLine(count: count) ?? ""
+        return Button {
+            withAnimation(Theme.spring) {
+                roster.chatFolds.toggle(bot.name)
+                if !roster.chatFolds.isOpen(bot.name, narrowed: false) { showsAll = false }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(words)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .rotationEffect(.degrees(isOpen ? 90 : 0))
+                    .accessibilityHidden(true)
+                Spacer(minLength: 0)
+            }
+            .font(InboxMetrics.lineFont)
+            .foregroundStyle(Theme.secondaryText)
+            .padding(.leading, BotOtherChatRow.indent)
+            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(words))
+        .accessibilityValue(isOpen ? Text("expanded") : Text("collapsed"))
+        .accessibilityIdentifier("bots.chats.fold.\(bot.name)")
+        .modifier(SidebarRowInsets())
+    }
+
+    private func plainRow(_ title: String, systemImage: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .labelStyle(BotChatLinkLabelStyle())
+                .font(InboxMetrics.lineFont)
+                .foregroundStyle(Theme.secondaryText)
+                .padding(.leading, BotOtherChatRow.indent)
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("bots.chats.\(id).\(bot.name)")
+        .modifier(SidebarRowInsets())
+    }
+}
+
+/// A small glyph before the words, tinted like them.
+private struct BotChatLinkLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) {
+            configuration.icon.font(.caption.weight(.semibold))
+            configuration.title
+        }
+    }
+}
+
+/// One of a Bot's other chats (`botChatRow`): the title and time, then the preview or what it's
+/// doing; the still rail while it runs, the hand when it needs you, a bold title when unread.
+struct BotOtherChatRow: View {
+    let roster: BotRoster
+    let bot: BotProfile
+    let chat: BotOtherChat
+    @Bindable var workspace: BotWorkspace
+    var onError: (HermesError) -> Void = { _ in }
+
+    /// Under the Bot's name, past its face.
+    static let indent: CGFloat = InboxMetrics.faceSize + 12
+
+    var body: some View {
+        let item = SidebarItem.botChat(bot.name, chat.id)
+        let key = BotChats.key(bot.name, chatID: chat.id)
+        let line = workspace.activity.line(for: key)
+        let state = roster.chatState(bot.name, chat)
+        let badge = state.running ? .none : state.unread
+        SidebarRow(isSelected: workspace.selection == item, height: InboxMetrics.rowHeight) {
+            workspace.pick(item)
+        } label: {
+            InboxRowLayout(
+                title: chat.displayTitle,
+                date: chat.time,
+                strong: badge.isUnread,
+                emphasizeTime: badge.isUnread,
+                live: InboxRowChrome.showsRail(for: line),
+                muted: false,
+                pinned: false,
+                badge: badge,
+                needsYou: state.needsYou
+            ) {
+                if let line {
+                    ActivityLineView(line: line)
+                } else {
+                    RowPreview(prefix: nil, text: chat.preview ?? "", bright: badge.isUnread)
+                }
+            }
+            .padding(.leading, Self.indent)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(Self.spoken(chat: chat, bot: bot.title, line: line, badge: badge)))
+        .accessibilityIdentifier("bots.chat.\(chat.id)")
+        .contextMenu {
+            BotChatActions(roster: roster, botName: bot.name, chat: chat, running: state.running, onError: onError)
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button("Read", systemImage: "envelope.open") { roster.markChatRead(key) }
+                .tint(Theme.swipeAction)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button("Archive", systemImage: "archivebox") {
+                Task {
+                    do { try await roster.archiveChat(bot.name, id: chat.id) } catch { onError(HermesError.botMode(error)) }
+                }
+            }
+            .tint(Theme.swipeActionQuiet)
+        }
+    }
+
+    /// "KV cache papers, Research Buddy, running, Reading a page" (`docs/bots-groups-skills.md` §1.2b).
+    static func spoken(chat: BotOtherChat, bot: String, line: ActivityLine?, badge: UnreadBadge) -> String {
+        var parts = [chat.displayTitle, bot]
+        if let line {
+            if line.needsYou {
+                parts.append(String(localized: "needs you"))
+            } else if line.isLive {
+                parts.append(String(localized: "running"))
+            }
+            parts.append(line.spoken)
+        } else {
+            if badge.isUnread { parts.append(String(localized: "unread")) }
+            if let time = chat.time { parts.append(InboxTimeText.spoken(time)) }
+            if let preview = chat.preview, !preview.isEmpty { parts.append(LastLine.flatten(preview)) }
+        }
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// What another chat offers, on its row and in its ••• menu: Mark as Read, Rename…, Archive and
+/// Delete…, which waits while the chat runs.
+struct BotChatActions: View {
+    let roster: BotRoster
+    let botName: String
+    let chat: BotOtherChat
+    let running: Bool
+    var onError: (HermesError) -> Void = { _ in }
+
+    var body: some View {
+        Button("Mark as Read", systemImage: "envelope.open") {
+            roster.markChatRead(BotChats.key(botName, chatID: chat.id))
+        }
+        Button("Rename…", systemImage: "pencil") {
+            roster.renamingChat = BotChatRef(bot: botName, id: chat.id, title: chat.title ?? "")
+        }
+        Button("Archive", systemImage: "archivebox") {
+            run { try await roster.archiveChat(botName, id: chat.id) }
+        }
+        Button(role: .destructive) {
+            roster.deletingChat = BotChatRef(bot: botName, id: chat.id, title: chat.displayTitle)
+        } label: {
+            Label {
+                Text("Delete…")
+                if running { Text("Stop the chat to delete it.") }
+            } icon: {
+                Image(systemName: "trash")
+            }
+        }
+        .disabled(running)
+    }
+
+    private func run(_ action: @escaping () async throws -> Void) {
+        Task {
+            do {
+                try await action()
+            } catch {
+                onError(HermesError.botMode(error))
+            }
         }
     }
 }

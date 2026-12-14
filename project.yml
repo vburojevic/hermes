@@ -26,6 +26,10 @@ settings:
     HERMES_KEYCHAIN_PREFIX: 29ZNGBT83H.
     # The Mac app doesn't use the App Group (local notifications only; see docs).
     "HERMES_APP_GROUP[sdk=macosx*]": ""
+    # The Mac app and its Share extension share staged shares in a team-prefixed App Group
+    # (docs/composer.md §8.6). iPhone and iPad use HERMES_APP_GROUP instead.
+    HERMES_SHARE_APP_GROUP: ""
+    "HERMES_SHARE_APP_GROUP[sdk=macosx*]": "$(HERMES_KEYCHAIN_PREFIX)$(HERMES_APP_BUNDLE_ID)"
     # One version for the app and its extensions (App Store validation requires they match).
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
@@ -72,6 +76,8 @@ targets:
         product: HermesPush
       - package: HermesKit
         product: HermesMarkdown
+      - package: HermesKit
+        product: HermesMath
       - target: HermesNotificationService
         destinationFilters: [iOS]
       - target: HermesNotificationContent
@@ -80,6 +86,8 @@ targets:
         destinationFilters: [iOS]
       - target: HermesShare
         destinationFilters: [iOS]
+      - target: HermesMacShare
+        destinationFilters: [macOS]
       - package: HermesMacSupport
         product: HermesMacSupport
       - package: WebRTC
@@ -149,6 +157,8 @@ targets:
           # A Mac Debug build with the iCloud entitlement would need a development profile, which only
           # a developer portal write makes, so it keeps hidden plugins on this Mac.
           "HERMES_ICLOUD_KEY_VALUE_SYNC[sdk=macosx*]": NO
+          # Debug builds the Mac Share menu: its team-prefixed App Group needs no profile here.
+          "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": Push/App/Hermes-macOS-Debug.entitlements
         Release:
           PRODUCT_BUNDLE_IDENTIFIER: co.caffeinatedcode.hermes
           INFOPLIST_KEY_CFBundleDisplayName: Hermes
@@ -163,6 +173,10 @@ targets:
           "CODE_SIGN_STYLE[sdk=macosx*]": Manual
           "CODE_SIGN_IDENTITY[sdk=macosx*]": Developer ID Application
           "PROVISIONING_PROFILE_SPECIFIER[sdk=macosx*]": Hermes Developer ID
+          # The Mac Share menu waits for its release signing (the extension's Developer ID profile
+          # and the App Group), so Release neither embeds it nor names the group (composer.md §8.6).
+          "HERMES_SHARE_APP_GROUP[sdk=macosx*]": ""
+          "EXCLUDED_SOURCE_FILE_NAMES[sdk=macosx*]": HermesMacShare.appex
           # Mac updates: the appcast rides along with each GitHub release; the EdDSA public key
           # pairs with Infisical prod /hermes/ci/SPARKLE_ED_PRIVATE_KEY (never rotate).
           HERMES_APPCAST_URL: https://github.com/vburojevic/hermes-releases/releases/latest/download/appcast.xml
@@ -174,6 +188,7 @@ targets:
     sources:
       - path: Push/NotificationService
         excludes: ["*.plist", "*.entitlements"]
+      - path: Push/Shared/TalkEntryIntents.swift
     dependencies:
       - package: HermesKit
         product: HermesPush
@@ -188,6 +203,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Push/NotificationService/NotificationService.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
         SKIP_INSTALL: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) HERMES_NOTIFICATION_SERVICE"
       configs:
         Release:
           "CODE_SIGN_STYLE[sdk=iphoneos*]": Manual
@@ -261,7 +277,7 @@ targets:
     platform: iOS
     sources:
       - path: Share
-        excludes: ["*.plist", "*.entitlements"]
+        excludes: ["*.plist", "*.entitlements", "Mac/**"]
       # The app's design tokens and the Hermes wing (docs/composer.md §8).
       - path: Push/Extensions
       - path: App/Design/Palette.swift
@@ -291,6 +307,47 @@ targets:
           "CODE_SIGN_STYLE[sdk=iphoneos*]": Manual
           "CODE_SIGN_IDENTITY[sdk=iphoneos*]": Apple Distribution
           "PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]": Hermes Share App Store
+
+  # Hermes in the Mac Share menu (docs/composer.md §8.6): the iOS share sheet, model and loader with
+  # an AppKit entry point. Extensions must be sandboxed; the app is not, so the two share the
+  # team-prefixed App Group's folder.
+  HermesMacShare:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: Share
+        excludes: ["*.plist", "*.entitlements", "Mac/*.plist", "Mac/*.entitlements", "ShareViewController.swift"]
+      - path: Push/Extensions
+      - path: App/Design/Palette.swift
+      - path: App/Design/HermesMarkPath.swift
+    dependencies:
+      - package: HermesKit
+        product: HermesPush
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: SwiftUI.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(HERMES_APP_BUNDLE_ID).Share
+        PRODUCT_NAME: HermesMacShare
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Share/Mac/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: Hermes
+        CODE_SIGN_ENTITLEMENTS: Share/Mac/Share.entitlements
+        ENABLE_APP_SANDBOX: YES
+        ENABLE_HARDENED_RUNTIME: YES
+        HERMES_URL_SCHEME: hermesapp
+        SKIP_INSTALL: YES
+      configs:
+        Debug:
+          HERMES_URL_SCHEME: hermesapp-dev
+        Release:
+          HERMES_URL_SCHEME: hermesapp
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Developer ID Application
+          # Not embedded in Release yet (see the app's Release settings), so it builds without the
+          # App Group, which would need a profile.
+          CODE_SIGN_ENTITLEMENTS: ""
+          ENABLE_USER_SELECTED_FILES: readonly
 
   # UI tests against the mock gateway (docs/development.md): start Tools/mock-hermes/backend.py first.
   HermesUITests:

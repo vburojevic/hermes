@@ -20,7 +20,10 @@ final class ConversationModel: Identifiable {
     /// Identity that survives compression rotations (lineage root, or the first session id).
     private(set) var stableKey: String?
     /// The chat's key in the inbox (`UnreadStore`): its Bot, or its session.
-    var inboxKey: String? { botName.map(UnreadStore.botKey) ?? stableKey }
+    var inboxKey: String? {
+        if isOtherBotChat { return stableKey }
+        return botName.map(UnreadStore.botKey) ?? stableKey
+    }
     /// ⌘↓ (Jump to Latest): bumped, the transcript goes to the end.
     var jumpToLatestRequests = 0
     /// The transcript is scrolled up from the end (⌘↓ is offered only then, so at the end it still
@@ -34,6 +37,7 @@ final class ConversationModel: Identifiable {
             lastLineVersion &+= 1
             syncDerivedState()
             refreshWidgetFacts()
+            publishBotWidgetReply()
         }
     }
     /// Counts changes to what the chat list's last line is read from (`rowLastLine`): the rows,
@@ -41,6 +45,8 @@ final class ConversationModel: Identifiable {
     @ObservationIgnored private(set) var lastLineVersion = 0
     @ObservationIgnored private var announcedLineVersion = 0
     @ObservationIgnored private var lineSawFinishedTurn = false
+    /// When the answer the Bot widget last heard about finished (`publishBotWidgetReply`).
+    @ObservationIgnored private var widgetReplyMark: Date?
     private(set) var loadState: LoadState = .idle
     /// The user message of the turn in flight, shown until the server transcript has it.
     private(set) var pendingUser: UserEntry? { didSet { lastLineVersion &+= 1; syncDerivedState(); refreshWidgetFacts() } }
@@ -638,8 +644,16 @@ final class ConversationModel: Identifiable {
         return ComposerSend.decide(ComposerSend.State(
             hasContent: hasContent, hasQueued: !queue.isEmpty && editingQueued == nil, isWorking: isWorking,
             isStopping: isStopping, isFinishing: isFinishing, isTurnOpen: isBotTurnOpen,
-            steersHelper: canSteerHelper, isReachable: isReachable, answersRequest: composerRoute.answers && hasDraftText
+            steersHelper: canSteerHelper, isReachable: isReachable, answersRequest: composerRoute.answers && hasDraftText,
+            isStartingFresh: isStartingFresh
         ))
+    }
+
+    /// This Bot's chat is being archived for a fresh start: nothing is sent until the new chat opens
+    /// (`ComposerSend`, `docs/bots-groups-skills.md` §1.5).
+    private var isStartingFresh: Bool {
+        guard let botName, let roster else { return false }
+        return roster.isStartingFresh(botName)
     }
 
     /// Something typed while a turn runs can go out now.
@@ -670,7 +684,7 @@ final class ConversationModel: Identifiable {
 
     /// Where this chat's queue is kept: a new chat's under its key on the device until Hermes makes it.
     private var queueKey: String? {
-        if let botName, let roster { return "bot-\(roster.botID.uuidString)-\(botName)" }
+        if let botStoreKey { return botStoreKey }
         return stableKey ?? waitingChat?.key
     }
 
@@ -707,7 +721,7 @@ final class ConversationModel: Identifiable {
     var canSendCommand: Bool {
         guard let draftCommand else { return false }
         let waitsOnlyForSend = SlashCommands.known(draftCommand)?.confirmsOnSend == true
-        guard waitsOnlyForSend || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard waitsOnlyForSend || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !isStartingFresh else { return false }
         if isBotChat { return roster?.isConnected == true }
         return usesGateway || workspace?.client != nil
     }
@@ -869,6 +883,47 @@ final class ConversationModel: Identifiable {
     @ObservationIgnored private var firstTurnStarted = false
 
     var isBotChat: Bool { botName != nil }
+
+    /// One of the Bot's other chats (`docs/bots-groups-skills.md` §1.2b), not its Bot Chat: a
+    /// stored chat, or a new one Hermes makes on the first send. It runs over the Bot's socket like
+    /// the Bot Chat, but never looks for or makes the Bot Chat.
+    private(set) var isOtherBotChat = false
+
+    /// One of the Bot's other chats: `chatID` is its stored id, `nil` for a new chat.
+    convenience init(roster: BotRoster, botName: String, chatID: String?, workspace: BotWorkspace?) {
+        self.init(roster: roster, botName: botName, workspace: workspace)
+        isOtherBotChat = true
+        sessionID = chatID
+        let key = BotChats.key(botName, chatID: chatID)
+        stableKey = key
+        goal = UserDefaults.standard.string(forKey: "goal.\(key)")
+        queue = FollowUpQueueStore.load(key: "bot-\(roster.botID.uuidString)-\(key)")
+        keptFromBefore = FollowUpQueueStore.loadOutbox(key: "bot-\(roster.botID.uuidString)-\(key)")
+    }
+
+    /// Where a Bot's chat keeps its queue and transcript on the device: the Bot Chat under the
+    /// Bot's name, another chat under its own key.
+    private var botStoreKey: String? {
+        guard let botName, let roster else { return nil }
+        if isOtherBotChat, let stableKey { return "bot-\(roster.botID.uuidString)-\(stableKey)" }
+        return "bot-\(roster.botID.uuidString)-\(botName)"
+    }
+
+    /// Lets go of this chat's live session on the gateway, so Hermes can delete the chat (it
+    /// refuses while any session holds it). Only when idle.
+    func letGoOfSession() async {
+        guard !isWorking, !isFinishing, let roster = gatewayRoster, let runtime = runtimeSessionID else { return }
+        if (try? await roster.sessionAuthority()) == true {
+            if let subscription = attachedSubscriptionID {
+                _ = try? await roster.request("session.detach", SessionMutation.detachParams(
+                    sessionID: runtime, subscriptionID: subscription, profile: gatewayProfile))
+            }
+        } else {
+            _ = try? await CheckpointsClient { method, params in try await roster.request(method, params) }.closeSession(sessionID: runtime)
+        }
+        runtimeSessionID = nil
+        attachedSubscriptionID = nil
+    }
 
     // MARK: - Transport
 
@@ -1208,7 +1263,7 @@ final class ConversationModel: Identifiable {
         case .loaded, .failed:
             return true
         case .idle, .loading:
-            guard let botName else { return true } // a new chat has nothing to load
+            guard let botName, !isOtherBotChat else { return true } // a new chat has nothing to load
             // The gateway's own list: the device's copy can be missing a Bot Chat made since.
             return roster?.hasLiveList == true && roster?.bot(named: botName)?.canonicalSession == nil
         }
@@ -1705,6 +1760,10 @@ final class ConversationModel: Identifiable {
     /// chat lost track of isn't settled: the roster keeps asking after it (`BotRoster.chatLostTurn`).
     private func announceSettledTurn(lost: Bool = false) {
         guard let botName, let roster else { return }
+        if isOtherBotChat {
+            roster.otherChatsMayHaveMoved(botName)
+            return
+        }
         if lost {
             roster.chatLostTurn(botName, rows: rawMessages)
         } else {
@@ -1877,7 +1936,7 @@ final class ConversationModel: Identifiable {
 
     /// Where this chat's transcript is kept on the device: per gateway, per chat.
     private var cacheKey: String? {
-        if let botName, let roster { return "bot-\(roster.botID.uuidString)-\(botName)" }
+        if let botStoreKey { return botStoreKey }
         guard let workspace, let stableKey else { return nil }
         return "\(workspace.bot.id.uuidString)-\(stableKey)"
     }
@@ -4169,7 +4228,7 @@ final class ConversationModel: Identifiable {
     }
 
     /// A message the person sent to a Bot puts that Bot in the share sheet's suggestions
-    /// (`docs/composer.md` §8.6): a Bot Chat's Bot while it's on the roster, or a gateway without
+    /// (`docs/composer.md` §8.7): a Bot Chat's Bot while it's on the roster, or a gateway without
     /// Bot Mode as its one Bot. Slash commands and the kickoff aren't messages to a Bot.
     private func donateSuggestion(for text: String) {
         guard !text.hasPrefix("/"), text != Self.kickoffText else { return }
@@ -4955,7 +5014,7 @@ final class ConversationModel: Identifiable {
         if let botName {
             seenActivity = .now
             seenChat = nil // the next roster read describes this turn
-            roster?.turnFinished(in: botName)
+            if isOtherBotChat { roster?.otherChatsMayHaveMoved(botName) } else { roster?.turnFinished(in: botName) }
         } else {
             workspace?.turnFinished(in: self)
         }
@@ -5628,7 +5687,10 @@ extension ConversationModel {
             async let shown: Void = opening ? showKept(kept) : ()
             do {
                 let stored: String?
-                if !roster.isConnected, roster.bot(named: botName)?.canonicalSession == nil {
+                if isOtherBotChat {
+                    // Another chat is its own stored id; a new one has nothing to load yet.
+                    stored = sessionID
+                } else if !roster.isConnected, roster.bot(named: botName)?.canonicalSession == nil {
                     // Opened before the roster came (a launch, from the device): the id the chat
                     // had, else the kept copy's. Without either, the roster calls back once online.
                     stored = sessionID ?? kept?.sessionID
@@ -5819,6 +5881,7 @@ extension ConversationModel {
         if let runtimeSessionID { return runtimeSessionID }
         guard let botName else { return try await ensureChatRuntime() }
         guard let roster else { throw GatewaySocket.Failure.notConnected }
+        if isOtherBotChat { return try await ensureOtherChatRuntime(botName, roster: roster) }
         if sessionID == nil {
             // Fails closed: a lookup error must never mint a second Bot Chat.
             sessionID = try await roster.resolveBotChat(botName)
@@ -5843,6 +5906,37 @@ extension ConversationModel {
             // named the chat from `session.create`'s `title`.
         }
         return runtime
+    }
+
+    /// Another chat of the Bot's: resumed, or for a new chat made now, on its first send, in the
+    /// Bot's profile and untitled, so Hermes titles it from the conversation (`docs/bots-groups-skills.md` §1.2b).
+    private func ensureOtherChatRuntime(_ botName: String, roster: BotRoster) async throws -> String {
+        if sessionID != nil { return try await attachForSend() }
+        // The same key on every try, under the name each dispatcher reads, so a create whose
+        // answer was lost gets this chat back instead of a second one in the Bot's list.
+        let requestKey = newChatCreateKey
+        let created = try await roster.request { sessionAuthority in
+            SessionCall(method: "session.create", params: [
+                "profile": .string(botName), "follow_profile_config": .bool(true),
+                sessionAuthority ? "request_id" : "idempotency_key": .string(requestKey),
+            ])
+        }
+        guard let runtime = created["session_id"]?.stringValue else {
+            throw Problem.undecodable(method: "session.create")
+        }
+        runtimeSessionID = runtime
+        replayCursor = ReplayCursor()
+        if let stored = created["stored_session_id"]?.stringValue {
+            sessionID = stored
+            roster.otherChatCreated(botName, chat: self, id: stored)
+        }
+        return runtime
+    }
+
+    /// The new chat got its stored id: it's kept under that from now on.
+    func rekeyOtherChat(_ key: String) {
+        guard isOtherBotChat, stableKey != key else { return }
+        stableKey = key
     }
 
     /// `messageID` is the message's submission id, the same on every try (`PromptSubmitContract`).
@@ -8255,6 +8349,50 @@ struct BotChatMark: Equatable {
     }
 }
 
+// MARK: - Archive and Start Fresh (docs/bots-groups-skills.md §1.5)
+
+extension ConversationModel {
+    /// The chat was archived on Hermes and a new one takes its place: this one lets go of its
+    /// session and forgets what the device kept of it, so nothing brings the archived chat back.
+    /// Up Next stays: it's kept for the Bot, and its messages go to the new chat.
+    func letGoForFreshStart() async {
+        if let roster = gatewayRoster, let runtime = runtimeSessionID {
+            if (try? await roster.sessionAuthority()) == true {
+                if let subscription = attachedSubscriptionID {
+                    _ = try? await roster.request("session.detach", SessionMutation.detachParams(
+                        sessionID: runtime, subscriptionID: subscription, profile: gatewayProfile))
+                }
+            } else {
+                _ = try? await CheckpointsClient { method, params in try await roster.request(method, params) }.closeSession(sessionID: runtime)
+            }
+        }
+        runtimeSessionID = nil
+        attachedSubscriptionID = nil
+        cancelAll()
+        if let stableKey {
+            UserDefaults.standard.removeObject(forKey: "parts.\(stableKey)")
+            UserDefaults.standard.removeObject(forKey: "goal.\(stableKey)")
+        }
+        keptTurn = KeptTurn()
+        if let cacheKey { await TranscriptCache.removeNow(cacheKey) }
+    }
+
+    /// When this Bot's chat started fresh, for the divider at its top: only while the chat shows
+    /// nothing from before then.
+    var startedFreshAt: Date? {
+        guard let botName, let date = roster?.freshStarts[botName] else { return nil }
+        if let first = rawMessages.first?.timestamp, first < date.addingTimeInterval(-1) { return nil }
+        return date
+    }
+
+    /// The reply failed in a way sending again repeats (a refused key, a policy, no credit): a
+    /// Bot's chat offers to start fresh instead of Try Again.
+    func startsFresh(after failure: TurnFailure) -> Bool {
+        isBotChat && failure.provider == nil && failure.canRetry && !failure.mayResend
+            && failure.problem.id == "run.failed" && failure.problem.actions.isEmpty
+    }
+}
+
 /// A turn that ended badly, as shown under the transcript.
 struct TurnFailure: Equatable {
     let message: String
@@ -8300,6 +8438,28 @@ extension ConversationModel {
             }
         }
         if facts != widgetFacts { widgetFacts = facts }
+    }
+
+    /// The Bot widget's reply line follows the Bot Chat's newest finished answer
+    /// (`docs/bots-groups-skills.md` §1.1a). Rows change with every update, so it does nothing
+    /// until a newer answer has finished, and only then reads the shared store.
+    fileprivate func publishBotWidgetReply() {
+        #if os(iOS)
+        guard let botName, !isOtherBotChat, let roster else { return }
+        guard let turn = items.lastAssistantAnswer, let at = turn.finishedAt,
+              at != widgetReplyMark else { return }
+        widgetReplyMark = at
+        guard let target = BotWidget.Target(gatewayID: roster.botID, profile: botName) else { return }
+        let shared = PushShared.current
+        guard BotWidgetDirectoryStore(defaults: shared.defaults).read().bot(target) != nil else { return }
+        let showDetails = shared.preferences.showDetails
+        let store = BotWidgetReplyStore(defaults: shared.defaults)
+        let before = store.read(target: target, showDetails: showDetails)
+        store.write(turn.answer, at: at, target: target, writer: .app, showDetails: showDetails)
+        if before != store.read(target: target, showDetails: showDetails) {
+            Task { await BotWidgetReload.matching(target) }
+        }
+        #endif
     }
 
     /// How this chat's widgets reach the store and send their answers; one per chat.
@@ -8435,5 +8595,18 @@ extension ConversationModel {
         await widgets.announceClient(runtime: runtime, storedID: stored, text: text, profile: gatewayProfile) { method, params in
             try await roster.request(method, params)
         }
+    }
+}
+
+private extension Array where Element == TranscriptItem {
+    /// The newest assistant turn that finished with an answer.
+    var lastAssistantAnswer: AssistantTurn? {
+        for item in reversed() {
+            if case .assistant(let turn) = item, case .complete = turn.state,
+               !turn.answer.isEmpty, turn.finishedAt != nil {
+                return turn
+            }
+        }
+        return nil
     }
 }

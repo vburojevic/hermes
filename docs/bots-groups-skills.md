@@ -39,6 +39,8 @@ the Bot "Hermes", with the handle `@hermes`. A Bot's look and organisation live 
 | Compact | `session.compress {session_id}`; Hermes 1.0 (the session authority) answers that -32601 and compacts with `session.mutate {operation: "compress", payload: {}}`, fenced ([sessions-and-models.md](sessions-and-models.md) §3) | In a Bot Chat, `/new`, `/reset`, `/compact` and `/compress` all compact. The transcript reloads and a note says what happened ("Bot Chats are one continuous conversation, so this one was compacted instead."). A refusal shows "Couldn't compact this chat" with Details, whose card has Try Again. |
 | Routines | `cron.manage` with `profile` | See §1.3. |
 | Bot-to-Bot messages | No client call | The agent uses its `message_agent` tool (`target`, `message`; tools/bot_mode_dm.py). Its step in the sender's chat shows the words it sent and, once the delivery's background process finishes, the reply it carried back ([chat.md](chat.md) §2a). The receiving Bot Chat stores `Message from 🤖 Name (@handle): …`; the app shows it as the sender's card (`AgentMessageRow`, `botMessageCard`), long text folded and a machine-style handoff as a one-line brief. The receiving Bot answers in a one-shot `hermes -p <bot> chat` that sends no events: its row, tile, face and chat show it working from its stored rows ([chat.md](chat.md), a turn going on elsewhere). |
+| A Bot's other chats | `GET /api/profiles/sessions?profile=`, `session.create {profile, follow_profile_config}` with its request key (`request_id` under the session authority, else `idempotency_key`), `PATCH /api/sessions/{id} {title}`, `session.archive`, `session.delete` | See §1.2b. An older Hermes answers 404 for the list: no chats, New Chat disabled. |
+| Archive and Start Fresh | `GET /api/sessions/<id>/mutation-snapshot?profile=`, then `PATCH /api/sessions/<id> {archived: true, request_id, expected_revision, expected_generation, profile}`; the title read back with `GET /api/sessions/<id>?profile=` | See §1.5. Refusals: 409 `session_busy`, 404, 503 `storage_unavailable` or `runtime_draining`, 403. |
 | Mark a Bot Chat read on every device | `GET /api/sessions/<id>/mutation-snapshot?profile=`, then `PATCH /api/sessions/<id> {unread: false, request_id, expected_revision, expected_generation, profile}`; read back with `GET /api/sessions/<id>?profile=` (`last_read_at`) | See §1.2. |
 
 Not built yet:
@@ -52,7 +54,8 @@ Not built yet:
 
 ### 1.1 Bot Chats
 
-A Bot Chat is the Bot's one continuous chat. It runs over the socket rather than the API server:
+A Bot Chat is the Bot's one continuous chat; the Bot's other chats, started beside it, are in
+§1.2b. It runs over the socket rather than the API server:
 the app resumes the stored session, sends with `prompt.submit`, receives the turn's events through
 the roster, and treats `session.info {running: false}` as the turn having settled.
 
@@ -126,6 +129,44 @@ seen starts its own turn ([chat.md](chat.md) §4c).
   element, the name and the line ("Research Buddy, Has a question"), with the hint "Edit this Bot",
   and the Mac's help tag shows both whole. On iPhone and iPad the title keeps its size at the
   accessibility text sizes, and a long press shows it in the Large Content Viewer.
+
+### 1.1a The Bot widget
+
+On iPhone and iPad a Bot has a widget (`BotHomeWidget`) in two sizes: small on the Home Screen
+(the face, the name, Chat and Talk) and rectangular on the Lock Screen (the face, the name and one
+line of its newest reply; tapping it opens the Bot Chat). The Mac has no Bot widget.
+
+- **Picking the Bot.** Edit Widget lists the shown Bots of every gateway the app knows
+  (`BotWidgetSelection`, hidden Bots left out), naming the gateway when more than one is listed.
+  A widget nobody configured shows the last-used gateway's own Bot (its default profile), else
+  that gateway's first shown Bot, else the first Bot of any gateway. A widget names its gateway
+  and profile, never a position.
+- **Chat** opens the Bot Chat on the widget's gateway, the window switching there first, the same
+  way as "Message <Bot>" (§1.1) but without raising the keyboard. It never starts a new chat or
+  opens one of the Bot's other chats (§1.2b); a Bot that has never been messaged says hello. **Talk** starts a call with the Bot on that gateway ([voice.md](voice.md) §4.4);
+  while it waits, the call never starts on another gateway's Bot of the same name.
+- **The face** is the Bot's own look or photo, drawn still (bot-faces.md §5), in the last mood the
+  app saw: idle, working or sleeping. WidgetKit draws a working face idle after 5 minutes, so a
+  widget the app no longer updates never looks busy for good.
+- **The reply line** is the first line of the Bot Chat's newest finished answer, Markdown removed,
+  at most 120 characters. The app writes it when an answer finishes in a Bot Chat it has loaded;
+  while the app is closed, a reply notice for the Bot Chat writes it from the Notification Service
+  extension. The newer of the two wins. A reply too short to send a notice leaves the line as it
+  was until the app next loads the chat. Only the Bot Chat writes it, never the Bot's other chats
+  or a group chat.
+- **Privacy.** Show Message Text decides the line ([notifications.md](notifications.md)): Always
+  shows it on the Lock Screen, When Unlocked hides it while the device is locked
+  (`privacySensitive`), and Never stores no reply text at all; switching to Never deletes every
+  stored line. Every change to the setting redraws the widgets at once. The widget's data lives in the App Group: the Bots' names, looks and moods, and
+  these lines, never a key or a transcript.
+- **Removed Bots and gateways.** A Bot removed from its gateway keeps its last face and name on
+  the widget, without a reply line. On the Lock Screen it opens nothing; on the Home Screen Chat
+  shows the Bots list, and Talk says "There's no Bot with that name on this gateway." Removing a
+  gateway forgets its Bots' widget data, and a widget set to one of its Bots shows the default Bot
+  above instead. Only when the app knows no Bot at all does the widget say "No gateway yet" and
+  "Add Gateway"; a tap opens the app.
+- **Hermes calls.** None of its own: the widget reads what the app already knows from the roster
+  and the chats, and refreshes only when the app or the extension changes what it shows.
 
 ### 1.2 The roster, the grid and unread
 
@@ -231,6 +272,66 @@ kept only on that Desktop, so the app reads them in roster order (`RosterSection
 - **Mock:** `backend.py --roster-sections` files the mock's Bots into Home, Research and Work,
   leaves one Bot in Other Bots and shows the hidden one ([development.md](development.md)).
 
+### 1.2b A Bot's other chats
+
+A Bot keeps its Bot Chat and can have other chats beside it: sessions of its profile started from
+New Chat here, from Hermes Desktop or from `hermes -p <bot> chat`. They share the Bot's memory and
+skills, and each runs on its own, in parallel with the Bot Chat (`botOtherChats` in the design).
+
+- **Tapping the Bot** opens its Bot Chat, as before. It never makes a session; nothing is made
+  until the first message of a New Chat is sent, so an abandoned New Chat leaves nothing behind.
+- **The list:** `GET /api/profiles/sessions?profile=<bot>&archived=exclude&order=recent&
+  exclude_sources=…&limit=50` (`BackendClient.botChats`), read again whenever the roster says the
+  Bot's last session moved. The Bot Chat (its stored and resolved ids) and sessions that aren't
+  chats with the Bot drop out: routines (`cron`), Board workers (`kanban`), helpers (`subagent`),
+  one-shot tools, editor runs (`acp`) and the messaging platforms, which stay in their own apps
+  (`BotChats.excludedSources`). Newest first.
+- **Folded** (the default): under the Bot's row one line, "4 more chats". The Bot's row rolls its
+  chats in: the hand when any chat needs the person, the face working while any chat runs, the
+  unread number summed over its chats (muted ones add nothing), the newest chat's time, and its
+  line names the chat that needs you, else the one that runs (`BotChatsRollup`).
+- **Open:** tapping the line (or Right Arrow on the Mac's focused Bot row; Left Arrow folds) shows
+  up to five chat rows, then "Show N More", then "New Chat". Folds are remembered on the device,
+  per gateway and Bot (`BotChatFolds`).
+- **A chat row:** its title ("New chat" until Hermes titles it), the time, a rail while it runs,
+  the hand when it needs the person, a bold title and the number when it's unread. Swipes: Read
+  (leading) and Archive (trailing). Its context menu and the chat's ••• menu hold Mark as Read,
+  Rename…, Archive and Delete…, and the ••• menu adds Edit Bot…, Routines… and Copy @handle.
+  - Rename: the stored row's edit, `PATCH /api/sessions/{id} {title, profile}` fenced on its
+    revision (`BackendClient.setTitle`), as Hermes Desktop renames; the chat isn't resumed for it.
+    The session authority has no `session.title` (-32601).
+  - Archive: `session.archive {session_id, archived: true, profile}`; Hermes keeps it, the list
+    drops it.
+  - Delete: `session.delete {session_id, profile}`, after "The chat is removed from Hermes on every
+    device. Bot Chat and the Bot's memory stay." It's disabled while the chat runs ("Stop the chat
+    to delete it."); the app lets go of its own session first, and Hermes's refusal while another
+    holds it (4023) says the same.
+- **The chat itself:** the toolbar's subtitle is the chat's title. The title opens a menu (⌃⌘C on
+  the Mac): Bot Chat, the four newest other chats (the open one checked), New Chat, and All Chats
+  when there are more than four, which opens the Bots list with the Bot unfolded; there is no
+  sheet. Edit Bot… is the menu's last item.
+- **New Chat** (the open Bot's row, the title menu, and ⌘N "New Chat with <Bot>" while the Bots
+  list shows that Bot): the hello reads "A new chat with <Bot>" and "<Bot> starts fresh here, with
+  the same memory and skills. Bot Chat keeps going on its own." The first send makes the session
+  with `session.create {profile}` and one request key per new chat, so a create whose answer was
+  lost and is sent again gets the same chat back, not a second one; its `stored_session_id` keys
+  the chat from then on.
+- **Unread:** each chat's read mark is kept on the device, keyed `botchat:<bot>:<id>`. A chat is
+  unread when it has messages newer than the mark; opening it marks it read.
+- **Search and filters** (§1.2): a Bot matches when any of its chats does, and its matching chats
+  show open while the list is narrowed.
+- **Older Hermes:** a Hermes without the list answers 404 for the route. The Bot shows no chats
+  line, and New Chat is disabled with "New chats need a newer Hermes on <gateway>." (Settings →
+  Setup, [setup.md](setup.md) §4.1a.)
+- **Sizes:** a chat row is laid out as the Bots list's other rows (`InboxRowLayout`), so at the
+  accessibility text sizes it wraps as they do; the folded line wraps under the Bot's face.
+- **VoiceOver:** the folded line reads "4 more chats, collapsed" ("expanded" when open); a chat row
+  is one element read "<title>, <Bot>, running, <line>" ("needs you" in place of "running" when
+  it waits on the person), or, while idle, "<title>, <Bot>, unread, <time>, <last line>".
+- **Mock:** `backend.py --bot-chats` gives Research Buddy six other chats, one of them ("KV cache
+  papers") working now, and Ada one; `--older-hermes-chats` answers 404 for the list
+  ([development.md](development.md)).
+
 ### 1.3 Routines
 
 A Bot's routines are cron jobs in its profile (`RoutinesView`, `RoutinesModel`, `BotRoutine`).
@@ -315,6 +416,80 @@ cards". Group headers are headings ("Needs you, 2 cards"). A row reads its title
 ("Running for 6 minutes", "No word for 9 minutes", "Done 2 hours ago"), its board when there are
 several, and offers Open Chat and Mark Done as actions; saving, it reads "<title>, Done, saving".
 
+### 1.5 Archive and Start Fresh
+
+A Bot Chat is one continuous chat, and `/new` only compacts it (§1). When the chat itself is what
+fails (a provider that refuses it as it stands, for example a tool call stored without its
+result), every message fails the same way. Archive and Start Fresh archives the chat on Hermes and
+opens a new one in its place, as Archive does in Hermes Desktop: the old chat stays on Hermes with
+all its messages, under Archived there, and the Bot keeps its memory, skills and settings
+(`BotRoster.archiveAndStartFresh`, `BotChatArchive` in HermesKit; design `startFreshFailedRow`,
+`startFreshMenu`, `startFreshAlert`, `startFreshToast`, `startFreshErrorAlert`,
+`startFreshDivider`).
+
+**Where it's offered.**
+
+- The Bot's menu in the chat's toolbar, after Compact Chat and a separator: "Archive and Start
+  Fresh…" with the archivebox glyph. While a reply runs it's dimmed with "Stop the reply first"
+  under it (a help tag on the Mac). It's dimmed in a chat that has no session yet.
+- The failure row under a turn that failed in a way sending again repeats: `run.failed` with no
+  actions, because Hermes's `error_surface` says `retryable: false` and it isn't the provider's
+  key or sign-in (those keep their own fix, [setup.md](setup.md) §4.3). The row's title is "<Bot>
+  couldn't reply", the reason ends "Sending again gets the same answer, so start a fresh chat to
+  carry on.", and a bordered "Archive and Start Fresh…" button comes before Details, with the hint
+  "Keeps this chat archived on Hermes and opens a new one". While a reply runs it's dimmed, with
+  the hint "Available when the reply stops". Other chats keep the ordinary row
+  ([chat.md](chat.md) §2).
+
+**Confirm.** An alert, "Archive this chat and start fresh?", says "This chat stays archived on
+Hermes with all its messages. <Bot> keeps its memory, skills and settings, and a new chat opens."
+with Cancel and Start Fresh (the default button, Return on the Mac).
+
+**What the app does.**
+
+1. Finds the Bot's chat as opening it does (§1, the lookup that fails closed), else the open
+   chat's own session.
+2. Archives it with the fenced session edit ([sessions-and-models.md](sessions-and-models.md) §3:
+   the mutation snapshot, then `PATCH` with its revision and generation, a conflict read again and
+   retried; a Hermes without the fences gets a plain `PATCH`).
+3. Reads the title back. Hermes with #139779 retires an archived Bot Chat's "Bot Chat" name in
+   the same edit (`hermes_state_titles.py` `_retire_canonical_bot_chat_in_transaction`), and
+   `profiles.list` reports an archived chat absent, so the Bot's next message creates a new "Bot
+   Chat". An older Hermes keeps the name, and the lookup by title would open the archived chat
+   again: the app unarchives it, so nothing changed, and says Hermes needs an update. A title that
+   can't be read leaves the archive standing.
+4. Lets the old chat go on this device: its socket session, queued messages and cached transcript.
+   What the person was writing moves to the new chat.
+5. Reads the roster again and opens the Bot's chat, which is new and created on the first message
+   (§1, Open a Bot's chat).
+
+While it archives, a glass capsule under the toolbar says "Starting fresh…" beside a spinner
+(VoiceOver announces "Starting fresh"), and the chat's menu item and row button wait for it. So
+does Send, and Up Next with it (`ComposerSend`): sent now, a message would land in the chat being
+archived. The field stays open, and what's typed moves to the new chat.
+
+**The fresh chat.** Above its first exchange a divider reads "Started fresh · earlier chat
+archived · 14:06", with the archivebox glyph; VoiceOver reads "Started fresh at 14:06. The earlier
+chat is archived on Hermes." It isn't a button. The time is kept per gateway on this device
+(`botFreshStarts.<gateway id>` in the app's defaults, dropped with the gateway), so other devices
+show the new chat without it. An empty fresh chat shows the Bot's hello screen, without the divider.
+
+**Refusals.** Nothing changes, and an alert "Couldn't archive the chat with <Bot>" gives the reason
+with OK and Try Again (the default):
+
+| Hermes answers | The alert says |
+|---|---|
+| 409 `session_busy` | A reply is still running. Stop the reply first. |
+| 404 | Hermes doesn't have this chat anymore (the roster is read again, so Try Again finds the Bot's current chat). |
+| 503 `storage_unavailable`, `runtime_draining` | The gateway's database didn't take the change. |
+| 403 or another refusal | Hermes's own words. |
+| The name stayed (a Hermes before #139779) | This version of Hermes keeps an archived chat as the Bot's chat. Update Hermes to start fresh. If unarchiving failed too, it says the chat is archived and can be unarchived in Hermes Desktop. |
+
+Mock: "no result" in a Bot Chat fails the turn as a provider that refuses the chat, so the row
+offers Archive and Start Fresh. `backend.py --keeps-bot-chat-title` is a Hermes before #139779.
+`POST /api/mock/fail {"status": 503, "message": "storage_unavailable", "path":
+"/api/sessions/<id>"}` refuses the archive ([development.md](development.md)).
+
 ## 2. Group chats (rooms)
 
 A group chat is a room hosted by the gateway (`groups.*`): two to six Bots who take turns on the
@@ -354,7 +529,7 @@ side.
 | Delete Group | `groups.disband {room_id, cancel_id}` | Permanent for every member; confirmed with an alert. |
 
 A team is a share destination and, once messaged, a group contact in the system share sheet
-([composer.md](composer.md) §8.2, §8.6).
+([composer.md](composer.md) §8.2, §8.7).
 
 A room's row counts its members' messages since this device last read it ([inbox.md](inbox.md)
 §1), and shows the count unless the room is open, also when it's still selected after going back
@@ -475,6 +650,19 @@ Not built yet: hub search, browse, inspect and install (`skills.manage {action: 
   Other Bots; a folded section shows its hand and unread number, a search opens every section
   with matches, and the grid shows the same headings. Without the flag the sidebar is one "Your
   Bots" list.
+- With `backend.py --bot-chats`, Research Buddy's row reads "6 more chats" folded, with the face
+  working for "KV cache papers"; opened it shows five chat rows, Show 1 More and New Chat. Tapping
+  the Bot opens its Bot Chat and makes no session. New Chat says hello, makes its session only
+  when the first message is sent, and the row says "New chat" until Hermes titles it. Rename
+  keeps the new title on every device, Archive drops the row, and Delete is refused while the chat
+  runs ("Stop the chat to delete it."). With `--older-hermes-chats` no Bot shows a chats line and
+  New Chat says to update Hermes.
+- The Bot widget on iPhone, small and rectangular, light and dark: Edit Widget lists the shown
+  Bots of each gateway; Chat opens the Bot Chat on the widget's gateway with no new session; Talk
+  calls that Bot there; the Lock Screen line is the Bot Chat's newest answer, hidden while locked
+  unless Show Message Text is Always (switching from Always hides it at once), and gone with
+  Never. A removed Bot keeps its face and name; a removed gateway's widget shows the default Bot;
+  with no gateway the widget says "No gateway yet".
 - A new Bot appears with the shape and colour picked, its Bot Chat says hello, and Desktop shows
   the same face.
 - Two clients editing the same Bot's look at once both land, or the second gets "Someone else
@@ -514,6 +702,13 @@ Not built yet: hub search, browse, inspect and install (`skills.manage {action: 
   card where it was with "Couldn't mark it done." and Hermes's reason. A Bot with no cards, and a
   gateway without the backend, show no line. On iPhone, iPad in both orientations and the Mac,
   in light and dark, at the largest text size and with Increase Contrast.
+- Archive and Start Fresh, from the Bot's menu or from the failure row after "no result", archives
+  the chat on Hermes (Desktop shows it under Archived, untitled, with all its messages), shows
+  "Starting fresh…" while it runs, and opens an empty chat for the same Bot; the next message
+  creates a new "Bot Chat", whose top shows the "Started fresh" divider. Cancel changes nothing.
+  The menu item is dimmed while a reply runs. With `--keeps-bot-chat-title`, or the archive
+  refused with `/api/mock/fail`, the error alert shows and the old chat is still the Bot's chat.
+  On iPhone, iPad and Mac, in light and dark.
 - Use on a skill puts it in the tray of the last chat, or of a new chat.
 - Opening Skills a second time asks the gateway for nothing and shows the list at once; the first
   time it shows placeholder rows until the list arrives.
@@ -547,3 +742,6 @@ A Bot Chat's cards also need the Board ([board.md](board.md) §8); without it th
 the chat says nothing about them. Group chats need the room service, two Bots and turn isolation
 off (§4.12): with it on, the room shows a note with Turn Off… above the composer, and New Group
 Chat a setup section; with one Bot, New Group Chat says to make another.
+A Bot's other chats (§1.2b) need a Hermes that lists a profile's sessions
+(`/api/profiles/sessions`); an older one keeps the Bot Chat and shows New Chat disabled, with
+"New chats need a newer Hermes on <gateway>." ([setup.md](setup.md) §4.1a).

@@ -1265,8 +1265,8 @@ def install(backend_globals, gateway_module=None, relay_mode="simctl", gateway_n
 
     original_finish = backend_globals["finish"]
 
-    def finish(sid, stored, text, status="complete", error=None):
-        result = original_finish(sid, stored, text, status=status, error=error)
+    def finish(sid, stored, text, status="complete", error=None, **extra):
+        result = original_finish(sid, stored, text, status=status, error=error, **extra)
         with LOCK:
             turn = STATE["turns"].pop(sid, None)
         if turn:
@@ -1347,8 +1347,9 @@ def install_api(gateway):
             session = gateway.SESSIONS.get(self.session_id) or {}
             notice = notices.approval(request_id=request_id, session_id=self.session_id, chat=session.get("title") or "",
                                       gateway_name=GATEWAY["name"], command=fields.get("command", ""),
-                                      description=fields.get("description", ""), choices=["once", "session", "always", "deny"],
-                                      expires_at=expires)
+                                      description=fields.get("description", ""),
+                                      choices=fields.get("choices") or ["once", "session", "always", "deny"],
+                                      expires_at=expires, smart_denied=bool(fields.get("smart_denied")))
             notice.extra["answer"] = {"via": "run", "run_id": self.id}
             open_request(request_id, {"kind": "approval", "session": self.session_id, "expires_at": expires},
                          alive=lambda run=self: not run.killed)

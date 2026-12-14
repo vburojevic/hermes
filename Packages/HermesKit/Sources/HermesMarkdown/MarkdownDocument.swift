@@ -13,7 +13,7 @@ public struct MarkdownDocument: Hashable, Sendable {
     }
 
     public init(parsing source: String) {
-        let document = Document(parsing: Self.boundedNesting(source))
+        let document = Document(parsing: DisplayMath.fencing(Self.boundedNesting(source)))
         self.blocks = Array(document.children).compactMap(MarkdownBlock.init(markup:))
     }
 
@@ -299,7 +299,15 @@ extension MarkdownBlock {
     init?(markup: any Markup) {
         switch markup {
         case let paragraph as Paragraph:
-            self = .paragraph(MarkdownInline.convert(paragraph.children))
+            let inlines = MarkdownInline.convert(paragraph.children)
+            // An SVG written on one line inside other text arrives as inline HTML in a paragraph
+            // of its own; it's drawn like one written as a block (docs/chat.md §3a).
+            if paragraph.children.contains(where: { $0 is InlineHTML }),
+               case let text = inlines.map(\.plainText).joined(), RichBlock.isInlineSVG(text) {
+                self = .codeBlock(language: "svg", code: text.trimmingCharacters(in: .whitespacesAndNewlines))
+            } else {
+                self = .paragraph(inlines)
+            }
         case let heading as Heading:
             self = .heading(level: heading.level, content: MarkdownInline.convert(heading.children))
         case let code as CodeBlock:
@@ -328,7 +336,8 @@ extension MarkdownBlock {
         case let html as HTMLBlock:
             let raw = html.rawHTML.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !raw.isEmpty else { return nil }
-            self = .html(raw)
+            // A small picture written straight into the reply is drawn like an ```svg block.
+            self = RichBlock.isInlineSVG(raw) ? .codeBlock(language: "svg", code: raw) : .html(raw)
         default:
             return nil
         }

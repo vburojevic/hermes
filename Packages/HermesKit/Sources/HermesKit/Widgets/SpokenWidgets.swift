@@ -23,7 +23,7 @@ public enum SpokenWidgets {
     /// payload, or a stack child's newer revision. `typedAsText`: a delivery, where a payload the
     /// routine typed reads as its words (`ReplySplitter.typedWidget`).
     public static func words(of text: String, inlineWidgets: Bool, typedAsText: Bool = false, stored: (String) -> WidgetPayload?, locale: Locale = .current) -> Words {
-        guard text.contains("::widget{") || text.contains("```widget") || typedAsText else { return Words(text: text) }
+        guard text.contains("::widget{") || text.contains("::blocks{") || text.contains("::preview{") || text.contains("```widget") || typedAsText else { return Words(text: text) }
         var isPrivate = false
         let parts = ReplySplitter.split(text, inlineWidgets: inlineWidgets, typedAsText: typedAsText).compactMap { segment -> String? in
             let words: Words?
@@ -42,7 +42,9 @@ public enum SpokenWidgets {
             case .typed(let json):
                 // Never checked, so it fails closed the same way.
                 words = ReplySplitter.typedWords(json).map { Words(text: $0, isPrivate: json["sensitivity"]?.stringValue != "normal") }
-            case .unreadable:
+            case .unreadable, .blocks, .preview:
+                // A board from Hermes Desktop is fetched, never in the reply, and a page's path is no
+                // sentence: neither is read aloud.
                 words = nil
             }
             if words?.isPrivate == true { isPrivate = true }

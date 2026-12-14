@@ -174,6 +174,13 @@ public struct WidgetMedia: Decodable, Hashable, Sendable {
         case thumb
     }
 
+    /// Media the app names itself, such as a picture in a reply that opens in the viewer.
+    public init(src: String, alt: String, kind: Kind = .image) {
+        self.src = src
+        self.alt = alt
+        self.kind = kind
+    }
+
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         src = try container.decode(String.self, forKey: .src)

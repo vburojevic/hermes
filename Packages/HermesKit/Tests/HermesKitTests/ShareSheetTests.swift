@@ -203,6 +203,38 @@ struct ShareSheetTests {
         #expect(store.pendingShares(now: future).isEmpty)
         #expect(store.load(id: shareID) == nil)
     }
+
+    @Test func folderBackedStoreSharesCatalogLastPickAndSharesBetweenInstances() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "hermes-share-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // The Mac app and its Share extension share only the folder, never a defaults suite.
+        let app = ShareStore(directory: tempDir)
+        let shareExtension = ShareStore(directory: tempDir)
+        #expect(shareExtension.catalog().isEmpty)
+        #expect(shareExtension.lastPickedDestinationID == nil)
+
+        let catalog = sampleCatalog()
+        app.saveCatalog(catalog)
+        #expect(shareExtension.catalog() == catalog)
+
+        let destination = try #require(catalog.bots().first)
+        shareExtension.lastPickedDestinationID = destination.id
+        #expect(app.lastPickedDestinationID == destination.id)
+
+        let share = StagedShare(destination: destination, note: "From Finder", sharedURLs: ["https://example.com"])
+        #expect(shareExtension.stage(share))
+        // The catalog and last-pick files sit beside the shares and are never read as one.
+        #expect(app.pendingShares().map(\.id) == [share.id])
+        #expect(app.load(id: share.id) == share)
+
+        shareExtension.lastPickedDestinationID = nil
+        #expect(app.lastPickedDestinationID == nil)
+        app.remove(id: share.id)
+        #expect(shareExtension.pendingShares().isEmpty)
+        #expect(shareExtension.catalog() == catalog)
+    }
+
     // MARK: - Setup link and catalog details
 
     @Test func setupLinkMatchesOnlyItsOwnSchemesAndHost() {
@@ -506,6 +538,18 @@ struct ShareSheetTests {
     }
 
     // MARK: - Store details
+
+    @Test func macAppGroupNeedsASignatureFromItsOwnTeam() {
+        let group = "TEAM123456.co.example.app"
+        #expect(ShareStore.canUseAppGroup(group, signingTeamID: "TEAM123456"))
+        // An ad-hoc build carries no team, and macOS shields the container from it.
+        #expect(!ShareStore.canUseAppGroup(group, signingTeamID: nil))
+        #expect(!ShareStore.canUseAppGroup(group, signingTeamID: ""))
+        #expect(!ShareStore.canUseAppGroup(group, signingTeamID: "OTHER12345"))
+        #expect(!ShareStore.canUseAppGroup("TEAM1234567.co.example.app", signingTeamID: "TEAM123456"))
+        #expect(!ShareStore.canUseAppGroup("TEAM123456.", signingTeamID: "TEAM123456"))
+        #expect(!ShareStore.canUseAppGroup("", signingTeamID: "TEAM123456"))
+    }
 
     @Test func storeRemembersTheLastPickAndPrunesAbandonedFolders() throws {
         let tempDir = FileManager.default.temporaryDirectory.appending(path: "hermes-share-test-\(UUID().uuidString)")

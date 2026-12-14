@@ -6,7 +6,7 @@ import os
 import Intents
 #endif
 
-/// Bots and Bot teams in the iOS share sheet's suggestions row (`docs/composer.md` §8.6).
+/// Bots and Bot teams in the iOS share sheet's suggestions row (`docs/composer.md` §8.7).
 ///
 /// A message the person sends to a Bot donates one outgoing `INSendMessageIntent` naming that Bot
 /// (`ShareSuggestionID`), never what they wrote; a message to a team donates the team as a group

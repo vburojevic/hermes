@@ -6,7 +6,7 @@
 	<dict>
 		<key>NSExtensionAttributes</key>
 		<dict>
-			<!-- Approvals and questions, plus their per-gateway slots (NotificationCatalog.slotCount). -->
+			<!-- Approvals (those answered here and those answered in Hermes), questions and cards, plus their per-gateway slots (NotificationCatalog.slotCount). -->
 			<key>UNNotificationExtensionCategory</key>
 			<array>
 				<string>APPROVAL</string>
@@ -26,6 +26,23 @@
 				<string>APPROVAL.13</string>
 				<string>APPROVAL.14</string>
 				<string>APPROVAL.15</string>
+				<string>APPROVAL_APP</string>
+				<string>APPROVAL_APP.0</string>
+				<string>APPROVAL_APP.1</string>
+				<string>APPROVAL_APP.2</string>
+				<string>APPROVAL_APP.3</string>
+				<string>APPROVAL_APP.4</string>
+				<string>APPROVAL_APP.5</string>
+				<string>APPROVAL_APP.6</string>
+				<string>APPROVAL_APP.7</string>
+				<string>APPROVAL_APP.8</string>
+				<string>APPROVAL_APP.9</string>
+				<string>APPROVAL_APP.10</string>
+				<string>APPROVAL_APP.11</string>
+				<string>APPROVAL_APP.12</string>
+				<string>APPROVAL_APP.13</string>
+				<string>APPROVAL_APP.14</string>
+				<string>APPROVAL_APP.15</string>
 				<string>QUESTION</string>
 				<string>QUESTION.0</string>
 				<string>QUESTION.1</string>

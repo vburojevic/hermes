@@ -236,6 +236,12 @@ extension Problem {
         var context = context
         context.place = .backend
         let headline = String(localized: "Couldn't open this file")
+        // A document or a file to save is read whole in memory, so its size is held to the same
+        // limit as a picture's (`MediaViewing.maxBytes`).
+        if error is MediaTooBig {
+            return Problem("insp.fileOpen", .files, "§10.3", tone: .warning, headline: headline,
+                           cause: String(localized: "This file is too big to open here."))
+        }
         switch statusCode(of: error) {
         case 403?:
             return Problem(

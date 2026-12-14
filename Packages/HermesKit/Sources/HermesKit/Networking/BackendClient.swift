@@ -406,9 +406,40 @@ public actor BackendClient {
     }
 
     private func setUnread(_ unread: Bool, storedSessionID: String, profile: String?) async throws {
+        try await editSession(["unread": .bool(unread)], storedSessionID: storedSessionID, profile: profile)
+    }
+
+    /// Archives or unarchives a stored session, the edit Hermes Desktop's Archive makes. Archiving a
+    /// Bot Chat retires its name on a Hermes with #139779, so the Bot's next chat is a fresh one
+    /// (`docs/bots-groups-skills.md` §1.5). A missing session throws `Failure.http(404, …)`.
+    public func setArchived(_ archived: Bool, storedSessionID: String, profile: String?) async throws {
+        try await editSession(["archived": .bool(archived)], storedSessionID: storedSessionID, profile: profile,
+                              requireSession: true)
+    }
+
+    /// Renames a stored session, the edit Hermes Desktop's Rename makes. The session authority has
+    /// no `session.title`, so a chat is renamed here, without resuming it
+    /// (`docs/bots-groups-skills.md` §1.2b). A missing session throws `Failure.http(404, …)`.
+    public func setTitle(_ title: String, storedSessionID: String, profile: String?) async throws {
+        try await editSession(["title": .string(title)], storedSessionID: storedSessionID, profile: profile,
+                              requireSession: true)
+    }
+
+    /// A stored session's title as Hermes keeps it (the raw row), nil when it has none.
+    public func sessionTitle(storedSessionID: String, profile: String) async throws -> String? {
+        let (data, _) = try await send(path: "api/sessions/\(Self.escape(storedSessionID))",
+                                       query: [URLQueryItem(name: "profile", value: profile)])
+        return try JSONValue.decode(data)["title"]?.stringValue
+    }
+
+    /// The dashboard's session edit (`PATCH /api/sessions/{id}`), fenced on the session's current
+    /// revision as Hermes Desktop sends it. `requireSession` makes a missing session an error
+    /// instead of nothing to do.
+    private func editSession(_ fields: [String: JSONValue], storedSessionID: String, profile: String?,
+                             requireSession: Bool = false) async throws {
         let id = Self.escape(storedSessionID)
         let profileQuery = Self.profileQuery(profile)
-        var plain: [String: JSONValue] = ["unread": .bool(unread)]
+        var plain = fields
         if let profile { plain["profile"] = .string(profile) }
         for attempt in 0..<2 {
             let data: Data
@@ -419,7 +450,10 @@ public actor BackendClient {
                 return
             }
             let snapshot = try JSONValue.decode(data)
-            guard snapshot["exists"]?.boolValue == true, let revision = snapshot["runtime_revision"]?.doubleValue else { return }
+            guard snapshot["exists"]?.boolValue == true, let revision = snapshot["runtime_revision"]?.doubleValue else {
+                if requireSession { throw Failure.http(404, "not_found") }
+                return
+            }
             var body = plain
             body["request_id"] = .string(UUID().uuidString)
             body["expected_revision"] = .number(revision)
@@ -430,6 +464,26 @@ public actor BackendClient {
             } catch Failure.http(409, let detail?) where ["revision_conflict", "stale_generation"].contains(detail) && attempt == 0 {
                 continue
             }
+        }
+    }
+
+    /// A Bot's other chats (`GET /api/profiles/sessions?profile=<bot>`, newest first, archived and
+    /// hidden ones left out; `docs/bots-groups-skills.md` §1.2b). Nil when this Hermes has no such
+    /// route (older than the route), so the app can say New Chat needs a newer Hermes.
+    public func botChats(profile: String, excluding: Set<String>, limit: Int = 50) async throws -> [BotOtherChat]? {
+        let query = [
+            URLQueryItem(name: "profile", value: profile),
+            URLQueryItem(name: "archived", value: "exclude"),
+            URLQueryItem(name: "order", value: "recent"),
+            // Left out by Hermes, so a busy routine's runs don't fill the page the chats should.
+            URLQueryItem(name: "exclude_sources", value: BotChats.excludedSources.sorted().joined(separator: ",")),
+            URLQueryItem(name: "limit", value: String(min(500, max(1, limit)))),
+        ]
+        do {
+            let (data, _) = try await send(path: "api/profiles/sessions", query: query)
+            return BotChats.chats(from: try JSONValue.decode(data), profile: profile, excluding: excluding)
+        } catch Failure.http(404, let detail?) where Self.isUnroutedPath(detail) {
+            return nil
         }
     }
 

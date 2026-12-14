@@ -183,6 +183,12 @@ struct ChatScreen: View {
                         .zIndex(1)
                         .transition(.opacity)
                 }
+                // The archive under way (`startFreshToast`, `docs/bots-groups-skills.md` §1.5).
+                if let roster, let name = conversation.botName, roster.isStartingFresh(name) {
+                    StartFreshToast()
+                        .padding(.top, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
                 // ⌘F: find in the loaded chat (`docs/search.md` §2).
                 if conversation.findText != nil {
                     FindInChatBar(conversation: conversation)
@@ -190,6 +196,7 @@ struct ChatScreen: View {
                 }
             }
             .animation(.snappy(duration: 0.2), value: conversation.findText == nil)
+            .animation(.snappy(duration: 0.2), value: conversation.botName.map { roster?.isStartingFresh($0) == true } == true)
             .animation(.easeOut(duration: 0.2), value: botCards?.isShown == true)
         }
         // The panel lies over the chat and never sizes it: a list taller than the room would
@@ -258,6 +265,7 @@ struct ChatScreen: View {
         }
         // /restart while replies run on the gateway asks first (`alertRestartRunning`).
         .restartWarning($conversation.pendingRestart)
+        .modifier(StartFreshAlerts(roster: roster, botName: conversation.botName, botTitle: conversation.botName.flatMap(conversation.botTitle)))
         #if os(macOS)
         // The Mac reads the chat's size only at the cards' breakpoints (`BotCardsPlacement`), so
         // it keeps just those: the exact size changed on every frame of a sidebar or Inspector
@@ -881,7 +889,19 @@ struct ChatScreen: View {
     private var botMenu: some View {
         Menu {
             if let roster, let name = conversation.botName {
-                if let bot = roster.bot(named: name) {
+                if conversation.isOtherBotChat {
+                    // Another chat's own actions first, then the Bot's (`docs/bots-groups-skills.md` §1.2b).
+                    if let id = BotChats.parse(key: conversation.stableKey ?? "")?.chatID,
+                       let chat = roster.otherChats[name]?.first(where: { $0.id == id }) {
+                        BotChatActions(roster: roster, botName: name, chat: chat, running: roster.chatState(name, chat).running)
+                        Divider()
+                    }
+                    Button("Edit Bot…", systemImage: "slider.horizontal.3") { roster.editingBot = name }
+                    Button("Routines…", systemImage: "alarm") { roster.routinesBot = name }
+                    if let bot = roster.bot(named: name) {
+                        Button("Copy @\(bot.mentionTag)", systemImage: "at") { Pasteboard.copy("@\(bot.mentionTag)") }
+                    }
+                } else if let bot = roster.bot(named: name) {
                     BotActions(roster: roster, bot: bot)
                 }
                 Divider()
@@ -895,6 +915,21 @@ struct ChatScreen: View {
                     conversation.send()
                 }
                 .disabled(conversation.isWorking || conversation.sessionID == nil)
+                Divider()
+                // Archive and Start Fresh (`startFreshMenu`, `docs/bots-groups-skills.md` §1.5).
+                let busy = conversation.isWorking || roster.isStartingFresh(name)
+                Button {
+                    roster.startFresh[name] = .confirming
+                } label: {
+                    Label("Archive and Start Fresh…", systemImage: "archivebox")
+                    #if !os(macOS)
+                    if busy { Text("Stop the reply first") }
+                    #endif
+                }
+                .disabled(busy || conversation.sessionID == nil)
+                #if os(macOS)
+                .help(busy ? "Stop the reply first" : "Keeps this chat archived on Hermes and opens a new one")
+                #endif
             }
         } label: {
             #if os(macOS)

@@ -286,6 +286,12 @@ difference is the change.
    shadow), or `screencapture -x -o -l <window id>`. Run Before's app from `../hermes-before` the
    same way, with a folder of its own.
 
+   A window other windows cover draws web views as an empty box: a reply's SVG picture and the
+   page a `::preview` card shows stay blank in a copy launched with `-HERMES_LAUNCH_BEHIND`
+   (Hangs, below), though Copy, Expand, Source and the page's own requests to the mock still work.
+   The `window` step of `-HERMES_MAC_DRIVE` says whether the window is covered. Take those shots
+   with the window uncovered.
+
 5. Look at each pair before you post it: same screen, same data, same size, nothing private. Drag
    the images into the pull request's table so GitHub hosts them, and a recording onto its own line
    under the table. Never commit them, and never paste a local path.
@@ -339,7 +345,10 @@ came about, the run's events say `approval.settled` with its `prompt_id` and gen
 elsewhere" allows it on another device after 5 s, then runs the command for 20 s (the card's answer
 in that time finds nothing waiting), and "approve timeout" stops waiting after 20 s (`timeout_s`)
 and denies the command. "approve script" asks for a 20-line heredoc, taller than the card's
-command box (docs/quick-actions.md §1), so the box caps its height and scrolls. With "legacy" in
+command box (docs/quick-actions.md §1), so the box caps its height and scrolls. "approve flagged"
+asks for a command Hermes's safety check flagged (`smart_denied`, once and deny only, on the
+session stream too), so the card offers Allow Once and Deny and its notice only Open in Hermes
+(docs/notifications.md §3). With "legacy" in
 the message (say "approve elsewhere legacy") the events are an older gateway's:
 `approval.responded` after this device's answer, and nothing when another device answers.
 
@@ -407,6 +416,18 @@ where a person's would and a file the chat can't take shows the same Can't Attac
 touches the clipboard. Add `-HERMES_DRAFT <text>` to see the files in the composer before
 sending, or `-HERMES_SEND <text>` to send them with the message (a name with `refuseupload` is
 refused by the mock's `file.attach`, as a full disk would).
+
+Sharing on the Mac without the Share menu: `-HERMES_SHARE_DIRECTORY <path>` makes Hermes Dev read
+its catalog and staged shares from that folder instead of the App Group ([composer.md](composer.md)
+§8.6), so a share staged there with `ShareStore(directory:)` arrives in its chat at launch, as one
+from the Share menu would. The `shares` step of `-HERMES_MAC_DRIVE` writes the catalog there and
+stages what waits, as Hermes does when it resigns and becomes active, so one run can publish its
+Bots, have a share staged for one of them and show it in that chat's composer. To run the
+sheet's own hand-off, make a `ShareSession` with `items:` and `store: ShareStore(directory:)` for
+that folder and call its model's `onOpen`: it stages the share, remembers the pick and opens the
+`share?id=` link, which the running Hermes Dev delivers to that chat. The Share menu
+itself needs a build signed with the team (Xcode's automatic signing); an ad-hoc build stays off
+the App Group, so its sheet shows Set Up.
 
 Ending a Mac run: `-HERMES_QUIT_AFTER <s>` quits Hermes Dev that many seconds after launch.
 Every Debug build shares one bundle id, so a run never quits it by bundle id or name, and stops
@@ -998,6 +1019,21 @@ Roster sections ([bots-groups-skills.md](bots-groups-skills.md) §1.2a):
 come in `profiles.list`, with Scout shown and in no section, so the sidebar shows Group chats, the three sections and Other Bots. Without it no Bot
 has a section and the sidebar is one "Your Bots" list.
 
+A Bot's other chats ([bots-groups-skills.md](bots-groups-skills.md) §1.2b): `backend.py
+--bot-chats` gives Research Buddy six chats beside its Bot Chat, one of them ("KV cache papers")
+working now, and Ada one ("Launch post draft"). `--older-hermes-chats` answers 404 for
+`/api/profiles/sessions`, as a Hermes before the list, so no Bot shows chats and New Chat is
+disabled. Deleting a chat that a live session holds is refused with 4023, as in Hermes. Debug flags:
+`-HERMES_OPEN botchat:<bot>:<chat id>` opens one of the chats (`botchat:researcher:new` opens New
+Chat), and `-HERMES_BOT_CHATS_OPEN <bot>` shows that Bot's chats open in the Bots list.
+
+Archive and Start Fresh ([bots-groups-skills.md](bots-groups-skills.md) §1.5): archiving a Bot
+Chat on the mock retires its "Bot Chat" name, as Hermes does since #139779, so the Bot's next
+message opens a new chat. `backend.py --keeps-bot-chat-title` is a Hermes before that: the archived
+chat keeps its name, a lookup by title still finds it, and the app puts it back and says Hermes
+needs an update. "no result" in a Bot Chat fails the turn as a provider that refuses the chat as it
+stands (`error_surface` with `retryable: false`), so its failure row offers Archive and Start Fresh.
+
 Bot Mode's numbers ([inbox.md](inbox.md) §5, [bots-groups-skills.md](bots-groups-skills.md) §2):
 `backend.py --group-counts` adds two group chats to Launch crew. Ada and Ops are in all three.
 "Design review" has four members: Ada, Ops, Scout (hidden in the mock's roster) and Intern, a
@@ -1051,11 +1087,26 @@ sentence and the weather card. Over the socket, a chat the app didn't mark gets 
 text instead, as on a real gateway. In a Bot group chat the app marked, the same words make Ops
 answer with an inline block. `POST /api/mock/widget-answer {id?, action, device?, hold?}` answers
 the newest widget from another device; `--no-widgets` leaves the plugin out. `/app-widgets client`
-(which app sent a turn, [widgets.md](widgets.md) §11) answers as plugin 1.6.0 does, refusals
-included; `--widgets-version 1.5.0` (either server) plays the plugin before it, where `client` is
-an unknown command and `status` says 1.5.0. On a simulator, enrol Face ID with `xcrun simctl spawn
-<udid> notifyutil -s com.apple.BiometricKit.enrollmentChanged 1` (then `-p` the same name) and pass
-a check with `notifyutil -p com.apple.BiometricKit_Sim.pearl.match`.
+(which app sent a turn, [widgets.md](widgets.md) §11) answers as the pinned plugin 1.7.0 does,
+refusals included, and takes the rich-media render names; `--widgets-version 1.6.1` (either server)
+plays the plugin before it, which refuses `client` for any name but its five, and
+`--widgets-version 1.5.0` one where `client` is an unknown command and `status` says 1.5.0. On a simulator,
+enrol Face ID with `xcrun simctl spawn <udid> notifyutil -s com.apple.BiometricKit.enrollmentChanged
+1` (then `-p` the same name) and pass a check with `notifyutil -p
+com.apple.BiometricKit_Sim.pearl.match`.
+
+Boards from Hermes Desktop (`Tools/mock-hermes/genui.py`, [chat.md](chat.md) §3,
+[setup.md](setup.md) §4.26) play on the backend mock, in gateway runs, socket chats and Bot Chat
+alike. "Desktop board" makes the reply end with a `::blocks{…}` line for a stored board, which the
+app reads through Bot Mode and draws. Its live version 2 holds every block kind the app draws in
+four tabs: Budget (KPIs, stats, a bar and one with no value, badges, a link, a picture, a
+button, a calculator), Days (a pickable table, a form), Before you go (a checklist) and Notes
+(actions, a simulation, a folded section and a timeline, which the app shows as text), then follow-ups and a linked board. Version 1, picked from the
+board's menu, is one total. "desktop board gone" names a board that was deleted, so the app shows
+its quiet line instead. `--genui installed|disabled|absent` starts the plugin enabled, turned
+off (Hermes answers "Plugin not found") or not installed (Hermes answers "Not Found"); `POST
+/api/mock/genui {plugin?, writer?}` changes that and whether the text writer loads while it runs,
+and `POST /api/mock/genui/reset` puts the boards, their saved state and the plugin back.
 
 UI tests (`HermesUITests`, `UITests/`) run against the mock: start it first, then
 
@@ -1216,6 +1267,12 @@ Service token with `mock-client.access` and `mock-secret-0123456789abcdef` (`--c
 -HERMES_BOOTSTRAP_ACCESS_SECRET <secret>` next to the other `-HERMES_BOOTSTRAP_*` flags starts with
 that token set. Its tests: `python3 -I -m unittest discover -s Tools/mock-hermes/tests -p
 test_access_gateway.py`.
+
+For extra headers, add `--require-header NAME=VALUE` (repeatable): every request then needs those
+headers too, and `--headers-only` lets requests in on them alone, with no token or sign-in. A
+Debug build launched with `-HERMES_BOOTSTRAP_ACCESS_HEADERS "X-Team-Token=<value>;X-Region=eu"`
+starts with those extra headers set, with Access at None unless another `-HERMES_BOOTSTRAP_ACCESS*`
+flag sets a method ([connecting-and-voice.md](connecting-and-voice.md) §11.11).
 
 For Browser sign-in, choose it in Access and Sign In…: the mock's sign-in page is a form on the
 sign-in origin that takes any email (no identity provider). It sends the page back through the
@@ -1394,6 +1451,27 @@ setup states, [setup.md](setup.md) §4.21), `GET …/screen/keys` (the keys the 
 during Take Control, and what they typed into its sign-in form; `POST` clears them),
 `…/gh {authenticated, available}`, `…/touch {path, text}` (a change on the gateway), `…/dev
 {running}`, `…/pace {seconds}` (slower driving, for screenshots) and `…/turn {session, text}`.
+
+And the files a reply sends and its drawn parts (`Tools/mock-hermes/media.py`, [chat.md](chat.md)
+§2 and §3a), in the app's order: in a chat, "attachments" answers with `MEDIA:` lines for a
+picture, a video, a PDF, a Word document, an OpenDocument text, a spreadsheet and an archive in
+the project's `out/` folder, one for `out/old-draft.pdf`, which is never there (download and
+`HEAD` answer 404), and a fenced code block holding a `MEDIA:` line that stays code. The picture
+shows in the reply and opens in the viewer with Save and Share, the video is a card that plays in
+the viewer, and the rest are cards that open in the Inspector, the PDF and the Word document in
+Quick Look and the OpenDocument text with Save only ([inspector.md](inspector.md) §2.9). "math"
+answers with two display formulas (`$$` and `\[`), a third cut short and prices left as words;
+"mermaid" with a flowchart and a `gantt` chart the app shows as its source; "svg" with a badge
+carrying a script and an `onclick` to strip, and a broken one; "links" with a link to each
+service the app makes a card for and a plain one in a sentence ("widget links" still reaches
+widgets.py); and "preview" with `::preview{file=…}` for the project's beta page (§3b). "the
+chart" answers with the picture as the reply's last line, so the chat list and notifications show
+it by its name, and "preview /<path>" opens that gateway file in the Preview (its bar's Save and
+Share), as "preview http://…" opens a page. `/api/fs/download` serves them with their
+real types (`out/scan.pdf`, 18 MB, too), `POST /api/files/ticket` mints Hermes's download and
+stream tickets (three reads in 60 s of exactly that query, or an hour of streaming, with no
+session token), and `GET /api/fs/read-data-url` answers a data URL, or 413 "File too large" over
+16 MB, with download's refusals.
 
 And What Hermes Learned (`Tools/mock-hermes/learned.py`), shaped like the gateway's
 `/api/learning/*` and curator: eleven skills (two new this week, one stale), memories spread over

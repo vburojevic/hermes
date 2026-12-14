@@ -24,19 +24,21 @@ struct AppPluginsTests {
         }
     }
 
-    /// Widgets 1.6.1 reads compacted chats through Hermes's storage interface with 1.6.0's access, and
-    /// 1.6.0 added the `client` command with 1.5.0's, so a gateway with either updates to it without the
-    /// consent card.
-    @Test func widgetsUpdateQuietlyTo161() {
+    /// Widgets 1.7.0 takes the rich-media render names in `client` with 1.6.1's access, 1.6.1 reads
+    /// compacted chats through Hermes's storage interface with 1.6.0's, and 1.6.0 added the `client`
+    /// command with 1.5.0's, so a gateway with any of them updates to it without the consent card.
+    @Test func widgetsUpdateQuietlyTo170() {
         let widgets = AppPlugin.widgets
-        #expect(widgets.version == "1.6.1" && widgets.minimumVersion == "1.6.1")
-        #expect(widgets.ref == "79a6f96acc473680f83605b473cb2291535d05b3")
+        #expect(widgets.version == "1.7.0" && widgets.minimumVersion == "1.7.0")
+        #expect(widgets.ref == "69fa1c3a3fc3b1eb5ec41d3b42790413aa69566f")
+        #expect(widgets.state(in: [row("hermes-app-widgets", version: "1.6.1")]) == .outdated(version: "1.6.1"))
         #expect(widgets.state(in: [row("hermes-app-widgets", version: "1.6.0")]) == .outdated(version: "1.6.0"))
         #expect(widgets.state(in: [row("hermes-app-widgets", version: "1.5.0")]) == .outdated(version: "1.5.0"))
-        #expect(widgets.widening(from: "1.6.0") == nil, "1.6.1 asks for no more access than 1.6.0")
+        #expect(widgets.widening(from: "1.6.1") == nil, "1.7.0 asks for no more access than 1.6.1")
+        #expect(widgets.widening(from: "1.6.0") == nil, "nor than 1.6.0")
         #expect(widgets.widening(from: "1.5.0") == nil, "nor than 1.5.0")
         #expect(widgets.widening(from: "1.4.0") == nil, "nor than 1.4.0")
-        #expect(widgets.state(in: [row("hermes-app-widgets", version: "1.6.1")]) == .current(version: "1.6.1"))
+        #expect(widgets.state(in: [row("hermes-app-widgets", version: "1.7.0")]) == .current(version: "1.7.0"))
     }
 
     @Test func versionsCompareByNumber() {
@@ -82,6 +84,29 @@ struct AppPluginsTests {
 
         let done = await AppPluginsSurvey.read(profiles: ["default"], plugins: [newer], gateway: "Studio") { _ in [row("hermes-app-push", version: "1.1.0")] }
         #expect(done.isCurrent && done.plan().isEmpty)
+    }
+
+    /// The client announcement picks its render names from the installed widgets version, so the survey
+    /// gives that version for a current or older copy and nothing when the copy is missing, off or unread.
+    @Test func theSurveyGivesEachProfilesInstalledVersion() async {
+        let widgets = AppPlugin(name: "hermes-app-widgets", repo: "owner/hermes-app-widgets", ref: push.ref,
+                                version: "1.6.1", minimumVersion: "1.6.1")
+        let installed: [String: [HermesPlugin]] = [
+            "default": [row("hermes-app-widgets", version: "1.7.0")],
+            "ops": [row("hermes-app-widgets", version: "1.6.0")],
+            "writer": [row("hermes-app-widgets", version: "1.6.1", status: "not enabled")],
+            "scout": [],
+        ]
+        let survey = await AppPluginsSurvey.read(profiles: ["default", "ops", "writer", "scout", "gone"],
+                                                 plugins: [widgets], gateway: "Studio") { profile in
+            if profile == "gone" { throw GatewayRPCError(code: 4064, message: "profile 'gone' not found") }
+            return installed[profile] ?? []
+        }
+        #expect(survey.version(of: widgets, in: "default") == "1.7.0")
+        #expect(survey.version(of: widgets, in: "ops") == "1.6.0")
+        #expect(survey.version(of: widgets, in: "writer") == nil)
+        #expect(survey.version(of: widgets, in: "scout") == nil)
+        #expect(survey.version(of: widgets, in: "gone") == nil)
     }
 
     /// A read its caller stopped records no failure: a stopped check isn't a profile that

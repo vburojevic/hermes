@@ -58,15 +58,20 @@ def render(catalog: dict[str, dict]) -> str:
 
 # The app's client line (docs/widgets.md §11): which app sent the turn and what it draws, so the
 # reply is shaped for it. Only formatting: it says nothing about who the person is or what they allow.
-CLIENT_LINE_MAX = 300
-RENDERS = {"widgets": "widgets", "gateway-file-images": "images from gateway files", "markdown": "Markdown",
-           "code": "code blocks", "tables": "tables"}
+CLIENT_LINE_MAX = 500
+# Each render value (`core.CLIENT_RENDERS`) in words, in the order the line names them.
+RENDERS = {"widgets": "widgets", "markdown": "Markdown", "code": "code blocks", "tables": "tables",
+           "math": "display math ($$…$$ or \\[…\\] on its own lines)", "mermaid": "Mermaid flowcharts",
+           "svg": "small SVGs", "link-cards": "link cards for common services", "preview": "::preview pages",
+           "gateway-file-images": "images from gateway files", "gateway-file-videos": "videos from gateway files",
+           "documents": "PDF/Office/iWork documents", "gateway-files": "other gateway files as cards"}
 DEVICES = {"iphone": "an iPhone", "ipad": "an iPad", "mac": "a Mac"}
 
 
 def client_line(client: dict) -> str:
     """One plain line, at most ``CLIENT_LINE_MAX`` characters, from a client the command checked."""
-    names = [RENDERS[r] for r in client.get("renders") or [] if r in RENDERS]
+    sent = set(client.get("renders") or [])
+    names = [words for render, words in RENDERS.items() if render in sent]
     shows = (", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]) if names else "plain text only"
     line = (f"[Hermes app client] This turn was sent from the Hermes app {client.get('version')} "
             f"(build {client.get('build')}) on {DEVICES.get(client.get('device'), 'a device')}, "

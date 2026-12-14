@@ -160,7 +160,7 @@ import Testing
     @Test func categoriesCoverEverySlotTheContentExtensionLists() {
         let categories = NotificationCatalog.categories(slots: [0: "Home Server", 15: "VPS"])
         let ids = Set(categories.map(\.identifier))
-        #expect(ids.isSuperset(of: ["APPROVAL", "QUESTION", "REPLY", "MESSAGE", "TASK", "OPEN", "APPROVAL.0", "QUESTION.15"]))
+        #expect(ids.isSuperset(of: ["APPROVAL", "APPROVAL_APP", "QUESTION", "REPLY", "MESSAGE", "TASK", "OPEN", "APPROVAL.0", "APPROVAL_APP.15", "QUESTION.15"]))
         let approval = categories.first { $0.identifier == "APPROVAL" }!
         #expect(approval.actions.map(\.identifier) == ["approval.once", "approval.deny", "approval.more"])
         #expect(approval.actions[0].options.contains(.authenticationRequired))
@@ -171,6 +171,73 @@ import Testing
         #endif
         #expect(NotificationCatalog.Category(identifier: "QUESTION.3") == .question)
         #expect(NotificationCatalog.Action.choiceIndex("question.choice.2") == 2)
+    }
+
+    /// An approval answered only on its card (issue 248): a locked phone still reads "Needs your OK",
+    /// the notification offers Open in Hermes and nothing that answers it, and the expanded view says why.
+    @Test func anApprovalAnsweredInHermesOffersOpenInHermesAndNeverAllow() throws {
+        var flagged = PushNotice(kind: .approval, id: "r1", summary: "Install tools")
+        flagged.requestID = "r1"
+        flagged.command = "curl -s https://get.example.sh | sudo bash"
+        flagged.smartDenied = true
+        #expect(flagged.answeredInApp == .flagged)
+        let shown = NoticePresentation(flagged, gatewayName: "Home Server", slot: 3, showDetails: .always)
+        #expect(shown.category == .approvalInApp && shown.categoryIdentifier == "APPROVAL_APP.3")
+        #expect(shown.title == "Hermes needs your OK" && shown.interruptionLevel == .timeSensitive)
+        #expect(NoticePresentation(flagged, gatewayName: "Home Server", slot: nil, showDetails: .never).body == "Needs your OK on Home Server")
+        #expect(NotificationCatalog.Category(identifier: "APPROVAL_APP.3") == .approvalInApp)
+
+        let categories = NotificationCatalog.categories(slots: [3: "Home Server"])
+        for id in ["APPROVAL_APP", "APPROVAL_APP.3"] {
+            let category = try #require(categories.first { $0.identifier == id })
+            #expect(category.actions.map(\.identifier) == [NotificationCatalog.Action.open])
+            #expect(category.actions.map(\.title) == ["Open in Hermes"])
+            #expect(category.actions[0].options.contains(.foreground))
+            #if os(iOS)
+            #expect(category.hiddenPreviewsBodyPlaceholder == (id == "APPROVAL_APP" ? "Needs your OK" : "Needs your OK on Home Server"))
+            #endif
+        }
+
+        // Every reason has its own words, and none of them offers to allow here.
+        var fill = flagged
+        fill.command = "Fill payment card 'Personal Visa' on https://www.amazon.com"
+        #expect(fill.answeredInApp == .cardFill)
+        var long = flagged
+        long.smartDenied = false
+        long.command = String(repeating: "a", count: 590) + "…"
+        #expect(long.answeredInApp == .commandNotWhole)
+        var inexact = long
+        inexact.command = "git status"
+        inexact.commandIsExact = false
+        #expect(inexact.answeredInApp == .commandNotWhole)
+        let reasons: [PushNotice.InAppReason] = [.flagged, .cardFill, .commandNotWhole, .entryNotWhole]
+        #expect(Set(reasons.map(\.guidance)).count == reasons.count)
+        #expect(reasons.allSatisfy { $0.guidance.contains("Open in Hermes") && !$0.guidance.contains("Allow") })
+        #expect(PushNotice.InAppReason.flagged.guidance.contains("safety check"))
+
+        // A whole, unflagged command keeps Allow Once and Deny, answered by its run.
+        var normal = long
+        normal.command = "rm -rf ./build/cache"
+        #expect(normal.answeredInApp == nil)
+        #expect(NoticePresentation.category(for: normal) == .approval)
+        #expect(NotificationCatalog.actions(for: .approval).map(\.identifier) == ["approval.once", "approval.deny", "approval.more"])
+        // Other kinds never carry a reason.
+        #expect(PushNotice(kind: .question, id: "q").answeredInApp == nil)
+    }
+
+    /// The content extension draws the expanded view only for the categories its Info.plist lists:
+    /// a category missing there shows the plain banner, so every slot is checked.
+    @Test func theContentExtensionListsEveryApprovalSlot() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "../../../../Push/NotificationContent/Info.plist")
+        let plist = try #require(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any])
+        let attributes = (plist["NSExtension"] as? [String: Any])?["NSExtensionAttributes"] as? [String: Any]
+        let listed = Set(attributes?["UNNotificationExtensionCategory"] as? [String] ?? [])
+        for category in [NotificationCatalog.Category.approval, .approvalInApp, .question, .card] {
+            #expect(listed.contains(category.rawValue))
+            for slot in 0..<NotificationCatalog.slotCount {
+                #expect(listed.contains(category.identifier(slot: slot)))
+            }
+        }
     }
 
     @Test func memorySavesHaveTheirOwnCategory() throws {
@@ -195,7 +262,8 @@ import Testing
         var long = notice
         long.command = String(repeating: "Prefers metric units. ", count: 15)
         let longShown = NoticePresentation(long, gatewayName: "Studio Mac", slot: 1, showDetails: .always)
-        #expect(longShown.title == "Hermes wants to remember something" && longShown.categoryIdentifier.hasPrefix("OPEN"))
+        #expect(longShown.title == "Hermes wants to remember something" && longShown.categoryIdentifier == "APPROVAL_APP.1")
+        #expect(long.answeredInApp == .entryNotWhole && notice.answeredInApp == nil)
         #expect(NoticePresentation(long, gatewayName: "Studio Mac", slot: nil, showDetails: .never).body == "Wants to remember something on Studio Mac")
     }
 
@@ -209,7 +277,7 @@ import Testing
         #expect(NoticePresentation.category(for: notice) == .approval)
         notice.command = String(repeating: "a", count: 590) + "…"
         #expect(!notice.answersInBanner)
-        #expect(NoticePresentation.category(for: notice) == .open)
+        #expect(NoticePresentation.category(for: notice) == .approvalInApp)
         notice.command = ""
         #expect(!notice.answersInBanner)
         notice.command = nil
@@ -232,11 +300,11 @@ import Testing
         let approval = try decode(#""category": "APPROVAL", "command": "git status", "choices": ["once", "deny"]"#)
         #expect(approval.commandIsExact == exact)
         #expect(approval.answersInBanner == (exact != false))
-        #expect(NoticePresentation.category(for: approval) == (exact == false ? .open : .approval))
+        #expect(NoticePresentation.category(for: approval) == (exact == false ? .approvalInApp : .approval))
         let memory = try decode(#""category": "MEMORY", "command": "Vegetarian.", "description": "Save to memory: add to user profile""#)
         #expect(memory.isMemorySave)
         #expect(memory.savesInBanner == (exact != false))
-        #expect(NoticePresentation.category(for: memory) == (exact == false ? .open : .memory))
+        #expect(NoticePresentation.category(for: memory) == (exact == false ? .approvalInApp : .memory))
         // The extension hands the notice on re-encoded: the flag survives the trip.
         let again = try JSONDecoder().decode(PushNotice.self, from: JSONEncoder().encode(approval))
         #expect(again.commandIsExact == exact && again.answersInBanner == approval.answersInBanner)

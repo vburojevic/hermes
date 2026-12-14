@@ -20,7 +20,7 @@ final class GroupRooms {
     @ObservationIgnored private(set) var hasListed = false
     /// The latest refresh read the whole room list: `groups.list` answered with fewer than the 100
     /// rooms asked for. A failed or skipped read, or a full page that may hide more, isn't
-    /// (`docs/composer.md` §8.6).
+    /// (`docs/composer.md` §8.7).
     private(set) var listIsComplete = false
     /// What the gateway said about rooms (`groups.capabilities.driver`), and what each roster poll
     /// reads for them (`docs/bots-groups-skills.md` §2).
