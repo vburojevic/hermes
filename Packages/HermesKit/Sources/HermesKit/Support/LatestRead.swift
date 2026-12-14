@@ -20,9 +20,8 @@ public final class LatestRead<Value: Sendable> {
         current?.cancel()
         generation += 1
         let mine = generation
-        let task = Task<Result<Value, any Error>, Never> {
-            do { return .success(try await body()) } catch { return .failure(error) }
-        }
+        // One return, not one in the `do` and one in its `catch` (`Result.awaiting`).
+        let task = Task<Result<Value, any Error>, Never> { await .awaiting(body) }
         current = task
         isReading = true
         let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }

@@ -415,11 +415,8 @@ final class BoardModel {
             await withTaskGroup(of: (String, Result<BoardCardDetail, any Error>).self) { group in
                 for id in ids {
                     group.addTask {
-                        // Built first and returned once: at -O, Swift 6.4 drops the first element of a
-                        // tuple returned both in a `do` that awaits and in its `catch` (swiftlang/swift#92698).
-                        let result: Result<BoardCardDetail, any Error>
-                        do { result = .success(try await client.boardCard(id, board: slug)) } catch { result = .failure(error) }
-                        return (id, result)
+                        // One return (`Result.awaiting`), which keeps the id whole at -O.
+                        (id, await .awaiting { try await client.boardCard(id, board: slug) })
                     }
                 }
                 for await (id, result) in group {
