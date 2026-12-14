@@ -76,7 +76,8 @@ notification need Face ID or the passcode, offer Allow only for a command the no
 whole, and never for one Hermes's safety check flagged.
 
 App side: `Push/` and `Packages/HermesKit/Sources/HermesPush`. The iPhone and iPad app embeds three
-extensions (service, content, widget) sharing an App Group. The Mac uses local notifications only.
+extensions (service, content, widget) sharing an App Group. The Mac uses local notifications only;
+its one extension is the Share menu's ([composer.md](composer.md) §8.6).
 
 ## Safety rules the code keeps
 

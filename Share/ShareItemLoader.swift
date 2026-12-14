@@ -1,7 +1,11 @@
 import Foundation
 import HermesPush
 import ImageIO
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import UniformTypeIdentifiers
 
 /// Something shared that stays out of the message, shown on its own card with a notice
@@ -49,7 +53,7 @@ struct LoadedShareDraft: Sendable {
 }
 
 /// Extracts links, text, images, PDFs and files from `NSExtensionItem` attachments while staying
-/// within an iOS Share Extension's memory budget.
+/// within a Share extension's memory budget.
 enum ShareItemLoader {
     nonisolated private struct ProviderBox: @unchecked Sendable {
         let provider: NSItemProvider
@@ -146,6 +150,18 @@ enum ShareItemLoader {
             }
 
             if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
+                #if os(macOS)
+                // The Share menu hands a PDF over by its URL with no suggested name, so its file
+                // representation is a copy called "PDF document"; read through the URL, it keeps its
+                // own name.
+                if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                    let byURL = await stageFileURL(from: provider, in: stagingDir)
+                    if case .failed = byURL {} else {
+                        record(byURL)
+                        continue
+                    }
+                }
+                #endif
                 record(await stageFile(from: provider, typeIdentifier: UTType.pdf.identifier, defaultExtension: "pdf", in: stagingDir))
                 continue
             }
@@ -203,7 +219,7 @@ enum ShareItemLoader {
 
     /// A small copy of a staged photo for the sheet's strip, decoded at about 180 px so the strip
     /// never holds the full photos.
-    static func thumbnail(of attachment: StagedShareAttachment, shareID: UUID, store: ShareStore = .current) -> UIImage? {
+    static func thumbnail(of attachment: StagedShareAttachment, shareID: UUID, store: ShareStore = .current) -> ShareImage? {
         guard let url = store.attachmentURL(for: attachment, shareID: shareID),
               let source = CGImageSourceCreateWithURL(url as CFURL, nil)
         else { return nil }
@@ -213,7 +229,7 @@ enum ShareItemLoader {
             kCGImageSourceThumbnailMaxPixelSize: 180,
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return UIImage(cgImage: image)
+        return ShareImage(cgImage: image)
     }
 
     // MARK: - Private loaders
@@ -288,7 +304,11 @@ enum ShareItemLoader {
                 box.provider.loadItem(forTypeIdentifier: UTType.image.identifier, options: nil) { item, _ in
                     let data: Data? = switch item {
                     case let url as URL: try? Data(contentsOf: url)
+                    #if os(macOS)
+                    case let image as NSImage: image.tiffRepresentation
+                    #else
                     case let image as UIImage: image.jpegData(compressionQuality: 0.82)
+                    #endif
                     case let raw as Data: raw
                     default: nil
                     }

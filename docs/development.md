@@ -414,6 +414,18 @@ touches the clipboard. Add `-HERMES_DRAFT <text>` to see the files in the compos
 sending, or `-HERMES_SEND <text>` to send them with the message (a name with `refuseupload` is
 refused by the mock's `file.attach`, as a full disk would).
 
+Sharing on the Mac without the Share menu: `-HERMES_SHARE_DIRECTORY <path>` makes Hermes Dev read
+its catalog and staged shares from that folder instead of the App Group ([composer.md](composer.md)
+§8.6), so a share staged there with `ShareStore(directory:)` arrives in its chat at launch, as one
+from the Share menu would. The `shares` step of `-HERMES_MAC_DRIVE` writes the catalog there and
+stages what waits, as Hermes does when it resigns and becomes active, so one run can publish its
+Bots, have a share staged for one of them and show it in that chat's composer. To run the
+sheet's own hand-off, make a `ShareSession` with `items:` and `store: ShareStore(directory:)` for
+that folder and call its model's `onOpen`: it stages the share, remembers the pick and opens the
+`share?id=` link, which the running Hermes Dev delivers to that chat. The Share menu
+itself needs a build signed with the team (Xcode's automatic signing); an ad-hoc build stays off
+the App Group, so its sheet shows Set Up.
+
 Ending a Mac run: `-HERMES_QUIT_AFTER <s>` quits Hermes Dev that many seconds after launch.
 Every Debug build shares one bundle id, so a run never quits it by bundle id or name, and stops
 only the process it launched itself.
