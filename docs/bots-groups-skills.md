@@ -115,10 +115,10 @@ seen starts its own turn ([chat.md](chat.md) §4c).
   | Waiting for an approval | "Waiting for your approval" | `warning` | Idle |
   | A question or another request | "Has a question" | `warning` | Idle |
   | A secret, sudo or `vault.*` request | "Needs a key" | `warning` | Idle |
-  | Working in this chat | The handle | `text-tertiary` | Thinking or working |
+  | Working in this chat | The profile model, or the handle if unknown | `text-tertiary` | Thinking or working |
   | Active in the last 90 s | "Active now" | `success` | Idle |
   | Working in the background | "Working in the background" | `text-tertiary` | Working |
-  | Idle | The handle | `text-tertiary` | Idle |
+  | Idle | The profile model, or the handle if unknown | `text-tertiary` | Idle |
 
   The needs-you words are the Bot row's, the Live Activity's and the notification's
   (`LiveActivity.waitingLine`), and only they are orange. The title reads only what the turn waits

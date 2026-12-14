@@ -15,6 +15,10 @@ public struct BotSessionRef: Hashable, Sendable {
     public var lastActive: Date?
     public var messageCount: Int?
 
+    public func matches(sessionID: String, lineageRoot: String? = nil) -> Bool {
+        id == sessionID || resolvedID == sessionID || lineageRoot == id
+    }
+
     public init(id: String, resolvedID: String? = nil, title: String? = nil, preview: String? = nil, startedAt: Date? = nil, lastActive: Date? = nil, messageCount: Int? = nil) {
         self.id = id
         self.resolvedID = resolvedID ?? id
