@@ -889,7 +889,19 @@ struct ChatScreen: View {
     private var botMenu: some View {
         Menu {
             if let roster, let name = conversation.botName {
-                if let bot = roster.bot(named: name) {
+                if conversation.isOtherBotChat {
+                    // Another chat's own actions first, then the Bot's (`docs/bots-groups-skills.md` §1.2b).
+                    if let id = BotChats.parse(key: conversation.stableKey ?? "")?.chatID,
+                       let chat = roster.otherChats[name]?.first(where: { $0.id == id }) {
+                        BotChatActions(roster: roster, botName: name, chat: chat, running: roster.chatState(name, chat).running)
+                        Divider()
+                    }
+                    Button("Edit Bot…", systemImage: "slider.horizontal.3") { roster.editingBot = name }
+                    Button("Routines…", systemImage: "alarm") { roster.routinesBot = name }
+                    if let bot = roster.bot(named: name) {
+                        Button("Copy @\(bot.mentionTag)", systemImage: "at") { Pasteboard.copy("@\(bot.mentionTag)") }
+                    }
+                } else if let bot = roster.bot(named: name) {
                     BotActions(roster: roster, bot: bot)
                 }
                 Divider()

@@ -1004,6 +1004,14 @@ Roster sections ([bots-groups-skills.md](bots-groups-skills.md) §1.2a):
 come in `profiles.list`, with Scout shown and in no section, so the sidebar shows Group chats, the three sections and Other Bots. Without it no Bot
 has a section and the sidebar is one "Your Bots" list.
 
+A Bot's other chats ([bots-groups-skills.md](bots-groups-skills.md) §1.2b): `backend.py
+--bot-chats` gives Research Buddy six chats beside its Bot Chat, one of them ("KV cache papers")
+working now, and Ada one ("Launch post draft"). `--older-hermes-chats` answers 404 for
+`/api/profiles/sessions`, as a Hermes before the list, so no Bot shows chats and New Chat is
+disabled. Deleting a chat that a live session holds is refused with 4023, as in Hermes. Debug flags:
+`-HERMES_OPEN botchat:<bot>:<chat id>` opens one of the chats (`botchat:researcher:new` opens New
+Chat), and `-HERMES_BOT_CHATS_OPEN <bot>` shows that Bot's chats open in the Bots list.
+
 Archive and Start Fresh ([bots-groups-skills.md](bots-groups-skills.md) §1.5): archiving a Bot
 Chat on the mock retires its "Bot Chat" name, as Hermes does since #139779, so the Bot's next
 message opens a new chat. `backend.py --keeps-bot-chat-title` is a Hermes before that: the archived

@@ -77,6 +77,21 @@ struct RootView: View {
                         case let page? where page.hasPrefix("bot:"):
                             workspace.sidebarMode = .bots
                             workspace.openAtLaunch(.bot(String(page.dropFirst(4))))
+                        case let page? where page.hasPrefix("botchat:"):
+                            // `-HERMES_OPEN botchat:<bot>:<chat id>` opens one of a Bot's other
+                            // chats; `botchat:<bot>:new` opens New Chat (docs/bots-groups-skills.md §1.2b).
+                            workspace.sidebarMode = .bots
+                            let parts = page.dropFirst(8).split(separator: ":", maxSplits: 1).map(String.init)
+                            if parts.count == 2 {
+                                for _ in 0..<40 where workspace.roster?.isConnected != true {
+                                    try? await Task.sleep(for: .milliseconds(250))
+                                }
+                                if parts[1] == "new" {
+                                    workspace.startChat(with: parts[0])
+                                } else {
+                                    workspace.pick(.botChat(parts[0], parts[1]))
+                                }
+                            }
                         case let page? where page.hasPrefix("group:"):
                             workspace.sidebarMode = .bots
                             let id = String(page.dropFirst(6))
@@ -126,6 +141,10 @@ struct RootView: View {
                             }
                             workspace.startNewChat(inProject: String(page.dropFirst(13)))
                         default: break
+                        }
+                        // `-HERMES_BOT_CHATS_OPEN <bot>` shows that Bot's other chats open in the Bots list.
+                        if let bot = UserDefaults.standard.string(forKey: "HERMES_BOT_CHATS_OPEN") {
+                            workspace.roster?.chatFolds.setOpen(bot, true)
                         }
                         // What the flags opened settles like a restored selection.
                         workspace.settleLaunchSelection()
@@ -1203,6 +1222,7 @@ private struct BotSheets: ViewModifier {
                     .frame(width: 480).frame(minHeight: 420, idealHeight: 600)
                     #endif
                 }
+                .modifier(BotChatPrompts(roster: roster))
                 .sheet(item: Binding(get: { roster.routinesBot.map(BotSheetTarget.init) }, set: { roster.routinesBot = $0?.name })) { target in
                     RoutinesView(roster: roster, botName: target.name, focus: roster.routinesFocus,
                                  gatewayProfile: workspace.bot.profileName, openRun: { run, routine in

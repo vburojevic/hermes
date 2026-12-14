@@ -251,6 +251,19 @@ While the app is still asking Bot Mode how it is, such a page shows the feature'
 and one line, "Checking Bot Mode on <gateway>…", in the message's place, never a bare spinner.
 The words show at once; the spinner beside them waits its half second (`Spinner`).
 
+### 4.1a A Bot's other chats
+
+Needs Bot Mode (§4.1) and a Hermes whose backend lists a profile's sessions
+(`GET /api/profiles/sessions`). [bots-groups-skills.md](bots-groups-skills.md) §1.2b.
+
+| State | Told by | The app shows |
+|---|---|---|
+| Ready | the list answers (`BotChatsSupport.supported`) | Each Bot's other chats under its row, New Chat |
+| Partly set up | the route answers 404 (`BotChatsSupport.unsupported`, an older Hermes) | No chats line; New Chat disabled, with "New chats need a newer Hermes on <gateway>." Fallback: the Bot Chat |
+
+Set up: `hermes update` on the gateway's computer. Settings → Setup lists it as "A Bot's other
+chats" (`GatewaySetup.botChats`).
+
 ### 4.2 Hermes Agent
 
 The version comes from `/api/status.version` (backend) or `/health` (gateway). A gateway too old

@@ -100,6 +100,8 @@ public struct GatewaySetupFacts: Sendable, Equatable {
     public var board: Board?
     /// `projects.list` answered "unknown method" (an older Hermes).
     public var projectsMissing = false
+    /// `/api/profiles/sessions` answered 404 (an older Hermes): a Bot's other chats can't be listed.
+    public var botChatsMissing = false
     /// Scheduled tasks whose last run failed, didn't start, or whose results didn't arrive.
     public var taskProblems: [CronJob] = []
     /// `vault.sources`: where Hermes finds logins (`docs/web.md` §3).
@@ -137,6 +139,7 @@ public enum GatewaySetup {
         public static let search = "search"
         public static let board = "board"
         public static let projects = "projects"
+        public static let botChats = "botChats"
         public static let learned = "learned"
         public static let skills = "skills"
         public static let tasks = "tasks"
@@ -554,6 +557,22 @@ public enum GatewaySetup {
             )
         }
         return SetupStatus(id: ID.projects, state: .ready, title: title, detail: String(localized: "Chats can belong to a project, in lanes by branch."))
+    }
+
+    /// A Bot's other chats (`docs/setup.md` §4.1a, `docs/bots-groups-skills.md` §1.2b): listed from
+    /// `/api/profiles/sessions`, which an older Hermes doesn't have. The Bot Chat works either way.
+    public static func botChats(_ facts: GatewaySetupFacts) -> SetupStatus {
+        let title = String(localized: "A Bot's other chats")
+        guard facts.botModeOnline else { return needsBotMode(id: ID.botChats, title: title, facts) }
+        if facts.botChatsMissing {
+            return SetupStatus(
+                id: ID.botChats, state: .limited, title: title,
+                detail: String(localized: "New chats need a newer Hermes on \(facts.gatewayName)."),
+                fallback: String(localized: "Each Bot keeps its Bot Chat."),
+                steps: [.updateHermes], docs: Docs.updating
+            )
+        }
+        return SetupStatus(id: ID.botChats, state: .ready, title: title, detail: String(localized: "Each Bot can keep several chats beside its Bot Chat."))
     }
 
     /// Turning skills on and off (`docs/setup.md`, `docs/bots-groups-skills.md` §3): the switches

@@ -294,6 +294,14 @@ struct HermesCommands: Commands {
                     workspace.pendingNewTask = .empty
                 }
                 .keyboardShortcut("n", modifiers: .command)
+            } else if let workspace, let roster = workspace.roster, let name = workspace.openBotName,
+                      workspace.sidebarMode == .bots {
+                // In a Bot's chat, ⌘N starts another chat with that Bot (`docs/bots-groups-skills.md` §1.2b).
+                Button("New Chat with \(roster.bot(named: name)?.title ?? name)") {
+                    workspace.startChat(with: name)
+                }
+                .keyboardShortcut("n", modifiers: .command)
+                .disabled(roster.chatsSupport == .unsupported)
             } else {
                 Button("New Chat") {
                     guard let workspace else { return }
