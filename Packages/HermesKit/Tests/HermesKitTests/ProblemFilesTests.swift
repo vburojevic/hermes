@@ -33,6 +33,8 @@ struct ProblemFilesTests {
     @Test func tooBigAndNotTextAreTheirOwnCauses() {
         #expect(Problem.fileOpen(BackendClient.Failure.http(413, nil), in: Self.context).cause == "This file is too big to open here.")
         #expect(Problem.fileOpen(HermesError.requestTooLarge, in: Self.context).cause == "This file is too big to open here.")
+        // A document or a file to save, read whole in memory, over the app's limit.
+        #expect(Problem.fileOpen(MediaTooBig(bytes: 80_000_000), in: Self.context).cause == "This file is too big to open here.")
         #expect(Problem.fileOpen(BackendClient.Failure.http(415, nil), in: Self.context).cause == "This file isn't text.")
     }
 

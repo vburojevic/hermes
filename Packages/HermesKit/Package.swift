@@ -13,9 +13,13 @@ let package = Package(
         // Push notifications: what the app shares with its extensions (crypto, notices, Live Activities).
         .library(name: "HermesPush", targets: ["HermesPush"]),
         .library(name: "HermesMarkdown", targets: ["HermesMarkdown"]),
+        // Formulas drawn natively, offline (docs/chat.md §3a); only the app links it.
+        .library(name: "HermesMath", targets: ["HermesMath"]),
     ],
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-markdown.git", from: "0.9.0"),
+        // TeX typesetting in Swift with its own math fonts, MIT licensed.
+        .package(url: "https://github.com/mgriebling/SwiftMath.git", from: "1.8.0"),
     ],
     targets: [
         .target(
@@ -35,6 +39,11 @@ let package = Package(
             dependencies: [.product(name: "Markdown", package: "swift-markdown")],
             swiftSettings: [.enableUpcomingFeature("ExistentialAny")]
         ),
+        .target(
+            name: "HermesMath",
+            dependencies: [.product(name: "SwiftMath", package: "SwiftMath")],
+            swiftSettings: [.enableUpcomingFeature("ExistentialAny")]
+        ),
         .testTarget(
             name: "HermesKitTests",
             dependencies: ["HermesKit", "HermesPush", "HermesMarkdown"],
@@ -43,6 +52,10 @@ let package = Package(
         .testTarget(
             name: "HermesMarkdownTests",
             dependencies: ["HermesMarkdown"]
+        ),
+        .testTarget(
+            name: "HermesMathTests",
+            dependencies: ["HermesMath"]
         ),
     ],
     swiftLanguageModes: [.v6]

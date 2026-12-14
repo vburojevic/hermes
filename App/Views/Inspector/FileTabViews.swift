@@ -129,7 +129,8 @@ enum GitLetter {
 // MARK: - File
 
 /// A File tab (`macInspectorFiles`): the path, Edited and Save, then the code with line numbers;
-/// a picture or video shows as media. Wide panels keep the project tree beside it.
+/// a picture or video shows as media and a document (PDF, Office, iWork) in Quick Look. Wide
+/// panels keep the project tree beside it.
 struct FileTabView: View {
     let inspector: InspectorModel
     let editor: FileEditorModel
@@ -144,9 +145,13 @@ struct FileTabView: View {
                     .task { await inspector.tree(root: root).reveal(editor.path) }
                 Divider().overlay(Theme.hairline)
             }
-            // A picture or video opens as media, never read as text (docs/inspector.md §2.8).
+            // A picture or video opens as media and a document in Quick Look, never
+            // read as text (docs/inspector.md §2.8, §2.9).
             if let type = MediaFileType(path: editor.path) {
                 FileMediaView(inspector: inspector, path: editor.path, type: type)
+                    .id(editor.path)
+            } else if let type = DocumentFileType(path: editor.path) {
+                FileDocumentView(inspector: inspector, path: editor.path, type: type)
                     .id(editor.path)
             } else {
                 FileEditorView(inspector: inspector, editor: editor)

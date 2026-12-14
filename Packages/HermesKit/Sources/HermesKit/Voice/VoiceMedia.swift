@@ -29,12 +29,11 @@ public struct AgentAudio: Hashable, Sendable, Identifiable {
         let isVoice = text.contains("[[audio_as_voice]]")
         var audio: [AgentAudio] = []
         var kept: [String] = []
-        var inCode = false
+        var fences = CodeFences()
         for line in text.replacingOccurrences(of: "[[audio_as_voice]]", with: "").components(separatedBy: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             // A path in a code block is an example, not something to play.
-            if trimmed.hasPrefix("```") { inCode.toggle() }
-            if !inCode, let path = mediaPath(trimmed),
+            if !fences.isCode(line), let path = mediaPath(trimmed),
                extensions.contains((path as NSString).pathExtension.lowercased()) {
                 if !audio.contains(where: { $0.path == path }) {
                     audio.append(AgentAudio(path: path, isVoice: isVoice))
@@ -53,6 +52,37 @@ public struct AgentAudio: Hashable, Sendable, Identifiable {
         guard bare.hasPrefix("MEDIA:") else { return nil }
         let path = bare.dropFirst("MEDIA:".count).trimmingCharacters(in: .whitespaces).trimmingCharacters(in: quotes)
         return path.isEmpty ? nil : path
+    }
+}
+
+/// Which lines of a reply are code, so a `MEDIA:` path in an example is never played or turned
+/// into a link (`docs/chat.md` §2). Fenced blocks follow CommonMark: a fence opens with three or
+/// more backticks or tildes and closes only on the same character, at least as many, with
+/// nothing after them. Hermes masks only backtick fences (`_mask_protected_spans`); tilde fences
+/// count here too because the app draws them as code, where a link would show as raw Markdown.
+/// Indented lines are not code, as Hermes reads them, so a file under a list item still sends.
+struct CodeFences {
+    private var open: (marker: Character, count: Int)?
+
+    /// Feeds the next line; true when it belongs to code (a fence, its body or its close).
+    mutating func isCode(_ line: String) -> Bool {
+        let indent = line.prefix { $0 == " " || $0 == "\t" }
+        let trimmed = line.dropFirst(indent.count)
+        let marker = trimmed.first
+        let run = marker.map { mark in trimmed.prefix { $0 == mark }.count } ?? 0
+        if let fence = open {
+            if marker == fence.marker, run >= fence.count,
+               trimmed.dropFirst(run).allSatisfy({ $0 == " " || $0 == "\t" }) {
+                open = nil
+            }
+            return true
+        }
+        if let marker, marker == "`" || marker == "~", run >= 3,
+           marker == "~" || !trimmed.dropFirst(run).contains("`") {
+            open = (marker, run)
+            return true
+        }
+        return false
     }
 }
 

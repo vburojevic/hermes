@@ -73,6 +73,19 @@ public struct AppWidgetsClient: Sendable {
         return answer["pending"]?.intValue
     }
 
+    /// `announceClient` for a plugin from 1.6.0 on whose version may be older than the survey
+    /// said, or unread: 1.6.x refuses a render name it doesn't know, so a client with rich-media
+    /// names goes again without them (`docs/widgets.md` §11). Answers whether it fell back.
+    public func announceClientFallingBack(runtimeID: String, storedID: String, client: ClientApp, textHash: String) async throws -> Bool {
+        do {
+            try await announceClient(runtimeID: runtimeID, storedID: storedID, client: client, textHash: textHash)
+            return false
+        } catch let error where ClientAnnouncements.refusesRenders(error) && client.withoutRichMedia != client {
+            try await announceClient(runtimeID: runtimeID, storedID: storedID, client: client.withoutRichMedia, textHash: textHash)
+            return true
+        }
+    }
+
     /// Marks many chats at once by their stored ids (`session_ids`, at most 500 a call; plugin 1.1.1):
     /// chats this device knows but hasn't opened still get widgets.
     public func markSessions(_ storedIDs: [String]) async throws {

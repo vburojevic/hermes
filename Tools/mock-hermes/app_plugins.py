@@ -58,7 +58,7 @@ APPS = {
                        "questions and approvals.",
     },
 }
-STATE = {"installed": {}, "restarts": 0, "mode": "current"}
+STATE = {"installed": {}, "restarts": 0, "mode": "current", "widgets_version": None}
 # The restart running now (or last), and the earlier ones' lines, which the log file keeps.
 RESTART = {"started": None, "log": [], "fails": False}
 RESTART_SECONDS = 5
@@ -89,7 +89,8 @@ def seed(mode="current"):
                 continue
             for name, app in APPS.items():
                 off = mode == "off" and profile == "default" and name == "hermes-app-push"
-                version = (OLD if mode == "old" else WIDENED if mode == "widened" else {}).get(name, app["version"])
+                seeded = STATE["widgets_version"] if name == "hermes-app-widgets" and STATE["widgets_version"] else app["version"]
+                version = (OLD if mode == "old" else WIDENED if mode == "widened" else {}).get(name, seeded)
                 STATE["installed"][profile][name] = {"version": version,
                                                      "status": "not enabled" if off else "enabled", "pinned_sha": None,
                                                      "installed_sha": app["published"]}
@@ -116,9 +117,12 @@ def installed(name, profile="default"):
         return bool(entry and entry["status"] == "enabled")
 
 
-def install(backend_globals, mode="current", gateway_module=None):
+def install(backend_globals, mode="current", gateway_module=None, widgets_version=None):
+    """`widgets_version` lists a newer widgets plugin than the pin in every profile that has it, as
+    `--widgets-version 1.7.0` plays, so the app reads which render names that plugin takes."""
     global B
     B = backend_globals
+    STATE["widgets_version"] = widgets_version
     seed(mode)
     original = B["METHODS"]["plugins.manage"]
     error = B["RPCError"]

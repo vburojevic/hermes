@@ -307,6 +307,14 @@ public struct AppPluginsSurvey: Sendable, Hashable {
         }
     }
 
+    /// The version of `plugin` installed in `profile`, or nil when it's missing, off or unread.
+    public func version(of plugin: AppPlugin, in profile: String) -> String? {
+        switch entries(for: plugin).first(where: { $0.profile == profile })?.state {
+        case .current(let version)?, .outdated(let version)?: version
+        default: nil
+        }
+    }
+
     /// Profiles a step would install into or update.
     public var profilesNeedingWork: [String] { Self.profiles(of: plan()) }
 

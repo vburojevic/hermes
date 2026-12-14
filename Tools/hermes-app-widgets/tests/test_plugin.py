@@ -130,6 +130,17 @@ def test_the_client_command_files_a_marker(widgets):
     assert widgets.command("client", {**client_args(), "client": {**CLIENT, "renders": []}})["ok"]
 
 
+def test_the_client_command_drops_render_names_it_doesnt_know(widgets, clock):
+    core = plugin_module("core")
+    everything = list(core.CLIENT_RENDERS)
+    assert len(everything) == 13 and {"math", "mermaid", "svg", "preview", "link-cards"} <= set(everything)
+    newer = everything + ["holograms", "models-3d"]  # a newer app names what this version can't
+    result = widgets.command("client", client_args("Draw it", renders=newer))
+    assert result["ok"] and result["pending"] == 1
+    taken = widgets.store.take_client_turn("sess-client", ["sess-client"], sha("Draw it"), clock().timestamp())
+    assert taken["renders"] == everything
+
+
 @pytest.mark.parametrize("change, error", [
     ({"session_id": None}, "session_id is required"),
     ({"session_id": "has space"}, "session_id must be a session id"),
@@ -146,7 +157,9 @@ def test_the_client_command_files_a_marker(widgets):
     ({"client": {k: v for k, v in CLIENT.items() if k != "build"}}, "client.build"),
     ({"client": {**CLIENT, "name": "Sam's iPhone"}}, "unknown client field 'name'"),
     ({"client": {**CLIENT, "identifier": "ABCD-1234"}}, "unknown client field 'identifier'"),
-    ({"client": {**CLIENT, "renders": ["widgets", "html"]}}, "client.renders"),
+    ({"client": {**CLIENT, "renders": ["widgets", "HTML"]}}, "client.renders"),
+    ({"client": {**CLIENT, "renders": ["widgets", "a" * 41]}}, "client.renders"),
+    ({"client": {**CLIENT, "renders": [f"kind-{n}" for n in range(33)]}}, "client.renders"),
     ({"client": {**CLIENT, "renders": ["widgets", "widgets"]}}, "client.renders"),
     ({"client": {**CLIENT, "renders": "widgets"}}, "client.renders"),
     ({"client": {**CLIENT, "renders": [{"x": 1}]}}, "client.renders"),

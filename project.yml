@@ -72,6 +72,8 @@ targets:
         product: HermesPush
       - package: HermesKit
         product: HermesMarkdown
+      - package: HermesKit
+        product: HermesMath
       - target: HermesNotificationService
         destinationFilters: [iOS]
       - target: HermesNotificationContent

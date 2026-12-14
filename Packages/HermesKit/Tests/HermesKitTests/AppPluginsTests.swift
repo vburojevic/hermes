@@ -84,6 +84,29 @@ struct AppPluginsTests {
         #expect(done.isCurrent && done.plan().isEmpty)
     }
 
+    /// The client announcement picks its render names from the installed widgets version, so the survey
+    /// gives that version for a current or older copy and nothing when the copy is missing, off or unread.
+    @Test func theSurveyGivesEachProfilesInstalledVersion() async {
+        let widgets = AppPlugin(name: "hermes-app-widgets", repo: "owner/hermes-app-widgets", ref: push.ref,
+                                version: "1.6.1", minimumVersion: "1.6.1")
+        let installed: [String: [HermesPlugin]] = [
+            "default": [row("hermes-app-widgets", version: "1.7.0")],
+            "ops": [row("hermes-app-widgets", version: "1.6.0")],
+            "writer": [row("hermes-app-widgets", version: "1.6.1", status: "not enabled")],
+            "scout": [],
+        ]
+        let survey = await AppPluginsSurvey.read(profiles: ["default", "ops", "writer", "scout", "gone"],
+                                                 plugins: [widgets], gateway: "Studio") { profile in
+            if profile == "gone" { throw GatewayRPCError(code: 4064, message: "profile 'gone' not found") }
+            return installed[profile] ?? []
+        }
+        #expect(survey.version(of: widgets, in: "default") == "1.7.0")
+        #expect(survey.version(of: widgets, in: "ops") == "1.6.0")
+        #expect(survey.version(of: widgets, in: "writer") == nil)
+        #expect(survey.version(of: widgets, in: "scout") == nil)
+        #expect(survey.version(of: widgets, in: "gone") == nil)
+    }
+
     /// A read its caller stopped records no failure: a stopped check isn't a profile that
     /// couldn't be read (`docs/errors.md` §11.1 `plugin.gapFailed`).
     @Test func aReadStoppedPartwayRecordsNoFailure() async {

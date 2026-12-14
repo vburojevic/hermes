@@ -286,6 +286,12 @@ difference is the change.
    shadow), or `screencapture -x -o -l <window id>`. Run Before's app from `../hermes-before` the
    same way, with a folder of its own.
 
+   A window other windows cover draws web views as an empty box: a reply's SVG picture and the
+   page a `::preview` card shows stay blank in a copy launched with `-HERMES_LAUNCH_BEHIND`
+   (Hangs, below), though Copy, Expand, Source and the page's own requests to the mock still work.
+   The `window` step of `-HERMES_MAC_DRIVE` says whether the window is covered. Take those shots
+   with the window uncovered.
+
 5. Look at each pair before you post it: same screen, same data, same size, nothing private. Drag
    the images into the pull request's table so GitHub hosts them, and a recording onto its own line
    under the table. Never commit them, and never paste a local path.
@@ -1053,9 +1059,11 @@ answer with an inline block. `POST /api/mock/widget-answer {id?, action, device?
 the newest widget from another device; `--no-widgets` leaves the plugin out. `/app-widgets client`
 (which app sent a turn, [widgets.md](widgets.md) §11) answers as plugin 1.6.0 does, refusals
 included; `--widgets-version 1.5.0` (either server) plays the plugin before it, where `client` is
-an unknown command and `status` says 1.5.0. On a simulator, enrol Face ID with `xcrun simctl spawn
-<udid> notifyutil -s com.apple.BiometricKit.enrollmentChanged 1` (then `-p` the same name) and pass
-a check with `notifyutil -p com.apple.BiometricKit_Sim.pearl.match`.
+an unknown command and `status` says 1.5.0, and `--widgets-version 1.7.0` the next one, which takes
+the rich-media render names (the backend also lists it as installed at 1.7.0). On a simulator,
+enrol Face ID with `xcrun simctl spawn <udid> notifyutil -s com.apple.BiometricKit.enrollmentChanged
+1` (then `-p` the same name) and pass a check with `notifyutil -p
+com.apple.BiometricKit_Sim.pearl.match`.
 
 UI tests (`HermesUITests`, `UITests/`) run against the mock: start it first, then
 
@@ -1394,6 +1402,27 @@ setup states, [setup.md](setup.md) §4.21), `GET …/screen/keys` (the keys the 
 during Take Control, and what they typed into its sign-in form; `POST` clears them),
 `…/gh {authenticated, available}`, `…/touch {path, text}` (a change on the gateway), `…/dev
 {running}`, `…/pace {seconds}` (slower driving, for screenshots) and `…/turn {session, text}`.
+
+And the files a reply sends and its drawn parts (`Tools/mock-hermes/media.py`, [chat.md](chat.md)
+§2 and §3a), in the app's order: in a chat, "attachments" answers with `MEDIA:` lines for a
+picture, a video, a PDF, a Word document, an OpenDocument text, a spreadsheet and an archive in
+the project's `out/` folder, one for `out/old-draft.pdf`, which is never there (download and
+`HEAD` answer 404), and a fenced code block holding a `MEDIA:` line that stays code. The picture
+shows in the reply and opens in the viewer with Save and Share, the video is a card that plays in
+the viewer, and the rest are cards that open in the Inspector, the PDF and the Word document in
+Quick Look and the OpenDocument text with Save only ([inspector.md](inspector.md) §2.9). "math"
+answers with two display formulas (`$$` and `\[`), a third cut short and prices left as words;
+"mermaid" with a flowchart and a `gantt` chart the app shows as its source; "svg" with a badge
+carrying a script and an `onclick` to strip, and a broken one; "links" with a link to each
+service the app makes a card for and a plain one in a sentence ("widget links" still reaches
+widgets.py); and "preview" with `::preview{file=…}` for the project's beta page (§3b). "the
+chart" answers with the picture as the reply's last line, so the chat list and notifications show
+it by its name, and "preview /<path>" opens that gateway file in the Preview (its bar's Save and
+Share), as "preview http://…" opens a page. `/api/fs/download` serves them with their
+real types (`out/scan.pdf`, 18 MB, too), `POST /api/files/ticket` mints Hermes's download and
+stream tickets (three reads in 60 s of exactly that query, or an hour of streaming, with no
+session token), and `GET /api/fs/read-data-url` answers a data URL, or 413 "File too large" over
+16 MB, with download's refusals.
 
 And What Hermes Learned (`Tools/mock-hermes/learned.py`), shaped like the gateway's
 `/api/learning/*` and curator: eleven skills (two new this week, one stale), memories spread over

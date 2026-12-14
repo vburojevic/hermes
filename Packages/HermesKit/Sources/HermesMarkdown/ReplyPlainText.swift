@@ -253,7 +253,7 @@ public enum ReplyPlainText {
             }
             switch block {
             case .paragraph(let inlines):
-                if Self.isLoneImage(inlines) {
+                if ReplyCard(paragraph: inlines) != nil {
                     unit(.block(block), inlines.map(\.plainText).joined().trimmingCharacters(in: .whitespacesAndNewlines))
                 } else {
                     unit(.paragraph(inlines), inlines.map(\.plainText).joined())
@@ -319,19 +319,6 @@ public enum ReplyPlainText {
                     }
                 }
             }
-        }
-
-        /// A paragraph that is nothing but one image draws the image itself.
-        static func isLoneImage(_ inlines: [MarkdownInline]) -> Bool {
-            let meaningful = inlines.filter {
-                switch $0 {
-                case .softBreak, .lineBreak: false
-                case .text(let text): !text.trimmingCharacters(in: .whitespaces).isEmpty
-                default: true
-                }
-            }
-            guard meaningful.count == 1, case .image(.some, _) = meaningful[0] else { return false }
-            return true
         }
     }
 

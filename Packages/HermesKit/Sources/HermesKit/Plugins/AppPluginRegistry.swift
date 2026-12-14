@@ -85,7 +85,11 @@ extension AppPlugin {
         words: pushWords
     )
 
-    /// Widgets agents send to the app (`Tools/hermes-app-widgets`, `docs/widgets.md`). 1.6.1 reads a
+    /// Widgets agents send to the app (`Tools/hermes-app-widgets`, `docs/widgets.md`). 1.7.0 takes
+    /// the rich-media render names in `client` (formulas, diagrams, SVGs, pages, link cards, videos,
+    /// documents, files), names them to the model and drops names it doesn't know, with the same
+    /// access; the pin moves to it once it's published, and until then the app tells 1.6.x the five
+    /// names it knows (`ClientAnnouncements`, `docs/widgets.md` §11). 1.6.1 reads a
     /// compacted chat's sessions through Hermes's storage interface on Hermes 0.23.4 and newer, which
     /// warns about the old session store, with the same access. 1.6.0 adds the
     /// `client` command, so a chat's model learns which app and device sent each turn and what it can
@@ -111,7 +115,7 @@ extension AppPlugin {
                        "1.2.1": widgetsAccess(since111: true), "1.2.2": widgetsAccess(since111: true),
                        "1.3.0": widgetsAccess(since111: true), "1.4.0": widgetsAccess(since111: true),
                        "1.5.0": widgetsAccess(since111: true), "1.6.0": widgetsAccess(since111: true),
-                       "1.6.1": widgetsAccess(since111: true)],
+                       "1.6.1": widgetsAccess(since111: true), "1.7.0": widgetsAccess(since111: true)],
         moments: [.ask, .whatsNew, .checklist],
         words: widgetsWords
     )

@@ -48,15 +48,21 @@ struct FileMediaView: View {
     }
 
     private var header: some View {
-        Text(relativePath)
-            .font(Theme.Typography.code)
-            .foregroundStyle(Theme.primaryText)
-            .lineLimit(1)
-            .truncationMode(.head)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .textSelection(.enabled)
-            .padding(.horizontal, 12)
-            .frame(height: 44)
+        HStack(spacing: 8) {
+            Text(relativePath)
+                .font(Theme.Typography.code)
+                .foregroundStyle(Theme.primaryText)
+                .lineLimit(1)
+                .truncationMode(.head)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+            if let file = model.shared {
+                FileSaveShare(file: file, readProblem: { Problem.fileOpen($0, in: inspector.problemContext) })
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .frame(height: 44)
     }
 
     @ViewBuilder
@@ -169,6 +175,8 @@ final class FileMediaModel {
     private(set) var failure: (any Error)?
     private var pixels: (width: Int, height: Int)?
     private var bytes: Int64?
+    /// The picture's own bytes, kept for Save and Share; let go with the tab.
+    @ObservationIgnored private var data: Data?
 
     @ObservationIgnored private let backend: BackendClient?
     @ObservationIgnored private let profile: String?
@@ -192,6 +200,21 @@ final class FileMediaModel {
         case .video(let video) where video.phase == .ready:
             return MediaViewing.summary(type, width: video.size.map { Int($0.width) }, height: video.size.map { Int($0.height) },
                                         duration: video.duration, bytes: video.bytes)
+        default:
+            return nil
+        }
+    }
+
+    /// The file for Save and Share once it shows: a picture's bytes as read, a video's read
+    /// whole only when asked for, and no bigger than the app opens (`MediaViewing.maxBytes`).
+    var shared: SharedFile? {
+        switch content {
+        case .picture:
+            return data.map { SharedFile(name: name, data: $0) }
+        case .video(let video) where video.phase == .ready:
+            guard let backend else { return nil }
+            let path = path, profile = profile, size = video.bytes
+            return SharedFile(name: name) { try await backend.downloadPicture(path, profile: profile, knownSize: size).0 }
         default:
             return nil
         }
@@ -229,6 +252,7 @@ final class FileMediaModel {
                     try Task.checkCancellation()
                     self?.pixels = size
                     self?.bytes = Int64(data.count)
+                    self?.data = data
                     self?.content = .picture(image)
                 } catch is CancellationError {
                 } catch {
@@ -250,6 +274,7 @@ final class FileMediaModel {
         task?.cancel()
         task = nil
         if case .video(let video) = content { video.stop() }
+        data = nil
         content = .loading
     }
 }

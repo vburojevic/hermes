@@ -25,7 +25,7 @@ from .validate import MAX_PAYLOAD, Checks, Spec, WidgetError, schema_issues
 
 logger = logging.getLogger("hermes_app_widgets")
 
-VERSION = "1.6.1"
+VERSION = "1.7.0"
 # Bumped when the one-time reminder (prompt.REMINDER) changes enough to send again.
 REMINDER_VERSION = 2
 OPS = ("create", "update", "resolve", "claim", "get")
@@ -45,7 +45,12 @@ MAX_LINEAGES = 2000
 # `/app-widgets client` (docs/widgets.md §11): what the app may say about itself, all of it checked.
 CLIENT_OS = ("iOS", "iPadOS", "macOS")
 CLIENT_DEVICES = ("iphone", "ipad", "mac")
-CLIENT_RENDERS = ("widgets", "gateway-file-images", "markdown", "code", "tables")
+# What the app draws in a reply. 1.7.0 added everything after tables (docs/widgets.md §11). From 1.7.0
+# on, a value this version doesn't know is dropped, not refused, so a newer app's list still files.
+CLIENT_RENDERS = ("widgets", "gateway-file-images", "markdown", "code", "tables", "gateway-file-videos",
+                  "gateway-files", "documents", "math", "mermaid", "svg", "preview", "link-cards")
+CLIENT_RENDER = r"[a-z][a-z0-9-]{0,39}"
+MAX_CLIENT_RENDERS = 32
 CLIENT_FIELDS = {"id": r"hermes-app", "version": r"[0-9][0-9A-Za-z.+-]{0,19}", "build": r"[0-9A-Za-z.]{1,20}",
                  "os": "|".join(CLIENT_OS), "os_version": r"[0-9]{1,3}(\.[0-9]{1,3}){0,2}",
                  "device": "|".join(CLIENT_DEVICES)}
@@ -1114,10 +1119,12 @@ def _client_args(args: Any) -> tuple[list[str], dict, str] | str:
             return f"client.{key} is missing or not allowed"
         checked[key] = value
     renders = client.get("renders")
-    if (not isinstance(renders, list) or not all(isinstance(r, str) and r in CLIENT_RENDERS for r in renders)
+    if (not isinstance(renders, list) or len(renders) > MAX_CLIENT_RENDERS
+            or not all(isinstance(r, str) and re.fullmatch(CLIENT_RENDER, r) for r in renders)
             or len(set(renders)) != len(renders)):
-        return f"client.renders must list distinct values from {', '.join(CLIENT_RENDERS)}"
-    checked["renders"] = list(renders)
+        return f"client.renders must list at most {MAX_CLIENT_RENDERS} distinct short names"
+    # Only names this version knows reach the model; a newer app's others are dropped.
+    checked["renders"] = [r for r in renders if r in CLIENT_RENDERS]
     turn = args.get("turn")
     if not isinstance(turn, dict) or set(turn) != {"text_sha256"}:
         return "turn must be {\"text_sha256\": ...}"

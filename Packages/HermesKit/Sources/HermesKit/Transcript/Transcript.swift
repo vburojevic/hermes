@@ -297,11 +297,13 @@ public struct AssistantTurn: Identifiable, Hashable, Sendable {
     }
 
     /// The turn as the chat list, a notification or the Live Activity shows it: its words
-    /// without widgets, not even their `alt` (`docs/widgets.md` §8).
+    /// without widgets, not even their `alt` (`docs/widgets.md` §8), or pages (`docs/chat.md` §3b),
+    /// and the files it sends as their names (`docs/chat.md` §2).
     public var previewText: String {
         let source = answer.isEmpty ? narration : answer
-        let words = WidgetPrivacy.previewText(source)
+        let words = TranscriptBuilder.attachmentNames(WidgetPrivacy.previewText(source))
         if words.isEmpty, WidgetPrivacy.hasWidgets(source) { return String(localized: "Sent a widget") }
+        if words.isEmpty, WidgetPrivacy.hasPages(source) { return String(localized: "Sent a page") }
         return words
     }
 
@@ -1195,22 +1197,102 @@ public enum TranscriptBuilder {
         return entry
     }
 
-    /// Replaces raw `MEDIA:/path` tags (unloadable on another device) with a readable note.
+    /// Turns a reply's `MEDIA:/path` lines (files Hermes sends with it) into links the app can
+    /// open (`docs/chat.md` §2): a picture shows in the reply and any other file opens in the
+    /// Inspector, both read through the gateway (`GatewayFileLink`). Each is a paragraph of its
+    /// own, named by its file, and keeps the whole path. A `MEDIA:` line in code is an example
+    /// and stays as written; a path the app can't open becomes a note with its file's name.
     public static func cleanAssistantText(_ text: String) -> String {
         guard text.contains("MEDIA:") else { return text.trimmingCharacters(in: .whitespacesAndNewlines) }
         var output: [String] = []
+        var fences = CodeFences()
+        var spaced = false
         for line in text.components(separatedBy: "\n") {
+            let isCode = fences.isCode(line)
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("MEDIA:") {
-                let path = trimmed.dropFirst("MEDIA:".count).trimmingCharacters(in: .whitespaces)
-                let file = path.split(separator: "/").last.map(String.init) ?? path
-                output.append("*Attachment on server: \(file)*")
-            } else {
+            guard !isCode, let path = AgentAudio.mediaPath(trimmed) else {
+                if spaced, !trimmed.isEmpty { output.append("") }
+                spaced = false
                 output.append(line)
+                continue
             }
+            if let last = output.last, !last.trimmingCharacters(in: .whitespaces).isEmpty { output.append("") }
+            output.append(attachmentMarkdown(path))
+            spaced = true
         }
         return output.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    /// The Markdown for one file a reply sends: `![name](path)` for a picture, `[name](path)`
+    /// for anything else, with the path percent-encoded so spaces, brackets and `%` survive the
+    /// trip through Markdown and back (`GatewayFileLink.path(fromLink:)`).
+    static func attachmentMarkdown(_ raw: String) -> String {
+        let path = raw.lowercased().hasPrefix("file:") ? GatewayFileLink.path(fromLink: raw) : raw
+        let name = ((path ?? raw) as NSString).lastPathComponent
+        guard let path, let destination = path.addingPercentEncoding(withAllowedCharacters: linkAllowed),
+              GatewayFileLink.path(fromLink: destination) == path
+        else { return "*Attachment on server: \(markdownEscaped(name))*" }
+        let isPicture = pictureExtensions.contains((path as NSString).pathExtension.lowercased())
+        return "\(isPicture ? "!" : "")[\(markdownEscaped(name))](\(destination))"
+    }
+
+    /// A reply's text for a one-line preview (the chat list, a notification, the Live Activity):
+    /// each file it sends reads as its name, never its Markdown or its whole path on the server.
+    /// A `MEDIA:` line that hasn't been turned into a link yet (words still streaming, a Bot's
+    /// row) reads the same way. Only whole lines change; a link inside a sentence stays.
+    public static func attachmentNames(_ text: String) -> String {
+        guard text.contains("](") || text.contains("MEDIA:") else { return text }
+        return text.components(separatedBy: "\n").map { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let path = AgentAudio.mediaPath(trimmed) {
+                let local = path.lowercased().hasPrefix("file:") ? GatewayFileLink.path(fromLink: path) : path
+                return ((local ?? path) as NSString).lastPathComponent
+            }
+            return attachmentName(trimmed) ?? line
+        }.joined(separator: "\n")
+    }
+
+    /// The file's name when `line` is exactly one link `attachmentMarkdown` writes.
+    private static func attachmentName(_ line: String) -> String? {
+        let link = line.hasPrefix("!") ? line.dropFirst() : line[...]
+        guard link.hasPrefix("["), link.hasSuffix(")"), let middle = link.range(of: "](", options: .backwards)
+        else { return nil }
+        let destination = link[middle.upperBound..<link.index(before: link.endIndex)]
+        guard !destination.contains("("), !destination.contains(")"),
+              GatewayFileLink.path(fromLink: String(destination)) != nil else { return nil }
+        var name = ""
+        var escaped = false
+        for character in link[link.index(after: link.startIndex)..<middle.lowerBound] {
+            if !escaped, character == "\\" { escaped = true; continue }
+            escaped = false
+            name.append(character)
+        }
+        return name
+    }
+
+    /// The pictures a reply shows in place, read through the gateway; any other file is a link.
+    public static let pictureExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "heif", "webp", "tif", "tiff", "bmp"]
+
+    /// What a link's destination keeps as is: a path's own characters, less the ones Markdown
+    /// reads in a destination (brackets, `<>`, `&` entities) and `%`, which stands for itself.
+    private static let linkAllowed: CharacterSet = {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "()<>&%\\")
+        return allowed
+    }()
+
+    /// Text with the characters Markdown reads as markup escaped, so a file's name is read as
+    /// words: `notes_[draft].md` stays one name, not emphasis and a link.
+    private static func markdownEscaped(_ text: String) -> String {
+        var escaped = ""
+        for character in text {
+            if markupCharacters.contains(character) { escaped.append("\\") }
+            escaped.append(character)
+        }
+        return escaped
+    }
+
+    private static let markupCharacters: Set<Character> = ["\\", "`", "*", "_", "[", "]", "<", ">", "!", "~", "&"]
 
     /// Strips the `<untrusted_tool_result>` envelope Hermes puts around web and browser output.
     public static func cleanToolOutput(_ text: String) -> String {
