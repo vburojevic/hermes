@@ -11,7 +11,7 @@ let package = Package(
     ],
     dependencies: [
         // The studio's pinned Sparkle.
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.9.4"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
     ],
     targets: [
         .target(
