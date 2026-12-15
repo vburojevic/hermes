@@ -1,15 +1,6 @@
 {
-  "originHash" : "53b16368eabe6a669888b7c56e56b293b1f7c6687a0fe28eb5c758721b53bc7c",
+  "originHash" : "0f532cf005cf281904d3d5ec8dd7e82b3968b817940ce12300479bb81d5c7877",
   "pins" : [
-    {
-      "identity" : "sparkle",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/sparkle-project/Sparkle",
-      "state" : {
-        "revision" : "b6496a74a087257ef5e6da1c5b29a447a60f5bd7",
-        "version" : "2.9.4"
-      }
-    },
     {
       "identity" : "swift-cmark",
       "kind" : "remoteSourceControl",
@@ -35,15 +26,6 @@
       "state" : {
         "revision" : "cd11ac420d1f064cea4b76378c82a9733d830da0",
         "version" : "1.8.0"
-      }
-    },
-    {
-      "identity" : "webrtc",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/stasel/WebRTC",
-      "state" : {
-        "revision" : "44f36788497f701bc8c0306de3a1c2511d56019d",
-        "version" : "155.0.0"
       }
     }
   ],
