@@ -110,6 +110,23 @@ struct PushSharedTests {
         #expect(shared.gatewayCheck(appID: home, hasToken: false, canNotify: true) == .status)
         #expect(shared.gatewayCheck(appID: home, hasToken: true, canNotify: false) == .status)
     }
+
+    /// A Bot's other chats reach the extension and the next launch per gateway, so a notice from
+    /// one opens on Bots before Bot Mode connects (`docs/notifications.md` §3).
+    @Test func botOtherChatsAreKeptPerGateway() {
+        let shared = shared()
+        #expect(shared.botOtherChats(gateway: home).isEmpty)
+        shared.setBotOtherChats(["sess_cron": "researcher", "sess_helper": "default"], gateway: home)
+        shared.setBotChats(["sess_researcher": "researcher"], gateway: home)
+
+        let relaunched = PushShared(suiteName: suite)
+        #expect(relaunched.botOtherChats(gateway: home) == ["sess_cron": "researcher", "sess_helper": "default"])
+        #expect(relaunched.botChats(gateway: home) == ["sess_researcher": "researcher"])
+        #expect(relaunched.botOtherChats(gateway: office).isEmpty)
+
+        relaunched.setBotOtherChats([:], gateway: home)
+        #expect(PushShared(suiteName: suite).botOtherChats(gateway: home).isEmpty)
+    }
 }
 
 /// Check Again on a gateway's push row (`docs/notifications.md` §5): an Offline row asks its

@@ -262,11 +262,26 @@ enum PushResponder {
         try await client.updateBoardCard(card, board: board, column: "ready")
     }
 
+    /// The Bot profile a reply is sent in through Bot Mode, or nil for the gateway's own chat: a
+    /// Bot's own chat or another of its chats, and with no key on this device a chat with a Bot's
+    /// profile, since Bot Mode is the only way left to answer it.
+    @MainActor
+    private static func botProfile(answering notice: PushNotice, in workspace: BotWorkspace, hasKey: Bool, center: PushCenter) -> String? {
+        switch center.routing(in: workspace).destination(for: notice) {
+        case .bot(let profile)?, .botChat(let profile, _)?:
+            return profile
+        default:
+            guard !hasKey, let profile = notice.profile,
+                  workspace.roster?.profiles.contains(where: { $0.name == profile }) == true else { return nil }
+            return profile
+        }
+    }
+
     /// Reply…: a new message in that chat (or room). The turn runs on the gateway; the reply
     /// notifies like any other. Where it goes is decided by the chat, as a tap is (`NoticeRouting`,
-    /// `docs/notifications.md` §3): a Bot's own chat is answered in the Bot's profile on the backend,
-    /// any other chat as a run on the gateway, as the app sends there, even when the notice carries
-    /// the profile the gateway runs under.
+    /// `docs/notifications.md` §3): a Bot's own chat or another of its chats is answered in the
+    /// Bot's profile on the backend, any other chat as a run on the gateway, as the app sends there,
+    /// even when the notice carries the profile the gateway runs under.
     @MainActor
     static func reply(_ notice: PushNotice, with text: String, center: PushCenter) async throws {
         let (workspace, apiKey) = try gateway(for: notice, center: center)
@@ -280,8 +295,8 @@ enum PushResponder {
             return
         }
         guard let chat = notice.chatID else { throw Failure.unknownGateway }
-        if case .bot(let profile)? = center.routing(in: workspace).destination(for: notice) {
-            // A Bot Chat: its session lives in the Bot's profile, on the backend.
+        if let profile = botProfile(answering: notice, in: workspace, hasKey: apiKey != nil, center: center) {
+            // A Bot Chat or another of a Bot's chats: its session lives in the Bot's profile, on the backend.
             _ = try await withSocket(workspace, submitting: { request, submit in
                 func resume() async throws -> String {
                     let resumed = try await request("session.resume", [
@@ -458,6 +473,7 @@ enum ActivityAnswering {
         )
         // A Bot's session is found by its profile; without it Hermes answers `not_found`.
         notice.profile = center.shared.botChats(gateway: gatewayID)[sessionID]
+            ?? center.shared.botOtherChats(gateway: gatewayID)[sessionID]
         do {
             // Deny needs no check: it can only stop something.
             if allow { try await PushResponder.checkActivityApproval(notice, center: center) }

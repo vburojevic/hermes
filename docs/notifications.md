@@ -584,18 +584,24 @@ Rules:
   words as its body.
 - **Reply…** on a reply or a message sends a new message: a chat's as a new run on the API server
   (`POST /v1/runs`), a Bot Chat's with `session.resume` in the Bot's profile and `prompt.submit`, a
-  room's with `groups.send`. Which of the first two is decided by the chat, as a tap is: a chat
-  that isn't a Bot's own runs on the gateway even when its notice carries a profile, so it needs no
-  Bot Mode. On a card that needs you it comments on the card and moves it back to Ready
-  ([board.md](board.md)).
-- A tap or **Open** shows the chat, Bot Chat, room, Tasks, the card or Tidying (`NoticeRouting`,
-  for pushes and the Mac's own notifications alike). The chat a notice names decides, never its
-  profile: a Bot's own chat (the roster's, or the copy shared with the extension) opens the Bot,
-  and any other chat opens that chat, by its place in the list or, when the list doesn't hold it
-  yet, by its id. The plugin tags a reply with the profile that ran it, so a gateway that runs
-  under a profile tags every chat it has, and nothing tells the app which profile that is when
-  its address isn't a `/p/<name>` one. A Bot's reply that names no chat opens the Bot. A room's
-  notice opens that room, never one of its members' chats.
+  room's with `groups.send`. Which of the first two is decided by the chat, as a tap is: a Bot's
+  own chat or another of its chats (`BotRoster.botOtherChats`) is answered in that Bot's profile
+  through Bot Mode, and any other chat runs on the gateway even when its notice carries a profile,
+  so it needs no Bot Mode. With no key on the device the gateway can't run it, so a chat whose
+  notice names a Bot is answered in that Bot through Bot Mode. On a card that needs you it
+  comments on the card and moves it back to Ready ([board.md](board.md)).
+- A tap or **Open** shows the chat, Bot Chat, room, Tasks, the card or Tidying (`NoticeRouting`, for
+  pushes and the Mac's own notifications alike). The chat a notice names decides, never its profile:
+  a Bot's own chat (the roster's, or the copy shared with the extension) opens the Bot, a chat the
+  gateway lists opens in Chats, a Bot's other chat (a scheduled run, a helper, one started in the
+  Bot: `BotRoster.botOtherChats`, also shared with the extension) opens in that Bot on Bots, and any
+  other chat opens that chat, by its place in the list or, when the list doesn't hold it yet, by its
+  id. The gateway's list comes first, since the primary Bot's other chats can be the gateway's own
+  too, so a tap on a Bot's other chat waits for that list unless the gateway can't list chats. The
+  plugin tags a reply with the profile that ran it, so a gateway that runs under a profile tags
+  every chat it has, and nothing tells the app which profile that is when its address isn't a
+  `/p/<name>` one. A Bot's reply that names no chat opens the Bot. A room's notice opens that room,
+  never one of its members' chats.
 - The tap opens on the gateway the notice is from (`NoticeGateway`): the relay installation whose
   key opened it, or the app's own gateway id on the Mac's notifications. A notice that names no
   gateway takes the installation whose key opened it, so it never falls back to the gateway the
@@ -611,9 +617,18 @@ Rules:
   one the gateway holds opens in Chats, and one it answers `session_not_found` for is that Bot's,
   so the Bot opens. A gateway that doesn't answer is asked again each second for up to 30 s, even
   while it still reads online, since its socket can be dead until the next check.
+- A gateway that can't list chats until the person fixes something (no key on this device, or a
+  failure the app doesn't retry, `NoticeReadiness.gatewayUnavailable`) isn't waited for or asked:
+  a tap waits only for Bot Mode and the Bots' other chats it reads right after the Bots come in
+  (`NoticeReadiness.botChatsRead`). A chat found there opens in that Bot; any other chat whose
+  notice names a Bot opens that Bot on Bots: a routine's run, which isn't one of a Bot's chats
+  (`BotChats.excludedSources`), opens its Bot Chat, where the routine's cards are. A chat that
+  names no Bot still opens in Chats, where the gateway shows what it needs. A failure the app
+  retries isn't this, even while the app is in the background or no Mac window shows the
+  gateway: the tap waits and asks, as above.
 - Only the newest tap or chat link opens: one still waiting is dropped when another comes in. A
   window that restores where it was (the Mac does that after the window appears) leaves what a
-  tap chose in place.
+  tap chose in place. Reopening a Bot, a Bot Chat or a group chat puts the sidebar on Bots.
 - A reply or message it opens is fetched at once (`ConversationModel.notificationOpened`), not
   when the roster next notices the chat moved: on a busy Mac that waited for the socket, then
   `profiles.list`, then the whole page. Until the newest row is Hermes's, stored no earlier than
@@ -691,17 +706,19 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
 - A needs-you update alerts once (a kind-only alert with sound), so the Island expands by itself.
 - Answering anywhere moves the activity back to working ("Continuing"); the turn ending ends it, from
   the app and from the plugin.
-- **Tapping it** (the Lock Screen view, the Island's compact or expanded view, anywhere but Deny
-  and Allow Once) opens its chat: the widget links to
+- **Tapping it** (the Lock Screen view, the Island's compact or expanded view, anywhere but Deny and
+  Allow Once) opens its chat: the widget links to
   `<scheme>://chat?gateway=<gateway id>&session=<session id>` (`ChatLink`, `hermesapp`, or
   `hermesapp-dev` in Debug builds), and the app reads it beside the Board link. A Bot's own chat
-  opens as its Bot Chat, any other chat the list holds opens in Chats, switching the window to that
-  gateway first. The link only shows a chat: it never sends, answers, approves or starts anything,
-  and the app ignores whatever else it carries. A tap before the lists load waits for them as a
-  notice's does (§3), and a newer tap or notice replaces it. An unknown gateway, or a chat the
-  gateway's Bots and chat list don't hold (once both have loaded), lands on the chat list and
-  changes nothing else: on iPhone the list comes back over what was open, and on iPad and Mac a
-  sidebar put away comes out beside it.
+  opens as its Bot Chat, any other chat the list holds opens in Chats, and a Bot's other chat opens
+  in that Bot on Bots, switching the window to that gateway first. The link only shows a chat: it
+  never sends, answers, approves or starts anything, and the app ignores whatever else it carries. A
+  tap before the lists load waits for them as a notice's does (§3), and a newer tap or notice
+  replaces it. An unknown gateway, or a chat the gateway's Bots and chat list don't hold (once both
+  have loaded), lands on the chat list and changes nothing else: on iPhone the list comes back over
+  what was open, and on iPad and Mac a sidebar put away comes out beside it. With Bot Mode on, the
+  window stays where it is instead when the gateway can't list chats (no key) or the person is on
+  Bots, in a Bot or a group chat (`NoticeRouting.unknownLink`).
 - Toggle: Settings → Notifications → Live Activity.
 
 ### 4.1 Helpers
@@ -906,11 +923,13 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
   light the screen.
 - A turn over 15 s shows a Live Activity that moves to needs-you for an approval and ends with the
   result.
-- Tapping the Live Activity (Lock Screen and Island) opens its chat, a Bot's as its Bot Chat; with
-  the app on another gateway it switches to the activity's. `xcrun simctl openurl` with the chat
-  link does the same against the mock, and the mock logs no message, answer or run from it. A link
-  to an unknown gateway or chat lands on the chat list and changes nothing else; on an iPad in
-  portrait the sidebar comes out.
+- Tapping the Live Activity (Lock Screen and Island) opens its chat, a Bot's as its Bot Chat or in
+  its Bot on Bots; with the app on another gateway it switches to the activity's.
+  `xcrun simctl openurl` with the chat link does the same against the mock, and the mock logs no
+  message, answer or run from it. A link to an unknown gateway or chat lands on the chat list and
+  changes nothing else; on an iPad in portrait the sidebar comes out. On a gateway with Bot Mode and
+  no key on the device, a push, a Live Activity and reopening the app stay on Bots and never show
+  the chat list's No key error.
 - Light, dark and Increase Contrast match the design.
 
 ## 8. Setup

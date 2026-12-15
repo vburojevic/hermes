@@ -170,6 +170,7 @@ final class PushCenter {
     @ObservationIgnored private var facesRenderedAt: [UUID: Date] = [:]
     /// What `shareBotChats` last wrote, per gateway.
     @ObservationIgnored private var sharedBotChats: [UUID: [String: String]] = [:]
+    @ObservationIgnored private var sharedBotOtherChats: [UUID: [String: String]] = [:]
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var preferenceSync: Task<Void, Never>?
     /// Per gateway, the chat its last `presence foreground` named and when.
@@ -1267,15 +1268,14 @@ final class PushCenter {
     /// for it, and no draft changes.
     func show(_ link: ChatLink, in workspace: BotWorkspace) {
         let generation = beginRoute(in: workspace)
-        let listed = { (readiness: NoticeReadiness) in readiness.chatsListed && readiness.botsListed }
-        guard routing(in: workspace).knownChat(link.session) == nil, !listed(readiness(in: workspace)) else {
+        guard !routing(in: workspace).decidesNow(link.session, readiness: readiness(in: workspace)) else {
             return open(link, in: workspace)
         }
         let started = ContinuousClock.now
         pendingRoute = Task { [weak self] in
             while let self, self.isCurrentRoute(generation) {
                 let readiness = self.readiness(in: workspace)
-                if self.routing(in: workspace).knownChat(link.session) != nil || listed(readiness)
+                if self.routing(in: workspace).decidesNow(link.session, readiness: readiness)
                     || !readiness.keepsWaiting(after: .now - started) {
                     return self.open(link, in: workspace)
                 }
@@ -1323,11 +1323,15 @@ final class PushCenter {
         case .online?: .online(listed: roster?.hasLiveList == true)
         case .signInRequired?, .failed?: .failed(retrying: false)
         }
+        let failure: HermesError? = if case .failed(let error) = workspace.connection { error } else { nil }
+        let unavailable = NoticeReadiness.isUnavailable(failure: failure, hasClient: workspace.client != nil)
         return NoticeReadiness(
             chatsListed: workspace.hasFetchedSessions,
             botsListed: roster?.hasLiveList ?? true,
             roomsListed: roster.map { $0.groupRooms.hasListed } ?? true,
-            connecting: NoticeReadiness.isConnecting(gateway: gateway, botMode: botMode)
+            connecting: NoticeReadiness.isConnecting(gateway: gateway, botMode: botMode, gatewayUnavailable: unavailable),
+            gatewayUnavailable: unavailable,
+            botChatsRead: roster.map { !$0.isReadingOtherChats } ?? true
         )
     }
 
@@ -1349,12 +1353,27 @@ final class PushCenter {
         case .bot(let profile)?:
             workspace.sidebarMode = .bots
             workspace.selection = .bot(profile)
+        case .botChat(let profile, let chat)?:
+            workspace.sidebarMode = .bots
+            workspace.selection = .botChat(profile, chat)
         case .chat(let key)?:
             workspace.sidebarMode = .chats
             workspace.selection = .session(key)
         default:
-            workspace.showChatList()
+            showUnknownLink(in: workspace)
         }
+    }
+
+    /// A link to a chat the app doesn't know (`NoticeRouting.unknownLink`): the chat list on a
+    /// gateway that lists chats; where the person is when Bot Mode is what works, or they're on Bots.
+    func showUnknownLink(in workspace: BotWorkspace) {
+        let onBots = switch workspace.selection {
+        case .bot?, .botChat?, .group?: true
+        default: workspace.sidebarMode == .bots
+        }
+        let decision = NoticeRouting.unknownLink(
+            botMode: workspace.roster != nil, gatewayUnavailable: readiness(in: workspace).gatewayUnavailable, onBots: onBots)
+        if decision == .chatList { workspace.showChatList() }
     }
 
     private func go(to destination: NoticeDestination?, _ notice: PushNotice, in workspace: BotWorkspace) {
@@ -1371,6 +1390,10 @@ final class PushCenter {
         case .bot(let profile)?:
             workspace.sidebarMode = .bots
             workspace.selection = .bot(profile)
+            catchUp(notice, in: workspace)
+        case .botChat(let profile, let chat)?:
+            workspace.sidebarMode = .bots
+            workspace.selection = .botChat(profile, chat)
             catchUp(notice, in: workspace)
         case .chat(let key)?:
             workspace.sidebarMode = .chats
@@ -1391,7 +1414,8 @@ final class PushCenter {
         }
         return NoticeRouting(
             botChats: shared.botChats(gateway: workspace.id).merging(workspace.roster?.botChats ?? [:]) { $1 },
-            chatKeys: chatKeys
+            chatKeys: chatKeys,
+            botOtherChats: shared.botOtherChats(gateway: workspace.id).merging(workspace.roster?.botOtherChats ?? [:]) { $1 }
         )
     }
 
@@ -1401,19 +1425,26 @@ final class PushCenter {
     func catchUp(_ notice: PushNotice, in workspace: BotWorkspace) {
         guard [.reply, .message, .background].contains(notice.kind) else { return }
         switch workspace.selection {
-        case .bot?, .session?: workspace.currentConversation.notificationOpened(sentAt: notice.sentAt)
+        case .bot?, .botChat?, .session?: workspace.currentConversation.notificationOpened(sentAt: notice.sentAt)
         default: break
         }
     }
 
-    /// Shares each Bot's own chats with the service extension when they change, so their notices
-    /// say who they're from and open the Bot (`PushNotice.nameBot`).
+    /// Shares each Bot's own chats and other chats with the service extension when they change,
+    /// so their notices say who they're from and open the Bot (`PushNotice.nameBot`), and a tap
+    /// before Bot Mode connects opens them on Bots.
     private func shareBotChats(of workspace: BotWorkspace) {
         guard let roster = workspace.roster, !roster.profiles.isEmpty else { return }
         let chats = roster.botChats
-        guard chats != sharedBotChats[workspace.id] else { return }
-        sharedBotChats[workspace.id] = chats
-        shared.setBotChats(chats, gateway: workspace.id)
+        if chats != sharedBotChats[workspace.id] {
+            sharedBotChats[workspace.id] = chats
+            shared.setBotChats(chats, gateway: workspace.id)
+        }
+        let others = roster.botOtherChats
+        if others != sharedBotOtherChats[workspace.id] {
+            sharedBotOtherChats[workspace.id] = others
+            shared.setBotOtherChats(others, gateway: workspace.id)
+        }
     }
 
     // MARK: - Chats

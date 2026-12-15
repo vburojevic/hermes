@@ -226,6 +226,146 @@ struct NoticeRoutingTests {
         #expect(NoticeReadiness.asksAgain(after: .seconds(29)))
         #expect(!NoticeReadiness.asksAgain(after: .seconds(30)))
     }
+
+    // MARK: - A Bot's other chats, and a gateway without its key
+
+    /// The researcher's scheduled run and a chat started in the default Bot that the gateway lists
+    /// too, as `BotRoster.botOtherChats` hands them over.
+    private let withOtherChats = NoticeRouting(
+        botChats: ["sess_researcher": "researcher", "sess_primary": "default"],
+        chatKeys: ["sess_listed": "key_listed", "key_listed": "key_listed"],
+        botOtherChats: ["sess_researcher_cron": "researcher", "sess_listed": "default"]
+    )
+
+    /// Bot Mode is in, and the gateway has no key on this device: its chat list never comes.
+    private let noKey = NoticeReadiness(
+        chatsListed: false, botsListed: true, roomsListed: true, connecting: false, gatewayUnavailable: true
+    )
+
+    @Test("A Bot's other chat opens in that Bot on Bots, from a notice or a link")
+    func botOtherChat() {
+        #expect(withOtherChats.destination(for: reply("sess_researcher_cron", profile: "researcher"))
+            == .botChat("researcher", chat: "sess_researcher_cron"))
+        // The primary Bot's notices carry no profile.
+        #expect(withOtherChats.destination(for: reply("sess_researcher_cron")) == .botChat("researcher", chat: "sess_researcher_cron"))
+        #expect(withOtherChats.knownChat("sess_researcher_cron") == .botChat("researcher", chat: "sess_researcher_cron"))
+        // The Bot's own chat still opens the Bot.
+        #expect(withOtherChats.knownChat("sess_researcher") == .bot("researcher"))
+    }
+
+    @Test("A chat the gateway lists opens in Chats, even when it is the default Bot's too")
+    func listedChatBeforeBotOtherChat() {
+        #expect(withOtherChats.knownChat("sess_listed") == .chat("key_listed"))
+        #expect(withOtherChats.destination(for: reply("sess_listed")) == .chat("key_listed"))
+    }
+
+    @Test("A Bot's other chat waits for the gateway's chat list, which can hold it too, unless there is no key")
+    func botOtherChatWaitsForTheChatList() {
+        let notice = reply("sess_researcher_cron", profile: "researcher")
+        let launching = NoticeReadiness(chatsListed: false, botsListed: false, roomsListed: false, connecting: true)
+        #expect(withOtherChats.step(for: notice, readiness: launching, bots: bots) == .wait)
+        #expect(!withOtherChats.decidesNow("sess_researcher_cron", readiness: launching))
+        #expect(withOtherChats.step(for: notice, readiness: launching, bots: bots, waited: true)
+            == .go(.botChat("researcher", chat: "sess_researcher_cron")))
+        let chatsIn = NoticeReadiness(chatsListed: true, botsListed: false, roomsListed: false, connecting: true)
+        #expect(withOtherChats.step(for: notice, readiness: chatsIn, bots: bots) == .go(.botChat("researcher", chat: "sess_researcher_cron")))
+        // No key: the chat list never comes, so it opens in the Bot at once, even before the Bots load.
+        var noKeyLaunching = launching
+        noKeyLaunching.gatewayUnavailable = true
+        #expect(withOtherChats.step(for: notice, readiness: noKeyLaunching, bots: bots) == .go(.botChat("researcher", chat: "sess_researcher_cron")))
+        #expect(withOtherChats.decidesNow("sess_researcher_cron", readiness: noKeyLaunching))
+        // A Bot's own chat and a listed chat still open at once.
+        #expect(withOtherChats.decidesNow("sess_researcher", readiness: launching))
+        #expect(withOtherChats.decidesNow("sess_listed", readiness: launching))
+        #expect(!withOtherChats.decidesNow("sess_elsewhere", readiness: noKeyLaunching))
+        #expect(withOtherChats.decidesNow("sess_elsewhere", readiness: noKey))
+    }
+
+    @Test("With no key, a tap waits only for the Bots, never for the gateway's chat list")
+    func noKeyWaitsOnlyForTheBots() {
+        let notice = reply("sess_writer_cron", profile: "writer")
+        #expect(noKey.listsAreIn)
+        #expect(routing.step(for: notice, readiness: noKey, bots: bots) != .wait)
+        var botsComing = noKey
+        botsComing.botsListed = false
+        botsComing.connecting = true
+        #expect(!botsComing.listsAreIn)
+        #expect(routing.step(for: notice, readiness: botsComing, bots: bots) == .wait)
+        // With the gateway connected, its chat list is still waited for.
+        let connected = NoticeReadiness(chatsListed: false, botsListed: true, roomsListed: true, connecting: false)
+        #expect(!connected.listsAreIn)
+        #expect(routing.step(for: notice, readiness: connected, bots: bots) == .wait)
+    }
+
+    @Test("With no key, a known Bot's profile opens that Bot instead of asking the gateway")
+    func noKeyOpensTheBot() {
+        #expect(routing.step(for: reply("sess_writer_cron", profile: "writer"), readiness: noKey, bots: bots) == .go(.bot("writer")))
+        // After the wait too, it never asks a gateway that can't answer.
+        let stuck = NoticeReadiness(chatsListed: false, botsListed: false, roomsListed: false, connecting: true, gatewayUnavailable: true)
+        #expect(routing.step(for: reply("sess_writer_cron", profile: "writer"), readiness: stuck, bots: bots, waited: true) == .go(.bot("writer")))
+        // A profile no Bot runs as stays the gateway's chat, which shows what the gateway needs.
+        #expect(routing.step(for: reply("sess_new", profile: "work"), readiness: noKey, bots: bots) == .go(.chat("sess_new")))
+        #expect(routing.step(for: reply("sess_new"), readiness: noKey, bots: bots) == .go(.chat("sess_new")))
+    }
+
+    @Test("With no key, a tap waits for the Bots' other chats before it opens the Bot")
+    func noKeyWaitsForTheBotsOtherChats() {
+        let reading = NoticeReadiness(chatsListed: false, botsListed: true, roomsListed: true, connecting: false,
+                                      gatewayUnavailable: true, botChatsRead: false)
+        #expect(!reading.listsAreIn)
+        #expect(routing.step(for: reply("sess_writer_cron", profile: "writer"), readiness: reading, bots: bots) == .wait)
+        // Read and found there: the Bot's other chat opens.
+        let found = NoticeRouting(botChats: routing.botChats, chatKeys: routing.chatKeys, botOtherChats: ["sess_writer_cron": "writer"])
+        #expect(found.step(for: reply("sess_writer_cron", profile: "writer"), readiness: noKey, bots: bots)
+            == .go(.botChat("writer", chat: "sess_writer_cron")))
+        // A read that never ends doesn't hold the tap: after the wait it opens the Bot.
+        #expect(routing.step(for: reply("sess_writer_cron", profile: "writer"), readiness: reading, bots: bots, waited: true)
+            == .go(.bot("writer")))
+    }
+
+    @Test("A gateway that is connected or retrying is still asked, as before")
+    func availableGatewayIsLookedUp() {
+        #expect(!NoticeReadiness.isUnavailable(failure: nil, hasClient: true))
+        #expect(routing.step(for: reply("sess_writer_cron", profile: "writer"), readiness: ready, bots: bots)
+            == .lookUp(chat: "sess_writer_cron", bot: "writer"))
+    }
+
+    @Test("A failure the app retries isn't a missing key, even while its keeper is stopped")
+    func retryingFailureIsLookedUp() {
+        // In the background, or on a Mac gateway no window shows, the keeper isn't running, so the
+        // connection reads as failed without a retry; the error itself still says it is temporary.
+        let offline = HermesError.unreachable(host: "gateway", reason: .offline)
+        #expect(!NoticeReadiness.isUnavailable(failure: offline, hasClient: true))
+        #expect(!NoticeReadiness.isUnavailable(failure: .gatewayRestarting, hasClient: true))
+        let stopped = NoticeReadiness(chatsListed: false, botsListed: true, roomsListed: true, connecting: false,
+                                      gatewayUnavailable: NoticeReadiness.isUnavailable(failure: offline, hasClient: true))
+        #expect(routing.step(for: reply("sess_writer_cron", profile: "writer"), readiness: stopped, bots: bots, waited: true)
+            == .lookUp(chat: "sess_writer_cron", bot: "writer"))
+    }
+
+    @Test("No key, or a failure the app doesn't retry, makes the gateway unavailable")
+    func unavailableGateway() {
+        #expect(NoticeReadiness.isUnavailable(failure: nil, hasClient: false))
+        #expect(NoticeReadiness.isUnavailable(failure: .missingAPIKey, hasClient: true))
+        #expect(NoticeReadiness.isUnavailable(failure: .unauthorized, hasClient: true))
+        // A gateway without its key isn't on its way: only Bot Mode is waited for, and not for
+        // half a minute.
+        #expect(!NoticeReadiness.isConnecting(gateway: .idle, botMode: .online(listed: true), gatewayUnavailable: true))
+        #expect(!NoticeReadiness.isConnecting(gateway: .connecting, botMode: .online(listed: true), gatewayUnavailable: true))
+        #expect(NoticeReadiness.isConnecting(gateway: .idle, botMode: .connecting, gatewayUnavailable: true))
+        #expect(!noKey.keepsWaiting(after: .seconds(5)))
+    }
+
+    @Test("A link to a chat the app doesn't know keeps Bot Mode on Bots when the gateway has no key")
+    func unknownLinkStays() {
+        #expect(NoticeRouting.unknownLink(botMode: true, gatewayUnavailable: true, onBots: false) == .stay)
+        #expect(NoticeRouting.unknownLink(botMode: true, gatewayUnavailable: false, onBots: true) == .stay)
+        #expect(NoticeRouting.unknownLink(botMode: true, gatewayUnavailable: true, onBots: true) == .stay)
+        // A working gateway, on its chat list or without Bot Mode, shows the chat list as before.
+        #expect(NoticeRouting.unknownLink(botMode: true, gatewayUnavailable: false, onBots: false) == .chatList)
+        #expect(NoticeRouting.unknownLink(botMode: false, gatewayUnavailable: true, onBots: false) == .chatList)
+        #expect(NoticeRouting.unknownLink(botMode: false, gatewayUnavailable: false, onBots: false) == .chatList)
+    }
 }
 
 /// A notice opens on the gateway it's from, never the one that happens to be on screen

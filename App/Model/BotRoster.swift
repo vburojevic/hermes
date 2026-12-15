@@ -465,6 +465,22 @@ final class BotRoster {
         return chats
     }
 
+    /// Each Bot's other chats by session id (the listed ones, and those opened here this launch)
+    /// to the Bot: a notification or Live Activity about one opens it on Bots
+    /// (`PushShared.botOtherChats`). A Bot's own chat isn't here; `botChats` has it.
+    var botOtherChats: [String: String] {
+        var chats: [String: String] = [:]
+        for (name, list) in otherChats {
+            for chat in list { chats[chat.id] = name }
+        }
+        for (key, conversation) in chatConversations {
+            guard let name = BotChats.parse(key: key)?.bot, let id = conversation.sessionID else { continue }
+            chats[id] = name
+        }
+        let own = botChats
+        return chats.filter { own[$0.key] == nil }
+    }
+
     /// The Bot behind a handle (`hermes` is the primary profile).
     func bot(handle: String) -> BotProfile? {
         index[handle] ?? profiles.first { $0.handle == handle }
@@ -2265,6 +2281,10 @@ final class BotRoster {
             readOtherChats(of: bot.name)
         }
     }
+
+    /// Some Bot's chats are being read, as they are right after the Bots come in: a notification
+    /// tap with no gateway to ask waits for them (`NoticeReadiness.botChatsRead`).
+    var isReadingOtherChats: Bool { !chatReads.isEmpty }
 
     /// Reads one Bot's chats now. An older Hermes answers 404 for the route: no chats line, and
     /// New Chat says what to update.
