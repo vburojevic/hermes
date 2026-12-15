@@ -44,6 +44,48 @@ struct StreamingCutTests {
         expectSplitParsesTheSame("> quoted\n> more\n\nAfter the quote")
     }
 
+    /// A link or a task closes its bracket on its line, so it defines nothing and the cut moves on.
+    @Test func linksAndTasksDontStopTheCuts() {
+        let text = "[The guide](https://swift.org) says so.\n\n- [ ] to do\n- [x] done\n\nAfter the tasks.\n\nStill arriv"
+        let cut = MarkdownDocument.streamingCut(in: text)
+        #expect(cut.map { String(text[$0...]) } == "Still arriv")
+        expectSplitParsesTheSame(text)
+    }
+
+    /// A link still being written leaves its bracket open until its line ends; the cuts go on
+    /// once it closes.
+    @Test func aLinkStillArrivingDoesntStopTheCuts() {
+        var stream = MarkdownDocument.Stream()
+        _ = stream.blocks(for: "Intro.\n\n[The gui")
+        let text = "Intro.\n\n[The guide](https://swift.org) says so.\n\nNext"
+        #expect(stream.blocks(for: text) == MarkdownDocument(parsing: text).blocks)
+        #expect(stream.parsedLength == text.utf8.count - "Next".utf8.count)
+    }
+
+    /// A label left open at a line's end can wrap onto the next line and define a reference,
+    /// which applies to the whole reply: no cut is safe.
+    @Test func aLabelOpenAtTheLineEndStopsTheCuts() {
+        for text in ["[foo bar]\n\nMore.\n\n[foo\nbar]: /url\n\nNext", "[a\\]b c]\n\nMore.\n\n> [a\\]b\n> c]: /url\n\nNext"] {
+            #expect(MarkdownDocument.streamingCut(in: text) == nil, "\(text)")
+        }
+    }
+
+    /// A `[` left open in code (a JSON array, a nested list literal) defines nothing, so the cut
+    /// moves past the code block. A wrapped label after the fence closes still stops the cuts.
+    @Test func anOpenBracketInCodeDoesntStopTheCuts() {
+        for text in [
+            "Here is the data:\n\n```json\n[\n  {\"id\": 1}\n]\n```\n\nMore text.\n\nTail",
+            "Rows:\n\n- ```python\n  rows = [\n      [1, 2,\n       3],\n  ]\n  ```\n\nMore text.\n\nTail",
+            "> ```\n> [\n>   1\n> ]\n> ```\n\nMore text.\n\nTail",
+        ] {
+            let cut = MarkdownDocument.streamingCut(in: text)
+            #expect(cut.map { String(text[$0...]) } == "Tail", "\(text)")
+            expectSplitParsesTheSame(text)
+        }
+        let text = "```\n[\n```\n\nText [foo bar].\n\n[foo\nbar]: /url\n\nNext"
+        #expect(MarkdownDocument.streamingCut(in: text) == nil)
+    }
+
     /// A reply as it streams in, one character at a time: every prefix splits the same way it
     /// parses whole.
     @Test func everyPrefixOfAReplyParsesTheSameSplit() {

@@ -18,8 +18,17 @@ struct StreamingBlockParityTests {
                 return
             }
             // A reference definition sends the stream back to parsing the whole reply.
-            #expect(stream.parsedLength >= parsed || stream.parsedLength == 0 && prefix.contains("]:"), sourceLocation: sourceLocation)
+            #expect(stream.parsedLength >= parsed || stream.parsedLength == 0 && Self.mayDefine(prefix), sourceLocation: sourceLocation)
             parsed = stream.parsedLength
+        }
+    }
+
+    /// Whether `text` may define a link reference: it has `]:`, or a whole line opens a label
+    /// it doesn't close, which can wrap onto the next line.
+    private static func mayDefine(_ text: String) -> Bool {
+        text.contains("]:") || text.split(separator: "\n", omittingEmptySubsequences: false).dropLast().contains { line in
+            let start = line.drop { $0 == " " || $0 == ">" || $0 == "-" }
+            return start.hasPrefix("[") && !start.replacing("\\]", with: "").contains("]")
         }
     }
 
@@ -33,6 +42,16 @@ struct StreamingBlockParityTests {
         "Title\n=====\n\nSubtitle\n--------\n\nText under it.\n\nNot a heading\n\n---\n\nAfter.",
         "See [the docs][docs] and [more][m].\n\nSome text.\n\n[docs]: https://example.com\n[m]: https://example.org \"T\"\n\nAfter.",
         "Text with a note[^1].\n\nMore.\n\n[^1]: The note.\n\nAfter.",
+        // Reference definitions whose label wraps onto the next line, or two.
+        "See [foo bar] here.\n\nSome text.\n\n[foo\nbar]: https://example.com\n\nAfter.",
+        "See [one two three].\n\nSome text.\n\n[one\ntwo\nthree]: https://example.com \"T\"\n\nAfter.",
+        "> Quoted [foo bar].\n\nMore.\n\n> [foo\n> bar]: https://example.com\n\nAfter.",
+        "- An item with [foo bar].\n\nText.\n\n- [foo\n  bar]: https://example.com\n\nAfter.",
+        "Escaped [a\\]b c] link.\n\nMore.\n\n[a\\]b\nc]: https://example.com\n\nAfter.",
+        // A `[` left open in code defines nothing; a wrapped label after the code still does.
+        "Data for [foo bar].\n\n```json\n[\n  {\"id\": 1}\n]\n```\n\nMore.\n\n[foo\nbar]: https://example.com\n\nAfter.",
+        // Links and tasks that close their brackets on the line define nothing.
+        "[The guide](https://swift.org) first.\n\n- [ ] to do\n- [x] done\n\n[Another](https://swift.org)\n\nEnd.",
         "Before.\n\n```swift\nlet a = 1\n\nlet b = 2\n```\n\nAfter.\n\n~~~\ntilde\n\nfence\n~~~\n\nEnd.",
         "Ünïcödé первый абзац.\n\n😀 emoji lead 👩‍👩‍👧\n\n日本語の段落。\n\n🇭🇷 flag.",
         "Before.\n\n<div>\n\n</div>\n\n<!-- a\n\ncomment -->\n\n<pre>\n\nraw\n</pre>\n\nAfter.",
@@ -87,6 +106,21 @@ struct StreamingBlockParityTests {
         text += "[x]: https://example.com\n\nAfter."
         #expect(stream.blocks(for: text) == MarkdownDocument(parsing: text).blocks)
         #expect(stream.parsedLength == 0)
+    }
+
+    /// A label that wraps onto the next line stops the cuts as soon as its first line ends, so
+    /// the link before it is a link while the reply streams, not only once it has arrived.
+    @Test func aDefinitionWhoseLabelWrapsParsesTheWholeReply() {
+        var stream = MarkdownDocument.Stream()
+        var text = "Intro [foo bar].\n\nMore.\n\n"
+        #expect(stream.blocks(for: text + "[foo") == MarkdownDocument(parsing: text + "[foo").blocks)
+        #expect(stream.parsedLength > 0)
+        text += "[foo\nbar]: https://example.com\n\nAfter."
+        let blocks = stream.blocks(for: text)
+        #expect(blocks == MarkdownDocument(parsing: text).blocks)
+        #expect(stream.parsedLength == 0)
+        let link = MarkdownInline.link(destination: "https://example.com", content: [.text("foo bar")])
+        #expect(blocks.first == .paragraph([.text("Intro "), link, .text(".")]))
     }
 
     @Test func rawHTMLStopsTheCuts() {

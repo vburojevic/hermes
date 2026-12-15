@@ -175,6 +175,9 @@ public struct MarkdownDocument: Hashable, Sendable {
         /// parsed whole.
         private var definitionSearch = 0
         private var sawDefinition = false
+        /// The code fence open before `definitionSearch`, its mark and length. A label left open
+        /// in code (a JSON array's `[`) defines nothing.
+        private var definitionFence: (mark: UInt8, length: Int)?
 
         public init() {}
 
@@ -209,6 +212,7 @@ public struct MarkdownDocument: Hashable, Sendable {
                 sawRawHTML = false
                 definitionSearch = cut
                 sawDefinition = false
+                definitionFence = nil
             }
             self.text = text
             let next = text.utf8.withContiguousStorageIfAvailable { advance(over: $0) } ?? nil
@@ -324,11 +328,40 @@ public struct MarkdownDocument: Hashable, Sendable {
             var lineStart = definitionSearch
             while !sawDefinition, lineStart < bytes.count {
                 let lineEnd = Self.lineEnd(in: bytes, from: lineStart)
-                if Self.definesReference(in: bytes, from: lineStart, to: lineEnd) { sawDefinition = true }
+                let whole = lineEnd < bytes.count
+                let inCode = definitionFence != nil
+                if whole { readFence(in: bytes, from: lineStart, to: lineEnd) }
+                if Self.definesReference(in: bytes, from: lineStart, to: lineEnd, whole: whole && !inCode) {
+                    sawDefinition = true
+                }
                 guard lineEnd < bytes.count else { break }
                 lineStart = lineEnd + 1
             }
             definitionSearch = lineStart
+        }
+
+        /// Follows the code fences (``` or ~~~, past quote marks, indentation and a list item's
+        /// marker) a whole line opens or closes. It doesn't see a quote or a list item end a
+        /// fence, which at worst leaves a wrapped label in prose unflagged; `]:` is looked for
+        /// in code too.
+        private mutating func readFence(in bytes: UnsafeBufferPointer<UInt8>, from start: Int, to end: Int) {
+            let first = Self.contentStart(in: bytes, from: start, to: end)
+            guard first < end, bytes[first] == Byte.backtick || bytes[first] == Byte.tilde else { return }
+            let mark = bytes[first]
+            var index = first
+            while index < end, bytes[index] == mark { index += 1 }
+            let length = index - first
+            guard length >= 3 else { return }
+            let rest = UnsafeBufferPointer(rebasing: bytes[index..<end])
+            if let open = definitionFence {
+                if mark == open.mark, length >= open.length,
+                   rest.allSatisfy({ Byte.isSpace($0) || $0 == Byte.carriageReturn }) {
+                    definitionFence = nil
+                }
+            } else if mark == Byte.tilde || !rest.contains(Byte.backtick) {
+                // A backtick fence's info string has no backtick: "```a``` b" is inline code.
+                definitionFence = (mark, length)
+            }
         }
 
         private enum Marker {
@@ -378,21 +411,38 @@ public struct MarkdownDocument: Hashable, Sendable {
         private static let rawTags: [[UInt8]] = ["script", "pre", "style", "textarea"].map { Array($0.utf8) }
 
         /// Whether the line, past quote marks, indentation and a list item's marker, starts with
-        /// `[` and has `]:` after it.
-        private static func definesReference(in bytes: UnsafeBufferPointer<UInt8>, from start: Int, to end: Int) -> Bool {
+        /// `[` and has `]:` after it, or, once the line is `whole`, leaves that `[` open: a label
+        /// can wrap onto the next line (`[foo` then `bar]: …`). A line still being written isn't
+        /// judged on an open `[` yet, so a link on its way to `](…)` doesn't stop the cuts.
+        private static func definesReference(
+            in bytes: UnsafeBufferPointer<UInt8>, from start: Int, to end: Int, whole: Bool
+        ) -> Bool {
+            let index = contentStart(in: bytes, from: start, to: end)
+            guard index < end, bytes[index] == Byte.openBracket else { return false }
+            // A label ends at its first `]` that isn't escaped.
+            var open = true
+            var escaped = false
+            var close = index + 1
+            while close < end {
+                if bytes[close] == Byte.closeBracket {
+                    if close + 1 < end, bytes[close + 1] == Byte.colon { return true }
+                    if !escaped { open = false }
+                }
+                escaped = !escaped && bytes[close] == Byte.backslash
+                close += 1
+            }
+            return whole && open
+        }
+
+        /// Where the line's content starts, past quote marks, indentation and a list item's marker.
+        private static func contentStart(in bytes: UnsafeBufferPointer<UInt8>, from start: Int, to end: Int) -> Int {
             var index = start
             while index < end, Byte.isSpace(bytes[index]) || bytes[index] == Byte.greaterThan { index += 1 }
             if index < end, case .item = listMarker(in: bytes, at: index) {
                 while index < end, !Byte.isSpace(bytes[index]), bytes[index] != Byte.carriageReturn { index += 1 }
                 while index < end, Byte.isSpace(bytes[index]) { index += 1 }
             }
-            guard index < end, bytes[index] == Byte.openBracket else { return false }
-            var close = index + 1
-            while close + 1 < end {
-                if bytes[close] == Byte.closeBracket, bytes[close + 1] == Byte.colon { return true }
-                close += 1
-            }
-            return false
+            return index
         }
 
         /// The offset of the next newline from `start`, or the text's end.
@@ -432,8 +482,10 @@ private enum Byte {
     static let question = UInt8(ascii: "?")
     static let openBracket = UInt8(ascii: "[")
     static let closeBracket = UInt8(ascii: "]")
+    static let backslash = UInt8(ascii: "\\")
     static let underscore = UInt8(ascii: "_")
     static let tilde = UInt8(ascii: "~")
+    static let backtick = UInt8(ascii: "`")
 
     static func isSpace(_ byte: UInt8) -> Bool { byte == space || byte == tab }
 }
