@@ -60,3 +60,8 @@ e41538f Docs: a code comment in Projects says a click on a lane opens a chat and
 51df33e Chat: VoiceOver reads the quote limit note as one line, without an Info glyph
 f139707 Chat: on iPhone and iPad, words selected in a reply quote into the composer from Reply
 f139707 Chat: a quote set aside for an edit that finds the bar full shows the limit note
+8edd8e2 Onboarding: What's New opens once after each update, with the changes in every build since the last one you saw
+8edd8e2 Settings: Version History lists every build, newest first, under About on iPhone and iPad and General on the Mac
+8edd8e2 Mac: Hermes → What's New… opens Version History at the current build
+3672011 Chat: long replies with lists, quotes, tables and math stream without slowing down
+3672011 Chat: a long reply and its thinking stream with fewer redraws, so the chat stays smooth while Hermes writes
