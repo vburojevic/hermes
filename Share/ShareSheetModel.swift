@@ -92,8 +92,12 @@ final class ShareSheetModel {
         if selected == nil {
             selectedID = defaultDestination(for: loaded.requirements)?.id
         }
-        for photo in loaded.photos.prefix(4) {
-            thumbnails[photo.id] = ShareItemLoader.thumbnail(of: photo, shareID: shareID)
+        let photos = Array(loaded.photos.prefix(4)), shareID = shareID
+        Task { [weak self] in
+            for photo in photos {
+                guard let image = await ShareItemLoader.thumbnail(of: photo, shareID: shareID) else { continue }
+                self?.thumbnails[photo.id] = ShareImage(cgImage: image)
+            }
         }
     }
 

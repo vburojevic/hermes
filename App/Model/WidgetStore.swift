@@ -70,7 +70,27 @@ final class WidgetStore {
     init(gatewayID: UUID) {
         self.gatewayID = gatewayID
         mine = WidgetCache.loadMine(gateway: gatewayID)
-        views = WidgetCache.loadViews(gateway: gatewayID)
+        // Unsealing the saved view state reads the Keychain: off the main thread, after launch.
+        WidgetCache.loadViewsInBackground(gateway: gatewayID) { [weak self] saved in
+            Task { @MainActor in self?.restoreViews(saved) }
+        }
+    }
+
+    /// The saved view state is still being read in the background (`restoreViews`).
+    @ObservationIgnored private var viewsPending = true
+    /// Views forgotten before the saved ones were read, so they don't come back with them.
+    @ObservationIgnored private var forgottenEarly: Set<String> = []
+
+    /// What this run changed before the saved view state was read wins over it.
+    private func restoreViews(_ saved: [String: WidgetViewState]) {
+        guard viewsPending else { return }
+        viewsPending = false
+        let earlier = views
+        let restored = saved.filter { !forgottenEarly.contains($0.key) }.merging(earlier) { _, current in current }
+        forgottenEarly = []
+        guard restored != earlier else { return }
+        views = restored
+        if !earlier.isEmpty || restored.count != saved.count { WidgetCache.saveViews(views, gateway: gatewayID) }
     }
 
     // MARK: - Payloads
@@ -507,6 +527,8 @@ final class WidgetStore {
     /// A chat's cache was dropped: its widgets' view state goes with it.
     func forgetViews(_ ids: some Sequence<String>) {
         var changed = false
+        let ids = Array(ids)
+        if viewsPending { forgottenEarly.formUnion(ids) }
         for id in ids where views.removeValue(forKey: id) != nil { changed = true }
         if changed { WidgetCache.saveViews(views, gateway: gatewayID) }
     }
@@ -516,6 +538,7 @@ final class WidgetStore {
     }
 
     func tearDown() {
+        viewsPending = false
         bulkMarking?.cancel()
         bulkMarking = nil
         flushes.values.forEach { $0.cancel() }

@@ -64,47 +64,47 @@ public struct ServerSentEventParser: Sendable {
         return events
     }
 
+    /// Reads the finished line in place and empties it, keeping its storage for the next line: a
+    /// copy here cost an allocation per line of a long reply. Splitting on the colon byte matches
+    /// splitting the decoded text, since 0x3A never sits inside a multi-byte UTF-8 sequence.
     private mutating func endLine() -> ServerSentEvent? {
-        var bytes = line
-        line.removeAll(keepingCapacity: true)
+        defer { line.removeAll(keepingCapacity: true) }
+        var start = line.startIndex
         if isAtStreamStart {
             isAtStreamStart = false
-            if bytes.starts(with: [0xEF, 0xBB, 0xBF]) {
-                bytes.removeFirst(3)
+            if line.starts(with: [0xEF, 0xBB, 0xBF]) {
+                start += 3
             }
         }
+        let bytes = line[start...]
         if bytes.isEmpty {
             return dispatch()
         }
         if bytes.first == 0x3A { // ":" comment, e.g. keepalive
             return nil
         }
-        let text = String(decoding: bytes, as: UTF8.self)
-        let field: Substring
-        var value: Substring
-        if let colon = text.firstIndex(of: ":") {
-            field = text[..<colon]
-            value = text[text.index(after: colon)...]
-            if value.first == " " {
+        let field: ArraySlice<UInt8>
+        var value: ArraySlice<UInt8>
+        if let colon = bytes.firstIndex(of: 0x3A) {
+            field = bytes[..<colon]
+            value = bytes[(colon + 1)...]
+            if value.first == 0x20 {
                 value = value.dropFirst()
             }
         } else {
-            field = Substring(text)
-            value = ""
+            field = bytes
+            value = []
         }
-        switch field {
-        case "event":
-            eventType = String(value)
-        case "data":
-            dataLines.append(String(value))
-        case "id":
-            if !value.contains("\0") {
-                lastEventID = String(value)
+        if field.elementsEqual("event".utf8) {
+            eventType = String(decoding: value, as: UTF8.self)
+        } else if field.elementsEqual("data".utf8) {
+            dataLines.append(String(decoding: value, as: UTF8.self))
+        } else if field.elementsEqual("id".utf8) {
+            if !value.contains(0) {
+                lastEventID = String(decoding: value, as: UTF8.self)
             }
-        default:
-            // `retry` and unknown fields are irrelevant to a one-shot stream.
-            break
         }
+        // `retry` and unknown fields are irrelevant to a one-shot stream.
         return nil
     }
 

@@ -568,6 +568,45 @@ public struct BotStore: Sendable {
         return try secret(Secret.apiKey.account(for: bot.id))
     }
 
+    /// What a gateway's connections take from the Keychain, read together (`loadCredentials`).
+    public struct GatewayCredentials: Sendable {
+        public var apiKey: String?
+        /// Read only for a Bot with Bot Mode set up.
+        public var backendCredential: BackendCredential?
+        /// What its requests carry past its access gateway (`accessCredentials`).
+        public var access: GatewayAccessRegistry.Credentials?
+        /// The statuses the Keychain refused the key's or the sign-in's read with. Each is
+        /// remembered like a single read's (`refusedStatus`, `needsAnotherRead`).
+        public var refusals: [OSStatus] = []
+
+        /// None read: what a Bot whose addresses can't be checked yet starts with.
+        public init() {}
+    }
+
+    /// The key, the Bot Mode sign-in and the access gateway's credentials, for a launch: the
+    /// addresses are checked against the pin once, read now, rather than once per secret, and each
+    /// secret is then read as its own reader would. Throws what `check` throws, so a Bot whose
+    /// addresses moved or can't be confirmed gets none of them. Never cached: the next call checks
+    /// again.
+    public func loadCredentials(for bot: BotConfiguration) throws -> GatewayCredentials {
+        try check(bot)
+        var credentials = GatewayCredentials()
+        do {
+            credentials.apiKey = try secret(Secret.apiKey.account(for: bot.id))
+        } catch {
+            credentials.refusals.append(Self.status(of: error))
+        }
+        if bot.backend != nil {
+            do {
+                credentials.backendCredential = try storedBackendCredential(for: bot)
+            } catch {
+                credentials.refusals.append(Self.status(of: error))
+            }
+        }
+        credentials.access = checkedAccessCredentials(for: bot)
+        return credentials
+    }
+
     /// A secret's read, noting whether the Keychain refused it (`foundNone`).
     private func secret(_ account: String) throws -> String? {
         do {
@@ -599,7 +638,12 @@ public struct BotStore: Sendable {
     /// addresses it was saved for (`check`), like the key.
     public func accessSecret(for bot: BotConfiguration) throws -> String? {
         try check(bot)
-        return try secret("\(bot.id.uuidString).access")
+        return try storedAccessSecret(for: bot)
+    }
+
+    /// The readers below run after a `check` of `bot` alone.
+    private func storedAccessSecret(for bot: BotConfiguration) throws -> String? {
+        try secret("\(bot.id.uuidString).access")
     }
 
     /// Saves the secret, or removes it when nil or empty.
@@ -616,6 +660,10 @@ public struct BotStore: Sendable {
     /// a password until they run out.
     public func accessSession(for bot: BotConfiguration) throws -> AccessSession? {
         try check(bot)
+        return try storedAccessSession(for: bot)
+    }
+
+    private func storedAccessSession(for bot: BotConfiguration) throws -> AccessSession? {
         guard let text = try secret("\(bot.id.uuidString).access-session") else { return nil }
         return try? JSONDecoder().decode(AccessSession.self, from: Data(text.utf8))
     }
@@ -635,6 +683,10 @@ public struct BotStore: Sendable {
     /// none are saved.
     public func accessHeaders(for bot: BotConfiguration) throws -> [String: String] {
         try check(bot)
+        return try storedAccessHeaders(for: bot)
+    }
+
+    private func storedAccessHeaders(for bot: BotConfiguration) throws -> [String: String] {
         guard let text = try secret("\(bot.id.uuidString).access-headers") else { return [:] }
         return (try? JSONDecoder().decode([String: String].self, from: Data(text.utf8))) ?? [:]
     }
@@ -656,19 +708,26 @@ public struct BotStore: Sendable {
     /// of it is what says to sign in again (`AccessRefusal.signInExpired`). Extra headers go
     /// with any of them, or alone.
     public func accessCredentials(for bot: BotConfiguration) -> GatewayAccessRegistry.Credentials? {
+        guard bot.access != nil, (try? check(bot)) != nil else { return nil }
+        return checkedAccessCredentials(for: bot)
+    }
+
+    /// `accessCredentials` once `bot`'s addresses checked out: one check for all its secrets.
+    private func checkedAccessCredentials(for bot: BotConfiguration) -> GatewayAccessRegistry.Credentials? {
         guard let access = bot.access else { return nil }
         var token: GatewayAccessRegistry.Credentials?
         if access.method == .serviceToken, !access.clientID.isEmpty,
-           let secret = try? accessSecret(for: bot), !secret.isEmpty {
+           let secret = try? storedAccessSecret(for: bot), !secret.isEmpty {
             token = .serviceToken(access, secret: secret)
-        } else if access.method == .browserSignIn, let session = try? accessSession(for: bot), !session.cookies.isEmpty {
+        } else if access.method == .browserSignIn, let session = try? storedAccessSession(for: bot), !session.cookies.isEmpty {
             token = session.credentials
         }
-        if access.usesExtraHeaders, let values = try? accessHeaders(for: bot) {
+        if access.usesExtraHeaders, let values = try? storedAccessHeaders(for: bot) {
             let extra = GatewayAccessRegistry.Credentials.extraHeaders(access, values: values)
             if !extra.isEmpty { token = (token ?? .init(method: access.method)).adding(extraHeaders: extra) }
         }
-        guard let certificate = access.clientCertificate, let identity = try? clientIdentity(for: bot) else { return token }
+        guard let certificate = access.clientCertificate,
+              let identity = try? identities.identity(fingerprint: certificate.fingerprint) else { return token }
         return (token ?? .init(method: access.method)).presenting(identity, as: certificate)
     }
 
@@ -685,6 +744,10 @@ public struct BotStore: Sendable {
     /// addresses it was saved for (`check`).
     public func backendCredential(for bot: BotConfiguration) throws -> BackendCredential? {
         try check(bot)
+        return try storedBackendCredential(for: bot)
+    }
+
+    private func storedBackendCredential(for bot: BotConfiguration) throws -> BackendCredential? {
         guard let text = try secret(Secret.backendCredential.account(for: bot.id)) else { return nil }
         return try? JSONDecoder().decode(BackendCredential.self, from: Data(text.utf8))
     }

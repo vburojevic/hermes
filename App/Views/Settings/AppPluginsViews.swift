@@ -28,7 +28,10 @@ struct AppPluginsPresentation: ViewModifier {
         // Never during setup or the tour (no gateway yet), and never over another sheet: What's
         // New, or a call, which a sheet would close (`docs/voice.md` §4). The ask waits.
         guard app.setupGatewayID == nil, !app.isShowingWhatsNew, router?.sheet == nil, !TalkCenter.shared.isActive else { return nil }
-        return app.bots.lazy.compactMap { app.workspaces[$0.id] }.first { $0.plugins.isAsking }
+        // `values`, not each gateway by id: on the first frame that would build the gateways
+        // launch leaves waiting, and a waiting one has nothing to ask yet.
+        let built = app.workspaces.values
+        return app.bots.lazy.compactMap { bot in built.first { $0.id == bot.id } }.first { $0.plugins.isAsking }
     }
 
     func body(content: Content) -> some View {

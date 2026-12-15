@@ -124,7 +124,7 @@ actor SpeechInput {
     /// The transcriber for `configuration`, its model installed and its format settled, before
     /// the session switches to recording (the format can't be worked out against a route with
     /// no input). `progress` reports a download (0…1) when one is needed.
-    nonisolated static func prepare(_ configuration: Configuration, progress: @escaping @Sendable (Double) -> Void) async throws -> Prepared {
+    @concurrent nonisolated static func prepare(_ configuration: Configuration, progress: @escaping @Sendable (Double) -> Void) async throws -> Prepared {
         let (modules, locale) = try await modules(for: configuration, progress: progress)
         for attempt in 0..<4 {
             if let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) {
@@ -158,7 +158,7 @@ actor SpeechInput {
     }
 
     /// Like `prepare`, but only when the model is already on the device: nothing is downloaded.
-    nonisolated static func prepareIfInstalled(_ configuration: Configuration) async -> Prepared? {
+    @concurrent nonisolated static func prepareIfInstalled(_ configuration: Configuration) async -> Prepared? {
         guard let (modules, locale) = try? await modules(for: configuration, install: false, progress: { _ in }),
               let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) else { return nil }
         return Prepared(model: configuration.model, locale: locale, format: format)
@@ -196,7 +196,7 @@ actor SpeechInput {
 
     /// The words of a whole recording, on the device: for a voice message whose transcriber
     /// joined after it had started (the model was still getting ready).
-    nonisolated static func transcribe(file url: URL, configuration: Configuration) async throws -> String {
+    @concurrent nonisolated static func transcribe(file url: URL, configuration: Configuration) async throws -> String {
         let modules = try await modules(for: configuration, install: false, progress: { _ in }).modules
         let file = try AVAudioFile(forReading: url)
         let analyzer = SpeechAnalyzer(modules: modules)

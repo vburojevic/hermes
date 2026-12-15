@@ -7,7 +7,7 @@ import Network
 @MainActor
 final class RouteWatcher {
     /// There's no route because of a setting, not for want of a network.
-    enum Blocked: Equatable {
+    nonisolated enum Blocked: Equatable, Sendable {
         /// Mobile Data is off for this app (Settings → Hermes), and there's no Wi-Fi.
         case mobileDataOff
         /// Wi-Fi is off for this app (WLAN & Mobile Data, on some devices).
@@ -30,34 +30,25 @@ final class RouteWatcher {
     private(set) var vpnUp = false
     private var signature: String?
     private var settle: Task<Void, Never>?
-    private let monitor = NWPathMonitor()
+    private var isCancelled = false
     private let onChange: @MainActor (_ cameBack: Bool) -> Void
 
     /// - Parameter onChange: the route changed (`cameBack`: after there was none), 1.5 s after the
     ///   last report of a handover, which reports several states in a row.
-    init(label: String, onChange: @escaping @MainActor (_ cameBack: Bool) -> Void) {
+    init(onChange: @escaping @MainActor (_ cameBack: Bool) -> Void) {
         self.onChange = onChange
-        monitor.pathUpdateHandler = { [weak self] path in
-            // Only what changes the route: up or down, and which kinds of link carry it. iOS
-            // reports VPN tunnels (Tailscale, iCloud Private Relay) and interface reshuffles all
-            // the time; counting those as changes restarted connects until none could finish.
-            let kinds = [NWInterface.InterfaceType.wifi, .cellular, .wiredEthernet].filter { path.usesInterfaceType($0) }
-            let signature = path.status == .satisfied ? "up:" + kinds.map { "\($0)" }.joined(separator: ",") : "down"
-            let blocked: Blocked? = switch path.status == .satisfied ? nil : path.unsatisfiedReason {
-            case .cellularDenied?: .mobileDataOff
-            case .wifiDenied?: .wifiOff
-            default: nil
-            }
-            let isUp = path.status != .unsatisfied
-            let vpnUp = TailscaleInterface.isUp()
-            Task { @MainActor in self?.update(signature, isUp: isUp, vpnUp: vpnUp, blocked: blocked) }
-        }
-        monitor.start(queue: DispatchQueue(label: label, qos: .utility))
+        RouteMonitor.shared.add(self)
     }
 
     func cancel() {
-        monitor.cancel()
+        isCancelled = true
         settle?.cancel()
+        RouteMonitor.shared.remove(self)
+    }
+
+    fileprivate func receive(_ report: RouteMonitor.Report) {
+        guard !isCancelled else { return }
+        update(report.signature, isUp: report.isUp, vpnUp: report.vpnUp, blocked: report.blocked)
     }
 
     private func update(_ new: String, isUp: Bool, vpnUp: Bool, blocked: Blocked?) {
@@ -77,6 +68,87 @@ final class RouteWatcher {
             guard !Task.isCancelled else { return }
             self?.onChange(previous == "down")
         }
+    }
+}
+
+/// The one path monitor behind every `RouteWatcher`: each gateway, its roster and the pairing
+/// and editor screens used to run their own, and each report then read every interface's
+/// addresses again (`TailscaleInterface`). It runs while any watcher does.
+@MainActor
+private final class RouteMonitor {
+    static let shared = RouteMonitor()
+
+    struct Report: Sendable {
+        let signature: String
+        let isUp: Bool
+        let vpnUp: Bool
+        let blocked: RouteWatcher.Blocked?
+    }
+
+    private struct Weak {
+        weak var watcher: RouteWatcher?
+    }
+
+    private var watchers: [ObjectIdentifier: Weak] = [:]
+    private var monitor: NWPathMonitor?
+    private var last: Report?
+
+    func add(_ watcher: RouteWatcher) {
+        watchers[ObjectIdentifier(watcher)] = Weak(watcher: watcher)
+        // A watcher that joins later starts from the route as it is, as its first report.
+        if let last { watcher.receive(last) }
+        start()
+    }
+
+    func remove(_ watcher: RouteWatcher) {
+        watchers[ObjectIdentifier(watcher)] = nil
+        watchers = watchers.filter { $0.value.watcher != nil }
+        if watchers.isEmpty { stop() }
+    }
+
+    private func start() {
+        guard monitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { path in
+            let report = Self.report(path)
+            Task { @MainActor in RouteMonitor.shared.deliver(report) }
+        }
+        monitor.start(queue: DispatchQueue(label: "hermes.network", qos: .utility))
+        self.monitor = monitor
+    }
+
+    private func deliver(_ report: Report) {
+        guard monitor != nil else { return }
+        last = report
+        watchers = watchers.filter { $0.value.watcher != nil }
+        // Every watcher went away without `cancel` (a screen that closed): nothing listens.
+        guard !watchers.isEmpty else {
+            stop()
+            return
+        }
+        for entry in watchers.values { entry.watcher?.receive(report) }
+    }
+
+    private func stop() {
+        monitor?.cancel()
+        monitor = nil
+        last = nil
+    }
+
+    /// Only what changes the route: up or down, and which kinds of link carry it. iOS reports VPN
+    /// tunnels (Tailscale, iCloud Private Relay) and interface reshuffles all the time; counting
+    /// those as changes restarted connects until none could finish.
+    nonisolated private static func report(_ path: NWPath) -> Report {
+        let kinds = [NWInterface.InterfaceType.wifi, .cellular, .wiredEthernet].filter { path.usesInterfaceType($0) }
+        let signature = path.status == .satisfied ? "up:" + kinds.map { "\($0)" }.joined(separator: ",") : "down"
+        let blocked: RouteWatcher.Blocked? = switch path.status == .satisfied ? nil : path.unsatisfiedReason {
+        case .cellularDenied?: .mobileDataOff
+        case .wifiDenied?: .wifiOff
+        default: nil
+        }
+        // A tunnel alone isn't Tailscale: a Mac always has a few `utun`s. Only one holding a
+        // tailnet address counts (`TailscaleInterface`).
+        return Report(signature: signature, isUp: path.status != .unsatisfied, vpnUp: TailscaleInterface.isUp(), blocked: blocked)
     }
 }
 

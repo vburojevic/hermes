@@ -227,6 +227,8 @@ public actor GatewaySocket {
     private var readyContinuation: CheckedContinuation<Void, any Error>?
     private var isReady = false
     private var nextID = 0
+    /// One encoder for every frame this socket writes, rather than one made per call.
+    private let encoder = JSONEncoder()
     private var lastInbound = Date()
     /// The backend answers `gateway.ping` (it said `heartbeat` in `gateway.ready`).
     private var serverHeartbeat = false
@@ -415,7 +417,7 @@ public actor GatewaySocket {
         let frame: JSONValue = .object([
             "jsonrpc": .string("2.0"), "id": .string(id), "method": .string(method), "params": .object(params),
         ])
-        let text = String(decoding: try JSONEncoder().encode(frame), as: UTF8.self)
+        let text = String(decoding: try encoder.encode(frame), as: UTF8.self)
 
         let timeoutTask = Task { [weak self] in
             try? await Task.sleep(for: timeout)
@@ -459,7 +461,7 @@ public actor GatewaySocket {
 
     @discardableResult
     private func sendRaw(_ frame: JSONValue) async -> Bool {
-        guard let task, let data = try? JSONEncoder().encode(frame) else { return false }
+        guard let task, let data = try? encoder.encode(frame) else { return false }
         do {
             try await task.send(.string(String(decoding: data, as: UTF8.self)))
             return true

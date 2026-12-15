@@ -15,7 +15,7 @@ struct GetStartedCard: View {
     private typealias Item = WelcomeProgress.Item
 
     private var botCount: Int {
-        workspace.roster?.visibleBots.filter { !$0.isDefault }.count ?? 0
+        workspace.roster?.visibleBots.count { !$0.isDefault } ?? 0
     }
 
     private var hasBotMode: Bool { workspace.roster != nil }
@@ -26,30 +26,39 @@ struct GetStartedCard: View {
         progress.isDone(.cards) || (hasBotMode && !workspace.pluginHub.answers.isHidden(AppPlugin.widgets.name))
     }
 
-    private var items: [Item] { Item.allCases.filter { $0 != .cards || showsCards } }
-
     /// Done once the plugin is on, but not while its review is up: finishing the checklist hides
     /// this card, which would take the review's sheet with it mid-way.
     private func markCards() {
         if widgetsOn, !reviewingCards { progress.mark(.cards) }
     }
 
-    private var doneCount: Int { items.filter(progress.isDone).count }
-
     @State private var reviewingCards = false
 
     var body: some View {
+        // Worked out once per drawing: each row and the header asked again, and the card is
+        // drawn with the empty chat on launch.
+        let showsCards = showsCards
+        let total = Item.allCases.count - (showsCards ? 0 : 1)
+        let done = Item.allCases.count { ($0 != .cards || showsCards) && progress.isDone($0) }
+        let cards = showsCards ? AppPlugin.widgets.words.checklist(workspace.bot.name) : nil
         // Rows are spelled out, not a ForEach: the empty chat's ViewThatFits measures this card
         // while it's hidden, sometimes on SwiftUI's render thread, and a ForEach builds its rows
         // there, which traps (they belong to the main actor). Body itself always runs on main.
         VStack(spacing: 0) {
-            header
-            row(.connect)
-            row(.aboutYou)
-            row(.runCommand)
-            row(.meetBots)
-            row(.checkpoints)
-            if showsCards { row(.cards) }
+            header(done: done, total: total)
+            row(.connect, title: Self.connectTitle, detail: connectDetail)
+            row(.aboutYou, title: Self.aboutYouTitle,
+                detail: progress.isDone(.aboutYou) ? Self.aboutYouSaved : Self.aboutYouDetail)
+            row(.runCommand, title: Self.runCommandTitle, detail: Self.runCommandDetail)
+            if hasBotMode {
+                row(.meetBots, title: Self.meetBotsTitle, detail: botsDetail)
+            } else {
+                row(.meetBots, title: Self.startProjectTitle, detail: Self.startProjectDetail)
+            }
+            row(.checkpoints, title: Self.checkpointsTitle, detail: Self.checkpointsDetail)
+            if let cards {
+                row(.cards, title: cards.title, detail: progress.isDone(.cards) ? Self.cardsOn : cards.body)
+            }
         }
         .padding(.vertical, 6)
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -68,16 +77,16 @@ struct GetStartedCard: View {
         workspace.plugins.survey.map { AppPluginPresence($0.entries(for: .widgets)) } == .on
     }
 
-    private var header: some View {
+    private func header(done doneCount: Int, total: Int) -> some View {
         HStack(spacing: 10) {
             ZStack {
                 Circle()
                     .stroke(Theme.controlFill, lineWidth: 3)
                 Circle()
-                    .trim(from: 0, to: CGFloat(doneCount) / CGFloat(items.count))
+                    .trim(from: 0, to: CGFloat(doneCount) / CGFloat(total))
                     .stroke(Theme.ink, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
-                Text("\(doneCount)/\(items.count)")
+                Text("\(doneCount)/\(total)")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(Theme.primaryText)
                     .monospacedDigit()
@@ -110,46 +119,38 @@ struct GetStartedCard: View {
         .padding(.top, 6)
         .padding(.bottom, 2)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text("Get to know Hermes, \(doneCount) of \(items.count) done"))
+        .accessibilityLabel(Text("Get to know Hermes, \(doneCount) of \(total) done"))
     }
 
-    private func row(_ item: Item) -> some View {
-        ChecklistRow(title: title(item), detail: detail(item), isDone: progress.isDone(item)) {
+    private func row(_ item: Item, title: String, detail: String) -> some View {
+        ChecklistRow(title: title, detail: detail, isDone: progress.isDone(item)) {
             act(item)
         }
     }
 
-    private func title(_ item: Item) -> String {
-        switch item {
-        case .connect: String(localized: "Connect to your gateway")
-        case .aboutYou: String(localized: "Tell Hermes about you")
-        case .runCommand: String(localized: "Let Hermes run a command")
-        case .meetBots: hasBotMode ? String(localized: "Meet your Bots") : String(localized: "Start a project")
-        case .checkpoints: String(localized: "Turn on undo for files")
-        case .cards: AppPlugin.widgets.words.checklist(workspace.bot.name).title
-        }
+    private var connectDetail: String {
+        guard case .online(let number?) = workspace.connection else { return workspace.bot.name }
+        return "\(workspace.bot.name) · Hermes \(number)"
     }
 
-    private func detail(_ item: Item) -> String {
-        switch item {
-        case .connect:
-            var version: String?
-            if case .online(let number?) = workspace.connection { version = "Hermes \(number)" }
-            return [workspace.bot.name, version].compactMap { $0 }.joined(separator: " · ")
-        case .aboutYou:
-            return progress.isDone(.aboutYou) ? String(localized: "Saved to Memory") : String(localized: "So it can get to the point")
-        case .runCommand:
-            return String(localized: "It asks first, you approve: “\(Self.diskQuestion)”")
-        case .meetBots:
-            if !hasBotMode { return String(localized: "Group chats and folders Hermes works in") }
-            return botCount == 1 ? String(localized: "1 Bot is ready in Bot Mode") : String(localized: "\(botCount) Bots are ready in Bot Mode")
-        case .checkpoints:
-            return String(localized: "Checkpoints let you take back a turn")
-        case .cards:
-            return progress.isDone(.cards) ? String(localized: "On in Hermes and your Bots")
-                : AppPlugin.widgets.words.checklist(workspace.bot.name).body
-        }
+    private var botsDetail: String {
+        let count = botCount
+        return count == 1 ? String(localized: "1 Bot is ready in Bot Mode") : String(localized: "\(count) Bots are ready in Bot Mode")
     }
+
+    // The rows' fixed words, looked up once rather than on every drawing.
+    private static let connectTitle = String(localized: "Connect to your gateway")
+    private static let aboutYouTitle = String(localized: "Tell Hermes about you")
+    private static let aboutYouDetail = String(localized: "So it can get to the point")
+    private static let aboutYouSaved = String(localized: "Saved to Memory")
+    private static let runCommandTitle = String(localized: "Let Hermes run a command")
+    private static let runCommandDetail = String(localized: "It asks first, you approve: “\(diskQuestion)”")
+    private static let meetBotsTitle = String(localized: "Meet your Bots")
+    private static let startProjectTitle = String(localized: "Start a project")
+    private static let startProjectDetail = String(localized: "Group chats and folders Hermes works in")
+    private static let checkpointsTitle = String(localized: "Turn on undo for files")
+    private static let checkpointsDetail = String(localized: "Checkpoints let you take back a turn")
+    private static let cardsOn = String(localized: "On in Hermes and your Bots")
 
     static let diskQuestion = String(localized: "What’s using the disk?")
 

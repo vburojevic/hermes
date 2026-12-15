@@ -19,6 +19,8 @@ private final class FakeKeychain: Sendable {
 
     private struct State {
         var items: [String: Data] = [:]
+        /// Each item's protection class, as it was saved.
+        var classes: [String: String] = [:]
         var calls: [Call] = []
     }
 
@@ -33,6 +35,15 @@ private final class FakeKeychain: Sendable {
 
     var calls: [Call] { state.withLock { $0.calls } }
 
+    /// Puts an item in the data-protection keychain as an older build saved it, under `accessible`.
+    func seed(service: String, account: String, value: String, accessible: CFString) {
+        let key = "protected/\(service)/\(account)"
+        state.withLock {
+            $0.items[key] = Data(value.utf8)
+            $0.classes[key] = accessible as String
+        }
+    }
+
     /// The calls that would have reached the login keychain.
     var legacyCalls: [Call] { calls.filter { !$0.dataProtection } }
 
@@ -43,9 +54,11 @@ private final class FakeKeychain: Sendable {
             calls: KeychainStore.Calls(
                 copyMatching: { query in
                     let (status, key) = self.record(.read, query)
-                    guard status == errSecSuccess else { return (status, nil) }
-                    let data = self.state.withLock { $0.items[key] }
-                    return data.map { (errSecSuccess, $0) } ?? (errSecItemNotFound, nil)
+                    guard status == errSecSuccess else { return (status, KeychainStore.Found()) }
+                    let (data, accessible) = self.state.withLock { ($0.items[key], $0.classes[key]) }
+                    guard let data else { return (errSecItemNotFound, KeychainStore.Found()) }
+                    let returnsAttributes = query[kSecReturnAttributes as String] as? Bool ?? false
+                    return (errSecSuccess, KeychainStore.Found(data: data, accessible: returnsAttributes ? accessible : nil))
                 },
                 update: { query, attributes in
                     let (status, key) = self.record(.update, query)
@@ -53,13 +66,17 @@ private final class FakeKeychain: Sendable {
                     return self.state.withLock { state in
                         guard state.items[key] != nil else { return errSecItemNotFound }
                         if let data = attributes[kSecValueData as String] as? Data { state.items[key] = data }
+                        if let accessible = attributes[kSecAttrAccessible as String] as? String { state.classes[key] = accessible }
                         return errSecSuccess
                     }
                 },
                 add: { item in
                     let (status, key) = self.record(.add, item)
                     guard status == errSecSuccess else { return status }
-                    self.state.withLock { $0.items[key] = item[kSecValueData as String] as? Data }
+                    self.state.withLock {
+                        $0.items[key] = item[kSecValueData as String] as? Data
+                        $0.classes[key] = item[kSecAttrAccessible as String] as? String
+                    }
                     return errSecSuccess
                 },
                 delete: { query in
@@ -154,6 +171,39 @@ struct KeychainStoreTests {
             try locked.setString("other", for: "bot")
         }
         #expect(try keychain.store(service: service, fallback: .processMemory).string(for: "bot") == "key")
+    }
+
+    @Test func anItemAlreadyOnThisDeviceIsReadWithoutAWrite() throws {
+        let keychain = FakeKeychain(refuseDataProtection: false)
+        let store = keychain.store(service: service, fallback: .processMemory)
+        try store.setString("key", for: "bot")
+        let written = keychain.calls.count
+
+        #expect(try store.string(for: "bot") == "key")
+        #expect(try store.string(for: "bot") == "key")
+
+        #expect(Array(keychain.calls.dropFirst(written)) == [
+            FakeKeychain.Call(operation: .read, account: "bot", dataProtection: true),
+            FakeKeychain.Call(operation: .read, account: "bot", dataProtection: true),
+        ])
+    }
+
+    @Test func anItemSavedUnderAnotherClassMovesToThisDeviceOnce() throws {
+        let keychain = FakeKeychain(refuseDataProtection: false)
+        keychain.seed(service: service, account: "bot", value: "key", accessible: kSecAttrAccessibleAfterFirstUnlock)
+        let store = keychain.store(service: service, fallback: .processMemory)
+
+        #expect(try store.string(for: "bot") == "key")
+        #expect(try store.string(for: "bot") == "key")
+        #expect(try keychain.store(service: service, fallback: .processMemory).string(for: "bot") == "key")
+
+        typealias Call = FakeKeychain.Call
+        #expect(keychain.calls == [
+            Call(operation: .read, account: "bot", dataProtection: true),
+            Call(operation: .update, account: "bot", dataProtection: true),
+            Call(operation: .read, account: "bot", dataProtection: true),
+            Call(operation: .read, account: "bot", dataProtection: true),
+        ])
     }
 
     @Test func releaseBuildsStillFallBackToTheLoginKeychain() throws {

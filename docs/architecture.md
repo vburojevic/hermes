@@ -92,7 +92,9 @@ and other Bots' messages can all carry injected instructions, so:
   open only when the person says so;
 - HTML artifacts run with no network unless the person allows it;
 - a Bot's key and Bot Mode sign-in are read only for the addresses they were saved for, checked
-  against the Keychain at each read;
+  against the Keychain at each read. A launch reads a gateway's secrets together, behind one
+  check of its addresses (`BotStore.loadCredentials`); the check is never remembered past that
+  read;
 - keys live in the Keychain on this device only, never follow a redirect, and never reach a log;
 - every request and socket that carries a key, token or ticket to the gateway runs on a session
   with `SameOriginRedirects`, never `URLSession.shared`: a redirect to another host or port, or
@@ -152,3 +154,56 @@ that's open, and a tapped notification opens in place through `PushCenter`. On t
 and iPad Pro 13-inch simulators (iOS 27.2) and the iPhone Duo simulator (iOS 27.1), launching,
 coming back, opening a link and opening a notification each left one window, and the system logged
 no new scene request.
+
+## Keeping it fast
+
+What a person waits on (opening the app, a chat list, a long transcript, a streaming reply, a
+resize) stays off the main thread or does less of the same work. The rules the code keeps:
+
+- **Launch draws first and fills in after.** Only the gateway the window opens on is built
+  before the first frame; the others wait until it's drawn or until something asks for one by
+  id (`Workspaces`). Loops over every gateway before then (a window's first activation) see only
+  the built ones. Each reads its Keychain secrets in one go. Each gateway's saved chat list,
+  waiting chats and widgets are read off the main actor, started before its secrets so they're
+  usually there for the first frame; one that lands later fills in without animation, never
+  over a list the gateway has already sent, and joins a chat started meanwhile rather than
+  replacing it. Widget view state is read on the queue that saves it, so an early save waits
+  behind the read. Tips start 300 ms after the first frame. A Keychain
+  item is moved to this-device-only once, when its attributes say it isn't yet, so a read
+  doesn't also write. The chat measures its heights out of its state and redraws only when the
+  centred composer's lift or the top bar's edge moves (`ChatMetrics`).
+- **Work that takes long runs on the cooperative pool.** Reading caches from disk, building a
+  transcript, the last line of each chat, image normalizing and thumbnails, sent images, the share
+  inbox, Live Activity updates, opening a push and preparing speech recognition are
+  `@concurrent nonisolated` functions, so the main actor awaits them instead of running them
+  (the app targets default to the main actor, and a plain `nonisolated async` function would run
+  there too). They return `Sendable` values, `CGImage` rather than a platform image. What SwiftUI
+  may call off main (custom `Layout`s, `TextRenderer`s, `animatableData`, `ViewThatFits`
+  builders) stays `nonisolated`, and notification and URLSession callbacks keep their
+  completion-handler forms.
+- **Follow-ups write in order.** Each change to a chat's follow-ups is queued behind the last
+  write and written off the main actor; until it lands, reads see it from memory, so the list
+  never steps back. A write still running when the app quits can be lost.
+- **Bodies are read in chunks.** Turn events and media come through `ChunkedDownload`, a task
+  delegate that hands over the chunks URLSession receives; `URLSession.AsyncBytes` handed over
+  one byte per async step. Redirects still go to the session's delegate, so `SameOriginRedirects`
+  holds.
+- **Gateway timestamps are read by arithmetic** (`HermesDate`). The one shape gateways send is
+  parsed by hand; anything else goes through the formatters it always used, made once.
+- **Talk reads only what's new.** `SpokenStream` parses only the part of a reply still arriving
+  (`MarkdownDocument.Stream`) and shares one sentence tokenizer.
+- **Bot Mode events find their chat in one lookup.** `BotRoster` keeps the chats by the session
+  they show, rebuilt only when a chat opens or closes or a session id moves, and the socket
+  reuses one encoder.
+- **One network watcher.** Every `RouteWatcher` shares a single path monitor, which hands a late
+  watcher the last report at once. The VPN counts as up only when a utun interface has a tailnet
+  address (`TailscaleInterface`), so a Mac's idle utun interfaces never read as a VPN.
+- **Coming back reconnects once.** Several windows becoming active together run one activation
+  (250 ms apart at least). On return from the background or sleep, the pooled connections are
+  flushed first (`recycleConnections`), then the shown gateways fetch and the chats on screen
+  catch up, so none goes out on a connection that died in the background. A window becoming
+  active while the flush runs joins that return rather than cancelling it; only going back to the
+  background, or a newer return, makes the waiting one give up (`ActivationLedger`).
+- **Sizes move in steps but cut over exactly.** Views read their size through `LayoutBucket`, so
+  a resize redraws them every 16 or 32 pt but at once across any cutoff they compare
+  (`docs/chat.md` §3c).

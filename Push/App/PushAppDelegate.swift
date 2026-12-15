@@ -41,11 +41,15 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping @Sendable (UIBackgroundFetchResult) -> Void
     ) {
-        guard let notice = NotificationDelegate.notice(from: userInfo, isRemote: true) else {
+        guard let envelope = PushEnvelope(payload: userInfo[PushUserInfo.envelope]) else {
             completionHandler(.noData)
             return
         }
         Task { @MainActor in
+            guard let notice = await NotificationDelegate.remoteNotice(opening: envelope) else {
+                completionHandler(.noData)
+                return
+            }
             switch notice.kind {
             case .withdraw:
                 await PushCenter.shared.withdraw(notice)

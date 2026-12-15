@@ -468,24 +468,26 @@ public struct HermesClient: Sendable {
             let task = Task {
                 var answered = false
                 do {
-                    let (bytes, response) = try await Self.bytes(for: request, in: session)
+                    let download = try await Self.download(request, in: session)
+                    defer { download.cancel() }
                     answered = true
-                    guard let http = response as? HTTPURLResponse else {
+                    guard let http = download.response as? HTTPURLResponse else {
                         throw HermesError.invalidResponse("not HTTP")
                     }
                     guard (200..<300).contains(http.statusCode) else {
                         var body = Data()
-                        for try await byte in bytes {
-                            body.append(byte)
+                        for try await chunk in download.body {
+                            body.append(chunk)
                             if body.count > 64_000 { break }
                         }
-                        throw HermesError.from(http, body: body, url: request.url)
+                        throw HermesError.from(http, body: body.prefix(64_001), url: request.url)
                     }
                     var parser = ServerSentEventParser()
-                    for try await byte in bytes {
-                        guard let frame = parser.consume(byte) else { continue }
-                        for event in decode(frame) {
-                            continuation.yield(event)
+                    for try await chunk in download.body {
+                        for frame in parser.consume(chunk) {
+                            for event in decode(frame) {
+                                continuation.yield(event)
+                            }
                         }
                     }
                     continuation.finish()
@@ -502,13 +504,13 @@ public struct HermesClient: Sendable {
     }
 
     /// Opens a stream, once more on a fresh connection if a read lost its pooled one (`load`).
-    private static func bytes(for request: URLRequest, in session: URLSession) async throws -> (URLSession.AsyncBytes, URLResponse) {
+    private static func download(_ request: URLRequest, in session: URLSession) async throws -> ChunkedDownload {
         do {
-            return try await session.bytes(for: request)
+            return try await ChunkedDownload.open(request, in: session)
         } catch let error as URLError {
             guard let pause = retryPause(after: error, for: request) else { throw error }
             try await Task.sleep(for: pause)
-            return try await session.bytes(for: request)
+            return try await ChunkedDownload.open(request, in: session)
         }
     }
 

@@ -37,9 +37,10 @@ import HermesPush
 /// notification page does once confirmed, `setup gateway <name>` what Set Up… on its row does, and
 /// `checkagain gateway <name>` what Check Again on its row does, for a gateway on this Mac only;
 /// `push` logs each gateway's notification state, the badge's count and the Dock's label;
-/// `shares` publishes the Share menu's destinations and stages the shares waiting for Hermes. `look
-/// light|dark|system` sets the app's appearance for the run, without touching the Appearance
-/// setting; `light+contrast` and `dark+contrast` add Increase Contrast. Each step logs
+/// `send <text>` sends that text in the open chat, and `runtime` logs its session on the backend
+/// socket. `shares` publishes the Share menu's destinations and stages the shares waiting for
+/// Hermes. `look light|dark|system` sets the app's appearance for the run, without touching the
+/// Appearance setting; `light+contrast` and `dark+contrast` add Increase Contrast. Each step logs
 /// `HERMES_MAC_DRIVE` with its result and the Settings window's title, which is the page it shows,
 /// to `-HERMES_MAC_DRIVE_LOG <file>` too when it's given.
 ///
@@ -167,6 +168,18 @@ enum MacDebugDriver {
                 result = checkAgain(argument, in: app)
             case "push":
                 result = pushState(in: app)
+            case "send":
+                // Types the text into the open chat and sends it, as Return would.
+                if let conversation = workspace()?.currentConversation {
+                    conversation.draft = argument
+                    conversation.send()
+                    result = "sent"
+                } else {
+                    result = "no workspace"
+                }
+            case "runtime":
+                // The open chat's session on the backend socket, which a resume can move.
+                result = workspace()?.currentConversation.runtimeSessionID ?? "none"
             case "shares":
                 // What Hermes does with the Share menu's folder as it resigns and becomes active:
                 // publishes the destinations, then stages any share waiting there (composer.md §8.6).

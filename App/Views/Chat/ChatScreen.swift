@@ -23,15 +23,11 @@ struct ChatScreen: View {
     @Environment(\.windowIsNarrow) private var windowIsNarrow
     /// The sidebar is over the chat: the centered title steps aside so it never draws on the glass.
     @Environment(\.sidebarShowsOverChat) private var sidebarShowsOverChat
-    // Heights for lifting the composer to the middle of an empty chat. Content plus bar is the
-    // same however high the composer sits, so the lift never feeds back into itself.
-    @State private var contentHeight: CGFloat = 0
-    @State private var barHeight: CGFloat = 0
-    @State private var composerHeight: CGFloat = 0
-    @State private var chipsHeight: CGFloat = 0
-    @State private var lift: CGFloat = 0
-    /// Where the top bar (and any banner under it) ends: menus above the composer stop there.
-    @State private var ceiling: CGFloat?
+    /// The centred composer's lift and where the top bar ends, in one value (`ChatMetrics`).
+    @State private var metrics = ChatMetrics()
+    /// The heights the lift is worked out from, kept out of the view's state so measuring them
+    /// redraws nothing.
+    @State private var heights = ChatHeights()
     @State private var showsPermissions = false
     /// The card stepped aside for the dock (`docksWhileTyping`), changed with an animation.
     @State private var docksRequest = false
@@ -45,6 +41,10 @@ struct ChatScreen: View {
     @State private var dockScrolledByPerson = false
     /// The chat with its inspector, for choosing where the Team opens.
     @State private var screenSize: CGSize = .zero
+    #if os(iOS)
+    /// The chat's exact size, kept out of the view's state so measuring it redraws nothing.
+    @State private var measured = MeasuredSize()
+    #endif
     /// Whether the chat's bar runs down the side, on the iPhone Duo (`docs/chat.md` §4).
     @State private var barIsVertical = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -127,7 +127,7 @@ struct ChatScreen: View {
     var body: some View {
         ZStack {
             Theme.canvas.ignoresSafeArea()
-            CeilingMarker(ceiling: $ceiling)
+            CeilingMarker(ceiling: $metrics.ceiling)
                 // Here rather than on the screen's long modifier chain, which is at the type
                 // checker's limit.
                 .modifier(ComposerFocusRequest(workspace: workspace, conversation: conversation, isActive: isActive, focused: $composerFocused))
@@ -160,12 +160,12 @@ struct ChatScreen: View {
         .animation(reduceMotion ? .easeOut(duration: 0.2) : .snappy(duration: 0.3), value: botCardsPanelIsOpen)
         #endif
         // Whole points: a fraction from an animating column is no reason to redraw.
-        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { contentHeight = $0; refitLift() }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { heights.content = $0; refitLift() }
         // Clear of the iPhone Duo's fold: in book the composer moves into one half, in tabletop
         // it stays below the fold (`docs/chat.md` §5).
-        .bottomBarClearOfFold(ceiling: ceiling) {
+        .bottomBarClearOfFold(ceiling: metrics.ceiling) {
             bottomBar
-                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { barHeight = $0; refitLift() }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { heights.bar = $0; refitLift() }
                 #if !os(macOS)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { barTop = $0 }
                 #endif
@@ -215,11 +215,7 @@ struct ChatScreen: View {
             if focused { closeBotCardsPanel() }
         }
         #if os(macOS)
-        // Behind another route the window's toolbar is that route's alone.
-        .toolbar {
-            if isActive { toolbar }
-        }
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .modifier(ChatToolbar(isActive: isActive, items: toolbar))
         #endif
         .environment(\.helperNavigator, helperNavigator)
         .environment(\.chatInspector, ChatInspector(conversation: conversation))
@@ -237,26 +233,13 @@ struct ChatScreen: View {
         #if os(iOS)
         // Outside the inspector column: inside it, iPad drops the chat's toolbar (model picker,
         // New Chat) even while the inspector is closed.
-        .toolbar { toolbar }
+        .modifier(ChatToolbar(isActive: true, items: toolbar))
         .readsVerticalBar($barIsVertical)
         #endif
         // Review, Undo, the timeline and the off state (`docs/checkpoints.md`).
         .modifier(CheckpointSheets(model: conversation.checkpoints))
         .modifier(ChatInspectorHooks(conversation: conversation, usesPanel: usesInspectorPanel))
-        // Hermes asks before switching to an expensive model (`config.set` → `confirm_required`).
-        .alert(
-            String(localized: "Switch to \(ModelNames.display(conversation.modelConfirmation?.selection.model ?? ""))?"),
-            isPresented: Binding(get: { conversation.modelConfirmation != nil }, set: { if !$0 { conversation.modelConfirmation = nil } }),
-            presenting: conversation.modelConfirmation
-        ) { confirmation in
-            Button(String(localized: "Switch")) { conversation.confirmModel(confirmation) }
-            Button(String(localized: "Keep Current Model"), role: .cancel) {}
-        } message: { confirmation in
-            Text(confirmation.message.isEmpty ? String(localized: "Hermes asks before switching to this model.") : confirmation.message)
-        }
-        // /restart while replies run on the gateway asks first (`alertRestartRunning`).
-        .restartWarning($conversation.pendingRestart)
-        .modifier(StartFreshAlerts(roster: roster, botName: conversation.botName, botTitle: conversation.botName.flatMap(conversation.botTitle)))
+        .modifier(ChatAlerts(conversation: conversation, roster: roster))
         #if os(macOS)
         // The Mac reads the chat's size only at the cards' breakpoints (`BotCardsPlacement`), so
         // it keeps just those: the exact size changed on every frame of a sidebar or Inspector
@@ -265,7 +248,14 @@ struct ChatScreen: View {
             LayoutBucket.breakpoint($0.size.width, among: [824, 948])
         } action: { screenSize = CGSize(width: $0, height: 0) }
         #else
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { screenSize = $0 }
+        // The chat reads its size against the cards' breakpoints, the window's cutoff and whether
+        // the window is wider than the chat is tall, so it moves in 16 pt steps but at once across
+        // any of them: every point of a resize or a keyboard's slide redrew the whole chat.
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            measured.size = size
+            showSize(size)
+        }
+        .onChange(of: windowWidth) { showSize(measured.size) }
         #endif
         // Steer from the inspector: the chat's composer takes the note.
         .onChange(of: conversation.helperSteerTarget) { _, target in
@@ -407,7 +397,7 @@ struct ChatScreen: View {
     /// taller than that and pushed the composer off the screen, so past it the card scrolls
     /// (`docs/quick-actions.md` §1).
     private var dockRoom: CGFloat {
-        guard let ceiling, let dockBottom, dockBottom > ceiling else { return .infinity }
+        guard let ceiling = metrics.ceiling, let dockBottom, dockBottom > ceiling else { return .infinity }
         return max(160, dockBottom - ceiling - 12)
     }
 
@@ -610,16 +600,8 @@ struct ChatScreen: View {
     }
 
     private func updateLift() {
-        let target: CGFloat
-        if centersComposer, contentHeight > 0, barHeight > 0 {
-            let total = contentHeight + barHeight
-            let bottomPadding: CGFloat = isWide ? 14 : 6
-            let fromBottom = total * 0.5 - composerHeight / 2 - chipsHeight - bottomPadding
-            target = max(0, min(fromBottom, total - composerHeight - chipsHeight - 220))
-        } else {
-            target = 0
-        }
-        if abs(target - lift) > 0.5 { lift = target }
+        let target = centersComposer ? heights.lift(isWide: isWide) : 0
+        if target != metrics.lift { metrics.lift = target }
     }
 
     @ViewBuilder
@@ -670,11 +652,11 @@ struct ChatScreen: View {
                     }
                     ComposerView(conversation: conversation, workspace: workspace, focused: $composerFocused, onVoiceMode: voiceModeAction)
                         .glassEffectID("composer", in: bottomGlass)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { heights.composer = $0 }
                     if centersComposer, !startsInProject {
                         centredChips
                             .padding(.top, 6)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height + 16 } action: { chipsHeight = $0 }
+                            .onGeometryChange(for: CGFloat.self) { ($0.size.height + 16).rounded() } action: { heights.chips = $0 }
                             .transition(ComposerView.rowAppears)
                     }
                 }
@@ -682,7 +664,7 @@ struct ChatScreen: View {
         }
         .frame(maxWidth: Theme.readableWidth + 40)
         .padding(.horizontal, isWide ? 20 : 10)
-        .padding(.bottom, (isWide ? 14 : 6) + lift)
+        .padding(.bottom, (isWide ? 14 : 6) + metrics.lift)
     }
 
     // MARK: Toolbar
@@ -791,6 +773,16 @@ struct ChatScreen: View {
         guard roster != nil, let name = conversation.botName else { return nil }
         return workspace.botCards(for: name)
     }
+
+    #if os(iOS)
+    private func showSize(_ size: CGSize) {
+        let moves = LayoutBucket.moves(
+            screenSize, to: size, step: 16, widthMarks: [WindowLayout.sidebarCutoff, 824, 948],
+            comparedWidth: windowWidth > 0 ? windowWidth : nil
+        )
+        if moves { screenSize = size }
+    }
+    #endif
 
     private var botCardsPlacement: BotCardsPlacement {
         BotCardsPlacement.resolve(
@@ -1213,6 +1205,50 @@ struct ConnectionBanner: View {
 
 /// Where helpers show (`docs/helpers.md` §3) outside the Inspector: on iPhone the Team page and a
 /// helper push onto the chat's stack. The Team tab is the Inspector's (`InspectorPresentation`).
+/// The chat's toolbar. On the Mac it steps out behind another route, so the window's toolbar is
+/// that route's alone. Its own modifier, so the screen's chain stays within the type checker's
+/// reach and SwiftUI can compare it on its own.
+private struct ChatToolbar<Items: ToolbarContent>: ViewModifier {
+    let isActive: Bool
+    let items: Items
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content
+            .toolbar {
+                if isActive { items }
+            }
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        #else
+        content.toolbar { items }
+        #endif
+    }
+}
+
+/// What the chat asks before it acts.
+private struct ChatAlerts: ViewModifier {
+    @Bindable var conversation: ConversationModel
+    let roster: BotRoster?
+
+    func body(content: Content) -> some View {
+        content
+            // Hermes asks before switching to an expensive model (`config.set` → `confirm_required`).
+            .alert(
+                String(localized: "Switch to \(ModelNames.display(conversation.modelConfirmation?.selection.model ?? ""))?"),
+                isPresented: Binding(get: { conversation.modelConfirmation != nil }, set: { if !$0 { conversation.modelConfirmation = nil } }),
+                presenting: conversation.modelConfirmation
+            ) { confirmation in
+                Button(String(localized: "Switch")) { conversation.confirmModel(confirmation) }
+                Button(String(localized: "Keep Current Model"), role: .cancel) {}
+            } message: { confirmation in
+                Text(confirmation.message.isEmpty ? String(localized: "Hermes asks before switching to this model.") : confirmation.message)
+            }
+            // /restart while replies run on the gateway asks first (`alertRestartRunning`).
+            .restartWarning($conversation.pendingRestart)
+            .modifier(StartFreshAlerts(roster: roster, botName: conversation.botName, botTitle: conversation.botName.flatMap(conversation.botTitle)))
+    }
+}
+
 private struct HelperPresentation: ViewModifier {
     let conversation: ConversationModel
     let workspace: BotWorkspace
@@ -1289,5 +1325,41 @@ private struct ChatInspectorHooks: ViewModifier {
             get: { conversation.shownInspector?.changesSheet },
             set: { conversation.inspectorIfLoaded?.changesSheet = $0 }
         )
+    }
+}
+
+#if os(iOS)
+/// A size measured but not shown: a class, so writing it doesn't redraw the view holding it.
+private final class MeasuredSize {
+    var size = CGSize.zero
+}
+#endif
+
+/// What the chat shows from its measurements: how far the centred composer is raised in an empty
+/// chat, and where the top bar (and any banner under it) ends, which menus above the composer
+/// stop at. One value in whole points, written only when it changes: a launch measured four
+/// heights, a lift and a ceiling as separate state, and each redrew the whole screen.
+struct ChatMetrics: Equatable {
+    var lift: CGFloat = 0
+    var ceiling: CGFloat?
+}
+
+/// The heights the centred composer's lift is worked out from, in whole points. Content plus bar
+/// is the same however high the composer sits, so the lift never feeds back into itself. A class,
+/// so writing a height redraws nothing; only a changed lift does.
+private final class ChatHeights {
+    var content: CGFloat = 0
+    var bar: CGFloat = 0
+    var composer: CGFloat = 0
+    var chips: CGFloat = 0
+
+    /// Raises the composer so it sits a little above the middle of the chat, leaving room above
+    /// it for the greeting.
+    func lift(isWide: Bool) -> CGFloat {
+        guard content > 0, bar > 0 else { return 0 }
+        let total = content + bar
+        let bottomPadding: CGFloat = isWide ? 14 : 6
+        let fromBottom = total * 0.5 - composer / 2 - chips - bottomPadding
+        return max(0, min(fromBottom, total - composer - chips - 220)).rounded()
     }
 }

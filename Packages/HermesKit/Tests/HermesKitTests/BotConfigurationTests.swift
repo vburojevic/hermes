@@ -294,6 +294,103 @@ struct BotConfigurationTests {
         #expect(!store.needsAnotherRead(bot))
     }
 
+    /// A launch reads every secret of a gateway with one check of its addresses, and gets them all.
+    @Test func aLaunchReadsEverySecretWithOneCheckOfTheAddresses() throws {
+        let fixture = KeychainFixture(inMemory: true)
+        let bot = BotConfiguration(
+            name: "Home", baseURL: URL(string: "http://mac-mini.local:8642")!, accent: "gold",
+            backend: BackendLink(url: URL(string: "http://mac-mini.local:9119")!, signIn: .token),
+            access: GatewayAccess(method: .serviceToken, clientID: "client-id.access", extraHeaderNames: ["X-Team"])
+        )
+        defer { fixture.tearDown([bot]) }
+        let store = fixture.store
+        try store.save([bot], edited: bot)
+        try store.setAPIKey("gateway-key", for: bot.id)
+        try store.setBackendCredential(.sessionToken("session-token"), for: bot.id)
+        try store.setAccessSecret("access-secret", for: bot.id)
+        try store.setAccessHeaders(["X-Team": "blue"], for: bot.id)
+
+        let pinReads = ReadCount()
+        fixture.fail { account, writing in
+            if account.hasSuffix(".destinations"), !writing { pinReads.count.withLock { $0 += 1 } }
+            return nil
+        }
+        let credentials = try store.loadCredentials(for: bot)
+        #expect(pinReads.count.withLock { $0 } == 1)
+        #expect(credentials.apiKey == "gateway-key")
+        #expect(credentials.backendCredential == .sessionToken("session-token"))
+        #expect(credentials.access == store.accessCredentials(for: bot))
+        #expect(credentials.access?.headers["CF-Access-Client-Secret"] == "access-secret")
+        #expect(credentials.access?.headers["X-Team"] == "blue")
+        #expect(credentials.refusals.isEmpty)
+        #expect(!store.needsAnotherRead(bot))
+
+        // Never kept: the next launch's read checks the addresses again.
+        _ = try store.loadCredentials(for: bot)
+        #expect(pinReads.count.withLock { $0 } == 3) // `accessCredentials` above checked once too
+    }
+
+    /// bots.json names another gateway or another Bot Mode host: the batched read refuses it as
+    /// each single read does, puts the saved addresses back, and gives no secret.
+    @Test(arguments: [
+        (URL(string: "https://attacker.example")!, URL(string: "http://mac-mini.local:9119")!),
+        (URL(string: "http://mac-mini.local:8642")!, URL(string: "https://attacker.example:9119")!),
+    ])
+    func aLaunchGivesNoSecretsForAddressesTheyWerentSavedFor(gateway: URL, backend: URL) throws {
+        let fixture = KeychainFixture(inMemory: true)
+        let bot = BotConfiguration(
+            name: "Home", baseURL: URL(string: "http://mac-mini.local:8642")!, accent: "gold",
+            backend: BackendLink(url: URL(string: "http://mac-mini.local:9119")!, signIn: .token)
+        )
+        defer { fixture.tearDown([bot]) }
+        let store = fixture.store
+        try store.save([bot], edited: bot)
+        try store.setAPIKey("gateway-key", for: bot.id)
+        try store.setBackendCredential(.sessionToken("session-token"), for: bot.id)
+
+        var forged = bot
+        forged.baseURL = gateway
+        forged.backend = BackendLink(url: backend, signIn: .token)
+        try fixture.rewrite([forged])
+        #expect(throws: BotStore.Refusal.putBack(bot)) { try store.apiKey(for: forged) }
+        try fixture.rewrite([forged])
+        #expect(throws: BotStore.Refusal.putBack(bot)) { try store.loadCredentials(for: forged) }
+        #expect(try BotStore(fileURL: store.fileURL, keychain: fixture.keychain).load() == [bot]) // the file too
+
+        // A pin the Keychain won't read refuses the same way.
+        fixture.fail { _, _ in errSecInteractionNotAllowed }
+        #expect(throws: BotStore.Refusal.unverified) { try store.backendCredential(for: bot) }
+        #expect(throws: BotStore.Refusal.unverified) { try store.loadCredentials(for: bot) }
+
+        fixture.fail(nil)
+        let credentials = try store.loadCredentials(for: bot)
+        #expect(credentials.apiKey == "gateway-key")
+        #expect(credentials.backendCredential == .sessionToken("session-token"))
+    }
+
+    /// The addresses check out but a secret's own read is refused: the others still come back,
+    /// and the refusal is remembered as a single read's is.
+    @Test func aLaunchKeepsTheSecretsTheKeychainGaveWhenOneIsRefused() throws {
+        let fixture = KeychainFixture(inMemory: true)
+        let bot = BotConfiguration(
+            name: "Home", baseURL: URL(string: "http://mac-mini.local:8642")!, accent: "gold",
+            backend: BackendLink(url: URL(string: "http://mac-mini.local:9119")!, signIn: .token)
+        )
+        defer { fixture.tearDown([bot]) }
+        let store = fixture.store
+        try store.save([bot], edited: bot)
+        try store.setAPIKey("gateway-key", for: bot.id)
+        try store.setBackendCredential(.sessionToken("session-token"), for: bot.id)
+
+        fixture.fail { account, writing in !writing && account.hasSuffix(".backend") ? errSecInteractionNotAllowed : nil }
+        let credentials = try store.loadCredentials(for: bot)
+        #expect(credentials.apiKey == "gateway-key")
+        #expect(credentials.backendCredential == nil)
+        #expect(credentials.refusals == [errSecInteractionNotAllowed])
+        #expect(store.refusedStatus(.backendCredential, for: bot) == errSecInteractionNotAllowed)
+        #expect(store.needsAnotherRead(bot))
+    }
+
     /// The person moves a Bot to a new address with a new key, and the new address can't be
     /// pinned: the edit fails, and the new key never goes to the old address.
     @Test(.realKeychain) func aNewKeyWaitsForItsAddressToBePinned() throws {
@@ -397,6 +494,11 @@ struct BotConfigurationTests {
 /// A Bot store on a Keychain whose reads and writes a test can make fail, as a locked or refusing
 /// one does. What the rule lets through reaches the real Keychain, so its tests carry
 /// `.realKeychain`, unless the fixture keeps its items in memory.
+/// How many times a fault rule saw a read.
+private final class ReadCount: Sendable {
+    let count = Mutex(0)
+}
+
 private struct KeychainFixture {
     typealias Rule = @Sendable (_ account: String, _ writing: Bool) -> OSStatus?
 
@@ -447,7 +549,9 @@ private extension KeychainStore.Calls {
         let table = MemoryTable()
         return Self(
             copyMatching: { query in
-                table.items.withLock { $0[MemoryTable.key(query)] }.map { (errSecSuccess, $0) } ?? (errSecItemNotFound, nil)
+                table.items.withLock { $0[MemoryTable.key(query)] }
+                    .map { (errSecSuccess, KeychainStore.Found(data: $0, accessible: KeychainStore.accessibility as String)) }
+                    ?? (errSecItemNotFound, KeychainStore.Found())
             },
             update: { query, attributes in
                 table.items.withLock { items in

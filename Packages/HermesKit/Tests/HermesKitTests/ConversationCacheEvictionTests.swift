@@ -85,6 +85,33 @@ struct ConversationCacheEvictionTests {
         #expect(LayoutBucket.rounded(.infinity, step: 32) == .infinity)
     }
 
+    @Test func aWidthMovesInStepsButNeverMissesAMark() {
+        #expect(!LayoutBucket.moves(1000, to: 1000, step: 16))
+        #expect(!LayoutBucket.moves(1000, to: 1015.5, step: 16))
+        #expect(LayoutBucket.moves(1000, to: 1016, step: 16))
+        #expect(LayoutBucket.moves(1000, to: 984, step: 16))
+        // The first reading and a width that goes away always count.
+        #expect(LayoutBucket.moves(0, to: 3, step: 16))
+        #expect(LayoutBucket.moves(3, to: 0, step: 16))
+        // One point across the sidebar's cutoff, either way, is taken at once.
+        #expect(LayoutBucket.moves(699, to: 700, step: 16, marks: [700]))
+        #expect(LayoutBucket.moves(700, to: 699.5, step: 16, marks: [700]))
+        #expect(!LayoutBucket.moves(700, to: 710, step: 16, marks: [700]))
+        #expect(!LayoutBucket.moves(690, to: 699, step: 16, marks: [700, 824]))
+    }
+
+    @Test func aSizeMovesWhenItTurns() {
+        let landscape = CGSize(width: 1000, height: 995)
+        #expect(!LayoutBucket.moves(landscape, to: CGSize(width: 1001, height: 999), step: 16))
+        #expect(LayoutBucket.moves(landscape, to: CGSize(width: 1001, height: 1001), step: 16))
+        #expect(LayoutBucket.moves(landscape, to: CGSize(width: 1000, height: 1011), step: 16))
+        // Turned against the window's width, not the view's own.
+        let chat = CGSize(width: 700, height: 900)
+        #expect(!LayoutBucket.moves(chat, to: CGSize(width: 700, height: 905), step: 16, comparedWidth: 910))
+        #expect(LayoutBucket.moves(chat, to: CGSize(width: 700, height: 911), step: 16, comparedWidth: 910))
+        #expect(LayoutBucket.moves(chat, to: CGSize(width: 701, height: 900), step: 16, widthMarks: [701]))
+    }
+
     @Test func aReplyLaysOutAtOnceTheFirstTimeAndAfterAPause() {
         #expect(ReplyRelayout.decide(laidOut: nil, width: 600, inLiveResize: true, sinceLayout: 0) == .now)
         #expect(ReplyRelayout.decide(laidOut: 600, width: 620, inLiveResize: false, sinceLayout: 1) == .now)

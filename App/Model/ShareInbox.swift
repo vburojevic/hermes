@@ -126,8 +126,12 @@ final class ShareInbox {
     /// to Hermes on Open in Hermes) and any pending "Send to Bot" shortcut request.
     func drainPending(in app: AppModel) {
         self.app = app
-        for share in store.pendingShares() {
-            deliver(id: share.id, in: app)
+        // Listing the App Group's folder and reading each manifest is file I/O, and this runs
+        // every time Hermes comes to the front: done off the main actor.
+        let store = store
+        Task { [weak self] in
+            let shares = await Self.pendingShares(in: store)
+            for share in shares { self?.deliver(id: share.id, in: app) }
         }
         if let shortcut = pendingShortcut {
             pendingShortcut = nil
@@ -202,17 +206,25 @@ final class ShareInbox {
         workspace.currentConversation.receiveShared(text: share.composedText, images: loaded.images, files: loaded.files)
     }
 
+    @concurrent
+    private nonisolated static func pendingShares(in store: ShareStore) async -> [StagedShare] {
+        store.pendingShares()
+    }
+
+    @concurrent
+    private nonisolated static func read(_ items: [(StagedShareAttachment, URL)]) async -> [(StagedShareAttachment, Data)] {
+        items.compactMap { attachment, url in
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return (attachment, data)
+        }
+    }
+
     private func loadAttachments(for share: StagedShare) async -> (images: [ImageAttachment], files: [FileAttachment]) {
         let items: [(StagedShareAttachment, URL)] = share.attachments.compactMap { attachment in
             guard let url = store.attachmentURL(for: attachment, shareID: share.id) else { return nil }
             return (attachment, url)
         }
-        let rawData: [(StagedShareAttachment, Data)] = await Task.detached(priority: .userInitiated) {
-            items.compactMap { attachment, url in
-                guard let data = try? Data(contentsOf: url) else { return nil }
-                return (attachment, data)
-            }
-        }.value
+        let rawData = await Self.read(items)
 
         var images: [ImageAttachment] = []
         var files: [FileAttachment] = []
