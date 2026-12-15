@@ -127,6 +127,8 @@ enum MacDebugDriver {
                     let shown = window.occlusionState.contains(.visible) ? "visible" : "covered"
                     return "\(shown), \(window.isOnActiveSpace ? "this Space" : "another Space"), \(NSApp.isActive ? "app active" : "app behind")"
                 } ?? "no chats window"
+            case "selection":
+                result = selectionState(in: workspace())
             case "mode":
                 result = mode(argument, in: workspace())
             case "scroll":
@@ -345,6 +347,15 @@ enum MacDebugDriver {
         }
         workspace.sidebarMode = .bots
         return "selected"
+    }
+
+    /// `selection`: the selected row, its place in the sidebar's order and whether its row reads
+    /// as lit, so a run can tell a selection that moved from a row that didn't redraw.
+    private static func selectionState(in workspace: BotWorkspace?) -> String {
+        guard let workspace else { return "no workspace" }
+        let item = workspace.selection
+        let index = item.flatMap { workspace.sidebarOrder.firstIndex(of: $0) }
+        return "\(item.map { "\($0)" } ?? "none") · row \(index.map(String.init) ?? "not listed") of \(workspace.sidebarOrder.count) · lit \(workspace.selected.isSelected(item))"
     }
 
     private static func mode(_ name: String, in workspace: BotWorkspace?) -> String {

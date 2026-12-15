@@ -29,6 +29,9 @@ final class ProjectsModel {
     private(set) var isAvailable = false
     private(set) var hasLoaded = false
     private(set) var tree = ProjectTree()
+    /// How many projects `activeProjects` has, changed only when the number does, so the sidebar's
+    /// heading never redraws for a chat moving in the tree.
+    private(set) var activeProjectCount = 0
     /// Every project, archived ones too, by id.
     private(set) var projects: [String: HermesProject] = [:]
     /// Lanes with their chats, per project (`projects.project_sessions`).
@@ -119,6 +122,11 @@ final class ProjectsModel {
         let pinned = pinnedIDs.compactMap { id in nodes.first { $0.id == id } }
         let rest = byTime(nodes.filter { !pinnedIDs.contains($0.id) })
         return Array((pinned + rest).prefix(5))
+    }
+
+    /// How many rows `sidebarProjects` has, without ordering them by their chats' times.
+    var sidebarProjectCount: Int {
+        min(tree.explicitProjects.count, 5)
     }
 
     /// All Projects: projects someone made, newest first by their time (`rowTime`).
@@ -292,17 +300,18 @@ final class ProjectsModel {
                 chatChanges.read(projectID: node.id, startedAt: started, keeping: undoable)
             }
             apply(tree: freshTree, projects: freshList)
-            isAvailable = true
-            loadFailure = nil
+            // Set only on a change: every refresh would otherwise redraw the sidebar's section.
+            if !isAvailable { isAvailable = true }
+            if loadFailure != nil { loadFailure = nil }
         } catch let error as GatewayRPCError where error.code == -32601 {
-            isAvailable = false
-            loadFailure = nil
+            if isAvailable { isAvailable = false }
+            if loadFailure != nil { loadFailure = nil }
         } catch is CancellationError {
             return
         } catch {
             loadFailure = error
         }
-        hasLoaded = true
+        if !hasLoaded { hasLoaded = true }
         await refreshRunning()
         for id in details.keys {
             await loadDetail(id)
@@ -383,6 +392,7 @@ final class ProjectsModel {
     private func publish() {
         let shownTree = chatChanges.applied(to: fetchedTree)
         if shownTree != tree { tree = shownTree }
+        if activeProjectCount != tree.explicitProjects.count { activeProjectCount = tree.explicitProjects.count }
         for (id, node) in fetchedDetails {
             let shown = chatChanges.applied(to: node, hydrated: true)
             if details[id] != shown { details[id] = shown }

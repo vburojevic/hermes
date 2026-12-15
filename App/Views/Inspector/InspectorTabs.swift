@@ -690,5 +690,18 @@ extension EnvironmentValues {
     /// Helper views inside the Inspector's Team tab: no header of their own (the tab names it).
     @Entry var inInspectorTab = false
     /// The chat's Inspector, for transcript cards that open things in it.
-    @Entry var inspectorModel: InspectorModel?
+    @Entry var chatInspector: ChatInspector?
+}
+
+/// The chat's Inspector as its transcript reaches it: made only when a card opens something in
+/// it, so showing a chat makes none (`docs/inspector.md` §1).
+struct ChatInspector: Equatable {
+    let conversation: ConversationModel
+
+    /// The Inspector, made now if it wasn't.
+    var model: InspectorModel { conversation.inspector }
+    /// The Inspector if the chat shows one, for what a card says about it.
+    var shown: InspectorModel? { conversation.shownInspector }
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.conversation === rhs.conversation }
 }

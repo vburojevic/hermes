@@ -10,48 +10,52 @@ struct ChatInboxRow: View {
 
     var body: some View {
         let key = session.stableID
-        let unread = workspace.unread
-        let open = unread.openKey
+        // The row reads its own chat's slots, so a badge, a last line or a step in another chat
+        // never redraws it (`docs/inbox.md` §1).
+        let row = workspace.unread.slot(for: key)
+        let activity = workspace.activity.slot(for: key)
         // A new chat whose first message waits says so, in still words: Hermes isn't working on it.
         let waiting = workspace.waitingNote(forKey: key)
-        let line = waiting == nil ? workspace.activity.line(for: key) : nil
+        // What the chat does, not a reply's newest words: those redraw only the line below.
+        let state = waiting == nil ? activity.state : nil
         // The open chat is read as it's shown, but only while Hermes is in front: left open behind
         // other apps, its news shows here as it does on the badge. A running turn shows no count
         // until it ends.
-        let running = line.map { $0.isLive && !$0.needsYou } ?? false
-        let badge: UnreadBadge = running ? .none : BadgeScope.rowBadge(unread.badge(for: key), key: key, open: unread.readingKey)
-        let muted = unread.isMuted(key)
-        // The open chat's draft is in its composer; the others' show on their row.
-        let draft = RowDraft.shown(workspace.loadedConversation(forKey: key).flatMap { $0.hasDraftText ? $0.draft : nil },
-                                   key: key, open: open)
-        let lastLine = unread.lastLines[key]
-        let strong = badge.isUnread || (line?.isLive ?? false)
+        let running = state.map { $0.isLive && !$0.needsYou } ?? false
+        let badge: UnreadBadge = running || row.isReading ? .none : row.badge
+        let muted = workspace.unread.isMuted(key)
+        // The open chat's draft is in its composer; the others' show on their row. The open one's
+        // isn't read at all, so typing doesn't redraw its row.
+        let draft = row.isOpen ? nil
+            : RowDraft.shown(workspace.loadedConversation(forKey: key).flatMap { $0.hasDraftText ? $0.draft : nil }, key: key, open: nil)
+        let lastLine = row.lastLine
+        let strong = badge.isUnread || (state?.isLive ?? false)
         let date = workspace.rowTime(session)
         InboxRowLayout(
             title: session.displayTitle,
             date: date,
             strong: strong,
-            live: InboxRowChrome.showsRail(for: line),
+            live: InboxRowChrome.showsRail(for: state),
             muted: muted,
             pinned: session.pinned,
             badge: badge,
-            needsYou: line?.needsYou ?? false
+            needsYou: state?.needsYou ?? false
         ) {
             if let waiting {
                 RowPreview(prefix: nil, text: waiting, bright: false)
-            } else if let line {
-                ActivityLineView(line: line)
+            } else if state != nil {
+                SlotActivityLineView(slot: activity)
             } else if let draft {
                 RowPreview(prefix: String(localized: "Draft:"), prefixIsInk: true, text: LastLine.flatten(draft), bright: false)
             } else if let lastLine {
                 RowPreview(lastLine, bright: badge.isUnread)
             } else {
                 RowPreview(prefix: nil, text: session.listPreview ?? "", bright: badge.isUnread)
-                    .onAppear { unread.needsLastLine(session) }
+                    .onAppear { workspace.unread.needsLastLine(session) }
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Self.spoken(title: session.displayTitle, badge: badge, muted: muted, pinned: session.pinned, line: line,
+        .accessibilityLabel(Self.spoken(title: session.displayTitle, badge: badge, muted: muted, pinned: session.pinned, line: state,
                                         date: date, preview: waiting ?? lastLine?.text ?? session.listPreview))
     }
 
@@ -84,49 +88,53 @@ struct BotInboxRow: View {
 
     var body: some View {
         let key = UnreadStore.botKey(bot.name)
-        let unread = workspace.unread
+        let row = workspace.unread.slot(for: key)
+        let activity = workspace.activity.slot(for: key)
         // A Bot backed out of on iPhone stays selected but isn't open, and one left open while
         // Hermes is away isn't being read: either way its news shows.
-        let badge = BadgeScope.rowBadge(unread.badge(for: key), key: key, open: unread.readingKey)
-        let muted = unread.isMuted(key)
-        let line = workspace.activity.line(for: key)
+        let badge: UnreadBadge = row.isReading ? .none : row.badge
+        let muted = workspace.unread.isMuted(key)
+        // What the Bot does, not a reply's newest words: the face and the marks don't move with them.
+        let state = activity.state
         // Its chat's unsent words show on its row once another chat is open, as a chat's do.
-        let draft = RowDraft.shown(roster.botConversations[bot.name].flatMap { $0.hasDraftText ? $0.draft : nil },
-                                   key: key, open: unread.openKey)
-        let lastLine = unread.lastLines[key]
+        let draft = row.isOpen ? nil
+            : RowDraft.shown(roster.botConversations[bot.name].flatMap { $0.hasDraftText ? $0.draft : nil }, key: key, open: nil)
+        let lastLine = row.lastLine
         // The Bot's other chats roll into its row: the face works while any runs, their unread
         // adds up, the hand shows for any that needs you, the time is the newest
         // (`docs/bots-groups-skills.md` §1.2b).
         let rollup = (roster.otherChats[bot.name] ?? []).isEmpty ? nil : roster.chatsRollup(
             bot.name,
-            botChat: BotChatState(needsYou: line?.needsYou ?? false, running: line?.isLive ?? false, unread: badge, muted: muted),
+            botChat: BotChatState(needsYou: state?.needsYou ?? false, running: state?.isLive ?? false, unread: badge, muted: muted),
             botChatTime: roster.rowTime(for: bot)
         )
-        let lead = line == nil ? rollup?.lead : nil
-        let leadLine = lead.flatMap { workspace.activity.line(for: BotChats.key(bot.name, chatID: $0.id)) }
-        let needsYou = rollup?.needsYou ?? (line?.needsYou ?? false)
+        let lead = state == nil ? rollup?.lead : nil
+        let leadSlot = lead.map { workspace.activity.slot(for: BotChats.key(bot.name, chatID: $0.id)) }
+        let leadState = leadSlot?.state
+        let needsYou = rollup?.needsYou ?? (state?.needsYou ?? false)
         let shownBadge = rollup?.unread ?? badge
         let date = rollup?.time ?? roster.rowTime(for: bot)
-        let mood = ActivityLine.faceMood(for: line ?? leadLine, justReplied: workspace.activity.justReplied.contains(bot.name), muted: muted,
+        let mood = ActivityLine.faceMood(for: state ?? leadState, justReplied: activity.justReplied, muted: muted,
                                          otherwise: roster.faceMood(for: bot.name))
         HStack(spacing: 12) {
             BotFace(appearance: roster.appearance(for: bot), size: InboxMetrics.faceSize, mood: mood, needsYou: needsYou)
+                .equatable()
                 .opacity(bot.meta.isHidden ? 0.75 : 1)
             InboxRowLayout(
                 title: bot.title,
                 date: date,
                 strong: true,
-                emphasizeTime: shownBadge.isUnread || (line?.isLive ?? false) || (rollup?.running ?? false),
+                emphasizeTime: shownBadge.isUnread || (state?.isLive ?? false) || (rollup?.running ?? false),
                 live: false,
-                routine: { if case .routine = line { true } else { false } }(),
+                routine: { if case .routine = state { true } else { false } }(),
                 muted: muted,
                 pinned: bot.meta.isPinned,
                 badge: shownBadge,
                 needsYou: needsYou
             ) {
-                if let line {
-                    ActivityLineView(line: line)
-                } else if let lead, let leadLine {
+                if state != nil {
+                    SlotActivityLineView(slot: activity)
+                } else if let lead, let leadSlot, leadState != nil {
                     // "<chat title> · <what it's doing>" for the chat that needs you, else the running one.
                     HStack(spacing: 0) {
                         Text("\(lead.displayTitle) · ")
@@ -134,7 +142,7 @@ struct BotInboxRow: View {
                             .foregroundStyle(Theme.secondaryText)
                             .lineLimit(1)
                             .layoutPriority(-1)
-                        ActivityLineView(line: leadLine)
+                        SlotActivityLineView(slot: leadSlot)
                     }
                 } else if let draft {
                     RowPreview(prefix: String(localized: "Draft:"), prefixIsInk: true, text: LastLine.flatten(draft), bright: false)
@@ -146,37 +154,61 @@ struct BotInboxRow: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(ChatInboxRow.spoken(title: bot.title, badge: shownBadge, muted: muted, pinned: bot.meta.isPinned, line: line ?? leadLine,
+        .accessibilityLabel(ChatInboxRow.spoken(title: bot.title, badge: shownBadge, muted: muted, pinned: bot.meta.isPinned, line: state ?? leadState,
                                                 date: date, preview: lastLine?.text ?? bot.preview))
     }
 }
 
 /// A group chat (`groupInboxRow`): the members' faces (who's working in front), who's doing
 /// what, a mention and the count.
-struct GroupInboxRow: View {
-    let room: GroupRoom
+struct GroupInboxRow: View, Equatable {
+    let id: String
+    let name: String
+    let members: [GroupRoom.Member]
     let roster: BotRoster
     let workspace: BotWorkspace
 
+    /// Each roster poll parses every room afresh, and a room's revision, newest event and
+    /// `updated_at` move with its log, so the row keeps only the parts of its room it shows and
+    /// reads the time from its own box: a poll that changed nothing it shows leaves it alone
+    /// (`docs/inbox.md` §2).
+    init(room: GroupRoom, roster: BotRoster, workspace: BotWorkspace) {
+        id = room.id
+        name = room.name
+        members = room.members
+        self.roster = roster
+        self.workspace = workspace
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.roster === rhs.roster && lhs.workspace === rhs.workspace
+            && lhs.id == rhs.id && lhs.name == rhs.name && lhs.members == rhs.members
+    }
+
     var body: some View {
-        let key = UnreadStore.groupKey(room.id)
-        let unread = workspace.unread
+        let key = UnreadStore.groupKey(id)
+        let row = workspace.unread.slot(for: key)
         // A group chat backed out of on iPhone stays selected but isn't open, and one left open
         // while Hermes is away isn't being read: either way its news shows.
-        let reading = unread.readingKey
-        let badge = BadgeScope.rowBadge(unread.badge(for: key), key: key, open: reading)
-        let muted = unread.isMuted(key)
-        let summary = roster.groupRooms.summary(for: room.id)
-        let mentioned = key != reading && roster.groupRooms.mentions[room.id] != nil
-        let working = roster.groupRooms.workingMembers(room.id)
-        let faces = Self.faces(room: room, working: working, roster: roster)
+        let badge: UnreadBadge = row.isReading ? .none : row.badge
+        let muted = workspace.unread.isMuted(key)
+        // The room's own box: news in another room leaves this row alone.
+        let slot = roster.groupRooms.rowSlot(id)
+        let preview = slot.preview(members: members)
+        let needsYou = roster.groupRooms.needsYou(id)
+        let mentioned = !row.isReading && slot.mentioned
+        let working = roster.groupRooms.workingMembers(id)
+        let faces = Self.faces(members: members, working: working, roster: roster)
         // The room's `updated_at` moves with every event in its log (a turn starting, a member's
-        // presence), so the row reads its newest message's time (`RowTime`).
-        let date = RowTime.of(messageAt: summary.at, live: !working.isEmpty, activity: room.updatedAt, created: nil)
+        // presence), so the row reads its newest message's time (`RowTime`), and reads the room's
+        // time only when it shows it: before the first message, and while a turn runs.
+        let messageAt = slot.line?.at
+        let activity = messageAt == nil || !working.isEmpty ? slot.activity : nil
+        let date = RowTime.of(messageAt: messageAt, live: !working.isEmpty, activity: activity, created: nil)
         HStack(spacing: 12) {
             GroupAvatar(front: faces.front, back: faces.back, size: InboxMetrics.faceSize)
             InboxRowLayout(
-                title: room.name,
+                title: name,
                 date: date,
                 strong: true,
                 emphasizeTime: badge.isUnread || !working.isEmpty,
@@ -184,36 +216,37 @@ struct GroupInboxRow: View {
                 muted: muted,
                 pinned: false,
                 badge: badge,
-                needsYou: summary.needsYou,
+                needsYou: needsYou,
                 mentioned: mentioned
             ) {
                 if !working.isEmpty {
-                    ShimmerText(text: Self.workingLine(working, room: room, roster: roster), font: InboxMetrics.lineFont, tone: .row)
+                    ShimmerText(text: Self.workingLine(working, members: members, roster: roster), font: InboxMetrics.lineFont, tone: .row)
                 } else {
-                    RowPreview(prefix: nil, text: summary.preview ?? String(localized: "\(room.members.count) Bots"), bright: badge.isUnread)
+                    RowPreview(prefix: nil, text: preview ?? String(localized: "\(members.count) Bots"), bright: badge.isUnread)
                 }
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(ChatInboxRow.spoken(title: room.name, badge: badge, muted: muted, pinned: false, line: nil,
-                                                date: date, preview: summary.preview)
+        .accessibilityLabel(ChatInboxRow.spoken(title: name, badge: badge, muted: muted, pinned: false, line: nil,
+                                                date: date, preview: preview)
                             + (mentioned ? ", " + String(localized: "mentions you") : "")
-                            + (summary.needsYou ? ", " + String(localized: "waiting for your approval") : ""))
+                            + (needsYou ? ", " + String(localized: "waiting for your approval") : ""))
     }
 
-    /// The member at work in front, the next behind.
-    private static func faces(room: GroupRoom, working: [String], roster: BotRoster) -> (front: BotAppearance?, back: BotAppearance?) {
-        let ordered = working + room.members.map(\.memberID).filter { !working.contains($0) }
+    /// The member at work in front, the next behind. Each member's face is read from its own box,
+    /// so a roster read that changes nothing a face shows leaves the row alone.
+    private static func faces(members: [GroupRoom.Member], working: [String], roster: BotRoster) -> (front: BotAppearance?, back: BotAppearance?) {
+        let ordered = working + members.map(\.memberID).filter { !working.contains($0) }
         let appearances = ordered.prefix(2).compactMap { id in
-            room.members.first { $0.memberID == id }.flatMap { roster.bot(named: $0.profile) }.map(roster.appearance(for:))
+            members.first { $0.memberID == id }.flatMap { roster.memberFace(named: $0.profile).appearance }
         }
         return (appearances.first, appearances.count > 1 ? appearances[1] : nil)
     }
 
     /// "Ada is working…", "Ada and Ops are working…".
-    private static func workingLine(_ working: [String], room: GroupRoom, roster: BotRoster) -> String {
+    private static func workingLine(_ working: [String], members: [GroupRoom.Member], roster: BotRoster) -> String {
         let names = working.prefix(2).map { id in
-            room.members.first { $0.memberID == id }.map { $0.displayName ?? roster.bot(named: $0.profile)?.title ?? $0.profile } ?? id
+            members.first { $0.memberID == id }.map { $0.displayName ?? roster.memberFace(named: $0.profile).title ?? $0.profile } ?? id
         }
         return names.count == 1 ? String(localized: "\(names[0]) is working…") : String(localized: "\(names[0]) and \(names[1]) are working…")
     }

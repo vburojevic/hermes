@@ -172,6 +172,21 @@ Two lines: 62 pt on iPhone and iPad, 46 pt on the Mac with 13 pt type (`InboxMet
   row (`InboxRowChrome.showsSeparator`). On iPhone the list shows no selection, so only the last row
   goes without. Each row reads the selection itself and learns only the key of the row below it,
   so picking a chat still redraws rows, not the sidebar. Bot and group rows draw none.
+- **Each row redraws for itself.** A row reads its own badge and last line (`UnreadStore.slot(for:)`)
+  and its own activity (`LiveActivity.slot(for:)`), and whether it's selected from its own entry
+  (`SelectionTracker`), never the whole list's. A count changing, a line arriving or a selection
+  moving redraws the rows it's about, and a chat writing its reply redraws only its line: the
+  face and the rail read whether the chat is live and the face's mood, which a reply's words don't
+  change. A group chat's row reads its room's newest message and mention from the room's own
+  entry (`GroupRooms.rowSlot(_:)`), so news in one room redraws that row alone. A roster poll
+  hands every row its room afresh; the row keeps only what it shows of it (name, members), and
+  reads the room's time from its own entry, only before the first message and while a turn runs,
+  so a poll that moved a room's log without changing what its row shows leaves every row alone.
+  The hidden Bots under "Hidden · N" read their list on their own, so a roster read that re-sorts
+  them redraws none of the rows above. The last lines read at launch land together, at most once
+  a frame. Entries for chats that left the list go.
+  The entries share one table (`RowSlots` in HermesKit, with its tests): a value is written only
+  when it changes, and a selection or open chat moving touches two rows.
 - **The rail** (`chatRowLive`): a chat Hermes is working on (its activity line shimmers:
   starting, thinking, writing, a tool, helpers, a routine) has a still 3 pt ink rail in its
   leading padding, 4 pt in from the row's edge (2 pt on the Mac), as tall as the two lines, so it

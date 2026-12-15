@@ -118,13 +118,12 @@ struct ReferenceContext: Equatable {
 
     /// In a chat, a widget's relative path is in the chat's working folder, the one its Inspector
     /// opens files from, and is read with its Bot's profile. A group room has no chat of its own:
-    /// the gateway's default folder, read without a profile (docs/widgets.md §9). Reading the
-    /// chat's folder makes its Inspector if it has none yet; a chat's screen has made it already.
+    /// the gateway's default folder, read without a profile (docs/widgets.md §9).
     func gatewayPicture(_ source: GatewayImageSource) -> GatewayPicture {
         guard workspace?.roster != nil else { return .needsBotMode }
         let path: String? = switch source {
         case .widget(let address):
-            WidgetFile.resolve(address, in: conversation?.inspector.workingFolder ?? workspace?.projects.defaultFolder)
+            WidgetFile.resolve(address, in: conversation?.workingFolder ?? workspace?.projects.defaultFolder)
         case .path(let path):
             path
         }

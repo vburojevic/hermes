@@ -979,11 +979,80 @@ final class ConversationModel: Identifiable {
     // MARK: Inspector (docs/inspector.md)
 
     @ObservationIgnored private var inspectorStore: InspectorModel?
-    /// This chat's Inspector: its tabs and what's behind them.
+    /// Flips once something makes the Inspector, so a chat on screen that showed none looks again.
+    private var madeInspector = false
+
+    /// This chat's Inspector: its tabs and what's behind them. Made the first time something
+    /// opens in it (`docs/inspector.md` §1).
     var inspector: InspectorModel {
         if let inspectorStore { return inspectorStore }
+        let model = makeInspector()
+        if !madeInspector { madeInspector = true }
+        return model
+    }
+
+    /// The Inspector as the chat on screen shows it: the one made, or one made now when this chat
+    /// kept tabs or the Bot pins some. Otherwise none, so showing or switching chats makes nothing,
+    /// reads nothing and writes nothing (`docs/inspector.md` §1).
+    var shownInspector: InspectorModel? {
+        _ = madeInspector
+        if let inspectorStore { return inspectorStore }
+        guard let workspace else { return nil }
+        guard !workspace.inspectorPins.tabs.isEmpty || hasSavedTabs(in: workspace) else { return nil }
+        return makeInspector()
+    }
+
+    /// The last "no tabs kept" answer, so the screen's every pass doesn't decode the chat's record
+    /// again. It holds until the chat's key changes or any chat writes its tabs.
+    @ObservationIgnored private var noSavedTabs: (key: String?, workspaceID: UUID, generation: Int)?
+
+    private func hasSavedTabs(in workspace: BotWorkspace) -> Bool {
+        let generation = InspectorModel.savedTabsGeneration
+        if let noSavedTabs, noSavedTabs.key == stableKey, noSavedTabs.workspaceID == workspace.id,
+           noSavedTabs.generation == generation { return false }
+        let has = InspectorModel.hasSavedTabs(chatKey: stableKey, workspaceID: workspace.id)
+        noSavedTabs = has ? nil : (stableKey, workspace.id, generation)
+        return has
+    }
+
+    /// The Inspector sits beside the chat (the Mac, iPad landscape), set by the chat screen and
+    /// handed to the Inspector whenever it's made.
+    @ObservationIgnored var inspectorIsPanel = false {
+        didSet {
+            guard let inspectorStore, inspectorIsPanel != oldValue else { return }
+            inspectorStore.showsAsPanel = inspectorIsPanel
+            inspectorStore.prefersPanel = inspectorIsPanel
+        }
+    }
+
+    @ObservationIgnored private var artifactCache: (key: Int, artifacts: [Artifact])?
+
+    /// Artifacts found in the chat's replies (`artifact-detect.ts`), each with its versions. The
+    /// chat keeps them, not its Inspector, so a reply's cards need no Inspector made.
+    var artifacts: [Artifact] {
+        let replies: [(turnID: String, text: String, at: Date?)] = items.compactMap { item in
+            guard case .assistant(let turn) = item, !turn.isWorking, !turn.answer.isEmpty else { return nil }
+            return (turn.id, turn.answer, turn.finishedAt ?? turn.startedAt)
+        }
+        // Every reply row asks, on every pass: the key has to be cheap. `utf8.count` is O(1);
+        // `count` walked every character of every reply, per row.
+        var hasher = Hasher()
+        for reply in replies {
+            hasher.combine(reply.turnID)
+            hasher.combine(reply.text.utf8.count)
+        }
+        let key = hasher.finalize()
+        if let cache = artifactCache, cache.key == key { return cache.artifacts }
+        let found = Artifact.collect(from: replies)
+        artifactCache = (key, found)
+        return found
+    }
+
+    private func makeInspector() -> InspectorModel {
         let pins = workspace?.inspectorPins ?? InspectorPins(workspaceID: UUID())
         let model = InspectorModel(conversation: self, pins: pins)
+        model.showsAsPanel = inspectorIsPanel
+        model.prefersPanel = inspectorIsPanel
         inspectorStore = model
         if let workspace { model.restore(chatKey: stableKey, workspaceID: workspace.id) }
         return model
@@ -991,6 +1060,70 @@ final class ConversationModel: Identifiable {
 
     /// The Inspector, only if this chat has made one.
     var inspectorIfLoaded: InspectorModel? { inspectorStore }
+
+    /// This Turn's base: the commit HEAD pointed at as the turn started (`docs/inspector.md` §2.5).
+    /// A chat whose Inspector isn't loaded keeps it in its saved record, so a turn makes no
+    /// Inspector. A new chat has no record yet, so its Inspector holds the base until it has one.
+    private func recordTurnBase() {
+        if let inspectorStore {
+            inspectorStore.turnStarted()
+            return
+        }
+        guard let workspace, let stableKey else {
+            inspector.turnStarted()
+            return
+        }
+        guard let folder = workingFolder, let backend = workspace.roster?.boardClient else { return }
+        let workspaceID = workspace.id
+        Task { [weak self] in
+            guard let sha = try? await backend.revParse(folder, ref: "HEAD") else { return }
+            // The Inspector may have opened while Hermes answered; it would write over the record.
+            if let inspector = self?.inspectorStore {
+                inspector.turnBaseRecorded(sha)
+            } else {
+                InspectorModel.saveTurnBase(sha, chatKey: stableKey, workspaceID: workspaceID)
+            }
+        }
+    }
+
+    /// The chat's working folder on the gateway, where its Inspector's Files and Changes look and
+    /// its replies' files resolve. The chat answers it, so a reply naming a file makes no Inspector.
+    var workingFolder: String? {
+        if let cwd = liveWorkspace?.cwd, !cwd.isEmpty { return cwd }
+        if let placement {
+            if let cwd = placement.cwd { return cwd }
+            if let projectID = placement.projectID, let path = workspace?.projects.project(projectID)?.primaryPath { return path }
+        }
+        return workspace?.projects.defaultFolder
+    }
+
+    /// The Bot Screen's `display.status` as the chat on screen last read it, for the ··· menu's
+    /// Open Screen (`docs/inspector.md` §2.6). The chat keeps it, not its Inspector, so asking
+    /// makes no Inspector.
+    private(set) var screenStatus: BotScreenStatus?
+
+    /// The ··· menu offers Open Screen: the gateway can give the Bot a screen.
+    var offersOpenScreen: Bool {
+        BotScreenStatus.offersOpenScreen(screenStatus) || inspectorIfLoaded?.offersOpenScreen == true
+    }
+
+    /// Asks `display.status` for the ··· menu, as the Screen tab does for itself.
+    func refreshScreenStatus() async {
+        guard let roster = workspace?.roster else { return }
+        let params: [String: JSONValue] = gatewayProfile.map { ["profile": .string($0)] } ?? [:]
+        do {
+            screenStatus = BotScreenStatus(json: try await roster.request("display.status", params, timeout: .seconds(15)))
+        } catch {
+            ConnectionLog.logger.error("screen status: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
+        }
+    }
+
+    /// `display.status`, broadcast when a screen starts or stops on the gateway: a chat that
+    /// asked reads it again, and so does its Screen tab.
+    func screenStatusChanged() {
+        if screenStatus != nil { Task { await refreshScreenStatus() } }
+        inspectorIfLoaded?.screenStatusChanged()
+    }
 
     /// Before a turn: with Browser set to In this app, this chat's browser registers with the
     /// gateway for the session the turn runs in, so Hermes's browser tools come here (`docs/web.md`
@@ -1391,7 +1524,7 @@ final class ConversationModel: Identifiable {
         if working != isWorking {
             isWorking = working
             // This Turn's base, and Hermes's ink dots going out when it's done.
-            if working, usesGateway, !isBotChat { inspector.turnStarted() }
+            if working, usesGateway, !isBotChat { recordTurnBase() }
             if !working { inspectorStore?.turnFinished() }
             // The person's own turn slows Hermes's chat-list reads: no sign the Mac is busy
             // (`docs/connecting-and-voice.md` §3).
@@ -1624,7 +1757,7 @@ final class ConversationModel: Identifiable {
         let built = await Task.detached(priority: .userInitiated) {
             let items = TranscriptBuilder.build(fromTurnStart(messages, hasEarlier: hasEarlier), hidesSilence: hidesSilence)
             // Every finished reply's artifacts lifted here: the rows and the chat's artifacts
-            // (`InspectorModel.artifacts`) read them on the main thread, where a chat of long code
+            // (`ConversationModel.artifacts`) read them on the main thread, where a chat of long code
             // replies took hundreds of milliseconds per pass.
             for case .assistant(let turn) in items where !turn.isWorking && !turn.answer.isEmpty {
                 _ = ArtifactDetector.liftingArtifacts(from: turn.answer)

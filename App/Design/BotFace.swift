@@ -157,7 +157,10 @@ private struct FaceClockView<Content: View>: View {
 /// One clock drives every face (`FaceTicker`): 12 fps for a face at rest, 24 for one that's busy,
 /// big or in the middle of a boop or a new shape, and nothing while the face is off screen.
 /// Reduce Motion keeps the blink and the dots.
-struct BotFace: View {
+///
+/// A face redraws only when what it's given changes: a list row that redraws for its last line
+/// leaves its face alone (`docs/bot-faces.md` §3).
+struct BotFace: View, Equatable {
     let appearance: BotAppearance
     var size: CGFloat = 36
     var mood: BotMood = .idle
@@ -211,6 +214,12 @@ struct BotFace: View {
         self.boopTrigger = boopTrigger
         self.dots = dots
         _transition = State(initialValue: FaceTransition(target: FaceTarget(mood: self.mood, look: look, seed: appearance.seed)))
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.appearance == rhs.appearance && lhs.size == rhs.size && lhs.mood == rhs.mood && lhs.needsYou == rhs.needsYou
+            && lhs.look == rhs.look && lhs.voiceLevel == rhs.voiceLevel && lhs.blinks == rhs.blinks
+            && lhs.boopable == rhs.boopable && lhs.boopTrigger == rhs.boopTrigger && lhs.dots == rhs.dots
     }
 
     /// Faces under 24 pt (mention pills) hold still apart from their one-off blinks.
@@ -291,7 +300,11 @@ struct BotFace: View {
                     try? await Task.sleep(for: .seconds(6))
                 }
             }
-            .onScrollVisibilityChange(threshold: 0.01) { isVisible = $0 }
+            // Written only when it changes: every face in a list hears its visibility as the list
+            // fills, and a write redraws the face even when it says what the face already knew.
+            .onScrollVisibilityChange(threshold: 0.01) { visible in
+                if isVisible != visible { isVisible = visible }
+            }
             .accessibilityHidden(true)
     }
 

@@ -245,6 +245,9 @@ These live in `BotFace` and `FaceFrame`:
   morph or a colour blend).
 - A paused face shows the pose it is heading for with its eyes open, never a frame caught
   mid-blink or mid-change.
+- A face redraws only when what it is given changes (its look, size, mood, gaze, voice level,
+  blink or boop count, dots, needs-you). A row or tile that redraws for its own words leaves its
+  face alone, so a new last line or another Bot's photo arriving redraws no faces.
 - **Reduce Motion:** no lean, breath, glances, looks, hop, squash, sparkles or morph (a new shape
   or colour shows at once). The blink and the dots stay. A boop gives happy eyes and the haptic
   only. Mood changes still blend over 0.4 s, which with Reduce Motion only moves the eyelids and

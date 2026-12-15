@@ -46,6 +46,15 @@ follows its behaviour where this doc is silent.
 
 ## 1. Look and layout
 
+- **Made when it's needed.** A chat's Inspector is made the first time something opens in it (a
+  card, a menu, the toolbar button, Hermes using it), or when the chat is shown and kept tabs from
+  last time or the Bot pins some, so those come back on relaunch as before. Otherwise showing or
+  switching chats makes none and reads and writes nothing; a chat whose saved tabs are all gone
+  has its empty record removed rather than written again. A chat found without kept tabs
+  remembers that until any chat writes its tabs, so the screen doesn't read the record on every
+  pass. A reply's artifact cards come from the
+  chat's replies, not the Inspector.
+
 - **The panel body is content**, so it uses solid fills (`Theme.canvas`, `Theme.surface`), never
   glass. Only the tab strip, the iPhone pill, the floating controls (the driving bar, the Screen
   bar) and the iPhone sheet at medium height are glass.
@@ -239,7 +248,9 @@ web page is shared as its address.
 
 - **This Turn** diffs from the commit HEAD pointed at when the chat's latest turn started (recorded
   with `GET /api/git/review/rev-parse?ref=HEAD`). With no turn since the app opened the chat, it
-  shows what's uncommitted.
+  shows what's uncommitted. A chat whose Inspector hasn't opened keeps the base in its saved
+  tabs, so a turn starting doesn't set up the Inspector, and a record holding only the base
+  doesn't count as kept tabs when the chat is shown.
 - Each row has a stage box, the status letter (A added or untracked, M, D, R, U conflicted), the
   path and the lines added and removed. Selecting a row shows its diff.
 - `shipBar`: the commit message (a subject and a description), the branch ("feature/beta-page →
@@ -264,8 +275,10 @@ web page is shared as its address.
   tab whether or not the chat has tabs, as Hermes Desktop's roster menu does. It shows wherever
   `display.status` says the host can have one (`supported`: a Linux gateway), running or not
   (`BotScreenStatus.offersOpenScreen`); macOS and Windows hosts have no Bot Screen, and Hermes
-  offers none there. The chat asks `display.status` when it opens with Bot Mode up, and again when
-  the gateway broadcasts `display.status` (a screen started or stopped outside the app).
+  offers none there. The chat asks `display.status` once it has been on screen for a second with
+  Bot Mode up (passing through chats asks nothing) and keeps the answer itself, so asking makes
+  no Inspector; it asks again when the gateway broadcasts `display.status` (a screen started or
+  stopped outside the app).
 - **Not running:** the tab shows the Screen's setup in place of the video ([setup.md](setup.md)
   §4.21): stopped, Start Screen (`display.start {profile}`, which answers the new status, then the
   tab connects); without TigerVNC and Xfce, the install line Hermes reports (`install_command`),

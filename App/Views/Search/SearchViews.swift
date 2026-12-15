@@ -29,7 +29,7 @@ struct SearchResultsSection: View {
         }
         Group {
             ForEach(search.projects) { project in
-                SidebarRow(isSelected: workspace.selection == .project(project.id), height: 44) {
+                SidebarRow(isSelected: workspace.selected.isSelected(.project(project.id)), height: 44) {
                     workspace.pick(.project(project.id))
                 } label: {
                     HStack(spacing: 10) {
@@ -75,9 +75,9 @@ struct SearchResultsSection: View {
     }
 
     private func isSelected(_ hit: ChatSearch.Hit) -> Bool {
-        if let botName = hit.botName { return workspace.selection == .bot(botName) }
+        if let botName = hit.botName { return workspace.selected.isSelected(.bot(botName)) }
         let ids = [hit.result.sessionID, hit.result.lineageRoot].compactMap { $0 }
-        return ids.contains { workspace.selection == .session($0) }
+        return ids.contains { workspace.selected.isSelected(.session($0)) }
     }
 }
 

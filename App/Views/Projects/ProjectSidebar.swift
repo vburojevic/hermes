@@ -14,7 +14,13 @@ struct ProjectSidebarSection: View {
 
     var body: some View {
         if projects.isAvailable {
-            header
+            ProjectSidebarHeader(projects: projects, isExpanded: isExpanded) {
+                withAnimation(Theme.snappy) { isExpanded.toggle() }
+            }
+            .equatable()
+            // The list reads a row's insets, separator and background only outside the equatable
+            // wrapper; set inside it, they never reach the row.
+            .modifier(SidebarRowInsets())
             if isExpanded {
                 ForEach(projects.sidebarProjects) { node in
                     #if os(macOS)
@@ -23,18 +29,30 @@ struct ProjectSidebarSection: View {
                     ProjectSidebarRow(workspace: workspace, node: node)
                     #endif
                 }
-                allProjectsRow
+                AllProjectsRow(workspace: workspace)
             }
         }
     }
+}
 
-    private var header: some View {
-        Button {
-            withAnimation(Theme.snappy) { isExpanded.toggle() }
-        } label: {
+/// The section's heading, a button that opens and closes it. It reads only the number of
+/// projects, which the model changes only when that number does, so a chat moving or a project's
+/// time changing never redraws it. It gets the open state as a value, not a binding to the stored
+/// setting: through a binding every write to the app's settings redrew it.
+private struct ProjectSidebarHeader: View, Equatable {
+    let projects: ProjectsModel
+    let isExpanded: Bool
+    let toggle: () -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        MainActor.assumeIsolated { lhs.projects === rhs.projects && lhs.isExpanded == rhs.isExpanded }
+    }
+
+    var body: some View {
+        Button(action: toggle) {
             HStack {
                 // Collapsed, it says how many there are ("Projects · 3").
-                Text(isExpanded ? String(localized: "Projects") : String(localized: "Projects · \(projects.activeProjects.count)"))
+                Text(isExpanded ? String(localized: "Projects") : String(localized: "Projects · \(projects.activeProjectCount)"))
                     .contentTransition(.opacity)
                 Spacer()
                 Image(systemName: "chevron.down")
@@ -48,15 +66,20 @@ struct ProjectSidebarSection: View {
         .buttonStyle(.plain)
         .padding(.top, 14)
         .padding(.bottom, 6)
-        .modifier(SidebarRowInsets())
         .accessibilityLabel("Projects")
         .accessibilityValue(isExpanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
         .accessibilityHint(isExpanded ? String(localized: "Hides your projects") : String(localized: "Shows your projects"))
         .accessibilityAddTraits(.isHeader)
     }
+}
 
-    private var allProjectsRow: some View {
-        SidebarRow(isSelected: workspace.selection == .allProjects) {
+/// All Projects, under the section's projects.
+private struct AllProjectsRow: View {
+    let workspace: BotWorkspace
+
+    var body: some View {
+        let count = workspace.projects.activeProjects.count
+        SidebarRow(isSelected: workspace.selected.isSelected(.allProjects)) {
             workspace.pick(.allProjects)
         } label: {
             HStack(spacing: SidebarMetrics.rowPadding) {
@@ -68,12 +91,12 @@ struct ProjectSidebarSection: View {
                     .font(SidebarMetrics.titleFont)
                     .foregroundStyle(Theme.primaryText)
                 Spacer(minLength: 4)
-                Text(projects.activeProjects.count, format: .number)
+                Text(count, format: .number)
                     .font(.footnote)
                     .foregroundStyle(Theme.tertiaryText)
             }
         }
-        .accessibilityLabel(String(localized: "All Projects, \(projects.activeProjects.count) projects"))
+        .accessibilityLabel(String(localized: "All Projects, \(count) projects"))
     }
 }
 
@@ -92,7 +115,7 @@ struct ProjectSidebarRow: View {
     private var projects: ProjectsModel { workspace.projects }
 
     var body: some View {
-        let isSelected = workspace.selection == .project(node.id)
+        let isSelected = workspace.selected.isSelected(.project(node.id))
         SidebarRow(isSelected: isSelected) {
             workspace.pick(.project(node.id))
         } label: {
@@ -153,7 +176,7 @@ struct MacProjectRows: View {
     private var isExpanded: Bool { projects.expandedIDs.contains(node.id) }
 
     var body: some View {
-        let isSelected = workspace.selection == .project(node.id) && projects.focusLane == nil
+        let isSelected = workspace.selected.isSelected(.project(node.id)) && projects.focusLane == nil
         SidebarRow(isSelected: isSelected) {
             projects.focusLane = nil
             workspace.pick(.project(node.id))
@@ -190,7 +213,7 @@ struct MacProjectRows: View {
 
     /// The project's Board (⇧⌘B), first under the project.
     private var boardRow: some View {
-        let isSelected = workspace.selection == .board(node.id)
+        let isSelected = workspace.selected.isSelected(.board(node.id))
         return SidebarRow(isSelected: isSelected) {
             workspace.pick(.board(node.id))
         } label: {
@@ -221,7 +244,7 @@ struct MacProjectRows: View {
     }
 
     private func laneRow(_ lane: ProjectLane) -> some View {
-        let isSelected = workspace.selection == .project(node.id) && projects.focusLane == lane.id
+        let isSelected = workspace.selected.isSelected(.project(node.id)) && projects.focusLane == lane.id
         return SidebarRow(isSelected: isSelected) {
             projects.focusLane = lane.id
             workspace.pick(.project(node.id))

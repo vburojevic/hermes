@@ -12,13 +12,25 @@ import os
 /// then read state doesn't sync. Counts are the app's own, cached so the list draws at once.
 @Observable
 final class UnreadStore {
-    /// What each row shows. Only rows with something to show have an entry.
-    private(set) var badges: [String: UnreadBadge] = [:]
+    /// What each row shows. Only rows with something to show have an entry. The totals and the
+    /// filters follow it; a row follows only its own `RowSlot`.
+    private(set) var badges: [String: UnreadBadge] = [:] {
+        didSet { shownBadges = badges }
+    }
     private(set) var mutes: MuteList
-    /// Each row's last message, as the rows read it: only a line that changed redraws them.
-    /// Hermes' list rows carry the first message, never the last, so the app reads it itself
-    /// (`book`).
-    private(set) var lastLines: [String: LastLine] = [:]
+    /// Each row's last message. Hermes' list rows carry the first message, never the last, so the
+    /// app reads it itself (`book`). Rows and the order read it through their `RowSlot`, so a line
+    /// that lands redraws its own row and the order, never every row.
+    @ObservationIgnored private var lastLines: [String: LastLine] = [:]
+    /// `badges` as last set, read without following it (a slot made in a row's body seeds from it).
+    @ObservationIgnored private var shownBadges: [String: UnreadBadge] = [:]
+    /// Each row's own share of the store (`RowSlot`), made when a row first asks for it.
+    @ObservationIgnored private var slots = RowSlots<String, RowSlot>()
+    /// The chats the slots were last told are open and being read.
+    @ObservationIgnored private var slotFocus: (open: String?, reading: String?)
+    /// Last lines that landed but aren't on their rows yet: they go together (`flushLines`).
+    @ObservationIgnored private var landedLines: Set<String> = []
+    @ObservationIgnored private var linesFlush: Task<Void, Never>?
     /// The lines with the chat activity each was read at, kept on the device (`docs/inbox.md` §2).
     @ObservationIgnored private var book = LastLineBook()
     @ObservationIgnored private var bookSave: Task<Void, Never>?
@@ -154,6 +166,24 @@ final class UnreadStore {
         badges[key] ?? .none
     }
 
+    /// One row's badge, last line and focus, which only that row follows (`RowSlot`). The list's
+    /// order follows every row's last line through it as well.
+    func slot(for key: String) -> RowSlot {
+        slots.slot(for: key) {
+            let slot = RowSlot()
+            slot.badge = shownBadges[key] ?? .none
+            slot.lastLine = lastLines[key]
+            slot.isOpen = key == slotFocus.open
+            slot.isReading = key == slotFocus.reading
+            return slot
+        }
+    }
+
+    /// A row's last message, followed for that row alone.
+    func lastLine(for key: String) -> LastLine? {
+        slot(for: key).lastLine
+    }
+
     func isMuted(_ key: String) -> Bool {
         mutes.isMuted(key)
     }
@@ -226,7 +256,12 @@ final class UnreadStore {
                 next[Self.groupKey(id)] = .count(count)
             }
         }
-        if next != badges { badges = next }
+        if next != badges {
+            slots.update(\.badge, for: Set(badges.keys).union(next.keys)) { next[$0] ?? .none }
+            badges = next
+        }
+        focusSlots(open: openKey, reading: open)
+        pruneSlots(in: workspace)
         if marksSeeded { scheduleSave() }
         readStaleLines()
         #if HERMES_PUSH
@@ -237,6 +272,43 @@ final class UnreadStore {
         PushCenter.shared.readMayHaveMoved(in: workspace)
         #endif
     }
+
+    /// Only the rows that open or close, or start or stop being read, hear about it: picking a
+    /// chat redraws two rows, not the list.
+    private func focusSlots(open: String?, reading: String?) {
+        let before = slotFocus
+        slotFocus = (open, reading)
+        slots.move(\.isOpen, from: before.open, to: open)
+        slots.move(\.isReading, from: before.reading, to: reading)
+    }
+
+    /// Slots for chats, Bots and group chats the gateway no longer lists go, with their activity
+    /// slots (`LiveActivity.prune`) and selection boxes (`SelectionTracker.prune`). A row that comes back makes a new one from what's kept.
+    private func pruneSlots(in workspace: BotWorkspace) {
+        guard RowSlots<String, RowSlot>.needsPruning(counts: [slots.count, workspace.activity.slotCount], loose: Self.slotsKeptLoose) else { return }
+        var keys = Set(workspace.allSessions.map(\.stableID))
+        keys.formUnion(workspace.sessions.map(\.stableID))
+        keys.formUnion(workspace.waitingChats.map(\.rowKey))
+        if let projects = workspace.projects {
+            for project in projects.tree.explicitProjects {
+                keys.formUnion(projects.chats(in: project.id).map(\.stableID))
+            }
+        }
+        if let roster = workspace.roster {
+            for bot in roster.profiles {
+                keys.insert(Self.botKey(bot.name))
+                for chat in roster.otherChats[bot.name] ?? [] { keys.insert(BotChats.key(bot.name, chatID: chat.id)) }
+            }
+            keys.formUnion(roster.groupRooms.rooms.map { Self.groupKey($0.id) })
+        }
+        if let open = slotFocus.open { keys.insert(open) }
+        slots.prune(keeping: keys)
+        workspace.activity.prune(keeping: keys)
+        workspace.selected.prune(keeping: keys)
+    }
+
+    /// Slots kept before any are pruned: a short list never pays for working out which go.
+    private static let slotsKeptLoose = 64
 
     private func badge(for key: String, mark: ReadMark, lastActive: Date, session: HermesSession) -> UnreadBadge? {
         switch mark {
@@ -294,7 +366,7 @@ final class UnreadStore {
     /// A chat whose turn is still running: only replies that end a turn count, so it's counted
     /// once it stops, not with every heartbeat that moves its row while it streams.
     private func isRunning(_ key: String) -> Bool {
-        workspace?.activity.line(for: key)?.isLive == true
+        workspace?.activity.current(key)?.isLive == true
     }
 
     /// What a count needs from a chat's newest rows. Built off the main actor: 100 rows of
@@ -357,6 +429,7 @@ final class UnreadStore {
             let lines = self.book.entries.mapValues(\.line)
             if lines != self.lastLines {
                 self.lastLines = lines
+                self.slots.update(\.lastLine, for: self.slots.keys) { lines[$0] }
                 self.workspace?.roster?.reorder()
             }
             LaunchTrace.mark("kept last lines shown (\(lines.count))", id: "kept last lines")
@@ -372,8 +445,8 @@ final class UnreadStore {
         guard book.entries[key] != before else { return }
         if changed, let line {
             lastLines[key] = line
-            // A Bot's row sorts by its line's time (`RowTime`); the chats sort as they're drawn.
-            if key.hasPrefix("bot:") { workspace?.roster?.reorder() }
+            landedLines.insert(key)
+            scheduleLinesFlush()
             LaunchTrace.mark("last line \(key) (\(lastLines.count) rows have one)", id: "line \(key)")
             LoadTrace.mark(key, "row's last line now \(line.speaker), \(line.text.count) characters")
         }
@@ -385,6 +458,30 @@ final class UnreadStore {
             LastLinesCache.save(self.gatewayID, book: self.book)
         }
     }
+
+    /// Lines land a few at a time as the rows are read, most of them at launch: they go onto their
+    /// rows together, a moment later, so the list sorts once for the lot rather than once a line
+    /// (`docs/inbox.md` §2).
+    private func scheduleLinesFlush() {
+        guard linesFlush == nil else { return }
+        linesFlush = Task { [weak self] in
+            try? await Task.sleep(for: Self.linesGathered)
+            guard let self, !Task.isCancelled else { return }
+            self.linesFlush = nil
+            self.flushLines()
+        }
+    }
+
+    private func flushLines() {
+        let landed = landedLines
+        landedLines = []
+        slots.update(\.lastLine, for: landed) { lastLines[$0] }
+        // A Bot's row sorts by its line's time (`RowTime`); the chats sort as they're drawn.
+        if landed.contains(where: { $0.hasPrefix("bot:") }) { workspace?.roster?.reorder() }
+    }
+
+    /// How long lines that land together wait to go onto their rows.
+    private static let linesGathered = Duration.milliseconds(150)
 
     /// Rows whose chat moved on since their last line was read, or that have none: their newest
     /// few rows, the Bots, the most recent chats and each project's newest few first (the rest as
@@ -865,6 +962,7 @@ final class UnreadStore {
         countRetry?.cancel()
         muteTimer?.cancel()
         listRefresh?.cancel()
+        linesFlush?.cancel()
         saveTask?.cancel()
         save()
     }
@@ -1106,4 +1204,17 @@ final class UnreadStore {
             UserDefaults.standard.set(data, forKey: Self.cacheKey(gatewayID))
         }
     }
+}
+
+/// One row's share of `UnreadStore` (`docs/inbox.md` §1): its badge, its last line and whether
+/// its chat is open or being read. A row reads its own slot, so another row's news, or picking
+/// another chat, doesn't redraw it. Each value is set only when it changes.
+@Observable
+final class RowSlot {
+    fileprivate(set) var badge: UnreadBadge = .none
+    fileprivate(set) var lastLine: LastLine?
+    /// The chat is on screen (`UnreadStore.openKey`): its draft is in the composer, not the row.
+    fileprivate(set) var isOpen = false
+    /// The chat is being read (`UnreadStore.readingKey`): its row shows no badge.
+    fileprivate(set) var isReading = false
 }

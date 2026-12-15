@@ -967,6 +967,15 @@ what a chat shows: each point says what it does instead of the work it once did 
    it, a turn running or finishing, an approval or a question waiting, queued or held messages, a half-written draft
    or attachments, a running process, or an Inspector window of its own. Bots' chats waiting for
    their first message stay too.
+6. **Typing redraws the composer, not the chat.** Nothing outside the composer reads the draft
+   while you type: the Bot's cards close on a keystroke through a watcher that exists only while
+   they're open (`DraftWatcher`), and what the transcript's rows get from the chat (the Team's
+   navigator, Reply by swipe and by selection) compares equal from one keystroke to the next.
+   `/` and `@` still open commands, the Bot's cards and references as before.
+7. **Showing a chat makes no Inspector.** A chat's Inspector is made the first time something
+   opens in it, when the chat kept tabs from before or the Bot pins some ([inspector.md](inspector.md)
+   §1). Flicking through chats with it closed makes none, reads and writes nothing for it, and
+   asks no Bot Screen status (§2.6 there waits a second).
 
 ## 4. Interaction
 

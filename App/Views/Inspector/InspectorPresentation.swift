@@ -29,7 +29,9 @@ struct InspectorPresentation: ViewModifier {
     @State private var size = CGSize.zero
     #endif
 
-    private var inspector: InspectorModel { conversation.inspector }
+    /// The chat's Inspector if it shows one: a chat that never opened anything has none, and
+    /// showing it makes none (`docs/inspector.md` §1).
+    private var inspector: InspectorModel? { conversation.shownInspector }
 
     #if os(iOS)
     /// How the sheet shows where the Inspector isn't beside the chat: a window the column would
@@ -60,45 +62,49 @@ struct InspectorPresentation: ViewModifier {
 
     func body(content: Content) -> some View {
         let inspector = inspector
+        let isPresented = inspector?.isPresented == true
         let isOverChat = overChat
         content
             #if os(macOS)
-            .environment(\.panelOverChat, isOverChat && inspector.isPresented)
+            .environment(\.panelOverChat, isOverChat && isPresented)
             .overlay {
-                if isOverChat, inspector.isPresented {
+                if isOverChat, let inspector, inspector.isPresented {
                     InspectorOverChat(inspector: inspector, conversation: conversation, workspace: workspace)
                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
                 }
             }
-            .animation(reduceMotion ? nil : Theme.snappy, value: isOverChat && inspector.isPresented)
+            .animation(reduceMotion ? nil : Theme.snappy, value: isOverChat && isPresented)
             // One panel covers the chat at a time: the sidebar coming over it puts this one away
             // (`WindowLayout.inspectorChanged` does the reverse).
             .onChange(of: router?.layout.showsSidebarOver ?? false) { _, shows in
-                if shows, overChat { inspector.isPresented = false }
+                if shows, overChat { conversation.inspectorIfLoaded?.isPresented = false }
             }
             #endif
             .inspector(isPresented: Binding(
-                get: { usesPanel && !isOverChat && inspector.isPresented },
+                get: { usesPanel && !isOverChat && conversation.inspectorIfLoaded?.isPresented == true },
                 // The column going because the window narrowed isn't the person closing it: the
                 // panel moves over the chat. The width is read now, not when the body ran.
-                set: { if !$0, usesPanel, !opensOverChat { inspector.isPresented = false } }
+                set: { if !$0, usesPanel, !opensOverChat { conversation.inspectorIfLoaded?.isPresented = false } }
             )) {
-                InspectorPanel(inspector: inspector, conversation: conversation, workspace: workspace, style: .panel)
-                    .modifier(PanelChrome())
-                    .inspectorColumnWidth(min: 380, ideal: 600, max: maxPanelWidth)
+                if let inspector {
+                    InspectorPanel(inspector: inspector, conversation: conversation, workspace: workspace, style: .panel)
+                        .modifier(PanelChrome())
+                        .inspectorColumnWidth(min: 380, ideal: 600, max: maxPanelWidth)
+                }
             }
             #if os(iOS)
             .sheet(isPresented: Binding(
-                get: { !usesPanel && inspector.isPresented },
-                set: { if !usesPanel { inspector.isPresented = $0 } }
+                get: { !usesPanel && conversation.inspectorIfLoaded?.isPresented == true },
+                set: { if !usesPanel { conversation.inspectorIfLoaded?.isPresented = $0 } }
             )) {
-                InspectorSheet(inspector: inspector, conversation: conversation, workspace: workspace,
-                               placement: sheetPlacement)
+                if let inspector {
+                    InspectorSheet(inspector: inspector, conversation: conversation, workspace: workspace,
+                                   placement: sheetPlacement)
+                }
             }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
             #endif
-            .onChange(of: usesPanel, initial: true) { _, panel in inspector.prefersPanel = panel }
-            .onChange(of: inspector.isPresented, initial: true) { _, _ in syncPlacement() }
+            .onChange(of: isPresented, initial: true) { _, _ in syncPlacement() }
             .onChange(of: opensOverChat, initial: true) { old, over in
                 // The first reading is taken at once (`old == over` only then).
                 if old == over {
@@ -109,30 +115,33 @@ struct InspectorPresentation: ViewModifier {
             }
             .onChange(of: ObjectIdentifier(conversation), initial: true) { _, _ in
                 // Another chat in the same screen: the last one's Inspector is off screen now.
-                if let shownInspector, shownInspector !== inspector { shownInspector.placement = .hidden }
-                shownInspector = inspector
                 syncPlacement()
             }
             .onDisappear {
-                inspector.placement = .hidden
+                shownInspector?.placement = .hidden
                 router?.inspectorIsOpen = false
             }
             // The Team opens as a tab (`docs/helpers.md`: the Team inspector became the Team tab).
             .onChange(of: conversation.helpers.shownTeam) { old, new in
-                if let new, inspector.selected?.id != "team:\(new)" {
-                    inspector.openTeam(new)
-                } else if new == nil, let old, inspector.tab("team:\(old)") != nil {
+                if let new, conversation.inspectorIfLoaded?.selected?.id != "team:\(new)" {
+                    conversation.inspector.openTeam(new)
+                } else if new == nil, let old, let inspector = conversation.inspectorIfLoaded, inspector.tab("team:\(old)") != nil {
                     inspector.close("team:\(old)")
                 }
             }
             #if DEBUG
-            .task { await DebugInspectorFile.open(in: inspector) }
+            .task { await DebugInspectorFile.open(in: conversation) }
             #endif
     }
 
+    /// Tells the chat's Inspector, and the window, whether it shows; the last chat's Inspector,
+    /// when the screen moved on to another chat, is off screen now.
     private func syncPlacement() {
-        inspector.placement = inspector.isPresented ? .visible : .hidden
-        router?.inspectorIsOpen = usesPanel && inspector.isPresented
+        let inspector = conversation.inspectorIfLoaded
+        if let shownInspector, shownInspector !== inspector { shownInspector.placement = .hidden }
+        shownInspector = inspector
+        inspector?.placement = inspector?.isPresented == true ? .visible : .hidden
+        router?.inspectorIsOpen = usesPanel && inspector?.isPresented == true
     }
 }
 
@@ -143,12 +152,12 @@ struct InspectorPresentation: ViewModifier {
 private enum DebugInspectorFile {
     private static var done = false
 
-    static func open(in inspector: InspectorModel) async {
+    static func open(in conversation: ConversationModel) async {
         guard !done, let path = UserDefaults.standard.string(forKey: "HERMES_INSPECTOR_FILE"), !path.isEmpty else { return }
         done = true
         let after = UserDefaults.standard.double(forKey: "HERMES_INSPECTOR_FILE_AFTER")
         if after > 0 { try? await Task.sleep(for: .seconds(after)) }
-        inspector.openFile(path)
+        conversation.inspector.openFile(path)
     }
 }
 #endif
@@ -261,7 +270,7 @@ private struct InspectorSheet: View {
                 }
             }
         }
-        .environment(\.inspectorModel, nil)
+        .environment(\.chatInspector, nil)
         .presentationDetents(isForm ? [.large] : [.medium, .large], selection: $detent)
         .modifier(FormSizing(isForm: isForm))
         .presentationBackgroundInteraction(isForm ? .disabled : .enabled(upThrough: .medium))
@@ -429,11 +438,13 @@ private struct OpenProminence: ViewModifier {
 
 /// The toolbar's Inspector button (Mac, iPad): ink while the panel is open.
 struct InspectorToolbarButton: View {
-    let inspector: InspectorModel
+    let conversation: ConversationModel
 
     var body: some View {
+        // Reads the Inspector only if the chat shows one: the button makes it when tapped.
+        let isOpen = conversation.shownInspector?.isPresented == true
         Button {
-            inspector.toggle()
+            conversation.inspector.toggle()
         } label: {
             // A Label, so the iPhone Duo's vertical bar and its More menu show the title
             // (`docs/chat.md` §4); a horizontal bar still shows only the symbol.
@@ -443,8 +454,8 @@ struct InspectorToolbarButton: View {
             Label("Inspector", systemImage: "sidebar.right")
             #endif
         }
-        .modifier(OpenProminence(isOpen: inspector.isPresented))
-        .accessibilityLabel(inspector.isPresented ? "Hide Inspector" : "Show Inspector")
-        .help(inspector.isPresented ? "Hide Inspector (⌥⌘I)" : "Show Inspector (⌥⌘I)")
+        .modifier(OpenProminence(isOpen: isOpen))
+        .accessibilityLabel(isOpen ? "Hide Inspector" : "Show Inspector")
+        .help(isOpen ? "Hide Inspector (⌥⌘I)" : "Show Inspector (⌥⌘I)")
     }
 }

@@ -17,7 +17,7 @@ import UIKit
 struct TurnChangesRow: View {
     let turn: AssistantTurn
 
-    @Environment(\.inspectorModel) private var inspector
+    @Environment(\.chatInspector) private var inspector
     @Environment(\.checkpoints) private var checkpoints
     /// Outside a chat (a helper's transcript): the sheet opens from here.
     @State private var localSheet: TurnChangesTarget?
@@ -56,7 +56,7 @@ struct TurnChangesRow: View {
                 Button("Show Changes", systemImage: "plus.forwardslash.minus", action: open)
                 if let inspector {
                     ForEach(changes.files.filter { $0.change != .deleted }.prefix(8)) { file in
-                        Button("Open \(file.name)", systemImage: "doc") { inspector.openFile(file.path) }
+                        Button("Open \(file.name)", systemImage: "doc") { inspector.model.openFile(file.path) }
                     }
                 }
             }
@@ -115,7 +115,7 @@ struct TurnChangesRow: View {
 
     private func open() {
         if let inspector {
-            inspector.showChanges(turn: turn.changesKey)
+            inspector.model.showChanges(turn: turn.changesKey)
         } else {
             localSheet = TurnChangesTarget(turnKey: turn.changesKey)
         }
