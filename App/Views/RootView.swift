@@ -420,12 +420,17 @@ struct RootView: View {
     }
 
     /// `hermesapp://chat?gateway=<id>&session=<id>` (a Live Activity's tap, `docs/notifications.md`
-    /// §4): opens that chat on that gateway, a Bot's own chat as its Bot Chat. Any app can send it,
-    /// so it only shows a chat the app knows; an unknown gateway or chat lands on the chat list.
+    /// §4): opens that chat on that gateway, a Bot's own chat as its Bot Chat and its other chats in
+    /// the Bot. Any app can send it, so it only shows a chat the app knows; an unknown gateway or
+    /// chat lands on the chat list, or leaves a window on Bots where it is.
     private func openChatLink(_ url: URL) -> Bool {
         guard let link = ChatLink(url: url, acceptedSchemes: PairingLink.acceptedSchemes) else { return false }
         guard app.workspaces[link.gateway] != nil else {
+            #if HERMES_PUSH
+            if let windowWorkspace { PushCenter.shared.showUnknownLink(in: windowWorkspace) }
+            #else
             windowWorkspace?.showChatList()
+            #endif
             return true
         }
         app.select(link.gateway, in: router.windowID)
@@ -1010,7 +1015,12 @@ struct MainView: View {
     private func reopen(_ stored: String) {
         // A notice or link tapped while the app started wins over where the window was.
         guard !workspace.keepsOutsideChoice, let item = SidebarItem(storedValue: stored) else { return }
-        if case .project = item { workspace.sidebarMode = .chats }
+        // The list the item lives in, since the window may have been on the other one.
+        switch item {
+        case .project: workspace.sidebarMode = .chats
+        case .bot, .botChat, .group: if workspace.roster != nil { workspace.sidebarMode = .bots }
+        default: break
+        }
         workspace.openAtLaunch(item, pushed: !(horizontalSizeClass == .compact && storedOnList))
     }
 

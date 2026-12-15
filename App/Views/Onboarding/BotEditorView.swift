@@ -50,6 +50,9 @@ struct BotEditorView: View {
     /// The fields hold the saved gateway already. Coming back from the Access page appears the
     /// form again, and filling it again would drop what was changed there, a new sign-in included.
     @State private var populated = false
+    /// Whether the gateway being edited has a key saved, read once when the form fills so the
+    /// Keychain isn't asked on every redraw. Without one, the key field asks for it again.
+    @State private var hasSavedKey = false
     /// Whether a VPN is up, for the words of a name that didn't resolve (`conn.dns`).
     @State private var route: RouteWatcher?
     @FocusState private var focusedField: Field?
@@ -90,7 +93,16 @@ struct BotEditorView: View {
            access.clientID.trimmingCharacters(in: .whitespaces).isEmpty || (access.typedSecret == nil && !access.hasSavedSecret) {
             return false
         }
-        return editingBot != nil || !apiKey.trimmingCharacters(in: .whitespaces).isEmpty
+        return keepsSavedKey || !apiKey.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    /// An empty key field keeps the saved key; with none saved, a key has to be typed.
+    private var keepsSavedKey: Bool {
+        editingBot != nil && hasSavedKey
+    }
+
+    private var keyPrompt: Text {
+        Text(keepsSavedKey ? "Unchanged" : "API_SERVER_KEY")
     }
 
     private var isInsecure: Bool {
@@ -162,9 +174,9 @@ struct BotEditorView: View {
                 HStack {
                     Group {
                         if revealsKey {
-                            TextField("API key", text: $apiKey, prompt: Text(editingBot == nil ? "API_SERVER_KEY" : "Unchanged"))
+                            TextField("API key", text: $apiKey, prompt: keyPrompt)
                         } else {
-                            SecureField("API key", text: $apiKey, prompt: Text(editingBot == nil ? "API_SERVER_KEY" : "Unchanged"))
+                            SecureField("API key", text: $apiKey, prompt: keyPrompt)
                         }
                     }
                     .focused($focusedField, equals: .key)
@@ -643,6 +655,7 @@ struct BotEditorView: View {
             focusedField = .address
             return
         }
+        hasSavedKey = app.apiKey(for: bot)?.isEmpty == false
         name = bot.name
         address = bot.baseURL.absoluteString
         accent = BotAccent(rawValue: bot.accent) ?? .gold

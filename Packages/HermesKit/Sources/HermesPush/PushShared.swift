@@ -568,6 +568,17 @@ public final class PushShared: @unchecked Sendable {
         encode(chats, "push.botChats.\(appID.uuidString)")
     }
 
+    /// Each Bot's other chats (scheduled runs, helpers, chats started in the Bot) by session id,
+    /// to the Bot's profile, so a notice or a Live Activity from one opens it on Bots, even before
+    /// Bot Mode has connected (`docs/notifications.md` §3).
+    public func botOtherChats(gateway appID: UUID) -> [String: String] {
+        decode([String: String].self, "push.botOtherChats.\(appID.uuidString)") ?? [:]
+    }
+
+    public func setBotOtherChats(_ chats: [String: String], gateway appID: UUID) {
+        encode(chats, "push.botOtherChats.\(appID.uuidString)")
+    }
+
     // MARK: Device keys
 
     // Each gateway's push plugin (one relay installation, shared by the profiles of one Hermes)
