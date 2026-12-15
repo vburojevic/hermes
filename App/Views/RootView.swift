@@ -20,6 +20,7 @@ struct RootView: View {
     #endif
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     #endif
     @AppStorage(PreferenceKey.appearance) private var appearance = AppearancePreference.system
     /// This window's sheets.
@@ -313,6 +314,17 @@ struct RootView: View {
             guard DebugFlags.appsAndTools != nil || DebugFlags.memory != nil || DebugFlags.setup != nil || DebugFlags.passwords != nil || DebugFlags.browser != nil else { return }
             try? await Task.sleep(for: .seconds(2))
             openSettings()
+        }
+        // `-HERMES_CHANGELOG YES|private|settings`: the Version History window, on this build or
+        // the private beta, or Settings → General with its Version History row (screenshots).
+        .task {
+            guard let page = DebugFlags.versionHistory else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if page == "settings" {
+                openSettings()
+            } else {
+                openWindow(id: VersionHistoryWindow.id)
+            }
         }
         // `-HERMES_MAC_DRIVE "…"`: presses and keys from inside, for checks off-Space. Once per
         // launch (`LaunchFlags`): a new window doesn't run the steps again.

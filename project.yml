@@ -69,6 +69,10 @@ targets:
       - path: Push/App
         excludes: ["*.plist", "*.entitlements"]
       - path: Push/Shared
+      # What's New and Version History read the changelog the app ships with (docs/onboarding.md §5).
+      # The release script adds the build's own section before archiving (docs/releasing.md).
+      - path: CHANGELOG.md
+        buildPhase: resources
     dependencies:
       - package: HermesKit
         product: HermesKit

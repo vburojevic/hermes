@@ -19,7 +19,13 @@ Design components, for matching code to the design:
 - Getting Hermes: `getHermes`, `installCard`, `stepRow`.
 - Setup: `setupModel`, `setupYou`, `setupReady`, `setupSteps`, `startCard`.
 - The first chat: `firstChat`, `getStartedCard`, `checklistRow` (and its done state), `tipBubble`.
-- What's New: `whatsNew`, `macWhatsNew`, `whatsNewRow`.
+- What's New: `whatsNew`, `whatsNewCatchUp`, `whatsNewCatchUpEnd`, `whatsNewShort`, `ipadWhatsNew`,
+  `macWhatsNew`, `macWhatsNewCatchUp`, `macWhatsNewLargest`; its parts `whatsNewMeta`,
+  `whatsNewBuildHeader`, `whatsNewAreaGroup`, `whatsNewItem`, `whatsNewRow`, `whatsNewEarlierRow`;
+  `whatsNewAx5` at the largest text.
+- Version History: `versionHistory`, `versionHistoryBuild`, `versionHistoryEnd`,
+  `versionHistoryAx5`, `ipadVersionHistory`, `ipadVersionHistoryAX5`, `macVersionHistory`,
+  `macVersionHistoryOverview`, `macVersionHistoryLargest`.
 - Mac: `macWelcome`.
 
 The code is in `App/Views/Welcome/` and `App/Model/WelcomeProgress.swift`.
@@ -177,22 +183,56 @@ the checklist above the composer.
 
 ## 5. What's New (`whatsNew`, `macWhatsNew`)
 
-- The content ships with the app: `WhatsNewCatalog.releases`, newest first, each with an id (not
-  an app version) and its features.
-- About a second after launch the app shows the newest release it hasn't shown yet, once, and
-  marks it seen as it appears. Never while setup is on screen.
-- A first install (no gateway and nothing seen yet) marks the newest release seen without showing
-  it.
-- "What's New in Hermes", four rows at most, Continue. On the Mac each row names its shortcut or
-  where it lives ("⇧⌘B", "Settings → Memory").
-- The current release lists Cards in replies and Plugins; the one before, the Board, the
-  Inspector, Memory and What Hermes Learned.
-- A feature that needs one of the app's plugins (Cards in replies) has its offer card under the
-  row (`pluginWhatsNew`, `pluginOfferWidgets`), only while the plugin is missing or off on the
-  current gateway: Set Up opens the review, Turn On turns an installed copy back on, Not Now
-  leaves it in Suggested (the card may come back once after 14 days), and its … menu hides it.
+What's New and Version History read [CHANGELOG.md](../CHANGELOG.md), which every build carries
+(the release adds the build's own section before archiving, [releasing.md](releasing.md)). Each
+"Build" section is one update; its lines, grouped by area (`**Chat:** …`), are what changed. The
+parsing and the rules below live in HermesKit (`Changelog`, `WhatsNewGate`), with their tests.
+
+### 5.1 When it shows
+
+- About a second after launch, once per update, never while setup is on screen. It is marked
+  seen as it appears, so it doesn't come back if the app quits.
+- It holds every build since the last one seen, newest first. The newest three show in full; the
+  rest fold into one row.
+- A first install (no gateway and nothing seen yet) marks the running build seen without showing
+  it. An install from before this changelog (a gateway, or the old What's New seen) gets the
+  running build alone.
+- A Debug build (build 1) counts as the newest build in its CHANGELOG.md. `-HERMES_WHATS_NEW`
+  shows the sheet on demand ([development.md](development.md)).
+
+### 5.2 The sheet (`whatsNew`, `whatsNewCatchUp`, `ipadWhatsNew`, `macWhatsNew`)
+
+- "What's New in Hermes", then `whatsNewMeta`: the version, then "Build N · date" for one update,
+  or "N updates since you last opened Hermes".
+- Each area is a `whatsNewAreaGroup` (`whatsNewItem`): its glyph and name, its changes as bullets.
+  At the accessibility sizes the glyph stacks above the name.
+- Several updates (`whatsNewCatchUp`, `macWhatsNewCatchUp`): each starts with `whatsNewBuildHeader`
+  (date, then the build), and `whatsNewEarlierRow` ("2 earlier updates", their dates) opens Version
+  History at the first of them (`whatsNewCatchUpEnd`).
+- iPhone and iPad: Continue, then Version History ›, pinned at the bottom; a short update keeps
+  the same sheet (`whatsNewShort`), and the largest text stacks each group (`whatsNewAx5`). Mac:
+  Version History… and Continue (Return), the list scrolling above them (`macWhatsNewLargest`).
+- An area that needs one of the app's plugins has its offer card under it (`pluginWhatsNew`,
+  `pluginOfferWidgets`), only while the plugin is missing or off on the current gateway: Set Up
+  opens the review, Turn On turns an installed copy back on, Not Now leaves it in Suggested (the
+  card may come back once after 14 days), and its … menu hides it.
 - **The one plugin ask** (`pluginsAsk`) comes after setup, the first time Bot Mode connects on a
   gateway, never during the tour, setup or What's New ([plugins.md](plugins.md) §2.1).
+
+### 5.3 Version History (`versionHistory`, `ipadVersionHistory`, `macVersionHistory`)
+
+- Every build, newest first, the running one tagged Current. After the builds, the private beta
+  day by day, then the version's overview and highlights (`versionHistoryEnd`,
+  `macVersionHistoryOverview`).
+- iPhone and iPad: Settings → About → Version History, or What's New. Each build is a dated
+  card (`versionHistoryBuild`); Private beta opens its days. At the largest text the date and
+  build take their own lines (`versionHistoryAx5`, `ipadVersionHistoryAX5`).
+- Mac: its own window, with the days by month in the sidebar (↑ and ↓ move through them), then
+  Private beta and the version, and the selected day beside it (`macVersionHistoryLargest` at the
+  largest text). Hermes → What's New… (on every build, with or without updates), Settings →
+  General → Version history → Show… and What's New open it on a build.
+- The Mac draws fixed text sizes, like the rest of the app there, so `macWhatsNewLargest` and
+  `macVersionHistoryLargest` are the design's target for when it follows the Mac's text size.
 
 ## 6. Mac welcome (`macWelcome`)
 
@@ -250,7 +290,10 @@ Run them against the mocks (`docs/development.md`); `backend.py --no-model` and
 - Starting points show only what the gateway backs: the briefing only with no tasks, Bots only in
   Bot Mode.
 - The checklist ticks items as they happen and hides itself when done or dismissed.
-- What's New appears once after an update and never on a fresh install.
+- What's New appears once after an update, with every build since the last one seen, and never
+  on a fresh install.
+- Version History opens from Settings on iPhone and iPad, and from Hermes → What's New… and
+  Settings → General on the Mac, with the running build tagged Current.
 - On a Mac running Hermes Agent, the welcome window connects in one click.
 - Every screen here reads well in light and dark, with Increase Contrast, and at the largest
   Dynamic Type sizes.

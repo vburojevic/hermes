@@ -1,5 +1,6 @@
 """Release notes from commit subjects (Scripts/release_notes.py, docs/releasing.md §Public release):
-which commits make a line, the corrections file, and a change listed once however often it landed.
+which commits make a line, the corrections file, a change listed once however often it landed, and
+where a build's section goes in CHANGELOG.md, which the app ships with (docs/onboarding.md §5).
 
 Each test builds a throwaway git repository, so nothing reads this one. Standard library only:
     python3 -I -m unittest discover -s Scripts/tests
@@ -119,6 +120,50 @@ class ReleaseNotesTests(unittest.TestCase):
         self.correct(sha[:7])
         with self.assertRaises(SystemExit):
             release_notes.changes("start")
+
+
+    CHANGELOG = (
+        "# Changelog\n\nIntro.\n\n## 1.0 beta\n\nThe first public beta.\n\n- **Chat:** highlights\n\n"
+        "### Build 2612141507 (December 14, 2026)\n\n- **Talk:** calls end on goodbye\n\n"
+        "### Private beta\n\n<details>\n</details>\n"
+    )
+
+    def changelog_after(self, build, text=CHANGELOG):
+        pathlib.Path("CHANGELOG.md").write_text(text, encoding="utf-8")
+        release_notes.changelog("1.0", build, "start")
+        return pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+
+    def test_a_build_goes_under_the_version_newest_first(self):
+        self.commit("Chat: replies stream in", {"App/Chat.swift": "1"})
+        self.commit("Docs: the chat spec", {"docs/chat.md": "1"})
+        text = self.changelog_after("2612151030")
+        self.assertIn("- **Chat:** highlights\n\n### Build 2612151030 (December 15, 2026)\n\n"
+                      "- **Chat:** replies stream in\n\n### Build 2612141507 (December 14, 2026)", text)
+        self.assertLess(text.index("## 1.0 beta"), text.index("### Build 2612151030"))
+
+    def test_the_first_build_goes_before_the_private_beta(self):
+        self.commit("Chat: replies stream in", {"App/Chat.swift": "1"})
+        first = self.CHANGELOG.replace("### Build 2612141507 (December 14, 2026)\n\n- **Talk:** calls end on goodbye\n\n", "")
+        text = self.changelog_after("2612010900", first)
+        self.assertIn("- **Chat:** highlights\n\n### Build 2612010900 (December 1, 2026)\n\n"
+                      "- **Chat:** replies stream in\n\n### Private beta", text)
+
+    def test_a_build_with_no_notes_says_fixes_and_polish(self):
+        self.commit("Tests: the chat reducer", {"Tests/Chat.swift": "1"})
+        text = self.changelog_after("2701021200")
+        self.assertIn("### Build 2701021200 (January 2, 2027)\n\n- Fixes and polish.\n\n### Build 2612141507", text)
+
+    def test_a_second_run_adds_nothing(self):
+        self.commit("Chat: replies stream in", {"App/Chat.swift": "1"})
+        once = self.changelog_after("2612151030")
+        self.commit("Talk: calls ring", {"App/Talk.swift": "1"})
+        release_notes.changelog("1.0", "2612151030", "start")
+        self.assertEqual(pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8"), once)
+        self.assertEqual(once.count("### Build 2612151030"), 1)
+
+    def test_a_changelog_without_the_version_is_refused(self):
+        with self.assertRaises(SystemExit):
+            self.changelog_after("2612151030", "# Changelog\n\n## 2.0 beta\n")
 
 
 if __name__ == "__main__":

@@ -130,8 +130,10 @@ struct HermesApp: App {
             #endif
             HermesCommands(model: model)
             #if os(macOS)
-            if updater.isAvailable {
-                CommandGroup(after: .appInfo) {
+            CommandGroup(after: .appInfo) {
+                // What's New… shows on every build, Sparkle or not (`docs/onboarding.md` §5.3).
+                WhatsNewMenuItem(model: model)
+                if updater.isAvailable {
                     Button("Check for Updates…") { updater.checkForUpdates() }
                         .disabled(!updater.canCheckForUpdates)
                 }
@@ -156,6 +158,15 @@ struct HermesApp: App {
         }
         .defaultSize(width: 760, height: 680)
         .windowToolbarStyle(.unified(showsTitle: true))
+
+        // Version History (`macVersionHistory`, `docs/onboarding.md` §5.3): App menu → What's New…,
+        // Settings → General and What's New open it on a build.
+        Window("Version History", id: VersionHistoryWindow.id) {
+            VersionHistoryWindow()
+                .environment(model)
+                .pausesMotionWhenAway()
+        }
+        .defaultSize(width: 960, height: 680)
 
         // A call (`macTalk`, `docs/voice.md` §4.5): its own small window, over every app.
         Window("Talk", id: TalkCenter.windowID) {

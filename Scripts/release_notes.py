@@ -165,7 +165,8 @@ def testflight(version, build, previous_tag, limit=4000):
 
 def changelog(version, build, previous_tag, path="CHANGELOG.md"):
     """Insert this build's changes right under the version's heading (and its highlights)."""
-    text = open(path, encoding="utf-8").read()
+    with open(path, encoding="utf-8") as file:
+        text = file.read()
     heading = f"## {version} beta"
     if heading not in text:
         raise SystemExit(f"{path} has no '{heading}' section")
@@ -179,7 +180,8 @@ def changelog(version, build, previous_tag, path="CHANGELOG.md"):
     start = text.index(heading)
     nxt = [i for i in (text.find("\n### Build ", start), text.find("\n### Private beta", start)) if i != -1]
     at = min(nxt) + 1 if nxt else len(text)
-    open(path, "w", encoding="utf-8").write(text[:at] + section + text[at:])
+    with open(path, "w", encoding="utf-8") as file:
+        file.write(text[:at] + section + text[at:])
 
 
 if __name__ == "__main__":

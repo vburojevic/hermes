@@ -50,6 +50,8 @@ private struct SettingsList: View {
     @State private var opensBrowser = DebugFlags.browser != nil
     /// `-HERMES_PASSWORDS …` opens Passwords (screenshots).
     @State private var opensPasswords = DebugFlags.passwords != nil
+    /// `-HERMES_CHANGELOG YES|private` opens Version History (screenshots).
+    @State private var opensVersionHistory = DebugFlags.versionHistory != nil
     /// A voice fallback note's Set Up… opens Voice & Audio.
     @State private var opensVoice = false
 
@@ -111,6 +113,11 @@ private struct SettingsList: View {
             .navigationDestination(isPresented: $opensSetup) {
                 if let workspace = app.currentWorkspace { SetupOverviewView(workspace: workspace) }
             }
+            #if os(iOS)
+            .navigationDestination(isPresented: $opensVersionHistory) {
+                VersionHistoryView()
+            }
+            #endif
             .navigationTitle("Settings")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -141,6 +148,7 @@ private enum SettingsPane: Hashable {
         if DebugFlags.memory != nil { return .memory }
         if DebugFlags.passwords != nil { return .passwords }
         if DebugFlags.browser != nil { return .browser }
+        if DebugFlags.versionHistory != nil { return .general }
         return nil
     }
 }
@@ -331,13 +339,7 @@ private struct SettingsSplitView: View {
                 .navigationTitle("Developer")
                 .navigationBarTitleDisplayMode(.inline)
         default:
-            Form {
-                AppearanceSection()
-                AboutSection()
-            }
-            .formStyle(.grouped)
-            .navigationTitle("General")
-            .navigationBarTitleDisplayMode(.inline)
+            GeneralSettingsPage()
         }
     }
 }
@@ -474,11 +476,70 @@ private struct ChatSettingsSection: View {
     }
 }
 
+#if os(iOS)
+/// iPad Settings → General: appearance and About. `-HERMES_CHANGELOG` pushes Version History.
+private struct GeneralSettingsPage: View {
+    @State private var opensVersionHistory = DebugFlags.versionHistory != nil
+
+    var body: some View {
+        Form {
+            AppearanceSection()
+            AboutSection()
+        }
+        .formStyle(.grouped)
+        .navigationTitle("General")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $opensVersionHistory) {
+            VersionHistoryView()
+        }
+    }
+}
+#endif
+
+/// About → Version History: every build's changes, newest first (`versionHistory`,
+/// `docs/onboarding.md` §5.3). On the Mac it opens the Version History window.
+private struct VersionHistoryRow: View {
+    #if os(macOS)
+    @Environment(AppModel.self) private var app
+    @Environment(\.openWindow) private var openWindow
+    #endif
+
+    var body: some View {
+        #if os(iOS)
+        NavigationLink {
+            VersionHistoryView()
+        } label: {
+            label
+        }
+        #else
+        Button {
+            app.versionHistoryFocus = AppChangelog.currentBuild?.number
+            openWindow(id: VersionHistoryWindow.id)
+        } label: {
+            label.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        #endif
+    }
+
+    private var label: some View {
+        HStack(spacing: 12) {
+            GlyphTile(symbol: "clock.arrow.circlepath", ink: true, size: 30)
+            Text("Version History")
+                .foregroundStyle(Theme.primaryText)
+            #if os(macOS)
+            Spacer(minLength: 8)
+            #endif
+        }
+    }
+}
+
 /// About: the version and the links that leave the app, each ending in an arrow.
 private struct AboutSection: View {
     var body: some View {
         Section {
             AboutVersionRow(version: SettingsView.versionString)
+            VersionHistoryRow()
             AboutLinkRow(title: "Source code on GitHub", symbol: "curlybraces", url: URL(string: "https://github.com/vburojevic/hermes")!)
             AboutLinkRow(title: "Hermes Agent documentation", symbol: "book", url: URL(string: "https://hermes-agent.nousresearch.com/docs/")!)
             AboutLinkRow(

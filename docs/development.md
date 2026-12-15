@@ -391,11 +391,16 @@ Onboarding (`Tools/mock-hermes/onboarding.py`): `setup.status`, `model.options`,
 provider, so setup asks for one. `POST /api/mock/onboarding {provider_configured, jobs:
 "clear"|"seed"}` changes that while it runs ("clear" empties Tasks, so setup offers the
 morning briefing). Debug flags: `-HERMES_WELCOME_PAGE 0…3|get`, `-HERMES_HAS_CAMERA YES` (the
-camera variant on a simulator), `-HERMES_SETUP model|you|ready`, `-HERMES_TIPS reset|show`,
-`-HERMES_WHATS_NEW YES`. On the Mac, `-HERMES_LOCAL_GATEWAY`, `-HERMES_LOCAL_BACKEND` and
-`-HERMES_LOCAL_HOME` point the welcome window at the mock and a test folder with its own `.env`
-and a `gateway.pid` holding the mock's process id (`lsof -t -iTCP:18642 -sTCP:LISTEN > <folder>/gateway.pid`),
-since Connect sends the key only to the process Hermes recorded.
+camera variant on a simulator), `-HERMES_SETUP model|you|ready`, `-HERMES_TIPS reset|show`.
+What's New and Version History ([onboarding.md](onboarding.md) §5): `-HERMES_WHATS_NEW YES`
+shows the running build (a Debug build shows the newest in CHANGELOG.md), `multi` the newest
+four, with the earlier row, and `NO` never shows it; `-HERMES_CHANGELOG YES` opens Version
+History (Settings on iPhone and iPad, its window on the Mac), `private` its private beta, and
+`settings` the Mac's Settings → General with its Version history row. On the Mac,
+`-HERMES_LOCAL_GATEWAY`, `-HERMES_LOCAL_BACKEND` and `-HERMES_LOCAL_HOME` point the welcome
+window at the mock and a test folder with its own `.env` and a `gateway.pid` holding the mock's
+process id (`lsof -t -iTCP:18642 -sTCP:LISTEN > <folder>/gateway.pid`), since Connect sends the
+key only to the process Hermes recorded.
 Build with another bundle id (`PRODUCT_BUNDLE_IDENTIFIER=co.caffeinatedcode.hermes.welcome`) to
 see the Mac welcome with no gateways.
 
@@ -1382,7 +1387,8 @@ gateway <name>` does what Check Again on such a row does and returns at once, so
 after it show the row checking, then its answer; it acts on local gateways only. `push` logs each
 gateway's notification state, whether its stop is kept, the badge's count and the Dock's label, and
 `look light|dark|system` sets the app's appearance for that run without touching the Appearance
-setting, so one run can show a page both ways. Each step (`App/Support/MacDebugDriver.swift`) logs
+setting, so one run can show a page both ways; `light+contrast` and `dark+contrast` add Increase
+Contrast. Each step (`App/Support/MacDebugDriver.swift`) logs
 `HERMES_MAC_DRIVE` with the Settings window's title, so the page shown can be checked without a
 screenshot, on standard output and in `-HERMES_MAC_DRIVE_LOG <file>` when it's given; `tabs` logs
 how many Settings tabs show, of how many, and `maintabs` which of the chats window's toolbar items
