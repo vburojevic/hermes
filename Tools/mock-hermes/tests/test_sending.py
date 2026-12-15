@@ -499,6 +499,43 @@ class Sending(MockCase):
         self.assertRegex(body["error"]["message"], r"^Too many concurrent runs \(max \d+\)$")
         self.call("POST", f"/v1/runs/{second['run_id']}/stop", port=self.gateway)
 
+    def post_run(self, body, headers=None):
+        """`POST /v1/runs` on the gateway: (status, Retry-After, body)."""
+        request = urllib.request.Request(f"http://127.0.0.1:{self.gateway}/v1/runs", data=json.dumps(body).encode(), method="POST")
+        request.add_header("Content-Type", "application/json")
+        request.add_header("Authorization", f"Bearer {KEY}")
+        for name, value in (headers or {}).items():
+            request.add_header(name, value)
+        try:
+            with urllib.request.urlopen(request, timeout=40) as response:
+                return response.status, response.headers.get("Retry-After"), json.loads(response.read() or b"null")
+        except urllib.error.HTTPError as error:
+            return error.code, error.headers.get("Retry-After"), json.loads(error.read() or b"null")
+
+    def test_a_store_refusal_word_answers_every_try_as_hermes_store_does(self):
+        for reason in ("storage_unavailable", "runtime_draining", "chain_moved"):
+            with self.subTest(reason=reason):
+                sid = f"api_{reason}_{int(time.time() * 1000)}"
+                body = {"session_id": sid, "input": f"hello {reason}"}
+                headers = {"Idempotency-Key": f"key-{sid}"}
+                # store_error_response: 503, the bare reason as message and code, Retry-After: 1. The
+                # app asks again under the same key, and each try is refused the same way.
+                for _ in range(3):
+                    status, retry_after, answer = self.post_run(body, headers)
+                    self.assertEqual((status, retry_after), (503, "1"))
+                    self.assertEqual(answer, {"error": {"message": reason, "type": "invalid_request_error",
+                                                        "param": None, "code": reason}})
+        # Without the word the same chat's message runs.
+        status, _, answer = self.post_run({"session_id": sid, "input": "hello"})
+        self.assertEqual((status, answer["status"]), (202, "started"))
+
+    def test_the_failure_switch_answers_a_store_refusal_with_its_retry_after(self):
+        self.addCleanup(self.call, "POST", "/api/mock/fail", {}, port=self.gateway)
+        self.call("POST", "/api/mock/fail", {"status": 503, "reason": "chain_moved", "path": "/v1/runs"}, port=self.gateway)
+        status, retry_after, answer = self.post_run({"session_id": "api_switch", "input": "hello"})
+        self.assertEqual((status, retry_after, answer["error"]["code"], answer["error"]["message"]),
+                         (503, "1", "chain_moved", "chain_moved"))
+
     def test_a_gateway_restart_keeps_a_keyed_runs_status_as_interrupted(self):
         """As Hermes (api_server_runs.py `_durable_run_status`): a run started under an Idempotency-Key
         reads `interrupted` after a restart cut it off, one without is gone, and neither stores more."""

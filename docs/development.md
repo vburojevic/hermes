@@ -333,6 +333,16 @@ app after it, or during "slow" without it, for a run whose end the app never hea
 `POST /api/mock/runs-down {"seconds": 90}` first makes the run's status answer 502 meanwhile, for the
 turn that says it couldn't reach the gateway.
 
+Messages containing "storage_unavailable", "runtime_draining" or "chain_moved" are refused by `POST
+/v1/runs` as Hermes's store refuses them (`store_error_response`): 503 with `Retry-After: 1`, the
+reason as the error's message and code, on every try, so the app's own retries meet it too. A text
+send never gives a 5xx back: it waits for the gateway and asks again under the same key, every 15 s
+at most, with no time limit (only an approval's answer stops after 240 s), so it keeps waiting for
+as long as the word is in it and the refusal row (errors.md `refuse.storageBusy`, `refuse.draining`,
+`refuse.chatMoved`) doesn't show. A message with photos goes over the chat's stream, which the word
+doesn't refuse. `POST /api/mock/fail {"status": 503, "reason": "chain_moved", "path": "/v1/runs"}`
+answers the same refusal, with its `Retry-After`, on the paths it names.
+
 The mock answers approvals as Hermes's run store does (`docs/quick-actions.md` §3): `POST
 /v1/runs/{id}/approval` (and `/clarify`) takes exactly `{request_id, execution_generation,
 choice}` (`answer`), and anything else is 400 `invalid_params`. A generation other than the run's

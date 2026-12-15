@@ -38,6 +38,9 @@ Scripted behaviour by message content:
   contains "fail"     -> the run fails
   contains "key expired" -> the run fails on the provider's key (Provider authentication failed)
   contains "slow"     -> a long multi-tool turn (good for testing stop/resume)
+  contains "storage_unavailable", "runtime_draining" or "chain_moved" -> `POST /v1/runs` refuses
+                         it on every try as Hermes's store does: 503, the reason as message and
+                         code, `Retry-After: 1`
   contains "widget"   -> the widgets plugin's cards (widgets.py; --no-widgets leaves the plugin out)
   anything else       -> searches, runs a command, then answers in rich Markdown
 
@@ -679,6 +682,10 @@ RUN_STREAM = {"ttl": 300.0, "cut": 0, "late": 0.0}
 # default is 10), then 429 `rate_limit_exceeded`; at most 32 runs queued in one chat, then 409
 # `queue_full`, its message the bare reason. `POST /api/mock/run-caps {max_runs, queue_max}` lowers them.
 RUN_CAPS = {"max_runs": 10, "queue_max": 32}
+# The store refusals Hermes answers with 503 and `Retry-After: 1`, the bare reason as message and code
+# (api_server_authority_runs.py `_STORE_ERROR_STATUS`, `store_error_response`). A message naming one is
+# refused that way on `POST /v1/runs` every time it's sent, so the app's own retries meet it too.
+STORE_REFUSALS = ("storage_unavailable", "runtime_draining", "chain_moved")
 # `POST /api/mock/runs-down {seconds}`: a run's status answers 502 for that long (a proxy in front
 # of a gateway too busy to answer) while the stored chats still read.
 RUNS_DOWN = {"until": 0.0}
@@ -1254,6 +1261,10 @@ class Handler(BaseHTTPRequestHandler):
     def error(self, status, message, code=None, kind="invalid_request_error", extra=None):
         self.send_json(status, {"error": {"message": message, "type": kind, "param": None, "code": code}}, extra)
 
+    def store_refusal(self, reason):
+        """A refused store call as `store_error_response` answers it: 503, the bare reason, `Retry-After: 1`."""
+        self.error(503, reason, reason, extra={"Retry-After": "1"})
+
     def session_stream_approval(self, run, mid, send, named):
         """A chat's session stream asks, as Hermes 1.0.0 does (api_server.py
         `_register_session_stream_approval`): the run waits for approval, its `approval.request` is
@@ -1379,6 +1390,9 @@ class Handler(BaseHTTPRequestHandler):
         if status == 401:
             self.send_json(401, {"error": {"message": "Invalid gateway API key (API_SERVER_KEY)",
                                            "type": "gateway_auth_error", "code": "gateway_auth_failed"}})
+            return True
+        if status == 503 and fail["reason"] in STORE_REFUSALS and fail["message"] in (None, fail["reason"]):
+            self.store_refusal(fail["reason"])
             return True
         if fail["reason"] or fail["message"]:
             self.error(status, fail["message"] or fail["reason"], fail["reason"])
@@ -1672,6 +1686,10 @@ class Handler(BaseHTTPRequestHandler):
             text = body.get("input")
             if not text:
                 return self.error(400, "Missing 'input' field")
+            # The store refused the admission, so nothing was taken: the same key meets it again.
+            refused = next((r for r in STORE_REFUSALS if r in str(text).lower()), None)
+            if refused:
+                return self.store_refusal(refused)
             if sid not in SESSIONS:
                 with LOCK:
                     session_row(sid, None, "api_server", time.time(), time.time(), "")
