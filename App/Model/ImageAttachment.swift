@@ -30,10 +30,12 @@ struct ImageAttachment: Identifiable, Hashable {
 
     /// Downscales and re-encodes any image data off the main thread.
     static func make(from data: Data) async -> ImageAttachment? {
-        let jpeg = await Task.detached(priority: .userInitiated) {
-            Self.normalizedJPEG(from: data)
-        }.value
-        return jpeg.flatMap { ImageAttachment(jpegData: $0) }
+        await normalizedJPEGOffMain(from: data).flatMap { ImageAttachment(jpegData: $0) }
+    }
+
+    @concurrent
+    private nonisolated static func normalizedJPEGOffMain(from data: Data) async -> Data? {
+        normalizedJPEG(from: data)
     }
 
     nonisolated static func normalizedJPEG(from data: Data) -> Data? {
@@ -128,14 +130,13 @@ final class SentImageStore {
     }
 
     /// Reads these files off the main thread.
+    @concurrent
     nonisolated static func read(_ urls: [URL]) async -> [URL: Data] {
-        await Task.detached(priority: .userInitiated) {
-            var contents: [URL: Data] = [:]
-            for url in urls {
-                contents[url] = try? Data(contentsOf: url)
-            }
-            return contents
-        }.value
+        var contents: [URL: Data] = [:]
+        for url in urls {
+            contents[url] = try? Data(contentsOf: url)
+        }
+        return contents
     }
 
     /// Re-keys a conversation's images after the session id it was stored under changes.

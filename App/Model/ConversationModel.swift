@@ -733,7 +733,12 @@ final class ConversationModel: Identifiable {
     let botName: String?
     @ObservationIgnored private(set) weak var roster: BotRoster?
     /// The Bot Chat's id on the backend socket; a new one comes with every resume.
-    @ObservationIgnored private(set) var runtimeSessionID: String?
+    @ObservationIgnored private(set) var runtimeSessionID: String? {
+        didSet { if runtimeSessionID != oldValue { Self.runtimeSessionMoves &+= 1 } }
+    }
+    /// Counts every chat's `runtimeSessionID` change, so a socket's dispatch index
+    /// (`BotRoster.receivers`) knows when it has to be built again.
+    private(set) static var runtimeSessionMoves = 0
     @ObservationIgnored private var botTurnDone: CheckedContinuation<Void, Never>?
     @ObservationIgnored private var settleFallback: Task<Void, Never>?
     /// Settling only counts once Hermes has taken our prompt (creating a chat settles too, and so
@@ -1754,18 +1759,20 @@ final class ConversationModel: Identifiable {
     /// Off the main thread: the turns, and answers parsed into the Markdown cache: the newest
     /// (`warming` 0), or the ones that many rows before the end (a page going in above).
     private static func prepare(_ messages: [SessionMessage], hasEarlier: Bool, hidesSilence: Bool, warming end: Int = 0) async -> [TranscriptItem] {
-        let built = await Task.detached(priority: .userInitiated) {
-            let items = TranscriptBuilder.build(fromTurnStart(messages, hasEarlier: hasEarlier), hidesSilence: hidesSilence)
-            // Every finished reply's artifacts lifted here: the rows and the chat's artifacts
-            // (`ConversationModel.artifacts`) read them on the main thread, where a chat of long code
-            // replies took hundreds of milliseconds per pass.
-            for case .assistant(let turn) in items where !turn.isWorking && !turn.answer.isEmpty {
-                _ = ArtifactDetector.liftingArtifacts(from: turn.answer)
-            }
-            return items
-        }.value
+        let built = await build(messages, hasEarlier: hasEarlier, hidesSilence: hidesSilence)
         await MarkdownCache.prewarm(Self.answers(in: built.dropLast(min(end, built.count)).suffix(24)))
         return built
+    }
+
+    @concurrent private nonisolated static func build(_ messages: [SessionMessage], hasEarlier: Bool, hidesSilence: Bool) async -> [TranscriptItem] {
+        let items = TranscriptBuilder.build(fromTurnStart(messages, hasEarlier: hasEarlier), hidesSilence: hidesSilence)
+        // Every finished reply's artifacts lifted here: the rows and the chat's artifacts
+        // (`ConversationModel.artifacts`) read them on the main thread, where a chat of long code
+        // replies took hundreds of milliseconds per pass.
+        for case .assistant(let turn) in items where !turn.isWorking && !turn.answer.isEmpty {
+            _ = ArtifactDetector.liftingArtifacts(from: turn.answer)
+        }
+        return items
     }
 
     /// The replies' text in these rows as they're drawn (a finished one without its artifacts),

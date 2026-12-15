@@ -925,6 +925,10 @@ struct MainView: View {
     /// The window's width: the Inspector's widest panel, and on the Mac collapsing the sidebar
     /// when the Inspector opens.
     @State private var windowWidth: CGFloat = 0
+    #if os(iOS)
+    /// The window's size as last shown, which `windowWidth` follows (`LayoutBucket.moves`).
+    @State private var windowSize = CGSize.zero
+    #endif
     @State private var boardHidesSidebar = false
     /// A window taller than wide or under 700 pt (an iPad, or the iPhone Duo's inner display, in
     /// portrait): the sidebar rests hidden so the detail runs full width; the system's sidebar
@@ -1064,18 +1068,25 @@ struct MainView: View {
         // Measured around the columns, not inside one: a column's limits taken from its own width
         // kept the Mac's split view resizing it in a loop until AppKit gave up and crashed.
         .environment(\.windowWidth, windowWidth)
+        #if os(macOS)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            #if os(macOS)
             // The Mac reads it only for the Inspector's 60% limit, so it moves in 32 pt steps:
             // every point of a live resize redrew the whole split view (`docs/chat.md` §3c).
-            // iPad compares the exact width with the sidebar's cutoff, so it keeps it.
             let shown = LayoutBucket.rounded(width, step: 32)
             if shown != windowWidth { windowWidth = shown }
             router?.layout.resize(to: Double(width))
-            #else
-            windowWidth = width
-            #endif
         }
+        #else
+        // iPad compares the width with the sidebar's cutoff and the window's height, so it moves
+        // in 16 pt steps but at once across the cutoff or when the window turns: every point of a
+        // Stage Manager resize or a keyboard's slide redrew the whole split view.
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            guard LayoutBucket.moves(windowSize, to: size, step: 16, widthMarks: [WindowLayout.sidebarCutoff])
+            else { return }
+            windowSize = size
+            windowWidth = size.width
+        }
+        #endif
         #if os(macOS)
         .modifier(NarrowWindow(workspace: workspace, columnVisibility: $columnVisibility))
         #endif

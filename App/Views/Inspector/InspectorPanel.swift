@@ -53,7 +53,11 @@ struct InspectorPanel: View {
         }
         .background(style == .sheet ? Color.clear : Theme.canvas)
         #if os(iOS)
-        .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { width = $0 }
+        // Read only against the + menu's fold, so it moves in 16 pt steps but at once across it.
+        .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { new in
+            let fold = WindowLayout.inspectorColumnFoldsNewTabBelow
+            if LayoutBucket.moves(width, to: new, step: 16, marks: [fold]) { width = new }
+        }
         #endif
         // Cards inside the Inspector don't offer to open themselves in it.
         .environment(\.chatInspector, nil)

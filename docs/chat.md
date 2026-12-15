@@ -953,8 +953,15 @@ what a chat shows: each point says what it does instead of the work it once did 
    48 pt steps, and the transcript's and composer bar's heights as whole points. Read point by
    point, each one redrew the chat, its toolbar or the composer on every frame of a resize. The
    Mac skips what only iPhone and iPad use (the cards panel under the bar and its measurements).
-   iPhone and iPad keep exact widths: the iPad's Inspector placement compares the window's width
-   with the sidebar's.
+   On iPhone and iPad the window's size, the chat's, Talk's, the Inspector column's and
+   Passwords' move in 16 or 32 pt steps (`LayoutBucket.moves`), but at once whenever a step would
+   change a decision: crossing the sidebar's 700 pt cutoff, the cards' 824 and 948 pt, the
+   Inspector's 585 pt fold or Passwords' 760 pt columns, or turning wider than tall. So a Stage
+   Manager resize or a keyboard's slide no longer redraws the split view and the chat on every
+   frame, and narrow, compact and portrait switches happen at the same point as before. One
+   comparison can lag: the chat compares the window's width with its own height, so a window
+   within a toolbar's height of square can move the Inspector between column and form sheet up
+   to 16 pt of resize late.
 4. **A writing reply redraws the turn, not the chat.** The words of a reply, and the thinking
    that comes before it, go into the turn as they arrive and redraw it at most 15 times a second
    (§3); the rows and receipts around it are worked out again only when something other than the

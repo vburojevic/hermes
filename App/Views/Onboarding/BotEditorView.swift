@@ -305,7 +305,7 @@ struct BotEditorView: View {
         }
         .onAppear {
             populate()
-            if route == nil { route = RouteWatcher(label: "hermes.editor.network") { _ in } }
+            if route == nil { route = RouteWatcher { _ in } }
         }
         .onDisappear {
             submitTask?.cancel()

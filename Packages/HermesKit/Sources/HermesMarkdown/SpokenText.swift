@@ -1,5 +1,6 @@
 import Foundation
 import NaturalLanguage
+import Synchronization
 
 /// What a reply sounds like (`docs/voice.md` §3): the one cleaner every spoken path uses (Listen,
 /// Talk, a Bot's voice). It reads the Markdown tree, not the raw text:
@@ -182,35 +183,46 @@ extension MarkdownInline {
 public enum SentenceSplitter {
     public static func sentences(in text: String) -> [Range<String.Index>] {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
-        let tokenizer = NLTokenizer(unit: .sentence)
-        tokenizer.string = text
-        var ranges: [Range<String.Index>] = []
-        tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
-            // Lines (list items, a heading's words) are sentences of their own.
-            var start = range.lowerBound
-            for line in text[range].split(separator: "\n", omittingEmptySubsequences: false) {
-                let end = line.endIndex
-                if !line.trimmingCharacters(in: .whitespaces).isEmpty { ranges.append(start..<end) }
-                start = end < range.upperBound ? text.index(after: end) : end
+        return tokenizer.withLock { tokenizer in
+            tokenizer.string = text
+            defer { tokenizer.string = nil }
+            var ranges: [Range<String.Index>] = []
+            tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
+                // Lines (list items, a heading's words) are sentences of their own.
+                var start = range.lowerBound
+                for line in text[range].split(separator: "\n", omittingEmptySubsequences: false) {
+                    let end = line.endIndex
+                    if !line.trimmingCharacters(in: .whitespaces).isEmpty { ranges.append(start..<end) }
+                    start = end < range.upperBound ? text.index(after: end) : end
+                }
+                return true
             }
-            return true
+            return ranges
         }
-        return ranges
     }
+
+    /// Made once: a new tokenizer cost about 0.2 ms, more than splitting the paragraph, and Talk
+    /// splits the paragraph still arriving on every delta. The lock keeps it on one thread at a time.
+    private static let tokenizer = Mutex(NLTokenizer(unit: .sentence))
 }
 
 /// A reply that's still arriving, read as it comes (`docs/voice.md` §4.2): each call takes the
 /// whole answer so far and hands back the sentences that are now complete and haven't been
 /// handed out. The last sentence of a block still streaming waits (it may not be finished), and
 /// a code block or table is described once it's complete.
+///
+/// Talk calls this on every streamed delta, so it rides `MarkdownDocument.Stream`: the part of
+/// the answer already parsed for good isn't parsed again, and only blocks from the one last
+/// read onwards are split into sentences. Each tick costs about the paragraph still arriving.
 public struct SpokenStream: Sendable {
     public var detail: SpokenDetail
     public var descriptions: SpokenDescriptions
     /// Sentences handed out so far, per block.
     private var given: [Int: Int] = [:]
     private var lastBlock = 0
-    /// The answer at the last update: one that doesn't continue it is a new answer (after a tool
-    /// call), read from its start.
+    private var markdown = MarkdownDocument.Stream()
+    /// The answer at the last update: one that doesn't continue it, byte for byte, is a new
+    /// answer (after a tool call), read from its start.
     private var previous = ""
 
     public init(detail: SpokenDetail = .describe, descriptions: SpokenDescriptions = .english) {
@@ -219,20 +231,23 @@ public struct SpokenStream: Sendable {
     }
 
     public mutating func update(_ answer: String, isFinished: Bool) -> [SpokenSentence] {
-        if !answer.hasPrefix(previous) {
+        var answer = answer
+        answer.makeContiguousUTF8()
+        if !Self.continues(answer, previous) {
             given = [:]
             lastBlock = 0
+            markdown = MarkdownDocument.Stream()
         }
         previous = answer
-        let document = MarkdownDocument(parsing: answer)
-        guard !document.blocks.isEmpty else { return [] }
+        let blocks = markdown.blocks(for: answer)
+        guard !blocks.isEmpty else { return [] }
         var ready: [SpokenSentence] = []
-        let last = document.blocks.count - 1
+        let last = blocks.count - 1
         // The same answer can parse to fewer blocks as it grows (a "[1]:" paragraph turning into a
         // link definition); a backwards range would stop the app (security scan F23).
         lastBlock = min(lastBlock, last)
         for index in lastBlock...last {
-            let block = document.blocks[index]
+            let block = blocks[index]
             var sentences = block.spokenSentences(index: index, detail: detail, descriptions: descriptions)
             if index == last, !isFinished {
                 switch block {
@@ -252,5 +267,16 @@ public struct SpokenStream: Sendable {
         // Blocks before the last are settled; start from the last one next time.
         lastBlock = last
         return ready
+    }
+
+    /// Whether `text` starts with `earlier`, compared as bytes: a `hasPrefix` that walks
+    /// characters cost a pass over the whole answer on every tick.
+    private static func continues(_ text: String, _ earlier: String) -> Bool {
+        guard text.utf8.count >= earlier.utf8.count else { return false }
+        return text.utf8.withContiguousStorageIfAvailable { new in
+            earlier.utf8.withContiguousStorageIfAvailable { old in
+                old.isEmpty || memcmp(new.baseAddress!, old.baseAddress!, old.count) == 0
+            }
+        }.flatMap { $0 } ?? text.utf8.starts(with: earlier.utf8)
     }
 }

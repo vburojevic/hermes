@@ -82,7 +82,7 @@ struct PairingConnectView: View {
         .sensoryFeedback(.success, trigger: celebrations)
         .onAppear {
             isUpdate = app.existingBot(for: link) != nil
-            if route == nil { route = RouteWatcher(label: "hermes.pairing.network") { _ in } }
+            if route == nil { route = RouteWatcher { _ in } }
             if needsPassword {
                 focusesPassword = true
             } else if connectsRightAway {

@@ -14,7 +14,9 @@ import UIKit
 @Observable
 final class AppModel {
     private(set) var bots: [BotConfiguration] = []
-    private(set) var workspaces: [UUID: BotWorkspace] = [:]
+    /// One per gateway. Only the one shown at launch is built before the first frame
+    /// (`docs/architecture.md`, Keeping it fast).
+    let workspaces = Workspaces()
     /// Which gateway each window shows (`docs/connecting-and-voice.md` §8).
     private(set) var windows = WindowGateways()
     /// The gateway used last: the one app-wide places use (Settings, Talk, the menu bar extra,
@@ -28,6 +30,12 @@ final class AppModel {
     /// When the app last went to the background: coming back after a real absence starts the
     /// connections afresh (`recycleConnections`).
     @ObservationIgnored private var backgroundedAt: Date?
+    /// When the app last came to the front, so several windows becoming active at once start
+    /// things once (`didBecomeActive`).
+    @ObservationIgnored private var lastActivated: ContinuousClock.Instant?
+    /// The app coming and going (front, back, the Mac's sleep and wake): a return's flush of the
+    /// connections stays owed until it ends, and gives up only when the app leaves again.
+    @ObservationIgnored private var activations = ActivationLedger()
     /// Removed gateways' web data, deleted at launch once no web view can use it.
     @ObservationIgnored private let retiredWebStores = RetiredWebStores()
     @ObservationIgnored private var webStoreSweep: Task<Void, Never>?
@@ -35,7 +43,6 @@ final class AppModel {
     init(store: BotStore = .standard(identities: AppModel.certificateStore)) {
         self.store = store
         BotFace.measureShapesEarly()
-        HermesTips.configure()
         #if DEBUG
         // The mock mTLS proxy's throwaway CA, trusted by this process alone (docs/development.md).
         if let path = UserDefaults.standard.string(forKey: "HERMES_TRUST_CA") { DebugTrust.trust(certificateAt: path) }
@@ -48,14 +55,14 @@ final class AppModel {
         } catch {
             storageError = error.localizedDescription
         }
-        for index in bots.indices {
-            let key = apiKey(for: bots[index])
-            // Read after the key: a Bot whose addresses were just put back has the saved ones.
-            registerAccess(bots[index])
-            workspaces[bots[index].id] = makeWorkspace(bots[index], apiKey: key)
-        }
         let saved = UserDefaults.standard.string(forKey: PreferenceKey.selectedBot).flatMap(UUID.init(uuidString:))
-        windows = WindowGateways(lastUsed: bots.first { $0.id == saved }?.id ?? bots.first?.id)
+        let shown = bots.first { $0.id == saved }?.id ?? bots.first?.id
+        workspaces.builder = { [weak self] id in self?.makeWorkspace(id) }
+        // Only the gateway the window opens on is built before the first frame: each one reads
+        // its secrets and caches. The others wait for the first frame, or for whatever asks first.
+        for bot in bots { workspaces.wait(for: bot.id) }
+        if let shown { _ = workspaces[shown] }
+        windows = WindowGateways(lastUsed: shown)
         sweepRetiredWebStores()
         #if DEBUG
         bootstrapFromEnvironment()
@@ -65,6 +72,7 @@ final class AppModel {
         PushCenter.shared.attach(self)
         #endif
         HangDiagnostics.shared.start()
+        finishLaunchAfterFirstFrame()
         #if os(macOS)
         watchSleep()
         watchActivation()
@@ -79,6 +87,48 @@ final class AppModel {
         return workspace
     }
 
+    /// A saved gateway's workspace, with every secret it needs read after one check of its
+    /// addresses (`BotStore.loadCredentials`).
+    private func makeWorkspace(_ id: UUID) -> BotWorkspace? {
+        guard var bot = bots.first(where: { $0.id == id }) else { return nil }
+        // Started first, so the device's copy of its chats is read while the Keychain answers.
+        let savedChats = SavedChats(gateway: id)
+        var credentials = BotStore.GatewayCredentials()
+        do {
+            credentials = try loadCredentials(of: bot)
+        } catch BotStore.Refusal.putBack(let pinned) {
+            putBack(pinned)
+            bot = bots.first { $0.id == id } ?? bot
+            credentials = (try? loadCredentials(of: bot)) ?? BotStore.GatewayCredentials()
+        } catch {
+            // Its addresses can't be checked yet: nothing is read until they can (`retryUnreadBots`).
+        }
+        GatewayAccessRegistry.shared.set(credentials.access, for: bot.id, at: bot.accessAddresses)
+        let workspace = BotWorkspace(bot: bot, apiKey: credentials.apiKey,
+                                     backendCredential: credentials.backendCredential, store: store, saved: savedChats)
+        workspace.app = self
+        LaunchTrace.mark("gateway \(bot.name) built", id: "gateway \(id)")
+        return workspace
+    }
+
+    private func loadCredentials(of bot: BotConfiguration) throws -> BotStore.GatewayCredentials {
+        let credentials = try store.loadCredentials(for: bot)
+        for status in credentials.refusals {
+            ConnectionLog.logger.notice("keychain: a saved secret couldn't be read (OSStatus \(status, privacy: .public))")
+        }
+        return credentials
+    }
+
+    /// What can wait for the first frame: the other gateways' workspaces, then the tips.
+    private func finishLaunchAfterFirstFrame() {
+        Task { [weak self] in
+            await FirstFrame.wait()
+            self?.workspaces.buildWaiting()
+            try? await Task.sleep(for: .milliseconds(300))
+            HermesTips.configure()
+        }
+    }
+
     var currentWorkspace: BotWorkspace? {
         selectedBotID.flatMap { workspaces[$0] }
     }
@@ -89,8 +139,11 @@ final class AppModel {
     /// device copy counts, so the menu keeps its Bots while the gateway is offline.
     var botShortcutSources: [BotMessageShortcut.Source] {
         let order = bots.filter { $0.id == selectedBotID } + bots.filter { $0.id != selectedBotID }
+        // Only the gateways built so far: the scene reads this before the first frame, and a
+        // lookup by id would build the waiting ones there. It reads again once they're built.
+        let built = workspaces.built
         return order.compactMap { bot -> BotMessageShortcut.Source? in
-            guard let roster = workspaces[bot.id]?.roster, roster.hasLoaded else { return nil }
+            guard let roster = built.first(where: { $0.id == bot.id })?.roster, roster.hasLoaded else { return nil }
             return .init(gatewayID: bot.id, gatewayName: bot.name,
                          bots: BotWidgetSelection.shownBots(roster.visibleBots))
         }
@@ -130,7 +183,7 @@ final class AppModel {
 
     /// The gateway a window comes back on: the one it showed, or the last-used one when that's gone.
     func restoredGateway(_ stored: String?) -> UUID? {
-        WindowGateways.restored(stored.flatMap(UUID.init(uuidString:)), among: workspaces.keys, lastUsed: selectedBotID)
+        WindowGateways.restored(stored.flatMap(UUID.init(uuidString:)), among: bots.map(\.id), lastUsed: selectedBotID)
     }
 
     func windowOpened(_ window: UUID, showing gateway: UUID?) {
@@ -139,7 +192,7 @@ final class AppModel {
 
     /// A Mac window's saved gateway arrived after it opened: it goes back to it, if that still exists.
     func windowRestored(_ window: UUID, showing stored: String) {
-        guard let gateway = UUID(uuidString: stored), workspaces[gateway] != nil else { return }
+        guard let gateway = UUID(uuidString: stored), bots.contains(where: { $0.id == gateway }) else { return }
         updateWindows { $0.restore(gateway, in: window) }
     }
 
@@ -173,7 +226,8 @@ final class AppModel {
     /// the app is away nothing starts: coming back starts them (`didBecomeActive`).
     private func keepShownGatewaysConnected() {
         let kept = windows.keptConnected
-        for (id, workspace) in workspaces where !kept.contains(id) {
+        // Only built ones: a gateway still waiting to be built isn't connected yet.
+        for workspace in workspaces.built where !kept.contains(workspace.id) {
             workspace.stopKeepingConnected()
         }
         guard backgroundedAt == nil else {
@@ -307,7 +361,8 @@ final class AppModel {
     /// no key or sign-in yet (`BotStore.needsAnotherRead`): it connects again, and reads them once
     /// its addresses check out and the Keychain answers.
     private func retryUnreadBots() {
-        for workspace in workspaces.values where store.needsAnotherRead(workspace.bot) {
+        // Built ones only: a waiting gateway reads its secrets when it's built.
+        for workspace in workspaces.built where store.needsAnotherRead(workspace.bot) {
             registerAccess(workspace.bot)
             if windows.keptConnected.contains(workspace.id) {
                 Task { await workspace.connect() }
@@ -703,7 +758,13 @@ final class AppModel {
 
     // MARK: - Lifecycle
 
+    /// Every window's scene reports becoming active (`RootView`): with several windows open, the
+    /// ones after the first, in the same moment, have nothing left to start. A gateway a window
+    /// newly shows starts on its own (`keepShownGatewaysConnected`).
     func didBecomeActive() {
+        let now = ContinuousClock.now
+        if backgroundedAt == nil, let last = lastActivated, now - last < .milliseconds(250) { return }
+        lastActivated = now
         let returning = backgroundedAt.map { Date.now.timeIntervalSince($0) > 5 } ?? false
         backgroundedAt = nil
         let shown = shownWorkspaces
@@ -712,32 +773,56 @@ final class AppModel {
         // A key read at a locked wake in the background can be refused; in front it can be read.
         retryUnreadBots()
         #endif
-        for workspace in workspaces.values where !keptConnected.contains(workspace.id) {
-            workspace.roster?.resume()
-        }
-        for workspace in shown { workspace.didBecomeActive() }
         ShareInbox.shared.syncCatalog(from: self)
         ShareInbox.shared.drainPending(in: self)
         frontMoved()
-        guard returning else { return }
-        Task {
-            await recycleConnections()
-            // The chats on screen show what happened while the app was away without waiting for
-            // the socket to come back.
-            for workspace in shown { workspace.currentConversation.catchUpOnReturn() }
+        switch activations.activate(returning: returning) {
+        case .resume:
+            resumeConnections(shown: shown)
+        case .join:
+            // A return is still flushing the connections: it fetches and catches up for this
+            // window too when it ends.
+            ConnectionLog.logger.notice("app: active again while connections renew; that return catches up")
+        case .recycle(let ticket):
+            // After an absence the pooled connections may be dead: new ones first, so the reads
+            // that start next don't each find a dead one and try again.
+            ConnectionLog.logger.notice("app: back after an absence; renewing connections first")
+            Task {
+                await recycleConnections()
+                guard activations.flushed(ticket) else {
+                    ConnectionLog.logger.notice("app: a newer return or leaving replaced this return")
+                    return
+                }
+                // Read again: a window may have opened or closed while the flush ran.
+                let shown = shownWorkspaces
+                ConnectionLog.logger.notice("app: connections renewed; \(shown.count, privacy: .public) gateways shown catch up")
+                resumeConnections(shown: shown)
+                // The chats on screen show what happened while the app was away without waiting
+                // for the socket to come back.
+                for workspace in shown { workspace.currentConversation.catchUpOnReturn() }
+            }
         }
+    }
+
+    private func resumeConnections(shown: [BotWorkspace]) {
+        let kept = Set(shown.map(\.id))
+        for workspace in workspaces.built where !kept.contains(workspace.id) {
+            workspace.roster?.resume()
+        }
+        for workspace in shown { workspace.didBecomeActive() }
     }
 
     /// Every window is gone or hidden: Bot rosters stop polling until the app is back.
     func didEnterBackground() {
         backgroundedAt = .now
+        activations.leave()
         #if os(iOS)
         // iOS suspends the app: Hermes is told its browser went away rather than waiting it out
         // (`docs/web.md` §6.5). The next turn registers it again.
         BrowserController.detachAll()
         #endif
         keptConnected = []
-        for workspace in workspaces.values {
+        for workspace in workspaces.built {
             workspace.stopKeepingConnected()
             workspace.roster?.didEnterBackground()
         }
@@ -775,7 +860,14 @@ final class AppModel {
     /// while the app was suspended (or the Mac asleep). A read that starts first and finds a dead
     /// one tries once more on its own (`HermesClient.load`).
     private func recycleConnections() async {
-        let rosters = workspaces.values.compactMap(\.roster)
+        let rosters = workspaces.built.compactMap(\.roster)
+        #if DEBUG
+        // `-HERMES_RECYCLE_HOLD <seconds>` keeps a return renewing for that long, so a check can
+        // activate the app again (Control Center, a second window) while it does.
+        if let hold = UserDefaults.standard.string(forKey: "HERMES_RECYCLE_HOLD").flatMap(Double.init) {
+            try? await Task.sleep(for: .seconds(hold))
+        }
+        #endif
         await HermesClient.recycleConnections()
         for roster in rosters {
             await roster.recycleConnections()
@@ -797,8 +889,9 @@ final class AppModel {
 
     private func willSleep() {
         ConnectionLog.logger.notice("app: the Mac is going to sleep")
+        activations.leave()
         keptConnected = []
-        for workspace in workspaces.values {
+        for workspace in workspaces.built {
             workspace.stopKeepingConnected()
             workspace.roster?.willSleep()
         }
@@ -806,14 +899,19 @@ final class AppModel {
 
     private func didWake() {
         ConnectionLog.logger.notice("app: the Mac woke")
-        let shown = shownWorkspaces
-        keptConnected = Set(shown.map(\.id))
-        for workspace in workspaces.values where !keptConnected.contains(workspace.id) {
-            workspace.roster?.didWake()
-        }
-        for workspace in shown { workspace.didWake() }
+        keptConnected = Set(shownWorkspaces.map(\.id))
+        // The sockets died with the sleep: new ones before the reads the wake starts. A window
+        // becoming active meanwhile joins this wake rather than cancelling it.
+        guard case .recycle(let ticket) = activations.activate(returning: true) else { return }
         Task {
             await recycleConnections()
+            guard activations.flushed(ticket) else { return }
+            let shown = shownWorkspaces
+            let kept = Set(shown.map(\.id))
+            for workspace in workspaces.built where !kept.contains(workspace.id) {
+                workspace.roster?.didWake()
+            }
+            for workspace in shown { workspace.didWake() }
             for workspace in shown { workspace.currentConversation.catchUpOnReturn() } // what came while it slept
         }
     }
@@ -850,7 +948,7 @@ final class AppModel {
     /// The app moved in or out of front: the open chat is read again, or counts like any other
     /// until the person is back (`docs/inbox.md` §4), and the badge follows at once.
     private func frontMoved() {
-        for workspace in workspaces.values { workspace.unread.frontMoved() }
+        for workspace in workspaces.built { workspace.unread.frontMoved() }
     }
 
     // MARK: - Probing
@@ -1005,4 +1103,101 @@ final class AppModel {
         )
     }
     #endif
+}
+
+/// The gateways' workspaces (`docs/architecture.md`, Keeping it fast). Only the one shown at launch is built
+/// before the first frame; the others wait until the first frame is drawn (`buildWaiting`) or
+/// until something asks for one, whichever comes first.
+@MainActor
+@Observable
+final class Workspaces {
+    /// Counts gateways added and removed. Building a waiting one changes nothing a reader sees,
+    /// so a view that asks for one never changes state it reads.
+    private var revision = 0
+    @ObservationIgnored private var workspaces: [UUID: BotWorkspace] = [:]
+    @ObservationIgnored private var waiting: Set<UUID> = []
+    /// Until the first frame (`buildWaiting`), `values` leaves the waiting gateways waiting: a
+    /// window's first activation can come before it, and building them there is the cost the
+    /// first frame was spared.
+    @ObservationIgnored private var holdsWaiting = true
+    /// Builds a saved gateway's workspace.
+    @ObservationIgnored var builder: ((UUID) -> BotWorkspace?)?
+
+    subscript(id: UUID) -> BotWorkspace? {
+        get {
+            _ = revision
+            return workspace(id)
+        }
+        set {
+            waiting.remove(id)
+            workspaces[id] = newValue
+            revision += 1
+        }
+    }
+
+    /// Every gateway's workspace, the waiting ones built first once the first frame is drawn.
+    var values: [BotWorkspace] {
+        _ = revision
+        if !holdsWaiting { buildWaiting() }
+        return Array(workspaces.values)
+    }
+
+    /// Every gateway, built or not.
+    var keys: [UUID] {
+        _ = revision
+        return Array(workspaces.keys) + Array(waiting)
+    }
+
+    var isEmpty: Bool {
+        _ = revision
+        return workspaces.isEmpty && waiting.isEmpty
+    }
+
+    /// The workspaces built so far, for work that only concerns those (stopping connections).
+    var built: [BotWorkspace] {
+        _ = revision
+        return Array(workspaces.values)
+    }
+
+    /// A saved gateway that is built when first asked for.
+    func wait(for id: UUID) {
+        guard workspaces[id] == nil else { return }
+        waiting.insert(id)
+        revision += 1
+    }
+
+    /// Called after the first frame, outside any view's body, so the readers that saw only the
+    /// built gateways (`values` until now) are told once that the others exist.
+    func buildWaiting() {
+        holdsWaiting = false
+        guard !waiting.isEmpty else { return }
+        for id in waiting { _ = workspace(id) }
+        revision += 1
+    }
+
+    private func workspace(_ id: UUID) -> BotWorkspace? {
+        if let workspace = workspaces[id] { return workspace }
+        // Out of the waiting set first, so a build that reads its own gateway back (a put-back
+        // address) finds none rather than starting another.
+        guard waiting.remove(id) != nil, let workspace = builder?(id) else { return nil }
+        workspaces[id] = workspace
+        return workspace
+    }
+}
+
+/// Waits for the first frame of the app's first window, for launch work that can come after it.
+@MainActor
+private enum FirstFrame {
+    static func wait() async {
+        #if os(macOS)
+        await WindowOnScreen.wait()
+        #else
+        // A scene turns active once its first frame is on screen.
+        let active = { UIApplication.shared.connectedScenes.contains { $0.activationState == .foregroundActive } }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !active(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        #endif
+    }
 }

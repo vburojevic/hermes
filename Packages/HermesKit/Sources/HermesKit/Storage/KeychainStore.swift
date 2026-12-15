@@ -43,9 +43,16 @@ public struct KeychainStore: Sendable {
         }
     }
 
+    /// What a read found: the secret, and its protection class when the read asked for it
+    /// (`kSecReturnAttributes`), so an item already on this device isn't rewritten.
+    struct Found: Sendable {
+        var data: Data?
+        var accessible: String?
+    }
+
     /// The four Keychain calls the store makes, so tests can answer them without a real Keychain.
     struct Calls: Sendable {
-        var copyMatching: @Sendable (_ query: [String: Any]) -> (status: OSStatus, data: Data?)
+        var copyMatching: @Sendable (_ query: [String: Any]) -> (status: OSStatus, found: Found)
         var update: @Sendable (_ query: [String: Any], _ attributes: [String: Any]) -> OSStatus
         var add: @Sendable (_ item: [String: Any]) -> OSStatus
         var delete: @Sendable (_ query: [String: Any]) -> OSStatus
@@ -54,7 +61,13 @@ public struct KeychainStore: Sendable {
             copyMatching: { query in
                 var result: CFTypeRef?
                 let status = SecItemCopyMatching(query as CFDictionary, &result)
-                return (status, result as? Data)
+                if let attributes = result as? [String: Any] {
+                    return (status, Found(
+                        data: attributes[kSecValueData as String] as? Data,
+                        accessible: attributes[kSecAttrAccessible as String] as? String
+                    ))
+                }
+                return (status, Found(data: result as? Data))
             },
             update: { query, attributes in SecItemUpdate(query as CFDictionary, attributes as CFDictionary) },
             add: { item in SecItemAdd(item as CFDictionary, nil) },
@@ -126,12 +139,17 @@ public struct KeychainStore: Sendable {
     private func read(account: String, useDataProtection: Bool) throws -> String? {
         var query = baseQuery(account: account, useDataProtection: useDataProtection)
         query[kSecReturnData as String] = true
+        // The protection class comes back with the secret, in the same call, so only an item
+        // saved under another class is rewritten.
+        if useDataProtection { query[kSecReturnAttributes as String] = true }
         query[kSecMatchLimit as String] = kSecMatchLimitOne
-        let (status, data) = calls.copyMatching(query)
+        let (status, found) = calls.copyMatching(query)
         switch status {
         case errSecSuccess:
-            guard let data else { return nil }
-            if useDataProtection { keepOnThisDevice(baseQuery(account: account, useDataProtection: true)) }
+            guard let data = found.data else { return nil }
+            if useDataProtection, found.accessible != Self.accessibility as String {
+                keepOnThisDevice(baseQuery(account: account, useDataProtection: true))
+            }
             return String(data: data, encoding: .utf8)
         case errSecItemNotFound:
             return nil
@@ -207,8 +225,9 @@ public struct KeychainStore: Sendable {
 
     private func memoryKey(_ account: String) -> String { "\(service)/\(account)" }
 
-    /// Items saved before this class was used move to it the first time they're read (once per
-    /// launch); a failure leaves the item as it was.
+    /// Items saved under another class move to this one the first time they're read, at most once
+    /// per launch; a failure leaves the item as it was. Items already in this class are never
+    /// rewritten: an update on every launch cost a Keychain write per secret before the first frame.
     private static let migrated = Mutex<Set<String>>([])
 
     private func keepOnThisDevice(_ query: [String: Any]) {

@@ -260,14 +260,15 @@ public enum RemoteMedia {
     public static func picture(at url: URL, in session: URLSession = RemoteMedia.session) async throws -> Data {
         guard WebLink.isWeb(url) else { throw RemotePicture.Failure.notWeb }
         do {
-            let (bytes, response) = try await session.bytes(for: GatewayAccessRegistry.shared.prepared(URLRequest(url: url)))
-            guard let http = response as? HTTPURLResponse else { throw RemotePicture.Failure.notAPicture }
+            let download = try await ChunkedDownload.open(GatewayAccessRegistry.shared.prepared(URLRequest(url: url)), in: session)
+            defer { download.cancel() }
+            guard let http = download.response as? HTTPURLResponse else { throw RemotePicture.Failure.notAPicture }
             guard (200..<300).contains(http.statusCode) else { throw RemotePicture.Failure.status(http.statusCode) }
             if http.expectedContentLength > MediaViewing.maxBytes { throw MediaTooBig(bytes: http.expectedContentLength) }
             var data = Data()
             data.reserveCapacity(Int(max(http.expectedContentLength, 0)))
-            for try await byte in bytes {
-                data.append(byte)
+            for try await chunk in download.body {
+                data.append(chunk)
                 if Int64(data.count) > MediaViewing.maxBytes { throw MediaTooBig(bytes: Int64(data.count)) }
             }
             return data
@@ -284,14 +285,15 @@ public enum RemoteMedia {
         var request = URLRequest(url: url)
         request.setValue(range.header, forHTTPHeaderField: "Range")
         do {
-            let (bytes, response) = try await session.bytes(for: GatewayAccessRegistry.shared.prepared(request))
-            guard let http = response as? HTTPURLResponse else { throw RemotePicture.Failure.notAPicture }
+            let download = try await ChunkedDownload.open(GatewayAccessRegistry.shared.prepared(request), in: session)
+            defer { download.cancel() }
+            guard let http = download.response as? HTTPURLResponse else { throw RemotePicture.Failure.notAPicture }
             guard (200..<300).contains(http.statusCode) else { throw RemotePicture.Failure.status(http.statusCode) }
             guard http.statusCode == 206 else { throw RangesIgnored() }
             var data = Data()
             data.reserveCapacity(Int(min(max(http.expectedContentLength, 0), range.length)))
-            for try await byte in bytes {
-                data.append(byte)
+            for try await chunk in download.body {
+                data.append(chunk)
                 if Int64(data.count) > range.length { throw RangesIgnored() }
             }
             return GatewayFileRange(asked: range, data: data, response: http)

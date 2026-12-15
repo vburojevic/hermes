@@ -306,3 +306,111 @@ struct HermesV1WireTests {
         #expect(try !status(#"{"version":"0.23.4"}"#).gatewayStarting)
     }
 }
+
+/// `HermesDate.fromISO` reads every timestamp the gateway sends exactly as the formatter it
+/// replaced did, to the same `Double`, and refuses what that formatter refused.
+struct HermesDateTests {
+    static let corpus: [String] = [
+        "", "  ", "garbage", "2026-10-13T07:00:00.123Z", "2026-10-12T09:00:01Z", "2026-11-19T09:12:00+00:00",
+        "2026-11-19T09:11:58+00:00", "2026-11-19T09:12:00.123456", "2026-11-19T09:12:00.123456+02:00",
+        "2026-11-19T09:12:00-05:00", "2026-11-19T09:12:00+0530", "2026-11-19T09:12:00+05", "2026-11-19T09:12:00",
+        " 2026-11-19T09:12:00 ", "\t2026-11-19T09:12:00Z\t", "\u{00A0}2026-11-19T09:12:00Z", "\u{2003}2026-11-19T09:12:00.5\u{2003}",
+        "2026-11-19 09:12:00", "2026-11-19 09:12:00+00:00", "2026-11-19", "2026-11-19T09:12", "2026-11-19T09:12:00.1Z",
+        "2026-11-19T09:12:00.Z", "2026-11-19T09:12:00.9999999Z", "2026-11-19T09:12:00.123456789012Z",
+        "2026-11-19T23:59:59.999-00:00", "2026-11-19T09:12:00.5-03:30", "2026-11-19T09:12:00.123+00:00",
+        "2026-02-30T09:12:00Z", "2026-11-19T25:12:00Z", "2026-11-19T09:60:00Z", "2026-11-19T09:12:60Z",
+        "2026-11-19T09:12:00z", "2026-11-19t09:12:00Z", "20261119T091200Z", "2026-11-19T09:12:00GMT",
+        "2026-11-19T09:12:00 +00:00", "2026.11.19T09:12:00Z", "2026-11-19T09:12:00.12.34Z", "1970-01-01T00:00:00Z",
+        "0001-01-01T00:00:00Z", "2026-11-19T09:12:00Zjunk", "2026-11-19T09:12:00+00:00junk", "2026-11-19T0٩:12:00Z",
+        "2024-02-29T12:00:00Z", "2026-02-29T12:00:00Z", "2000-02-29T00:00:00.000001Z", "2100-02-29T00:00:00Z",
+        "2026-04-31T00:00:00Z", "2026-13-01T00:00:00Z", "2026-00-10T00:00:00Z", "2026-11-00T00:00:00Z",
+        "2026-11-19T09:12:00+14:00", "2026-11-19T09:12:00+23:59", "2026-11-19T09:12:00+24:00", "2026-11-19T09:12:00+05:60",
+        "2026-11-19T09:12:00-00:30", "2026-11-19T09:12:00.123456+05:45", "1969-12-31T23:59:59.999Z",
+        "1899-12-31T23:59:59Z", "1900-01-01T00:00:00Z", "2026-12-31T23:59:59.999999Z", "9999-12-31T23:59:59Z",
+        "2026-11-19T09:12:00.123-", "2026-11-19T09:12:00+05:3", "2026-11-19T09:12:00+05:300",
+    ]
+
+    /// Timestamps in the shape gateways send, spread over two centuries, offsets and fractions.
+    static let generated: [String] = {
+        var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        let suffixes = ["", "Z", "+00:00", "+02:00", "-05:00", "+05:30", "-09:45", "+14:00", "-12:00"]
+        return (0..<600).map { _ in
+            let year = 1900 + next(200), month = 1 + next(12), day = 1 + next(28)
+            var text = String(format: "%04d-%02d-%02dT%02d:%02d:%02d", year, month, day, next(24), next(60), next(60))
+            switch next(4) {
+            case 0: break
+            case 1: text += String(format: ".%06d", next(1_000_000))
+            case 2: text += String(format: ".%03d", next(1_000))
+            default: text += "." + String(next(10))
+            }
+            return text + suffixes[next(suffixes.count)]
+        }
+    }()
+
+    @Test("Every format reads to the same instant as before, and the same ones are refused")
+    func parityWithTheFormatterItReplaced() {
+        for text in Self.corpus + Self.generated {
+            let before = Self.formatterParse(text)
+            let now = HermesDate.fromISO(text)
+            #expect(now?.timeIntervalSince1970 == before?.timeIntervalSince1970, "\(text.debugDescription)")
+        }
+        #expect(HermesDate.fromISO(nil) == nil)
+    }
+
+    @Test("Offsets, Z and naive times land on the instant they name")
+    func instants() {
+        #expect(HermesDate.fromISO("2026-11-19T09:12:00Z")?.timeIntervalSince1970 == 1_795_079_520)
+        #expect(HermesDate.fromISO("2026-11-19T09:12:00") == HermesDate.fromISO("2026-11-19T09:12:00+00:00"))
+        #expect(HermesDate.fromISO("2026-11-19T11:12:00+02:00") == HermesDate.fromISO("2026-11-19T09:12:00Z"))
+        #expect(HermesDate.fromISO("2026-11-19T04:12:00-05:00") == HermesDate.fromISO("2026-11-19T09:12:00Z"))
+        #expect(HermesDate.fromISO("2026-11-19T09:12:00.123456")?.timeIntervalSince1970 == 1_795_079_520.123)
+        #expect(HermesDate.fromISO("2026-11-19T09:12:00.5Z")?.timeIntervalSince1970 == 1_795_079_520.5)
+        #expect(HermesDate.fromISO("2026-11-19T25:12:00Z") == nil)
+    }
+
+    /// How `fromISO` read timestamps before: a fresh `ISO8601DateFormatter` per call.
+    static func formatterParse(_ text: String) -> Date? {
+        var text = text.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return nil }
+        if let dot = text.firstIndex(of: "."), let timeStart = text.firstIndex(of: "T"), dot > timeStart {
+            let digitsEnd = text[text.index(after: dot)...].firstIndex { !$0.isNumber } ?? text.endIndex
+            let millis = String((text[text.index(after: dot)..<digitsEnd] + "000").prefix(3))
+            text.replaceSubrange(dot..<digitsEnd, with: "." + millis)
+        }
+        let time = text.firstIndex(of: "T").map { text[$0...] }
+        let hasOffset = time.map { $0.contains("+") || $0.dropFirst().contains("-") } ?? false
+        if !text.contains("Z"), !hasOffset { text += "Z" }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = text.contains(".") ? [.withInternetDateTime, .withFractionalSeconds] : [.withInternetDateTime]
+        return formatter.date(from: text)
+    }
+}
+
+/// How long 1,000 gateway timestamps take to read. Slow to be meaningful in debug, so it runs only
+/// when asked, in release:
+///
+///     HERMES_PERF_TIMING=1 swift test -c release -Xswiftc -enable-testing --filter HermesDateTiming
+@Suite("HermesDate timing", .enabled(if: ProcessInfo.processInfo.environment["HERMES_PERF_TIMING"] != nil))
+struct HermesDateTimingTests {
+    @Test func aThousandTimestamps() {
+        let stamps = (0..<1_000).map { index in
+            String(format: "2026-11-%02dT%02d:%02d:%02d.%06d+00:00", index % 28 + 1, index % 24, index % 60, index * 7 % 60, index * 997)
+        }
+        func best(_ parse: (String) -> Date?) -> Double {
+            (0..<7).map { _ in
+                let start = ContinuousClock.now
+                #expect(stamps.allSatisfy { parse($0) != nil })
+                let elapsed = ContinuousClock.now - start
+                return Double(elapsed.components.attoseconds) / 1e15 + Double(elapsed.components.seconds) * 1e3
+            }.min() ?? .infinity
+        }
+        let before = best(HermesDateTests.formatterParse)
+        let now = best(HermesDate.fromISO)
+        print("HermesDate.fromISO, 1,000 timestamps: \(now) ms (formatter per call: \(before) ms)")
+        #expect(now <= 1.0)
+    }
+}

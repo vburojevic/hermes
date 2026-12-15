@@ -437,6 +437,12 @@ that folder and call its model's `onOpen`: it stages the share, remembers the pi
 itself needs a build signed with the team (Xcode's automatic signing); an ad-hoc build stays off
 the App Group, so its sheet shows Set Up.
 
+Coming back after more than 5 s away renews the connections before the chats on screen catch up,
+and the `connection` log says so ("back after an absence", then "connections renewed"). The renew
+takes milliseconds, so `-HERMES_RECYCLE_HOLD <s>` holds it open that long: activating the app
+again meanwhile (opening Control Center on an iPhone, a second iPad window) logs
+"active again while connections renew", and the chats still catch up when it ends.
+
 Ending a Mac run: `-HERMES_QUIT_AFTER <s>` quits Hermes Dev that many seconds after launch.
 Every Debug build shares one bundle id, so a run never quits it by bundle id or name, and stops
 only the process it launched itself.
@@ -1638,6 +1644,10 @@ backend mock started with `--token <t>` and the app given `-HERMES_MOCK_TOKEN <t
   across the newest chats, between Bots and into group chats (every tenth).
 - `sleepwake 30`: the sleep notice the app hears from the system, the mock's sockets cut for 30 s
   (`/api/mock/drop-sockets {outage}`), then the wake notice and 10 s after it.
+- `send <text>` types the text in the open chat and sends it, as Return would: a chat opened
+  later in the drive (`select bot:<name>`) can get a turn of its own.
+- `runtime` writes the open Bot chat's session on the backend socket to the log; a resume after
+  the mock lets its sessions go (`/api/mock/drop-sockets` with `reap`) moves it.
 - `mark <text>` writes a line of its own; `window` logs whether the chats window is on screen and
   the app in front. A covered window draws no frames, so a run with one measures nothing.
 - `sidebarlists` logs each of the sidebar's lists (one per mode on the Mac, `docs/inbox.md` §5):

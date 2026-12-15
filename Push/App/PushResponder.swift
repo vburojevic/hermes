@@ -502,6 +502,16 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         guard let envelope = PushEnvelope(payload: userInfo[PushUserInfo.envelope]) else {
             return isRemote ? nil : PushUserInfo.notice(in: userInfo)
         }
+        return notice(opening: envelope)
+    }
+
+    /// The notice inside a push's envelope, opened off the main thread: opening reads the key
+    /// from the Keychain and decrypts. For a background push, whose handler can wait for it.
+    @concurrent nonisolated static func remoteNotice(opening envelope: PushEnvelope) async -> PushNotice? {
+        notice(opening: envelope)
+    }
+
+    nonisolated private static func notice(opening envelope: PushEnvelope) -> PushNotice? {
         let shared = PushShared.current
         // Only with the key of the gateway it's from (`PushShared.open`), named as the service
         // extension named it.

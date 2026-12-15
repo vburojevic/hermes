@@ -179,7 +179,9 @@ final class BotRoster {
     private(set) var chatsSupport: BotChatsSupport = .unknown
     /// The other chats opened this launch, by key; a new chat is under its `new` key until Hermes
     /// makes it.
-    @ObservationIgnored private var chatConversations: [String: ConversationModel] = [:]
+    @ObservationIgnored private var chatConversations: [String: ConversationModel] = [:] {
+        didSet { receiversStale = true }
+    }
     /// What each Bot's sessions looked like when its chats were last read, so only a Bot whose
     /// sessions moved is read again.
     @ObservationIgnored private var chatTips: [String: String] = [:]
@@ -212,10 +214,21 @@ final class BotRoster {
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var connectTask: Task<Void, Never>?
-    @ObservationIgnored private var conversations: [String: ConversationModel] = [:]
+    @ObservationIgnored private var conversations: [String: ConversationModel] = [:] {
+        didSet { receiversStale = true }
+    }
     /// Normal chats running over this socket (every chat does while it's connected), held
     /// weakly by the workspace that owns them; routed like Bot Chats.
-    @ObservationIgnored private var gatewayChats: [ObjectIdentifier: WeakConversation] = [:]
+    @ObservationIgnored private var gatewayChats: [ObjectIdentifier: WeakConversation] = [:] {
+        didSet { receiversStale = true }
+    }
+    /// Every chat this socket serves, by its `runtimeSessionID`, in `allConversations` order:
+    /// a socket frame finds its chat without walking them all. Built again on the next frame
+    /// after a chat comes or goes (`receiversStale`) or any chat's runtime id moves
+    /// (`ConversationModel.runtimeSessionMoves`), so it never answers from a stale picture.
+    @ObservationIgnored private var receivers: [String: [WeakConversation]] = [:]
+    @ObservationIgnored private var receiversStale = true
+    @ObservationIgnored private var receiversMoves = -1
 
     private struct WeakConversation {
         weak var value: ConversationModel?
@@ -235,6 +248,21 @@ final class BotRoster {
     /// Every chat this socket serves: the Bot Chats and the attached normal chats.
     private var allConversations: [ConversationModel] {
         Array(conversations.values) + Array(chatConversations.values) + gatewayChats.values.compactMap(\.value)
+    }
+
+    /// The chats showing a runtime session, from `receivers`.
+    private func chats(showing sessionID: String) -> [ConversationModel] {
+        if receiversStale || receiversMoves != ConversationModel.runtimeSessionMoves {
+            receiversMoves = ConversationModel.runtimeSessionMoves
+            receiversStale = false
+            var built: [String: [WeakConversation]] = [:]
+            for conversation in allConversations {
+                guard let runtime = conversation.runtimeSessionID else { continue }
+                built[runtime, default: []].append(WeakConversation(value: conversation))
+            }
+            receivers = built
+        }
+        return receivers[sessionID]?.compactMap(\.value) ?? []
     }
     /// When each Bot's photo is fetched (`FacePhotoBook`).
     @ObservationIgnored private var photoBook = FacePhotoBook()
@@ -617,7 +645,7 @@ final class BotRoster {
 
     private func watchNetwork() {
         guard route == nil else { return }
-        route = RouteWatcher(label: "hermes.roster.network") { [weak self] cameBack in
+        route = RouteWatcher { [weak self] cameBack in
             self?.routeChanged(cameBack: cameBack)
         }
     }
@@ -1610,13 +1638,13 @@ final class BotRoster {
             }
             return
         }
-        for conversation in allConversations where conversation.runtimeSessionID == event.sessionID {
+        for conversation in chats(showing: event.sessionID) {
             conversation.receive(event)
         }
     }
 
     private func handle(_ request: GatewayServerRequest, on socket: GatewaySocket) async {
-        let target = allConversations.first { $0.runtimeSessionID == request.sessionID }
+        let target = chats(showing: request.sessionID).first
         guard let target else {
             // No chat here shows that session; let a window that does answer it.
             await socket.decline(request.id, code: 4404, message: "This chat isn't open in the Hermes app.")

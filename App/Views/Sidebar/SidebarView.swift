@@ -71,7 +71,6 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        @Bindable var actions = actions
         lists
             // Plain rows: the sidebar list style adds its own insets and selection, which the
             // design doesn't use.
@@ -119,31 +118,7 @@ struct SidebarView: View {
             .onChange(of: workspace.sidebarMode) {
                 if botRoster != nil { workspace.search.clear() }
             }
-            .alert("Rename Chat", isPresented: renameBinding) {
-                TextField("Title", text: $actions.renameText)
-                Button("Cancel", role: .cancel) {}
-                Button("Rename") { commitRename() }
-                    .keyboardShortcut(.defaultAction)
-            }
-            .alert(
-                actions.deleting.map { String(localized: "Delete “\($0.displayTitle)”?") } ?? "",
-                isPresented: deleteBinding,
-                presenting: actions.deleting
-            ) { session in
-                Button("Cancel", role: .cancel) {}
-                Button("Delete", role: .destructive) { delete(session) }
-            } message: { session in
-                if workspace.waitingChat(forKey: session.stableID) != nil {
-                    Text("Its message waits for \(workspace.bot.name) and won't be sent.")
-                } else {
-                    Text("The conversation is removed from Hermes on every device.")
-                }
-            }
-            .alert("Something went wrong", isPresented: errorBinding, presenting: actions.actionError) { _ in
-                Button("OK", role: .cancel) {}
-            } message: { error in
-                Text(error.errorDescription ?? "")
-            }
+            .modifier(SidebarAlerts(workspace: workspace, actions: actions))
     }
 
     #if os(macOS)
@@ -245,6 +220,43 @@ struct SidebarView: View {
         } else {
             await workspace.refreshSessions()
         }
+    }
+
+}
+
+/// Rename, Delete and what went wrong, over the list. Its own modifier, so a row asking for one
+/// redraws these alerts and not the sidebar around them.
+private struct SidebarAlerts: ViewModifier {
+    let workspace: BotWorkspace
+    @Bindable var actions: SidebarActions
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Rename Chat", isPresented: renameBinding) {
+                TextField("Title", text: $actions.renameText)
+                Button("Cancel", role: .cancel) {}
+                Button("Rename") { commitRename() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .alert(
+                actions.deleting.map { String(localized: "Delete “\($0.displayTitle)”?") } ?? "",
+                isPresented: deleteBinding,
+                presenting: actions.deleting
+            ) { session in
+                Button("Cancel", role: .cancel) {}
+                Button("Delete", role: .destructive) { delete(session) }
+            } message: { session in
+                if workspace.waitingChat(forKey: session.stableID) != nil {
+                    Text("Its message waits for \(workspace.bot.name) and won't be sent.")
+                } else {
+                    Text("The conversation is removed from Hermes on every device.")
+                }
+            }
+            .alert("Something went wrong", isPresented: errorBinding, presenting: actions.actionError) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { error in
+                Text(error.errorDescription ?? "")
+            }
     }
 
     private func commitRename() {

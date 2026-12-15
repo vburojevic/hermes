@@ -319,6 +319,7 @@ private struct ReplyVideoCard: View {
     }
 
     /// A frame near the start and the length; either is nil when the stream didn't give it.
+    @concurrent
     nonisolated private static func firstFrame(of asset: AVURLAsset) async -> (poster: CGImage?, seconds: Double?) {
         let duration = try? await asset.load(.duration)
         let generator = AVAssetImageGenerator(asset: asset)

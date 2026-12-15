@@ -218,8 +218,9 @@ enum ShareItemLoader {
     }
 
     /// A small copy of a staged photo for the sheet's strip, decoded at about 180 px so the strip
-    /// never holds the full photos.
-    static func thumbnail(of attachment: StagedShareAttachment, shareID: UUID, store: ShareStore = .current) -> ShareImage? {
+    /// never holds the full photos, and off the main actor so the sheet opens without waiting on it.
+    @concurrent
+    nonisolated static func thumbnail(of attachment: StagedShareAttachment, shareID: UUID, store: ShareStore = .current) async -> CGImage? {
         guard let url = store.attachmentURL(for: attachment, shareID: shareID),
               let source = CGImageSourceCreateWithURL(url as CFURL, nil)
         else { return nil }
@@ -228,8 +229,7 @@ enum ShareItemLoader {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: 180,
         ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return ShareImage(cgImage: image)
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
     // MARK: - Private loaders

@@ -301,7 +301,7 @@ struct OutboxItem: Equatable {
 /// Keeps each chat's queue on the device (Application Support), attachments included, so it
 /// survives a restart; and, apart from it, the chat's outbox (`OutboxItem`).
 enum FollowUpQueueStore {
-    private struct Entry: Codable {
+    private nonisolated struct Entry: Codable, Sendable {
         var id: UUID
         var text: String
         var parts: MessageParts?
@@ -316,10 +316,26 @@ enum FollowUpQueueStore {
         var note: String?
     }
 
-    private struct StoredFile: Codable {
+    private nonisolated struct StoredFile: Codable, Sendable {
         var name: String
         var blob: String
     }
+
+    /// One folder's write, made on the main actor and carried out off it (`perform`).
+    private nonisolated struct Write: Sendable {
+        let folder: URL
+        let entries: [Entry]
+        /// The attachments by file name; one already on disk is kept as it is.
+        let blobs: [(name: String, data: Data)]
+    }
+
+    /// Queues whose write hasn't landed yet, by folder: `read` answers from them, so a chat made
+    /// again before its queue is on disk still finds it. A newer write of the same folder
+    /// replaces its entry; only the write that left it there removes it.
+    private static var unwritten: [String: (items: [OutboxItem], ticket: Int)] = [:]
+    private static var tickets = 0
+    /// Writes go one after another, in the order they were asked for.
+    private static var lastWrite: Task<Void, Never>?
 
     private static let queues = "FollowUpQueues"
     private static let outboxes = "Outbox"
@@ -358,6 +374,7 @@ enum FollowUpQueueStore {
     }
 
     private static func read(key: String, in root: String) -> [OutboxItem] {
+        if let pending = unwritten[path(for: key, in: root)] { return pending.items }
         let folder = folderToRead(for: key, in: root)
         guard let data = try? Data(contentsOf: folder.appending(path: "queue.json")),
               let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return [] }
@@ -380,37 +397,56 @@ enum FollowUpQueueStore {
         }
     }
 
+    /// Saves a queue off the main actor: the attachments and the JSON are written in the
+    /// background, in order, while `unwritten` answers reads until they land.
     private static func write(_ items: [OutboxItem], key: String, in root: String) {
-        let folder = folder(for: key, in: root)
-        let manager = FileManager.default
-        if items.isEmpty {
-            try? manager.removeItem(at: folder)
-            return
-        }
-        try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
-        var keep: Set<String> = ["queue.json"]
+        let path = path(for: key, in: root)
+        tickets += 1
+        let ticket = tickets
+        unwritten[path] = (items, ticket)
+        var blobs: [(name: String, data: Data)] = []
         let isOutbox = root == outboxes
         let entries = items.map { outboxItem in
             let item = outboxItem.message
             let images = item.images.map { image -> String in
                 let name = "\(image.id.uuidString).jpg"
-                keep.insert(name)
-                let url = folder.appending(path: name)
-                if !manager.fileExists(atPath: url.path) { try? image.jpegData.write(to: url) }
+                blobs.append((name, image.jpegData))
                 return name
             }
             let files = item.files.map { file -> StoredFile in
                 let blob = "\(file.id.uuidString).blob"
-                keep.insert(blob)
-                let url = folder.appending(path: blob)
-                if !manager.fileExists(atPath: url.path) { try? file.data.write(to: url) }
+                blobs.append((blob, file.data))
                 return StoredFile(name: file.name, blob: blob)
             }
             return Entry(id: item.id, text: item.text, parts: item.parts, skills: item.skills, images: images, files: files,
                          sentAt: isOutbox ? outboxItem.sentAt : nil, knownNewestID: isOutbox ? outboxItem.knownNewestID : nil,
                          held: item.isHeld ? true : nil, note: item.note?.storedKey)
         }
-        if let data = try? JSONEncoder().encode(entries) {
+        let write = Write(folder: folder(for: key, in: root), entries: entries, blobs: blobs)
+        let previous = lastWrite
+        lastWrite = Task {
+            await previous?.value
+            await perform(write)
+            if unwritten[path]?.ticket == ticket { unwritten[path] = nil }
+        }
+    }
+
+    @concurrent
+    private nonisolated static func perform(_ write: Write) async {
+        let folder = write.folder
+        let manager = FileManager.default
+        if write.entries.isEmpty {
+            try? manager.removeItem(at: folder)
+            return
+        }
+        try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        var keep: Set<String> = ["queue.json"]
+        for blob in write.blobs {
+            keep.insert(blob.name)
+            let url = folder.appending(path: blob.name)
+            if !manager.fileExists(atPath: url.path) { try? blob.data.write(to: url) }
+        }
+        if let data = try? JSONEncoder().encode(write.entries) {
             try? data.write(to: folder.appending(path: "queue.json"), options: .atomic)
         }
         // Attachments of items that left.
@@ -422,7 +458,7 @@ enum FollowUpQueueStore {
 
 /// Keeps each gateway's waiting new chats (`WaitingChat`) on the device, in Application Support
 /// beside their messages (the outbox), so they survive a restart.
-enum WaitingChatStore {
+nonisolated enum WaitingChatStore {
     private static func path(for gateway: UUID) -> String {
         "WaitingChats/\(gateway.uuidString).json"
     }

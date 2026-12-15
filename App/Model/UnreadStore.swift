@@ -522,7 +522,7 @@ final class UnreadStore {
         guard let client = workspace?.client, workspace?.waitingChat(forKey: session.stableID) == nil else { return }
         readLine(session.stableID, activity: session.lastActive) {
             let transcript = try await client.transcript(sessionID: session.id, limit: 8)
-            return LastLine.of(TranscriptBuilder.build(transcript.messages))
+            return await Self.lastLine(of: transcript.messages, hidesSilence: false)
         }
     }
 
@@ -530,8 +530,15 @@ final class UnreadStore {
         guard let chat = bot.canonicalSession, let client = workspace?.roster?.boardClient else { return }
         readLine(Self.botKey(bot.name), activity: bot.chatActivity) {
             let transcript = try await client.transcript(storedSessionID: chat.resolvedID, profile: bot.name, limit: 8)
-            return LastLine.of(TranscriptBuilder.build(transcript.messages, hidesSilence: true))
+            return await Self.lastLine(of: transcript.messages, hidesSilence: true)
         }
+    }
+
+    /// A row's last line, folded off the main actor like `tally`: rows come on screen in bursts
+    /// while a list scrolls, each with its own fetch.
+    @concurrent
+    private nonisolated static func lastLine(of messages: [SessionMessage], hidesSilence: Bool) async -> LastLine? {
+        LastLine.of(TranscriptBuilder.build(messages, hidesSilence: hidesSilence))
     }
 
     private func readLine(_ key: String, activity: Date?, _ read: @escaping () async throws -> LastLine?) {

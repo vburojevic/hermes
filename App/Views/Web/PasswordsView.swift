@@ -48,11 +48,16 @@ struct PasswordsView: View {
     /// A detail opened by `-HERMES_PASSWORDS item:<id>` on a narrow page.
     @State private var pushed: VaultItem?
 
-    private var isTwoColumn: Bool { width >= 760 }
+    private static let twoColumnWidth: CGFloat = 760
+    private var isTwoColumn: Bool { width >= Self.twoColumnWidth }
 
     var body: some View {
         content
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            // Read only against the two-column width, so it moves in 32 pt steps but at once
+            // across it: every point of a resize redrew the list.
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { new in
+                if LayoutBucket.moves(width, to: new, step: 32, marks: [Self.twoColumnWidth]) { width = new }
+            }
             .navigationTitle("Passwords")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

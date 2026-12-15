@@ -28,12 +28,10 @@ nonisolated enum TranscriptCache {
         return root?.appending(path: "\(safe).json")
     }
 
+    @concurrent
     static func load(_ key: String) async -> Entry? {
-        guard let url = file(key) else { return nil }
-        return await Task.detached(priority: .userInitiated) {
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? JSONDecoder().decode(Entry.self, from: data)
-        }.value
+        guard let url = file(key), let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(Entry.self, from: data)
     }
 
     /// Writes and removals, in the order they were asked for: an older save never lands over a
@@ -101,12 +99,10 @@ nonisolated enum RosterCache {
 
     private static let writes = DispatchQueue(label: "co.caffeinatedcode.hermes.roster-cache", qos: .utility)
 
+    @concurrent
     static func load(_ gateway: UUID) async -> [JSONValue]? {
-        guard let url = file(gateway) else { return nil }
-        return await Task.detached(priority: .userInitiated) {
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? JSONDecoder().decode([JSONValue].self, from: data)
-        }.value
+        guard let url = file(gateway), let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode([JSONValue].self, from: data)
     }
 
     static func save(_ gateway: UUID, rows: [JSONValue]) {
@@ -171,9 +167,12 @@ nonisolated enum ModelOptionsCache {
 
     private static let writes = DispatchQueue(label: "co.caffeinatedcode.hermes.models-cache", qos: .utility)
 
-    static func load(_ gateway: UUID) async -> Data? {
-        guard let url = file(gateway) else { return nil }
-        return await Task.detached(priority: .userInitiated) { try? Data(contentsOf: url) }.value
+    /// The kept list, read and decoded off the main actor: a gateway with many providers lists
+    /// hundreds of models.
+    @concurrent
+    static func read(_ gateway: UUID) async -> ModelOptions? {
+        guard let url = file(gateway), let data = try? Data(contentsOf: url) else { return nil }
+        return try? ModelOptions.read(data)
     }
 
     static func save(_ gateway: UUID, data: Data) {
@@ -202,12 +201,10 @@ nonisolated enum LastLinesCache {
 
     private static let writes = DispatchQueue(label: "co.caffeinatedcode.hermes.last-lines-cache", qos: .utility)
 
+    @concurrent
     static func load(_ gateway: UUID) async -> LastLineBook? {
-        guard let url = file(gateway) else { return nil }
-        return await Task.detached(priority: .userInitiated) {
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? JSONDecoder().decode(LastLineBook.self, from: data)
-        }.value
+        guard let url = file(gateway), let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(LastLineBook.self, from: data)
     }
 
     static func save(_ gateway: UUID, book: LastLineBook) {

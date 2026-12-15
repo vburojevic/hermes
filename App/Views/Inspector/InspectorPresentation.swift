@@ -102,7 +102,11 @@ struct InspectorPresentation: ViewModifier {
                                    placement: sheetPlacement)
                 }
             }
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            // Read only for whether the chat is wider than tall and 700 pt wide, so it moves in
+            // 16 pt steps but at once across either: every point of a resize redrew it.
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { new in
+                if LayoutBucket.moves(size, to: new, step: 16, widthMarks: [WindowLayout.sidebarCutoff]) { size = new }
+            }
             #endif
             .onChange(of: isPresented, initial: true) { _, _ in syncPlacement() }
             .onChange(of: opensOverChat, initial: true) { old, over in

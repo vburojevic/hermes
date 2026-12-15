@@ -331,11 +331,11 @@ final class TurnActivityController {
         Activity<TurnActivityAttributes>.activities.first { $0.id == id }
     }
 
-    nonisolated private static func end(_ id: String, with state: TurnActivityState?, dismissal: ActivityUIDismissalPolicy) async {
+    @concurrent nonisolated private static func end(_ id: String, with state: TurnActivityState?, dismissal: ActivityUIDismissalPolicy) async {
         await activity(id)?.end(state.map { .init(state: .init($0, token: token), staleDate: nil) }, dismissalPolicy: dismissal)
     }
 
-    nonisolated private static func update(_ id: String, to state: TurnActivityState) async {
+    @concurrent nonisolated private static func update(_ id: String, to state: TurnActivityState) async {
         await activity(id)?.update(.init(state: .init(state, token: token), staleDate: nil))
     }
 

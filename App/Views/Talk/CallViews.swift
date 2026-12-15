@@ -213,7 +213,11 @@ struct TalkPresentation: ViewModifier {
             isRegularWidth: sizeClass == .regular, isCompactHeight: heightClass == .compact
         ) == .panel
         content
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            // Read only for whether the window is wider than tall, so it moves in 32 pt steps but
+            // at once when it turns: every point of a resize redrew the screen under the call.
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { new in
+                if LayoutBucket.moves(size, to: new, step: 32) { size = new }
+            }
             .overlay(alignment: .topTrailing) {
                 if usesPanel, center.isExpanded {
                     Group {

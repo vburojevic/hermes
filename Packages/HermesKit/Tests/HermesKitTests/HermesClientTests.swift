@@ -368,3 +368,85 @@ final class Attempts: @unchecked Sendable {
         }
     }
 }
+
+/// Streams and media read their bodies in the chunks the network delivers (`ChunkedDownload`),
+/// over a real loopback connection: events split across reads parse whole, a picture arrives
+/// byte for byte, a read can be cancelled, and a redirect to another server is still refused.
+@Suite("Chunked reads", .timeLimit(.minutes(1)))
+struct ChunkedReadTests {
+    @Test func aLongEventStreamParsesWhole() async throws {
+        let count = 2_000
+        var sse = ": open\n\n"
+        for seq in 0..<count {
+            sse += "id: \(seq)\r\ndata: {\"event\": \"message.delta\", \"delta\": \"é\(seq) \", \"seq\": \(seq)}\r\n\r\n"
+        }
+        sse += "data: {\"event\": \"run.completed\", \"output\": \"done\", \"seq\": \(count)}\n\n"
+        let server = try await LoopbackServer.start { [sse] _, _ in .page(200, "text/event-stream", Data(sse.utf8)) }
+        defer { server.stop() }
+
+        let client = HermesClient(baseURL: server.baseURL, apiKey: "secret-key-0123456789")
+        var events: [SequencedTurnEvent] = []
+        for try await event in client.runEvents(runID: "run_1") {
+            events.append(event)
+        }
+        #expect(events.count == count + 1)
+        #expect(events.first?.event == .textDelta("é0 "))
+        #expect(events.dropLast().last?.event == .textDelta("é\(count - 1) "))
+        #expect(events.last?.event == .completed(output: "done", usage: nil, runtime: nil))
+    }
+
+    @Test(arguments: [302, 307])
+    func aStreamNeverFollowsARedirectToAnotherServer(status: Int) async throws {
+        let other = try await LoopbackServer.start { _, _ in .page(200, "text/event-stream", Data("data: {}\n\n".utf8)) }
+        let first = try await LoopbackServer.start { [otherPort = other.port] _, _ in
+            .redirect(status, "http://127.0.0.1:\(otherPort)/v1/runs/run_1/events")
+        }
+        defer { first.stop(); other.stop() }
+
+        let client = HermesClient(baseURL: first.baseURL, apiKey: "secret-key-0123456789")
+        await #expect(throws: (any Error).self) {
+            for try await _ in client.runEvents(runID: "run_1") {}
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(other.requests.isEmpty, "The other server was asked: \(other.requests)")
+        #expect(first.requests.count == 1)
+    }
+
+    @Test func aLargePictureArrivesWhole() async throws {
+        let picture = Data((0..<1_500_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        let server = try await LoopbackServer.start { [picture] _, _ in .picture(picture) }
+        defer { server.stop() }
+
+        let data = try await RemoteMedia.picture(at: server.baseURL.appending(path: "large.png"))
+        #expect(data == picture)
+    }
+
+    @Test(arguments: [302, 307])
+    func mediaNeverFollowsARedirectToAnotherServer(status: Int) async throws {
+        let other = try await LoopbackServer.start { _, _ in .picture(Data([1, 2, 3])) }
+        let first = try await LoopbackServer.start { [otherPort = other.port] _, _ in
+            .redirect(status, "http://127.0.0.1:\(otherPort)/elsewhere.png")
+        }
+        defer { first.stop(); other.stop() }
+
+        await #expect(throws: RemotePicture.Failure.status(status)) {
+            _ = try await RemoteMedia.picture(at: first.baseURL.appending(path: "picture.png"))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(other.requests.isEmpty, "The other server was asked: \(other.requests)")
+        #expect(first.requests.count == 1)
+    }
+
+    @Test func aReadLetGoOfIsCancelled() async throws {
+        let server = try await LoopbackServer.start { _, _ in .later(10, .picture(Data([1, 2, 3]))) }
+        defer { server.stop() }
+
+        let url = server.baseURL.appending(path: "slow.png")
+        let read = Task { try await RemoteMedia.picture(at: url) }
+        try await Task.sleep(for: .milliseconds(200))
+        let started = ContinuousClock.now
+        read.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await read.value }
+        #expect(ContinuousClock.now - started < .seconds(5))
+    }
+}

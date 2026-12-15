@@ -46,6 +46,28 @@ public enum LayoutBucket {
         guard step > 0, value.isFinite else { return value }
         return (value / step).rounded() * step
     }
+
+    /// Whether a view that reads a width in `step`-sized moves and against `marks` should take
+    /// `new` over the `shown` one: it moved at least `step`, crossed a mark (`width >= mark` on
+    /// one side, not the other), or appeared or went away. Every comparison with a mark reads the
+    /// same on the shown width as on the exact one, so a narrow or compact switch is never late.
+    public static func moves(_ shown: CGFloat, to new: CGFloat, step: CGFloat, marks: [CGFloat] = []) -> Bool {
+        guard shown != new else { return false }
+        if (shown > 0) != (new > 0) || abs(new - shown) >= step { return true }
+        return marks.contains { (shown >= $0) != (new >= $0) }
+    }
+
+    /// `moves(_:to:step:marks:)` for a size, which also moves when its height does or when it
+    /// turns (wider than tall on one side, not the other). The turn is read against
+    /// `comparedWidth` when the view compares the height with another width, the window's.
+    public static func moves(
+        _ shown: CGSize, to new: CGSize, step: CGFloat, widthMarks: [CGFloat] = [], comparedWidth: CGFloat? = nil
+    ) -> Bool {
+        guard shown != new else { return false }
+        if moves(shown.width, to: new.width, step: step, marks: widthMarks)
+            || moves(shown.height, to: new.height, step: step) { return true }
+        return ((comparedWidth ?? shown.width) > shown.height) != ((comparedWidth ?? new.width) > new.height)
+    }
 }
 
 /// What a reply's text view does when its width changes (`docs/chat.md` §3c). Laying out a long

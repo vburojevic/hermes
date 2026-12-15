@@ -1099,8 +1099,14 @@ struct PillTextView {
             label.frame = CGRect(x: inset.left + padding + commandWidth, y: inset.top, width: width,
                                  height: wraps ? height : min(height, PillTextView.font.lineHeight))
             #else
-            label.stringValue = placeholder
             label.isHidden = !empty
+            // Every update of the view lands here (each keystroke, each redraw of the composer):
+            // the label is measured again only when what it shows or where it sits changed, and
+            // not at all while it's hidden.
+            let layout = PlaceholderLayout(text: placeholder, commandWidth: commandWidth, width: textView.bounds.width)
+            guard empty, layout != placeholderLayout else { return }
+            placeholderLayout = layout
+            label.stringValue = placeholder
             let inset = textView.textContainerInset
             let padding = textView.textContainer?.lineFragmentPadding ?? 0
             label.sizeToFit()
@@ -1110,6 +1116,14 @@ struct PillTextView {
         }
 
         #if os(macOS)
+        /// What the placeholder was last laid out for (`updatePlaceholder`).
+        private struct PlaceholderLayout: Equatable {
+            let text: String
+            let commandWidth: CGFloat
+            let width: CGFloat
+        }
+        private var placeholderLayout: PlaceholderLayout?
+
         /// A second TextKit 2 stack that measures the text at any width, so sizing the field
         /// doesn't resize the text view while SwiftUI probes sizes.
         private lazy var measuring: (content: NSTextContentStorage, manager: NSTextLayoutManager, container: NSTextContainer) = {

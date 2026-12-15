@@ -95,6 +95,13 @@ nonisolated enum WidgetCache {
         return data.flatMap { try? JSONDecoder().decode([String: WidgetViewState].self, from: $0) } ?? [:]
     }
 
+    /// `loadViews` off the main thread (it reads the sealing key from the Keychain), queued now on
+    /// the queue that saves them: a save made before it lands waits behind it, so the read finds
+    /// the views (and any `views.json`) as the last run left them, and only one key is ever made.
+    static func loadViewsInBackground(gateway: UUID, then done: @escaping @Sendable ([String: WidgetViewState]) -> Void) {
+        writes.async { done(loadViews(gateway: gateway)) }
+    }
+
     static func saveViews(_ views: [String: WidgetViewState], gateway: UUID) {
         guard let folder = folder(gateway), let data = try? JSONEncoder().encode(views) else { return }
         writes.async {
