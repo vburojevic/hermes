@@ -333,6 +333,9 @@ final class AppModel {
     var setupGatewayID: UUID?
     /// What's New is up: the plugin ask waits for it (`docs/plugins.md` §3.3).
     var isShowingWhatsNew = false
+    /// The build the Mac's Version History window selects when it next opens or comes forward
+    /// (`docs/onboarding.md` §5.3).
+    var versionHistoryFocus: String?
 
     @discardableResult
     func addBot(

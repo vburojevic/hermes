@@ -39,8 +39,9 @@ import HermesPush
 /// `push` logs each gateway's notification state, the badge's count and the Dock's label;
 /// `shares` publishes the Share menu's destinations and stages the shares waiting for Hermes. `look
 /// light|dark|system` sets the app's appearance for the run, without touching the Appearance
-/// setting. Each step logs `HERMES_MAC_DRIVE` with its result and the Settings window's title,
-/// which is the page it shows, to `-HERMES_MAC_DRIVE_LOG <file>` too when it's given.
+/// setting; `light+contrast` and `dark+contrast` add Increase Contrast. Each step logs
+/// `HERMES_MAC_DRIVE` with its result and the Settings window's title, which is the page it shows,
+/// to `-HERMES_MAC_DRIVE_LOG <file>` too when it's given.
 ///
 /// The freeze scenarios (docs/development.md, Hangs) mark each step in the hang log
 /// (`-HERMES_HANG_LOG`): `mark <text>`; `mode chats|bots` (the sidebar's list); `scroll sidebar
@@ -179,14 +180,17 @@ enum MacDebugDriver {
         log("done")
     }
 
-    /// `look light|dark|system`: the app's appearance for this run only, as the system's would set
-    /// it, so one run can show a page both ways. It writes nothing to the Appearance setting.
+    /// `look light|dark|light+contrast|dark+contrast|system`: the app's appearance for this run
+    /// only, as the system's would set it (`+contrast` as Increase Contrast does), so one run can
+    /// show a page every way. It writes nothing to the Appearance setting.
     private static func look(_ name: String) -> String {
         switch name {
         case "light": NSApp.appearance = NSAppearance(named: .aqua)
         case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        case "light+contrast": NSApp.appearance = NSAppearance(named: .accessibilityHighContrastAqua)
+        case "dark+contrast": NSApp.appearance = NSAppearance(named: .accessibilityHighContrastDarkAqua)
         case "system": NSApp.appearance = nil
-        default: return "look needs light, dark or system"
+        default: return "look needs light, dark, light+contrast, dark+contrast or system"
         }
         return "now \(name)"
     }

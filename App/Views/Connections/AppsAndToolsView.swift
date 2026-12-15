@@ -291,6 +291,16 @@ enum DebugFlags {
         nil
         #endif
     }
+
+    /// `-HERMES_CHANGELOG YES|private|settings` opens Version History, its private beta, or (on
+    /// the Mac) Settings → General with its Version History row (`docs/onboarding.md` §5.3).
+    static var versionHistory: String? {
+        #if DEBUG
+        UserDefaults.standard.string(forKey: "HERMES_CHANGELOG")
+        #else
+        nil
+        #endif
+    }
 }
 
 /// The gateway can't be reached, or has no Bot Mode (Apps and Tools speak its gateway protocol).

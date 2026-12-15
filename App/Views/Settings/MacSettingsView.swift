@@ -96,6 +96,7 @@ struct MacSettingsView: View {
             if DebugFlags.setup != nil { pane = "setup" }
             if DebugFlags.passwords != nil { pane = "passwords" }
             if DebugFlags.browser != nil { pane = "apps" }
+            if DebugFlags.versionHistory == "settings" { pane = "general" }
         }
     }
 }
@@ -204,6 +205,8 @@ private struct MacSetupPane: View {
 /// `macSettingsGeneral`: appearance, version and updates, links.
 private struct GeneralPane: View {
     @Bindable var updater: Updater
+    @Environment(AppModel.self) private var app
+    @Environment(\.openWindow) private var openWindow
     @AppStorage(PreferenceKey.appearance) private var appearance = AppearancePreference.system
 
     var body: some View {
@@ -218,6 +221,16 @@ private struct GeneralPane: View {
             }
             Section {
                 AboutVersionRow(version: Self.versionString)
+                // Opens the Version History window on this build (`docs/onboarding.md` §5.3).
+                LabeledContent {
+                    Button("Show…") {
+                        app.versionHistoryFocus = AppChangelog.currentBuild?.number
+                        openWindow(id: VersionHistoryWindow.id)
+                    }
+                } label: {
+                    Text("Version history")
+                    Text("What changed in each build, newest first.")
+                }
                 Toggle(isOn: $updater.checksAutomatically) {
                     Text("Check for updates automatically")
                     Text(updater.isAvailable ? String(localized: "Updates with Sparkle.") : String(localized: "This build doesn't update itself."))
