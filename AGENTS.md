@@ -244,20 +244,25 @@ These bind every agent that opens or updates a pull request on `vburojevic/herme
   no empty bullets. The PR Screenshots check fails while a hint is left in Summary or Screenshots.
 - Summary first: one to three bullets on what changes for the person using the app, `Closes #<n>`
   for each issue, and the areas (`docs/<area>.md`) it touches.
-- A change anyone can see (`App/Views`, `App/Design`, `Push` or an asset catalog, or anything else
-  that moves pixels) gets real screenshots in the template's table: **Before** built from `main`,
-  **After** from the branch, both against `Tools/mock-hermes` with the same launch flags, in light
-  and dark, on every platform it changes (iPhone, iPad, Mac). The recipe is in
+- A change anyone can see (`App/Views`, `App/Design`, `Push`, `Share` or an asset catalog, or
+  anything else that moves pixels) gets real screenshots in the template's table: **Before** built
+  from `main`, **After** from the branch, both against `Tools/mock-hermes` with the same launch
+  flags, in light and dark, on every platform it changes (iPhone, iPad, Mac). The recipe is in
   [docs/development.md](docs/development.md#before-and-after-screenshots): on a simulator by UDID,
   on the Mac with Hermes Dev under its own `CFFIXED_USER_HOME`, so the Hermes Dev you or a person
   uses on that Mac keeps its data and settings. A short recording shows motion better than stills.
+- No pull request that changes the UI merges without real before and after screenshots, or a
+  screen recording, uploaded to its description (owner, 2026-12-15). The PR Screenshots check runs
+  on every pull request, from any branch or fork, and nothing skips it. Never merge a UI pull
+  request while that check fails or its screenshots aren't uploaded.
 - Tick `Non-visual change (no UI or layout changes)` only when nothing anyone can see changed, and
-  delete the table then. Never tick it to get past the check.
+  delete the table then. Never tick it to get past the check, or when anything visible changes.
 - Upload images and recordings to the pull request itself (drag them in, or attach them through
   the GitHub web editor), so GitHub hosts them. Never commit screenshots to git, and never paste a
   local path (`/Users/…`, a temp folder), a gateway address, a key, a real name or anything from a
-  real gateway; the PR Screenshots check refuses a home folder path. If you can't upload, say so
-  and hand the files to the person who asked for the change; never host them anywhere else.
+  real gateway; the PR Screenshots check refuses a home folder path. If you can't upload them,
+  say so, leave the pull request unmerged and hand the files to a maintainer, who uploads them
+  before it merges. Never host them anywhere else.
 - Under Checked, tick only what you ran on the head you're opening, and name the mock scenarios
   and launch flags you used. Say when CI ran something for you instead.
 - Review notes carry what a reviewer can't see in the diff: design decisions, edge cases, protocol
