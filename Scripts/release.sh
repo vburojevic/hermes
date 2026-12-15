@@ -615,7 +615,7 @@ EOF
   spctl -a -t exec -v "$APP"
 
   log "Sparkle appcast"
-  SPARKLE_BIN="$(dirname "$(find "$RELEASE_DERIVED_DATA/SourcePackages/artifacts" -type f -name sign_update -path '*/Sparkle/bin/*' -print -quit 2>/dev/null)")"
+  SPARKLE_BIN="$(dirname "$(find "$RELEASE_DERIVED_DATA/SourcePackages/artifacts" -type f -name sign_update -path '*/Sparkle/bin/sign_update' -print -quit 2>/dev/null)")"
   [ -x "$SPARKLE_BIN/sign_update" ] || { echo "Sparkle sign_update not found in $RELEASE_DERIVED_DATA"; exit 1; }
   ED_KEY="$WORK/sparkle-ed.key"
   secret_file /hermes/ci SPARKLE_ED_PRIVATE_KEY=HERMES_SPARKLE_ED_PRIVATE_KEY "$ED_KEY"
