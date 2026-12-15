@@ -193,6 +193,7 @@ runs them all.
 
 - **Relay**: `npm ci`, `npm run typecheck` and `npm test` in Relay.
 - **Mock tests**: `python3 -I -m unittest discover -s Tools/mock-hermes/tests`.
+- **Script tests**: `python3 -I -m unittest discover -s Scripts/tests`, for the release notes.
 - **Plugin tests**: the two plugins' tests against a Hermes Agent checkout pinned in the workflow
   (`HERMES_AGENT_REF`), in its own `uv` environment, with a throwaway `HOME` and `HERMES_HOME`.
 - **Swift tests**: `swift test` in Packages/HermesKit, on a macOS runner with Xcode 27.2 selected.

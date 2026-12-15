@@ -41,6 +41,7 @@ jobs:
       swift: ${{ github.event_name == 'push' || steps.filter.outputs.swift == 'true' }}
       relay: ${{ github.event_name == 'push' || steps.filter.outputs.relay == 'true' }}
       mock: ${{ github.event_name == 'push' || steps.filter.outputs.mock == 'true' }}
+      scripts: ${{ github.event_name == 'push' || steps.filter.outputs.scripts == 'true' }}
       plugins: ${{ github.event_name == 'push' || steps.filter.outputs.plugins == 'true' }}
     steps:
       # On a pull request the filter reads the changed files from the API; nothing to check out.
@@ -65,6 +66,9 @@ jobs:
               - '.github/workflows/ci.yml'
             mock:
               - 'Tools/mock-hermes/**'
+              - '.github/workflows/ci.yml'
+            scripts:
+              - 'Scripts/**'
               - '.github/workflows/ci.yml'
             plugins:
               - 'Tools/hermes-app-push/**'
@@ -109,6 +113,23 @@ jobs:
           python-version: '3.14'
       # The mocks are standard library only, so the tests need nothing installed.
       - run: python3 -I -m unittest discover -s Tools/mock-hermes/tests -v
+
+  scripts-tests:
+    name: Script tests
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      # The release notes script and its tests are standard library only; each test builds its own
+      # throwaway git repository.
+      - run: python3 -I -m unittest discover -s Scripts/tests -v
 
   plugin-tests:
     name: Plugin tests
@@ -282,7 +303,7 @@ jobs:
 
   ci:
     name: CI
-    needs: [changes, relay, mock-tests, plugin-tests, swift-test, build-ios, build-mac]
+    needs: [changes, relay, mock-tests, scripts-tests, plugin-tests, swift-test, build-ios, build-mac]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
