@@ -11,7 +11,8 @@ import os
 import re
 import sys
 
-UI_PREFIXES = ("App/Views/", "App/Design/", "Push/")
+# The app's views, its design, the push layer and extensions, and the share extension's sheet.
+UI_PREFIXES = ("App/Views/", "App/Design/", "Push/", "Share/")
 NON_VISUAL = re.compile(r"\[[xX]\] Non-visual change")
 MARKDOWN_IMAGE = re.compile(r"!\[[^\]]*\]\([^)\s]+[^)]*\)")
 HTML_MEDIA = re.compile(r"<(img|video)\b[^>]*>", re.IGNORECASE)

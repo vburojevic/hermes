@@ -18,9 +18,7 @@ concurrency:
 jobs:
   screenshots:
     name: PR Screenshots
-    # Internal fleet landing PRs from this repository verify screenshots in gate review
-    # before opening the PR; forks and contributor branches still run this check.
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'admiral/')) }}
+    # Runs on every pull request, whatever its branch or fork: no branch skips it.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

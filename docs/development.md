@@ -212,12 +212,14 @@ never `pull_request_target`, so they hold no secrets and can only read. You don'
 the Swift tests and both Apple builds checked; open the pull request and CI runs them.
 
 The PR Check workflow (`.github/workflows/pr-check.yml`) runs the **PR Screenshots** check on every
-pull request: when it changes UI files (`App/Views`, `App/Design`, `Push` or an asset catalog), its
-description needs before and after screenshots or recordings (at least two, dragged in so GitHub
-hosts them) or a ticked `Non-visual change (no UI or layout changes)` box. It also refuses a
-description with a home folder path in it, or with the template's hints left in its Summary or
-Screenshots section. `.github/scripts/check-pr-screenshots.py` does the checking, and its message
-says what to add. The template is `.github/PULL_REQUEST_TEMPLATE.md`.
+pull request, from any branch or fork; no branch skips it. When a pull request changes UI files
+(`App/Views`, `App/Design`, `Push`, `Share` or an asset catalog), its description needs before and
+after screenshots or recordings (at least two, dragged in so GitHub hosts them) or a ticked
+`Non-visual change (no UI or layout changes)` box. It also refuses a description with a home folder
+path in it, or with the template's hints left in its Summary or Screenshots section.
+`.github/scripts/check-pr-screenshots.py` does the checking, and its message says what to add. The
+template is `.github/PULL_REQUEST_TEMPLATE.md`. A pull request that changes the UI never merges
+while this check fails or before its screenshots are uploaded ([AGENTS.md](../AGENTS.md)).
 
 Before you open a pull request, run the commands under [Build](#build) and [Test](#test) yourself:
 CI checks the same things, but a run takes a while.
