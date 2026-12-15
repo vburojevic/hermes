@@ -15,10 +15,14 @@ import AppKit
 /// and the dashboard it asks is often the busy process on that Mac.
 @Observable
 final class LiveActivity {
-    /// The line per chat key (as `UnreadStore`'s), only for chats with something to say.
+    /// The line per chat key (as `UnreadStore`'s), only for chats with something to say. Rows
+    /// never read it: each follows its own chat's `ActivitySlot`.
     private(set) var lines: [String: ActivityLine] = [:] {
         didSet {
-            for (key, slot) in slots where slot.line != lines[key] { slot.line = lines[key] }
+            shown = lines
+            for key in Set(oldValue.keys).union(lines.keys) where oldValue[key] != lines[key] {
+                slots[key]?.show(lines[key])
+            }
             #if HERMES_PUSH
             // In front, the badge counts the chats whose row waits on the person (`docs/notifications.md` §2 Badge).
             if Set(lines.filter { $0.value.needsYou }.keys) != Set(oldValue.filter { $0.value.needsYou }.keys) {
@@ -27,14 +31,13 @@ final class LiveActivity {
             #endif
         }
     }
-    /// One chat's line, observed alone (`line(for:)`): a row follows its own chat, not every
-    /// chat's line, which changes up to four times a second while one of them writes.
-    @Observable final class Slot {
-        fileprivate(set) var line: ActivityLine?
-    }
-    @ObservationIgnored private var slots: [String: Slot] = [:]
+    /// Each listed chat's own slot (`slot(for:)`): a row follows its own chat, not every chat's
+    /// line, which changes up to four times a second while one of them writes.
+    @ObservationIgnored private var slots = RowSlots<String, ActivitySlot>()
+    /// `lines`, read without following it: a new slot starts from it.
+    @ObservationIgnored private var shown: [String: ActivityLine] = [:]
     /// Bots whose reply just landed: their face is happy for 2 s (`docs/bot-faces.md` §9).
-    private(set) var justReplied: Set<String> = []
+    @ObservationIgnored private var justReplied: Set<String> = []
 
     @ObservationIgnored weak var workspace: BotWorkspace?
     @ObservationIgnored private var trackers: [String: ActivityTracker] = [:]
@@ -69,12 +72,40 @@ final class LiveActivity {
 
     // MARK: Reading
 
+    /// A chat's slot, made the first time it's asked for. Making one reads no other chat's line,
+    /// so a row that comes on screen doesn't follow every chat's.
+    func slot(for key: String) -> ActivitySlot {
+        slots.slot(for: key) {
+            let slot = ActivitySlot()
+            slot.show(shown[key])
+            slot.justReplied = key.hasPrefix("bot:") && justReplied.contains(String(key.dropFirst(4)))
+            return slot
+        }
+    }
+
+    /// A chat's line, words being written included: only what shows the words reads it.
     func line(for key: String) -> ActivityLine? {
-        if let slot = slots[key] { return slot.line }
-        let slot = Slot()
-        slot.line = lines[key]
-        slots[key] = slot
-        return slot.line
+        slot(for: key).line
+    }
+
+    /// A chat's line without the words being written (`ActivityLine.fadeKey`): whether it runs,
+    /// what it does and whether it needs the person, which a streaming reply doesn't change.
+    func state(for key: String) -> ActivityLine? {
+        slot(for: key).state
+    }
+
+    /// A chat's line as it is now, followed by nothing: for the model's own checks, never a view.
+    func current(_ key: String) -> ActivityLine? {
+        shown[key]
+    }
+
+    /// How many slots there are, for `UnreadStore`'s pruning.
+    var slotCount: Int { slots.count }
+
+    /// Chats that left the lists take their slots along, unless they still have something to
+    /// say. `keeping` holds every key a row or a screen may still read.
+    func prune(keeping keys: Set<String>) {
+        slots.prune(keeping: keys) { _, slot in slot.line != nil }
     }
 
     // MARK: Lists on screen
@@ -208,9 +239,12 @@ final class LiveActivity {
     /// A reply landed in a Bot Chat: its face is happy for 2 s.
     func botReplied(_ name: String) {
         justReplied.insert(name)
+        slots[UnreadStore.botKey(name)]?.justReplied = true
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
-            self?.justReplied.remove(name)
+            guard let self else { return }
+            self.justReplied.remove(name)
+            self.slots[UnreadStore.botKey(name)]?.justReplied = false
         }
     }
 
@@ -327,5 +361,24 @@ final class LiveActivity {
         case .clarify, .choose: .question
         case .secret, .sudo, .vaultUnlock, .vaultSaveLogin, .vaultCode, .connection: .key
         }
+    }
+}
+
+/// One chat's activity, observed alone (`LiveActivity.slot(for:)`). Its line changes up to four
+/// times a second while the chat writes; its state only when the chat starts, stops, changes
+/// tool or needs the person, so a row's face, rail and badge don't redraw with each word.
+@Observable
+final class ActivitySlot {
+    /// The line, words being written included.
+    fileprivate(set) var line: ActivityLine?
+    /// The line without the words (`ActivityLine.fadeKey`).
+    fileprivate(set) var state: ActivityLine?
+    /// A Bot's reply just landed: its face is happy for 2 s (`docs/bot-faces.md` §9).
+    fileprivate(set) var justReplied = false
+
+    fileprivate func show(_ next: ActivityLine?) {
+        if line != next { line = next }
+        let nextState = next?.fadeKey
+        if state != nextState { state = nextState }
     }
 }

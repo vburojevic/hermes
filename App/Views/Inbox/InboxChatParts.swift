@@ -543,6 +543,8 @@ private struct ReadOnlyText: UIViewRepresentable {
 /// On iPhone and iPad the drag is UIKit's, begun only by a drag to the left: a SwiftUI drag on
 /// each reply took the chat's vertical drags too, and the chat stopped scrolling.
 struct SwipeToReply: ViewModifier {
+    /// The message's row.
+    let rowID: String
     let isEnabled: Bool
     let action: () -> Void
 
@@ -575,7 +577,7 @@ struct SwipeToReply: ViewModifier {
                 #else
                 .simultaneousGesture(drag)
                 .background(SidewaysScrollReader(follow: follow, release: release))
-                .environment(\.replySwipe, ReplySwipe(follow: follow, release: release))
+                .environment(\.replySwipe, ReplySwipe(rowID: rowID, follow: follow, release: release))
                 .onChange(of: isDragging) { _, dragging in
                     guard !dragging, isHorizontal != nil else { return }
                     isHorizontal = nil
@@ -625,9 +627,14 @@ struct SwipeToReply: ViewModifier {
 #if os(macOS)
 /// A message's swipe to reply, for the words of a reply: their text view keeps the mouse's drags to
 /// itself, so it hands a drag to the left on through these, as `SidewaysScrollReader` does a scroll.
-struct ReplySwipe {
+struct ReplySwipe: Equatable {
+    /// The message it swipes: one message's swipe does the same whenever the message is drawn
+    /// again, so drawing it again (as the swipe moves it) doesn't redraw its words.
+    let rowID: String
     let follow: (CGFloat) -> Void
     let release: (CGFloat) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.rowID == rhs.rowID }
 }
 
 extension EnvironmentValues {

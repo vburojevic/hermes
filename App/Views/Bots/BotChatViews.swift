@@ -764,6 +764,7 @@ private struct BotTile: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
                 BotFace(appearance: roster.appearance(for: bot), size: 56, mood: mood, boopable: true)
+                    .equatable()
                 Spacer(minLength: 4)
                 HStack(spacing: 6) {
                     if bot.meta.isPinned {

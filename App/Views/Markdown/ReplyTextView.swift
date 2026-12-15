@@ -1823,9 +1823,17 @@ nonisolated final class ReplyHeadingElement: NSAccessibilityElement {
 
 /// How a finished reply's words reach Reply beside them (`selectionReplyButton`, `docs/inbox.md`
 /// §4): the chat's selected words, and the reply's own way to quote a passage of itself.
-struct SelectionReply {
+struct SelectionReply: Equatable {
     let words: SelectedReplyWords
+    /// The row the reply is in, and whose words they are: one row's quote does the same whenever
+    /// the row is drawn again, so drawing it again doesn't redraw the reply.
+    let rowID: String
+    let author: String
     let quote: @MainActor (String) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.words === rhs.words && lhs.rowID == rhs.rowID && lhs.author == rhs.author
+    }
 }
 
 extension EnvironmentValues {

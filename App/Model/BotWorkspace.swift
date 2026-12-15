@@ -202,9 +202,12 @@ final class BotWorkspace: Identifiable {
             if case .session(let key) = selection { lastChatKey = key }
             if selection == nil { lastChatKey = nil }
             navigation.selectionChanged(to: selection, keepsPlace: keepsPlace, fromProject: openingFromProject)
+            selected.select(selection)
             openSelection()
         }
     }
+    /// The selection as the sidebar's rows read it, one row at a time (`SelectionTracker`).
+    let selected = SelectionTracker()
     /// Whether the selected screen is on screen and when a compact window pushes it
     /// (`docs/design-to-swiftui.md` §6).
     private(set) var navigation = CompactNavigation()
@@ -2041,5 +2044,57 @@ extension Array where Element == TranscriptItem {
             if case .user(let entry) = item, !entry.text.isEmpty { return entry.text }
         }
         return nil
+    }
+}
+
+/// Which sidebar row is selected, as the rows read it (`docs/inbox.md` §2): each row follows a
+/// box of its own, so picking a row redraws the row it leaves and the row it lights, not every row
+/// in the list. Views that show the selected screen still read `BotWorkspace.selection`.
+final class SelectionTracker {
+    /// One row's share of the selection.
+    @Observable final class Box {
+        fileprivate(set) var isSelected = false
+    }
+
+    private var boxes = RowSlots<SidebarItem?, Box>()
+    private var current: SidebarItem?
+
+    /// Whether `item` is selected, followed for that row alone. `nil` is All Bots.
+    func isSelected(_ item: SidebarItem?) -> Bool {
+        box(item).isSelected
+    }
+
+    private func box(_ item: SidebarItem?) -> Box {
+        boxes.slot(for: item) {
+            let box = Box()
+            box.isSelected = item == current
+            return box
+        }
+    }
+
+    fileprivate func select(_ item: SidebarItem?) {
+        guard item != current else { return }
+        boxes.move(\.isSelected, from: .some(current), to: .some(item))
+        current = item
+    }
+
+    /// Chats, Bots and group chats that left the lists drop their boxes (`UnreadStore`'s pruning,
+    /// with the same row keys). Every other row is one of a handful and keeps its box.
+    func prune(keeping keys: Set<String>) {
+        boxes.prune(keeping: []) { item, _ in
+            guard item != current, let key = item.flatMap(Self.rowKey) else { return true }
+            return keys.contains(key)
+        }
+    }
+
+    /// The row key (`UnreadStore`'s) of a chat, a Bot, a Bot's chat or a group chat.
+    private static func rowKey(_ item: SidebarItem) -> String? {
+        switch item {
+        case .session(let key): key
+        case .bot(let name): UnreadStore.botKey(name)
+        case .botChat(let name, let id): BotChats.key(name, chatID: id)
+        case .group(let id): UnreadStore.groupKey(id)
+        default: nil
+        }
     }
 }

@@ -54,7 +54,7 @@ struct AssistantTurnView: View, Equatable {
     #endif
     @Environment(\.checkpoints) private var checkpoints
     /// Artifacts and pages open in the chat's Inspector (`docs/inspector.md`).
-    @Environment(\.inspectorModel) private var inspector
+    @Environment(\.chatInspector) private var inspector
     @AppStorage(PreferenceKey.showUsage) private var alwaysShowsUsage = false
     @AppStorage(PreferenceKey.expandAgentActivity) private var expandWhileWorking = false
     @State private var showsUsage = false
@@ -189,7 +189,7 @@ struct AssistantTurnView: View, Equatable {
                     .environment(\.replyQuote, replyQuote)
                     #endif
                     // Code and tables scroll sideways themselves: those replies take Reply from the menu.
-                    .modifier(SwipeToReply(isEnabled: canQuote && !Self.scrollsSideways(turn.answer)) {
+                    .modifier(SwipeToReply(rowID: turn.id, isEnabled: canQuote && !Self.scrollsSideways(turn.answer)) {
                         quoteActions.reply(.assistant(turn), quoteActions.assistantName, turn.copyableText)
                     })
                     // A reply that arrives whole (Bots answer that way) fades in under the
@@ -273,7 +273,7 @@ struct AssistantTurnView: View, Equatable {
     private var selectionReply: SelectionReply? {
         guard canQuote, let words = selectedReplyWords else { return nil }
         let quoteActions = quoteActions, turn = turn
-        return SelectionReply(words: words) { passage in
+        return SelectionReply(words: words, rowID: turn.id, author: quoteActions.assistantName) { passage in
             quoteActions.reply(.assistant(turn), quoteActions.assistantName, passage)
         }
     }
@@ -561,7 +561,7 @@ struct WorkSummaryView: View, Equatable {
     @State private var pendingTitle: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.disclosureWillToggle) private var willToggle
-    @Environment(\.inspectorModel) private var inspector
+    @Environment(\.chatInspector) private var inspector
 
     private static let titleHold: TimeInterval = 0.25
 
@@ -1413,7 +1413,7 @@ private struct ProcessStepLine: View {
     let processID: String
     let isLast: Bool
 
-    @Environment(\.inspectorModel) private var inspector
+    @Environment(\.chatInspector) private var inspector
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var conversation: ConversationModel? { inspector?.conversation }
@@ -1477,13 +1477,13 @@ private struct ProcessStepLine: View {
             .padding(.bottom, 14)
         }
         .contentShape(Rectangle())
-        .onTapGesture { inspector?.openTerminal(processID) }
+        .onTapGesture { inspector?.model.openTerminal(processID) }
         .contextMenu { menu }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: state)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(spoken))
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction(named: Text("Show Output")) { inspector?.openTerminal(processID) }
+        .accessibilityAction(named: Text("Show Output")) { inspector?.model.openTerminal(processID) }
         .accessibilityAction(named: Text("Copy Command")) { Pasteboard.copy(command) }
         .accessibilityActions {
             if process?.isRunning == true {

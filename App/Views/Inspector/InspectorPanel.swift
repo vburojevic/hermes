@@ -56,7 +56,7 @@ struct InspectorPanel: View {
         .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { width = $0 }
         #endif
         // Cards inside the Inspector don't offer to open themselves in it.
-        .environment(\.inspectorModel, nil)
+        .environment(\.chatInspector, nil)
         .focusedValue(\.inspectorPanel, inspector)
         .onChange(of: colorScheme, initial: true) { _, scheme in inspector.isDark = scheme == .dark }
         .background { InspectorCloseShortcut(inspector: inspector) }

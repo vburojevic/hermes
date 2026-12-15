@@ -256,6 +256,17 @@ struct ActivityLineView: View {
     }
 }
 
+/// A row's activity line read from its chat's `ActivitySlot`: a reply's newest words, four times a
+/// second, redraw this line and nothing else in the row (`docs/inbox.md` §3).
+struct SlotActivityLineView: View {
+    let slot: ActivitySlot
+    var font = InboxMetrics.lineFont
+
+    var body: some View {
+        if let line = slot.line { ActivityLineView(line: line, font: font) }
+    }
+}
+
 // MARK: - Time
 
 /// The time on a row: "now", "2 min", "14:21", "Yesterday", "Thu", "12 Oct", "12 Oct 2025". It

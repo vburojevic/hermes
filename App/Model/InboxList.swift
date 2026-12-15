@@ -91,13 +91,13 @@ extension BotWorkspace {
     /// A project chat's time, by the same rule.
     func rowTime(_ row: ProjectSessionRow) -> Date? {
         let key = row.stableID
-        return RowTime.of(line: unread.lastLines[key], live: activity.line(for: key)?.isLive == true,
+        return RowTime.of(line: unread.lastLine(for: key), live: activity.state(for: key)?.isLive == true,
                           activity: row.lastActive, created: row.startedAt)
     }
 
     func rowTime(_ session: HermesSession) -> Date? {
         let key = session.stableID
-        return RowTime.of(line: unread.lastLines[key], live: activity.line(for: key)?.isLive == true,
+        return RowTime.of(line: unread.lastLine(for: key), live: activity.state(for: key)?.isLive == true,
                           activity: session.lastActive, created: session.startedAt)
     }
 
@@ -122,7 +122,7 @@ extension BotWorkspace {
     func matches(_ filter: InboxFilter, key: String) -> Bool {
         // A row answered inline stays under Needs You until its result has shown.
         if filter == .needsYou, inlineAnswers[key] != nil { return true }
-        return filter.matches(unread: unread.badge(for: key).isUnread, activity: activity.line(for: key))
+        return filter.matches(unread: unread.badge(for: key).isUnread, activity: activity.state(for: key))
     }
 
     /// The Bots tab filters its Bots and group chats instead of chats (`docs/inbox.md` §5).
@@ -139,7 +139,7 @@ extension BotWorkspace {
     func matches(_ filter: InboxFilter, room: GroupRoom) -> Bool {
         guard let roster else { return false }
         return filter.matches(unread: unread.badge(for: UnreadStore.groupKey(room.id)).isUnread,
-                              needsYou: roster.groupRooms.summary(for: room.id).needsYou,
+                              needsYou: roster.groupRooms.needsYou(room.id),
                               running: !roster.groupRooms.workingMembers(room.id).isEmpty)
     }
 
@@ -148,7 +148,7 @@ extension BotWorkspace {
         let key = UnreadStore.botKey(bot.name)
         // A row answered inline stays under Needs You until its result has shown.
         if filter == .needsYou, inlineAnswers[key] != nil { return true }
-        if filter.matches(unread: unread.badge(for: key).isUnread, activity: activity.line(for: key),
+        if filter.matches(unread: unread.badge(for: key).isUnread, activity: activity.state(for: key),
                           runningElsewhere: roster?.isBusy(bot.name) == true) { return true }
         // A Bot whose other chat matches shows, once (`docs/bots-groups-skills.md` §1.2b).
         return filter != .all && !matchingChats(of: bot.name, filter: filter, query: "").isEmpty

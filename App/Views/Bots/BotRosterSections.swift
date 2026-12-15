@@ -20,7 +20,6 @@ struct BotRosterSections: View {
         // under All (`docs/inbox.md` §5a).
         let filter = workspace.botInboxFilter
         let visible = workspace.inboxBots.filter { workspace.botMatches($0, query: query) }
-        let hidden = filter == .all ? roster.hiddenBots.filter { workspace.botMatches($0, query: query) } : []
         let rooms = workspace.inboxGroups.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
         // Sections or one flat list is decided on the whole roster, so headings don't come and go
         // while a search or filter narrows it (`docs/bots-groups-skills.md` §1.2a).
@@ -36,13 +35,12 @@ struct BotRosterSections: View {
             if filter != .all, visible.isEmpty, rooms.isEmpty, roster.state.isOnline {
                 filteredEmpty(filter)
             }
-            if !hidden.isEmpty {
-                hiddenToggle(count: hidden.count)
-                if showsHidden || !query.isEmpty {
-                    ForEach(hidden) { bot in
-                        botRow(bot)
-                        otherChats(bot)
-                    }
+            if filter == .all {
+                HiddenBotRows(roster: roster, workspace: workspace, query: query, showsRows: showsHidden) { count in
+                    hiddenToggle(count: count)
+                } row: { bot in
+                    botRow(bot)
+                    otherChats(bot)
                 }
             }
         }
@@ -90,10 +88,10 @@ struct BotRosterSections: View {
         func row(_ key: String, needsYou: Bool) -> RosterRollup.Row {
             RosterRollup.Row(needsYou: needsYou, badge: BadgeScope.rowBadge(unread.badge(for: key), key: key, open: open), muted: unread.isMuted(key))
         }
-        let rooms = group.rooms.map { row(UnreadStore.groupKey($0.id), needsYou: roster.groupRooms.summary(for: $0.id).needsYou) }
+        let rooms = group.rooms.map { row(UnreadStore.groupKey($0.id), needsYou: roster.groupRooms.needsYou($0.id)) }
         let bots = group.bots.map { bot in
             let key = UnreadStore.botKey(bot.name)
-            return row(key, needsYou: workspace.activity.line(for: key)?.needsYou ?? false)
+            return row(key, needsYou: workspace.activity.state(for: key)?.needsYou ?? false)
         }
         return RosterRollup(rooms + bots)
     }
@@ -108,7 +106,7 @@ struct BotRosterSections: View {
     private func botRow(_ bot: BotProfile) -> some View {
         let item = SidebarItem.bot(bot.name)
         let key = UnreadStore.botKey(bot.name)
-        let isSelected = workspace.selection == item
+        let isSelected = workspace.selected.isSelected(item)
         let isUnread = workspace.unread.badge(for: key).isUnread
         let muted = workspace.unread.isMuted(key)
         return Group {
@@ -177,7 +175,7 @@ struct BotRosterSections: View {
     private func groupRow(_ room: GroupRoom) -> some View {
         let item = SidebarItem.group(room.id)
         let key = UnreadStore.groupKey(room.id)
-        let isSelected = workspace.selection == item
+        let isSelected = workspace.selected.isSelected(item)
         let muted = workspace.unread.isMuted(key)
         return SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight) {
             workspace.pick(item)
@@ -619,10 +617,12 @@ struct BotOtherChatRow: View {
     var body: some View {
         let item = SidebarItem.botChat(bot.name, chat.id)
         let key = BotChats.key(bot.name, chatID: chat.id)
-        let line = workspace.activity.line(for: key)
+        // What the chat does, not a reply's newest words: those redraw only its line.
+        let activity = workspace.activity.slot(for: key)
+        let line = activity.state
         let state = roster.chatState(bot.name, chat)
         let badge = state.running ? .none : state.unread
-        SidebarRow(isSelected: workspace.selection == item, height: InboxMetrics.rowHeight) {
+        SidebarRow(isSelected: workspace.selected.isSelected(item), height: InboxMetrics.rowHeight) {
             workspace.pick(item)
         } label: {
             InboxRowLayout(
@@ -636,8 +636,8 @@ struct BotOtherChatRow: View {
                 badge: badge,
                 needsYou: state.needsYou
             ) {
-                if let line {
-                    ActivityLineView(line: line)
+                if line != nil {
+                    SlotActivityLineView(slot: activity)
                 } else {
                     RowPreview(prefix: nil, text: chat.preview ?? "", bright: badge.isUnread)
                 }
@@ -721,6 +721,30 @@ struct BotChatActions: View {
                 try await action()
             } catch {
                 onError(HermesError.botMode(error))
+            }
+        }
+    }
+}
+
+/// The hidden Bots under "Hidden · N". They read the hidden list on their own: a roster read that
+/// re-sorts it (a hidden Bot's news) leaves the Bot and group chat rows above them alone
+/// (`docs/inbox.md` §2).
+private struct HiddenBotRows<Toggle: View, Row: View>: View {
+    let roster: BotRoster
+    let workspace: BotWorkspace
+    let query: String
+    let showsRows: Bool
+    @ViewBuilder let toggle: (Int) -> Toggle
+    @ViewBuilder let row: (BotProfile) -> Row
+
+    var body: some View {
+        let hidden = roster.hiddenBots.filter { workspace.botMatches($0, query: query) }
+        if !hidden.isEmpty {
+            toggle(hidden.count)
+            if showsRows || !query.isEmpty {
+                ForEach(hidden) { bot in
+                    row(bot)
+                }
             }
         }
     }

@@ -76,7 +76,7 @@ struct FilePill: View {
 
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
     /// In a chat, a file opens in the Inspector's File tab and a folder in Files.
-    @Environment(\.inspectorModel) private var inspector
+    @Environment(\.chatInspector) private var inspector
 
     var body: some View {
         HStack(spacing: 5) {
@@ -99,9 +99,9 @@ struct FilePill: View {
         .onTapGesture {
             guard let inspector else { return }
             if isFolder {
-                inspector.open(.files, key: path, title: ProjectPath.lastComponent(path))
+                inspector.model.open(.files, key: path, title: ProjectPath.lastComponent(path))
             } else {
-                inspector.openFile(path)
+                inspector.model.openFile(path)
             }
         }
     }

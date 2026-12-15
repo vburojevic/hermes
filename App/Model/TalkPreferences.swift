@@ -128,3 +128,33 @@ final class ListenSpeedSetting {
         rate = ListenSpeed.next(after: rate)
     }
 }
+
+/// Voice replies (`docs/voice.md` §2) as a value that changes only when the setting does, for
+/// views that redraw with it. Read through `@AppStorage`, every write to the app's settings (a
+/// saved draft, a moved window) redrew the whole transcript.
+@MainActor
+@Observable
+final class VoiceRepliesSetting {
+    static let shared = VoiceRepliesSetting()
+
+    private(set) var setting: VoiceReplies.Setting
+    @ObservationIgnored private var observer: (any NSObjectProtocol)?
+
+    private init() {
+        setting = Self.stored
+        observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+    }
+
+    private func refresh() {
+        let now = Self.stored
+        if now != setting { setting = now }
+    }
+
+    private static var stored: VoiceReplies.Setting {
+        VoiceReplies.Setting(rawValue: UserDefaults.standard.string(forKey: TalkPreferences.Key.replies) ?? "") ?? .whenISpeak
+    }
+}

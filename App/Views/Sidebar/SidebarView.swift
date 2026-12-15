@@ -19,14 +19,11 @@ struct SidebarView: View {
     #else
     @Environment(\.windowIsNarrow) private var windowIsNarrow
     #endif
-    @State private var renaming: HermesSession?
-    @State private var renameText = ""
-    @State private var deleting: HermesSession?
-    @State private var actionError: HermesError?
+    /// Rename, Delete and what went wrong, asked for by the rows and shown over the list.
+    @State private var actions = SidebarActions()
     /// Until the window is on screen the chats list one screenful, so the window shows without
     /// laying out every kept chat first (`docs/inbox.md` §1).
     @State private var isFirstFrame = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var query: String { workspace.searchText.trimmingCharacters(in: .whitespaces) }
@@ -62,27 +59,19 @@ struct SidebarView: View {
         workspace.sidebarMode == .bots ? workspace.roster : nil
     }
 
-    /// The roster order, only in Bots mode, so reorders animate without Chats mode
-    /// observing the roster.
-    private var botOrder: [String] {
-        botRoster?.visibleBots.map(\.name) ?? []
-    }
-
-    /// The chats in order, only in Chats mode: a chat with new activity springs to the top
-    /// (`docs/inbox.md` §3).
-    private var chatOrder: [String] {
-        botRoster == nil && !isSearching ? workspace.inboxSessions.map(\.stableID) : []
-    }
-
-    private var listMotion: Animation {
-        reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.4, dampingFraction: 0.85)
-    }
-
     private var searchPrompt: String {
         botRoster == nil ? String(localized: "Search chats") : String(localized: "Search Bots")
     }
 
+    /// What every list's rows are drawn with; the roster and the search are each list's own.
+    private func rows(roster: BotRoster?, searching: Bool) -> SidebarRows {
+        SidebarRows(workspace: workspace, roster: roster, query: searching ? query : "", isCompact: isCompact,
+                    statusPlacement: statusPlacement, footerPlacement: footerPlacement,
+                    isFirstFrame: isFirstFrame, actions: actions)
+    }
+
     var body: some View {
+        @Bindable var actions = actions
         lists
             // Plain rows: the sidebar list style adds its own insets and selection, which the
             // design doesn't use.
@@ -100,7 +89,7 @@ struct SidebarView: View {
                 LaunchTrace.mark("every chat listed (\(workspace.inboxSessions.count))", id: "every chat listed")
             }
             .onDisappear { workspace.activity.listDisappeared() }
-            .modifier(ArchivedToast(workspace: workspace) { actionError = $0 })
+            .modifier(ArchivedToast(workspace: workspace) { actions.actionError = $0 })
             .sensoryFeedback(.selection, trigger: workspace.sidebarMode)
             .refreshable { await refresh() }
             // Bars, not insets: rows scrolling under the header and footer get the soft scroll-edge
@@ -114,8 +103,7 @@ struct SidebarView: View {
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             .overlay {
                 if isCompact || !footerPlacement.showsStatesInList {
-                    stateView
-                        .padding(.top, isSearching ? 0 : navigationHeight)
+                    SidebarStateOverlay(workspace: workspace, roster: botRoster, query: query, isCompact: isCompact)
                 }
             }
             .toolbar { toolbar }
@@ -132,15 +120,15 @@ struct SidebarView: View {
                 if botRoster != nil { workspace.search.clear() }
             }
             .alert("Rename Chat", isPresented: renameBinding) {
-                TextField("Title", text: $renameText)
+                TextField("Title", text: $actions.renameText)
                 Button("Cancel", role: .cancel) {}
                 Button("Rename") { commitRename() }
                     .keyboardShortcut(.defaultAction)
             }
             .alert(
-                deleting.map { String(localized: "Delete “\($0.displayTitle)”?") } ?? "",
+                actions.deleting.map { String(localized: "Delete “\($0.displayTitle)”?") } ?? "",
                 isPresented: deleteBinding,
-                presenting: deleting
+                presenting: actions.deleting
             ) { session in
                 Button("Cancel", role: .cancel) {}
                 Button("Delete", role: .destructive) { delete(session) }
@@ -151,7 +139,7 @@ struct SidebarView: View {
                     Text("The conversation is removed from Hermes on every device.")
                 }
             }
-            .alert("Something went wrong", isPresented: errorBinding, presenting: actionError) { _ in
+            .alert("Something went wrong", isPresented: errorBinding, presenting: actions.actionError) { _ in
                 Button("OK", role: .cancel) {}
             } message: { error in
                 Text(error.errorDescription ?? "")
@@ -162,102 +150,27 @@ struct SidebarView: View {
     /// Chats and Bots each keep a list of their own, with its rows, their measured heights and
     /// its scroll position, and switching shows one and hides the other. With one list for both,
     /// each switch replaced every row: AppKit diffed the whole list and measured each new row's
-    /// height again, which held up the window (`docs/inbox.md` §5).
+    /// height again, which held up the window (`docs/inbox.md` §5). Each is a view of its own,
+    /// so a reply that reorders the chats redraws the chats list and nothing else.
     private var lists: some View {
         ZStack {
             // The search belongs to the list that's shown; the hidden one keeps what it showed,
             // and a switch clears the search anyway.
-            KeptList(isShown: botRoster == nil) {
-                rowContent(roster: nil, searching: botRoster == nil && isSearching)
-            }
-            .animation(listMotion, value: keptChatOrder)
+            ChatsKeptListView(workspace: workspace, isShown: botRoster == nil,
+                              rows: rows(roster: nil, searching: botRoster == nil && isSearching))
             if let roster = workspace.roster {
-                KeptList(isShown: botRoster != nil) {
-                    rowContent(roster: roster, searching: botRoster != nil && isSearching)
-                }
-                .animation(listMotion, value: roster.visibleBots.map(\.name))
+                BotsKeptListView(roster: roster, isShown: botRoster != nil,
+                                 rows: rows(roster: roster, searching: botRoster != nil && isSearching))
             }
         }
-    }
-
-    /// The chats in order whichever list is shown, so a switch alone never animates the chats
-    /// list (`docs/inbox.md` §3).
-    private var keptChatOrder: [String] {
-        botRoster == nil && isSearching ? [] : workspace.inboxSessions.map(\.stableID)
     }
     #else
     /// One list for every mode, filter and search, with no identity that changes when a reply
     /// arrives: VoiceOver's place and the scroll position survive (`docs/inbox.md` §6).
     private var lists: some View {
-        List { rowContent(roster: botRoster, searching: isSearching) }
-            .animation(listMotion, value: botOrder)
-            .animation(listMotion, value: chatOrder)
+        SidebarListView(workspace: workspace, rows: rows(roster: botRoster, searching: isSearching))
     }
     #endif
-
-    /// The rows of the list for `roster`'s Bots, or for the chats when it's nil. In Bots mode the
-    /// roster filters itself by the search.
-    @ViewBuilder
-    private func rowContent(roster botRoster: BotRoster?, searching isSearching: Bool) -> some View {
-        if isCompact, statusPlacement.showsRow {
-            // The connection under the large title at the accessibility sizes, above the Chats /
-            // Bots switch, or above Tasks without Bot Mode. It isn't a button.
-            ConnectionStatusLabel(workspace: workspace)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, 10)
-                .modifier(SidebarRowInsets())
-        }
-        if isCompact, !isSearching, workspace.roster != nil {
-            // Chats | Bots under the large title, scrolling with the list.
-            SidebarModeSwitcher(mode: $workspace.sidebarMode, unread: workspace.unread)
-                .padding(.bottom, 8)
-                .modifier(SidebarRowInsets())
-        }
-        if !isSearching {
-            navigationRows(roster: botRoster)
-            if botRoster == nil, workspace.showsProjects {
-                ProjectSidebarSection(workspace: workspace)
-            }
-            // A Problem card is taller than the space under the rows, so it is a row of its own
-            // below them, scrolling with them, rather than a centred overlay that would cover
-            // them (`docs/errors.md` §5).
-            if botRoster == nil, let problem = failedProblem {
-                problemCard(problem)
-                    .padding(.top, 8)
-                    .modifier(SidebarRowInsets())
-            } else if let roster = botRoster, let problem = botsProblem(roster) {
-                botsProblemCard(problem, roster: roster)
-                    .padding(.top, 8)
-                    .modifier(SidebarRowInsets())
-            }
-        }
-        if botRoster != nil || !isSearching {
-            // The filter that's on, above the rows it narrows (`docs/inbox.md` §5a).
-            InboxFilterSummary(workspace: workspace)
-        }
-        if let botRoster {
-            BotRosterSections(roster: botRoster, workspace: workspace)
-        } else if isSearching {
-            // What was said, not only titles (`docs/search.md`).
-            SearchResultsSection(workspace: workspace)
-        } else {
-            sessionSections
-        }
-        if !isCompact, footerPlacement.showsStatesInList {
-            // Under the rows and above the footer, so neither covers the other (`docs/inbox.md` §6).
-            stateView
-                .padding(.vertical, 24)
-                .listRowInsets(EdgeInsets())
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-        }
-        if !isCompact, footerPlacement == .lastRow {
-            SidebarFooter(workspace: workspace)
-                .listRowInsets(EdgeInsets())
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-        }
-    }
 
     // MARK: Toolbar
 
@@ -324,11 +237,220 @@ struct SidebarView: View {
         .padding(.bottom, 8)
     }
 
+    // MARK: Actions
+
+    private func refresh() async {
+        if let botRoster {
+            await botRoster.refresh()
+        } else {
+            await workspace.refreshSessions()
+        }
+    }
+
+    private func commitRename() {
+        guard let session = actions.renaming else { return }
+        let title = actions.renameText
+        Task { await actions.run { try await workspace.rename(session, to: title) } }
+    }
+
+    private func delete(_ session: HermesSession) {
+        Task { await actions.run { try await workspace.delete(session) } }
+    }
+
+    private var renameBinding: Binding<Bool> {
+        Binding(get: { actions.renaming != nil }, set: { if !$0 { actions.renaming = nil } })
+    }
+
+    private var deleteBinding: Binding<Bool> {
+        Binding(get: { actions.deleting != nil }, set: { if !$0 { actions.deleting = nil } })
+    }
+
+    private var errorBinding: Binding<Bool> {
+        Binding(get: { actions.actionError != nil }, set: { if !$0 { actions.actionError = nil } })
+    }
+}
+
+/// What a row's menu or swipe asks the sidebar to show: Rename, Delete and what went wrong. One
+/// box the rows share, so handing it to them never redraws them.
+@Observable
+final class SidebarActions {
+    var renaming: HermesSession?
+    var renameText = ""
+    var deleting: HermesSession?
+    var actionError: HermesError?
+
+    func rename(_ session: HermesSession) {
+        renameText = session.title ?? ""
+        renaming = session
+    }
+
+    func run(_ action: () async throws -> Void) async {
+        do {
+            try await action()
+        } catch {
+            actionError = error as? HermesError ?? .invalidResponse(error.localizedDescription)
+        }
+    }
+}
+
+#if os(macOS)
+/// The Mac's chats list: it follows the chats' order itself, so Bots mode and the sidebar around
+/// it never redraw for a reply that moves a chat (`docs/inbox.md` §3, §5).
+private struct ChatsKeptListView: View {
+    let workspace: BotWorkspace
+    let isShown: Bool
+    let rows: SidebarRows
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The chats in order whichever list is shown, so a switch alone never animates the chats
+    /// list (`docs/inbox.md` §3). Only the shown chats list is ever searched.
+    private var keptChatOrder: [String] {
+        rows.isSearching ? [] : workspace.inboxSessions.map(\.stableID)
+    }
+
+    var body: some View {
+        KeptList(isShown: isShown) { rows }
+            .animation(SidebarRows.listMotion(reduceMotion: reduceMotion), value: keptChatOrder)
+    }
+}
+
+/// The Mac's Bots list, which follows the roster's order itself (`docs/inbox.md` §5).
+private struct BotsKeptListView: View {
+    let roster: BotRoster
+    let isShown: Bool
+    let rows: SidebarRows
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        KeptList(isShown: isShown) { rows }
+            .animation(SidebarRows.listMotion(reduceMotion: reduceMotion), value: roster.visibleBots.map(\.name))
+    }
+}
+#else
+/// iPhone's and iPad's one list, which follows the order of the rows it shows itself.
+private struct SidebarListView: View {
+    let workspace: BotWorkspace
+    let rows: SidebarRows
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The roster order, only in Bots mode, so reorders animate without Chats mode observing the
+    /// roster.
+    private var botOrder: [String] {
+        rows.roster?.visibleBots.map(\.name) ?? []
+    }
+
+    /// The chats in order, only in Chats mode: a chat with new activity springs to the top
+    /// (`docs/inbox.md` §3).
+    private var chatOrder: [String] {
+        rows.roster == nil && !rows.isSearching ? workspace.inboxSessions.map(\.stableID) : []
+    }
+
+    var body: some View {
+        let motion = SidebarRows.listMotion(reduceMotion: reduceMotion)
+        List { rows }
+            .animation(motion, value: botOrder)
+            .animation(motion, value: chatOrder)
+    }
+}
+#endif
+
+/// The rows of a list for `roster`'s Bots, or for the chats when it's nil. In Bots mode the
+/// roster filters itself by the search.
+private struct SidebarRows: View, Equatable {
+    let workspace: BotWorkspace
+    let roster: BotRoster?
+    /// What the search field says, trimmed; empty unless this list is the one searched.
+    let query: String
+    let isCompact: Bool
+    let statusPlacement: ConnectionStatusPlacement
+    let footerPlacement: SidebarFooterPlacement
+    let isFirstFrame: Bool
+    let actions: SidebarActions
+
+    @Environment(WindowRouter.self) private var router: WindowRouter?
+
+    var isSearching: Bool { !query.isEmpty }
+
+    static func listMotion(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.4, dampingFraction: 0.85)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.workspace === rhs.workspace && lhs.roster === rhs.roster && lhs.query == rhs.query
+            && lhs.isCompact == rhs.isCompact && lhs.statusPlacement == rhs.statusPlacement
+            && lhs.footerPlacement == rhs.footerPlacement && lhs.isFirstFrame == rhs.isFirstFrame
+            && lhs.actions === rhs.actions
+    }
+
+    var body: some View {
+        if isCompact, statusPlacement.showsRow {
+            // The connection under the large title at the accessibility sizes, above the Chats /
+            // Bots switch, or above Tasks without Bot Mode. It isn't a button.
+            ConnectionStatusLabel(workspace: workspace)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 10)
+                .modifier(SidebarRowInsets())
+        }
+        if isCompact, !isSearching, workspace.roster != nil {
+            // Chats | Bots under the large title, scrolling with the list.
+            SidebarModeSwitcher(mode: Bindable(workspace).sidebarMode, unread: workspace.unread)
+                .padding(.bottom, 8)
+                .modifier(SidebarRowInsets())
+        }
+        if !isSearching {
+            navigationRows
+            if roster == nil, workspace.showsProjects {
+                ProjectSidebarSection(workspace: workspace)
+            }
+            // A Problem card is taller than the space under the rows, so it is a row of its own
+            // below them, scrolling with them, rather than a centred overlay that would cover
+            // them (`docs/errors.md` §5).
+            if roster == nil, let problem = SidebarStateView.failedProblem(workspace) {
+                problemCard(problem)
+                    .padding(.top, 8)
+                    .modifier(SidebarRowInsets())
+            } else if let roster, let problem = SidebarStateView.botsProblem(roster) {
+                botsProblemCard(problem, roster: roster)
+                    .padding(.top, 8)
+                    .modifier(SidebarRowInsets())
+            }
+        }
+        if roster != nil || !isSearching {
+            // The filter that's on, above the rows it narrows (`docs/inbox.md` §5a).
+            InboxFilterSummary(workspace: workspace)
+        }
+        if let roster {
+            BotRosterSections(roster: roster, workspace: workspace)
+        } else if isSearching {
+            // What was said, not only titles (`docs/search.md`).
+            SearchResultsSection(workspace: workspace)
+        } else {
+            ChatSessionRows(workspace: workspace, isFirstFrame: isFirstFrame, actions: actions)
+        }
+        if !isCompact, footerPlacement.showsStatesInList {
+            // Under the rows and above the footer, so neither covers the other (`docs/inbox.md` §6).
+            SidebarStateView(workspace: workspace, roster: roster, query: query)
+                .padding(.vertical, 24)
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+        }
+        if !isCompact, footerPlacement == .lastRow {
+            SidebarFooter(workspace: workspace)
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+        }
+    }
+
     // MARK: Navigation rows
 
     @ViewBuilder
-    private func navigationRows(roster botRoster: BotRoster?) -> some View {
-        if let roster = botRoster {
+    private var navigationRows: some View {
+        if let roster {
             DestinationRow(workspace: workspace, title: "All Bots", symbol: "square.grid.2x2", item: nil)
             // On iPhone these are the compose menu's.
             if !isCompact {
@@ -354,30 +476,45 @@ struct SidebarView: View {
         DestinationRow(workspace: workspace, title: "Skills", symbol: "book.closed", item: .skills, shortcut: "⇧⌘2")
     }
 
-    /// The rows above the list's own (the mode switcher, navigation rows and the Projects
-    /// section), so states centre in the space below them.
-    private var navigationHeight: CGFloat {
-        // The filter's heading card (`InboxFilterSummary`) sits above the list's own rows too.
-        let switcher: CGFloat = (isCompact && workspace.roster != nil ? 46 : 0) + (workspace.sidebarFilter != .all ? 60 : 0)
-        guard botRoster == nil else { return switcher + CGFloat(isCompact ? 3 : 4) * SidebarMetrics.rowHeight }
-        guard workspace.showsProjects else { return switcher + 2 * SidebarMetrics.rowHeight }
-        let projects = workspace.projects!
-        guard projects.isAvailable else { return switcher + 2 * SidebarMetrics.rowHeight }
-        let expanded = UserDefaults.standard.object(forKey: "sidebar.projectsExpanded") as? Bool ?? false
-        let rows = expanded ? projects.sidebarProjects.count + 1 : 0
-        return switcher + CGFloat(2 + rows) * SidebarMetrics.rowHeight + 38
+    private func problemCard(_ problem: Problem) -> some View {
+        ProblemHost(problem: problem, make: { problem in
+            workspace.problemPresenter(for: problem) { action in
+                router?.perform(action, for: workspace, botMode: false)
+            }
+        }) { ProblemCard(presenter: $0) }
+        .environment(\.problemIsNarrow, !isCompact)
     }
 
-    // MARK: Sessions
+    private func botsProblemCard(_ problem: Problem, roster: BotRoster) -> some View {
+        ProblemHost(problem: problem, make: { problem in
+            roster.problemPresenter(for: problem) { action in
+                if let workspace = roster.workspace {
+                    router?.perform(action, for: workspace, botMode: true)
+                }
+            }
+        }) { ProblemCard(presenter: $0) }
+        .environment(\.problemIsNarrow, !isCompact)
+    }
+}
 
-    @ViewBuilder
-    private var sessionSections: some View {
+// MARK: Sessions
+
+/// The chats in order, then Mark All as Read or the next page. It follows the list's order; each
+/// row follows its own chat (`ListedSessionRow`).
+private struct ChatSessionRows: View {
+    let workspace: BotWorkspace
+    let isFirstFrame: Bool
+    let actions: SidebarActions
+
+    var body: some View {
         let shown = workspace.inboxSessions
         let listed = ChatListSnapshot.listed(shown, firstFrame: isFirstFrame)
         // Each row learns the key of the row under it, so it can drop its hairline above the
         // selection while the selection is still read only by the rows (`docs/inbox.md` §2).
+        // No `.equatable()` wrapper: SwiftUI already compares a row through its `==`, and the
+        // wrapper hides the row's insets, swipes and selected wash from the list.
         ForEach(InboxRowChrome.rowsBelow(listed) { $0.stableID }, id: \.row.stableID) { pair in
-            sessionRow(pair.row, below: pair.below)
+            ListedSessionRow(session: pair.row, below: pair.below, workspace: workspace, actions: actions)
         }
         // Nothing goes below a list cut for the first frame: it is whole a moment later.
         let isWhole = listed.count == shown.count
@@ -404,93 +541,111 @@ struct SidebarView: View {
                 .task(id: workspace.nextSessionOffset) { await workspace.loadMoreSessions() }
         }
     }
+}
 
-    @ViewBuilder
-    private func sessionRow(_ session: HermesSession, below: String?) -> some View {
-        if workspace.waitingChat(forKey: session.stableID) != nil {
-            waitingRow(session, below: below)
+/// One chat with its swipes and menu. It compares by the chat and its neighbour, and reads its
+/// badge, mute and read mark itself, so a badge on one chat redraws that row alone
+/// (`docs/inbox.md` §2).
+private struct ListedSessionRow: View, Equatable {
+    let session: HermesSession
+    /// The key of the chat under this one; nil for the last row.
+    let below: String?
+    let workspace: BotWorkspace
+    let actions: SidebarActions
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.session == rhs.session && lhs.below == rhs.below && lhs.workspace === rhs.workspace && lhs.actions === rhs.actions
+    }
+
+    private var key: String { session.stableID }
+
+    var body: some View {
+        if workspace.waitingChat(forKey: key) != nil {
+            waitingRow
         } else {
-            listedRow(session, below: below)
+            listedRow
         }
     }
 
     /// A new chat whose first message waits for the gateway (`docs/chat.md` §4): nothing to mark,
     /// pin or archive on Hermes yet, so Delete is all it offers.
-    @ViewBuilder
-    private func waitingRow(_ session: HermesSession, below: String?) -> some View {
+    private var waitingRow: some View {
         SessionRow(session: session, below: below, workspace: workspace)
             .contextMenu {
-                Button("Delete…", systemImage: "trash", role: .destructive) { deleting = session }
+                Button("Delete…", systemImage: "trash", role: .destructive) { actions.deleting = session }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                Button("Delete", systemImage: "trash", role: .destructive) { deleting = session }
+                Button("Delete", systemImage: "trash", role: .destructive) { actions.deleting = session }
             }
             // VoiceOver on iPhone and iPad already offers the swipe actions as the row's actions.
             #if os(macOS)
-            .accessibilityAction(named: Text("Delete")) { deleting = session }
+            .accessibilityAction(named: Text("Delete")) { actions.deleting = session }
             #endif
     }
 
-    @ViewBuilder
-    private func listedRow(_ session: HermesSession, below: String?) -> some View {
-        let key = session.stableID
-        let isUnread = workspace.unread.badge(for: key).isUnread || workspace.unread.readMark(for: key) == .markedUnread
+    /// Unread for Read and Unread: a badge, or a chat marked unread whose badge the open chat
+    /// hides. The read mark is read only when there's no badge.
+    private var isUnread: Bool {
+        workspace.unread.slot(for: key).badge.isUnread || workspace.unread.readMark(for: key) == .markedUnread
+    }
+
+    private var listedRow: some View {
+        let isUnread = isUnread
         let muted = workspace.unread.isMuted(key)
-        SessionRow(session: session, below: below, workspace: workspace)
-            .contextMenu { contextMenu(for: session) }
+        return SessionRow(session: session, below: below, workspace: workspace)
+            .contextMenu { contextMenu(isUnread: isUnread) }
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                Button(isUnread ? "Read" : "Unread", systemImage: isUnread ? "envelope.open" : "envelope.badge") { toggleRead(key, isUnread: isUnread) }
+                Button(isUnread ? "Read" : "Unread", systemImage: isUnread ? "envelope.open" : "envelope.badge") { toggleRead(isUnread: isUnread) }
                     .tint(Theme.swipeAction)
-                Button(session.pinned ? "Unpin" : "Pin", systemImage: session.pinned ? "pin.slash" : "pin") { togglePin(session) }
+                Button(session.pinned ? "Unpin" : "Pin", systemImage: session.pinned ? "pin.slash" : "pin") { togglePin() }
                     .tint(Theme.swipeActionQuiet)
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                Button(muted ? "Unmute" : "Mute", systemImage: muted ? "bell" : "bell.slash") { toggleMute(key, muted: muted) }
+                Button(muted ? "Unmute" : "Mute", systemImage: muted ? "bell" : "bell.slash") { toggleMute(muted: muted) }
                     .tint(Theme.swipeActionQuiet)
-                Button("Archive", systemImage: "archivebox") { archive(session) }
+                Button("Archive", systemImage: "archivebox") { archive() }
                     .tint(Theme.swipeActionQuiet)
             }
             // VoiceOver on iPhone and iPad already offers the swipe actions as the row's actions.
             #if os(macOS)
-            .accessibilityAction(named: isUnread ? Text("Mark as Read") : Text("Mark as Unread")) { toggleRead(key, isUnread: isUnread) }
-            .accessibilityAction(named: session.pinned ? Text("Unpin") : Text("Pin")) { togglePin(session) }
-            .accessibilityAction(named: muted ? Text("Unmute") : Text("Mute")) { toggleMute(key, muted: muted) }
-            .accessibilityAction(named: Text("Archive")) { archive(session) }
+            .accessibilityAction(named: isUnread ? Text("Mark as Read") : Text("Mark as Unread")) { toggleRead(isUnread: isUnread) }
+            .accessibilityAction(named: session.pinned ? Text("Unpin") : Text("Pin")) { togglePin() }
+            .accessibilityAction(named: muted ? Text("Unmute") : Text("Mute")) { toggleMute(muted: muted) }
+            .accessibilityAction(named: Text("Archive")) { archive() }
             #endif
     }
 
-    private func toggleRead(_ key: String, isUnread: Bool) {
+    private func toggleRead(isUnread: Bool) {
         if isUnread { workspace.unread.markRead(key) } else { workspace.unread.markUnread(key) }
     }
 
-    private func togglePin(_ session: HermesSession) {
-        Task { await run { try await workspace.setPinned(session, !session.pinned) } }
+    private func togglePin() {
+        let session = session
+        Task { await actions.run { try await workspace.setPinned(session, !session.pinned) } }
     }
 
     /// Swiped: until turned back on (a swipe undoes it); the menu offers the shorter ones.
-    private func toggleMute(_ key: String, muted: Bool) {
+    private func toggleMute(muted: Bool) {
         if muted { workspace.unread.unmute(key) } else { workspace.unread.mute(key, for: .untilTurnedOff) }
     }
 
-    private func archive(_ session: HermesSession) {
-        Task { await run { try await workspace.archive(session) } }
+    private func archive() {
+        let session = session
+        Task { await actions.run { try await workspace.archive(session) } }
     }
 
     @ViewBuilder
-    private func contextMenu(for session: HermesSession) -> some View {
-        let key = session.stableID
-        let isUnread = workspace.unread.badge(for: key).isUnread || workspace.unread.readMark(for: key) == .markedUnread
+    private func contextMenu(isUnread: Bool) -> some View {
         Button(isUnread ? "Mark as Read" : "Mark as Unread", systemImage: isUnread ? "envelope.open" : "envelope.badge") {
-            toggleRead(key, isUnread: isUnread)
+            toggleRead(isUnread: isUnread)
         }
         Button(session.pinned ? "Unpin" : "Pin", systemImage: session.pinned ? "pin.slash" : "pin") {
-            togglePin(session)
+            togglePin()
         }
         MuteMenu(unread: workspace.unread, key: key)
         Divider()
         Button("Rename…", systemImage: "pencil") {
-            renameText = session.title ?? ""
-            renaming = session
+            actions.rename(session)
         }
         if workspace.projects.isAvailable {
             Button("Move to Project…", systemImage: "folder") {
@@ -499,7 +654,8 @@ struct SidebarView: View {
         }
         if workspace.capabilities?.features.sessionFork != false {
             Button("Branch", systemImage: "arrow.triangle.branch") {
-                Task { await run { try await workspace.fork(session) } }
+                let session = session
+                Task { await actions.run { try await workspace.fork(session) } }
             }
         }
         // Checkpoints live on the gateway's socket (Bot Mode).
@@ -514,20 +670,60 @@ struct SidebarView: View {
         #if os(macOS)
         // No swipe without a trackpad: Archive is here too.
         Button("Archive", systemImage: "archivebox") {
-            archive(session)
+            archive()
         }
         #endif
         Divider()
         Button("Delete…", systemImage: "trash", role: .destructive) {
-            deleting = session
+            actions.deleting = session
         }
     }
+}
 
-    // MARK: States
+// MARK: States
 
-    @ViewBuilder
-    private var stateView: some View {
-        if let roster = botRoster {
+/// The empty, caught-up and connecting states over the list, below the rows above it (the mode
+/// switcher, navigation rows and the Projects section). How tall those are is worked out here,
+/// so the sidebar itself never follows the projects or the filter.
+private struct SidebarStateOverlay: View {
+    let workspace: BotWorkspace
+    let roster: BotRoster?
+    let query: String
+    let isCompact: Bool
+
+    /// The Projects section's own setting (`ProjectSidebarSection`).
+    @AppStorage("sidebar.projectsExpanded") private var projectsExpanded = false
+
+    /// The rows above the list's own (the mode switcher, navigation rows and the Projects
+    /// section), so states centre in the space below them.
+    private var navigationHeight: CGFloat {
+        // The filter's heading card (`InboxFilterSummary`) sits above the list's own rows too.
+        let switcher: CGFloat = (isCompact && workspace.roster != nil ? 46 : 0) + (workspace.sidebarFilter != .all ? 60 : 0)
+        guard roster == nil else { return switcher + CGFloat(isCompact ? 3 : 4) * SidebarMetrics.rowHeight }
+        guard workspace.showsProjects, let projects = workspace.projects, projects.isAvailable else {
+            return switcher + 2 * SidebarMetrics.rowHeight
+        }
+        let rows = projectsExpanded ? projects.sidebarProjectCount + 1 : 0
+        return switcher + CGFloat(2 + rows) * SidebarMetrics.rowHeight + 38
+    }
+
+    var body: some View {
+        SidebarStateView(workspace: workspace, roster: roster, query: query)
+            .padding(.top, query.isEmpty ? navigationHeight : 0)
+    }
+}
+
+/// What the list says when it has nothing to list: no chats yet, caught up, connecting, no
+/// match, or the Bots' own states.
+private struct SidebarStateView: View {
+    let workspace: BotWorkspace
+    let roster: BotRoster?
+    let query: String
+
+    private var isSearching: Bool { !query.isEmpty }
+
+    var body: some View {
+        if let roster {
             botsState(roster)
         } else if isSearching {
             if workspace.search.isEmpty {
@@ -560,44 +756,24 @@ struct SidebarView: View {
         }
     }
 
-    /// The gateway's problem while it has failed and no chat is listed, the case `stateView`
+    /// The gateway's problem while it has failed and no chat is listed, the case the state view
     /// draws for the chats list.
-    private var failedProblem: Problem? {
+    static func failedProblem(_ workspace: BotWorkspace) -> Problem? {
         guard !workspace.showHoldsNothing, workspace.inboxFilter == .all,
               workspace.allSessions.isEmpty, !workspace.isLoadingSessions,
               case .failed = workspace.connection else { return nil }
         return workspace.problem
     }
 
-    private func problemCard(_ problem: Problem) -> some View {
-        ProblemHost(problem: problem, make: { problem in
-            workspace.problemPresenter(for: problem) { action in
-                router?.perform(action, for: workspace, botMode: false)
-            }
-        }) { ProblemCard(presenter: $0) }
-        .environment(\.problemIsNarrow, !isCompact)
-    }
-
     /// What stopped Bot Mode while no Bot is listed. With Bots already listed the rows stay under
     /// a quiet line (`BotRefreshLine`); with none, the card says what stopped it and its one fix
     /// (`docs/errors.md` §7.2, `docs/setup.md` §4.1).
-    private func botsProblem(_ roster: BotRoster) -> Problem? {
+    static func botsProblem(_ roster: BotRoster) -> Problem? {
         guard !roster.hasLoaded else { return nil }
         switch roster.state {
         case .signInRequired(let problem), .failed(let problem): return problem
         case .connecting, .idle, .online: return nil
         }
-    }
-
-    private func botsProblemCard(_ problem: Problem, roster: BotRoster) -> some View {
-        ProblemHost(problem: problem, make: { problem in
-            roster.problemPresenter(for: problem) { action in
-                if let workspace = roster.workspace {
-                    router?.perform(action, for: workspace, botMode: true)
-                }
-            }
-        }) { ProblemCard(presenter: $0) }
-        .environment(\.problemIsNarrow, !isCompact)
     }
 
     @ViewBuilder
@@ -627,46 +803,6 @@ struct SidebarView: View {
             }
         }
     }
-
-    // MARK: Actions
-
-    private func refresh() async {
-        if let botRoster {
-            await botRoster.refresh()
-        } else {
-            await workspace.refreshSessions()
-        }
-    }
-
-    private func commitRename() {
-        guard let session = renaming else { return }
-        let title = renameText
-        Task { await run { try await workspace.rename(session, to: title) } }
-    }
-
-    private func delete(_ session: HermesSession) {
-        Task { await run { try await workspace.delete(session) } }
-    }
-
-    private func run(_ action: () async throws -> Void) async {
-        do {
-            try await action()
-        } catch {
-            actionError = error as? HermesError ?? .invalidResponse(error.localizedDescription)
-        }
-    }
-
-    private var renameBinding: Binding<Bool> {
-        Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
-    }
-
-    private var deleteBinding: Binding<Bool> {
-        Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })
-    }
-
-    private var errorBinding: Binding<Bool> {
-        Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })
-    }
 }
 
 /// A chat in the list. It reads the selection and its state itself, so picking a chat redraws
@@ -681,10 +817,10 @@ private struct SessionRow: View {
 
     var body: some View {
         let item = SidebarItem.session(session.stableID)
-        let isSelected = workspace.selection == item
+        let isSelected = workspace.selected.isSelected(item)
         let separates = InboxRowChrome.showsSeparator(
             isLit: isSelected && showsSelection,
-            rowBelowIsLit: showsSelection && below.map { workspace.selection == .session($0) } == true,
+            rowBelowIsLit: showsSelection && below.map { workspace.selected.isSelected(.session($0)) } == true,
             isLast: below == nil
         )
         Group {
@@ -722,7 +858,7 @@ private struct DestinationRow: View {
     var shortcut: String?
 
     var body: some View {
-        SidebarNavRow(title: title, symbol: symbol, isSelected: workspace.selection == item, shortcut: shortcut) {
+        SidebarNavRow(title: title, symbol: symbol, isSelected: workspace.selected.isSelected(item), shortcut: shortcut) {
             workspace.pick(item)
         }
     }

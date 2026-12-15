@@ -3,9 +3,17 @@ import SwiftUI
 
 /// Where helpers open, set by the chat for its layout (`docs/helpers.md` §3): pushed on iPhone
 /// and iPad portrait, in the inspector on Mac and iPad landscape.
-struct HelperNavigator {
+struct HelperNavigator: Equatable {
+    /// The chat it opens helpers for, and where: one chat's navigator does the same whenever the
+    /// chat is drawn again, so drawing it again (a keystroke in the composer) redraws no helper.
+    let chat: ObjectIdentifier
+    let opensInInspector: Bool
     var openTeam: (_ teamID: String) -> Void
     var openHelper: (_ helperID: String, _ teamID: String) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.chat == rhs.chat && lhs.opensInInspector == rhs.opensInInspector
+    }
 }
 
 extension EnvironmentValues {

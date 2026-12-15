@@ -13,7 +13,7 @@ private let cardRadius: CGFloat = Theme.Radius.card
 struct PlanCard: View {
     let plan: [PlanItem]
 
-    @Environment(\.inspectorModel) private var inspector
+    @Environment(\.chatInspector) private var inspector
 
     private var done: Int { plan.filter { $0.status == .completed }.count }
 
@@ -48,12 +48,12 @@ struct PlanCard: View {
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
         .contextMenu {
             if let inspector {
-                Button("Open in Inspector", systemImage: "sidebar.right") { inspector.open(.plan) }
+                Button("Open in Inspector", systemImage: "sidebar.right") { inspector.model.open(.plan) }
             }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text("Plan, \(done) of \(plan.count) done"))
-        .accessibilityAction(named: Text("Open in Inspector")) { inspector?.open(.plan) }
+        .accessibilityAction(named: Text("Open in Inspector")) { inspector?.model.open(.plan) }
     }
 
     private func row(_ item: PlanItem) -> some View {
@@ -101,7 +101,7 @@ struct DiffCard: View {
         return disclosures.isOpen(disclosureKey)
     }
     /// In the chat, Open shows the file in the Inspector (`docs/inspector.md` §2).
-    @Environment(\.inspectorModel) private var inspector
+    @Environment(\.chatInspector) private var inspector
 
     private struct Line: Identifiable {
         /// `gap`: unchanged lines left out between two changes (a hunk's `@@`).
@@ -146,7 +146,7 @@ struct DiffCard: View {
                 Text("+\(added)").foregroundStyle(Theme.success)
                 Text("−\(removed)").foregroundStyle(Theme.danger)
                 if let inspector {
-                    Button("Open") { inspector.openFile(path) }
+                    Button("Open") { inspector.model.openFile(path) }
                         .font(.footnote.weight(.medium))
                         .buttonStyle(.plain)
                         .foregroundStyle(Theme.primaryText)
@@ -159,8 +159,8 @@ struct DiffCard: View {
             .padding(.vertical, 9)
             .contextMenu {
                 if let inspector {
-                    Button("Open File", systemImage: "doc") { inspector.openFile(path) }
-                    Button("Show in Changes", systemImage: "arrow.triangle.branch") { inspector.openChanges(scope: .lastTurn) }
+                    Button("Open File", systemImage: "doc") { inspector.model.openFile(path) }
+                    Button("Show in Changes", systemImage: "arrow.triangle.branch") { inspector.model.openChanges(scope: .lastTurn) }
                 }
             }
             Divider().overlay(Theme.hairline)
@@ -386,7 +386,7 @@ struct SourcesRow: View {
     let results: [SearchResult]
 
     @Environment(\.openURL) private var openURL
-    @Environment(\.inspectorModel) private var inspector
+    @Environment(\.chatInspector) private var inspector
 
     var body: some View {
         let visible = Array(results.prefix(3))
@@ -416,7 +416,7 @@ struct SourcesRow: View {
             }
             if results.count > 3 || inspector != nil {
                 Button {
-                    inspector?.open(.sources)
+                    inspector?.model.open(.sources)
                 } label: {
                     Text(results.count > 3 ? "+\(results.count - 3)" : String(localized: "All"))
                         .font(.footnote)

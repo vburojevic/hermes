@@ -157,7 +157,13 @@ final class BotRoster {
     /// not at the next 30 s re-read.
     @ObservationIgnored private var ownTurns: Set<String> = []
     /// Photo avatars, as `FaceImageCache` keys, by profile name.
-    private(set) var photos: [String: String] = [:]
+    private(set) var photos: [String: String] = [:] {
+        didSet {
+            guard photos != oldValue else { return }
+            shownPhotos = photos
+            refreshMemberFaces()
+        }
+    }
     /// The Bot Chat on screen, which never counts as unread.
     /// The Bot Chat on screen. Opening it isn't reading it: the chat marks it read once its newest
     /// message has been on screen (`TranscriptView`, `docs/inbox.md` §4).
@@ -234,7 +240,15 @@ final class BotRoster {
     @ObservationIgnored private var photoBook = FacePhotoBook()
     /// Photo fetches, by their `photoBook` ticket.
     @ObservationIgnored private var photoTasks: [Int: Task<Void, Never>] = [:]
-    @ObservationIgnored private var index: [String: BotProfile] = [:]
+    @ObservationIgnored private var index: [String: BotProfile] = [:] {
+        didSet { refreshMemberFaces() }
+    }
+    /// Each Bot's face and name as a group chat's row shows them, a box per Bot written only when
+    /// they change: a roster read that moves something else (a chat's time) redraws no group row
+    /// (`docs/inbox.md` §1). A box is made when a row first asks; a gateway has few Bots, so they stay.
+    @ObservationIgnored private var memberFaces = RowSlots<String, MemberFace>()
+    /// `photos` as of its last write, read where reading `photos` would make a row follow all of them.
+    @ObservationIgnored private var shownPhotos: [String: String] = [:]
     @ObservationIgnored private var watermarks: [String: Double]
     /// The Bot Chat's read mark on the server (`last_read_at`, shared by every device), by profile
     /// name: as last fetched, or as far as this device's own mark is known to reach.
@@ -418,7 +432,7 @@ final class BotRoster {
     /// session of its own, or opening the chat, moves nothing.
     func rowTime(for bot: BotProfile) -> Date? {
         let key = UnreadStore.botKey(bot.name)
-        return bot.rowTime(line: workspace?.unread.lastLines[key], live: workspace?.activity.line(for: key)?.isLive == true)
+        return bot.rowTime(line: workspace?.unread.lastLine(for: key), live: workspace?.activity.state(for: key)?.isLive == true)
     }
 
     /// Rows' times moved (a last line was read, a turn started or ended): the roster in order again.
@@ -461,6 +475,10 @@ final class BotRoster {
     }
 
     func appearance(for bot: BotProfile) -> BotAppearance {
+        Self.appearance(for: bot, photos: photos)
+    }
+
+    private static func appearance(for bot: BotProfile, photos: [String: String]) -> BotAppearance {
         BotAppearance(
             profile: bot.name,
             shape: bot.meta.shape,
@@ -468,6 +486,23 @@ final class BotRoster {
             image: photos[bot.name],
             customized: bot.meta.isCustom
         )
+    }
+
+    /// The face and name a group chat's row shows for one of its members: the row follows that
+    /// Bot's box alone, not the whole roster.
+    func memberFace(named name: String) -> MemberFace {
+        memberFaces.slot(for: name) {
+            let bot = index[name]
+            return MemberFace(appearance: bot.map { Self.appearance(for: $0, photos: shownPhotos) }, title: bot?.title)
+        }
+    }
+
+    private func refreshMemberFaces() {
+        let keys = Array(memberFaces.keys)
+        memberFaces.update(\.appearance, for: keys) { name in
+            index[name].map { Self.appearance(for: $0, photos: shownPhotos) }
+        }
+        memberFaces.update(\.title, for: keys) { index[$0]?.title }
     }
 
     /// A turn is streaming in this Bot's chat here.
@@ -1539,7 +1574,7 @@ final class BotRoster {
         // A Bot Screen started or stopped outside this app (`display.status`, to every client).
         if event.type == "display.status" {
             for conversation in allConversations {
-                conversation.inspectorIfLoaded?.screenStatusChanged()
+                conversation.screenStatusChanged()
             }
             return
         }
@@ -1577,8 +1612,9 @@ final class BotRoster {
             target.receive(card)
         } else if PreviewBridge.requestMethods.contains(request.method) {
             // Hermes reading and using the Inspector (`docs/inspector.md` §2). A chat whose
-            // Inspector isn't on screen declines, so the gateway stops waiting at once.
-            if let answer = await target.inspector.answer(request) {
+            // Inspector isn't on screen (or was never made) declines, so the gateway stops
+            // waiting at once.
+            if let answer = await target.inspectorIfLoaded?.answer(request) {
                 await socket.respond(to: request.id, result: answer)
             } else {
                 await socket.decline(request.id, code: PreviewBridge.notShownCode, message: "This chat's Inspector isn't on screen in the Hermes app.")
@@ -2384,7 +2420,7 @@ final class BotRoster {
     /// through `LiveActivity`).
     func chatState(_ name: String, _ chat: BotOtherChat) -> BotChatState {
         let key = BotChats.key(name, chatID: chat.id)
-        let line = workspace?.activity.line(for: key)
+        let line = workspace?.activity.state(for: key)
         return BotChatState(
             needsYou: line?.needsYou == true,
             running: chatConversations[key]?.isWorking == true || line?.isLive == true,
@@ -2627,7 +2663,7 @@ final class BotRoster {
                 return
             }
             if !isPhoto, Self.isBackfilledFace(data) {
-                if self.photoBook.finish(name, ticket: ticket, outcome: .absent) { self.photos[name] = nil }
+                if self.photoBook.finish(name, ticket: ticket, outcome: .absent), self.photos[name] != nil { self.photos[name] = nil }
                 return
             }
             // Decode and downsample off the main thread; faces never draw above ~100 pt.
@@ -2641,7 +2677,7 @@ final class BotRoster {
                 self.photoBook.finish(name, ticket: ticket, outcome: .absent)
                 return
             }
-            if self.photoBook.finish(name, ticket: ticket, outcome: .photo) { self.photos[name] = key }
+            if self.photoBook.finish(name, ticket: ticket, outcome: .photo), self.photos[name] != key { self.photos[name] = key }
         }
     }
 
@@ -2973,6 +3009,18 @@ final class BotRoster {
         if result["success"]?.boolValue == false {
             throw HermesError.server(status: 400, code: nil, message: result["error"]?.stringValue)
         }
+    }
+}
+
+/// One Bot's face and name for the group chat rows (`BotRoster.memberFace(named:)`).
+@Observable
+final class MemberFace {
+    var appearance: BotAppearance?
+    var title: String?
+
+    init(appearance: BotAppearance?, title: String?) {
+        self.appearance = appearance
+        self.title = title
     }
 }
 

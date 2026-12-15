@@ -14,7 +14,14 @@ import AppKit
 @MainActor
 @Observable
 final class GroupRooms {
-    private(set) var rooms: [GroupRoom] = []
+    private(set) var rooms: [GroupRoom] = [] {
+        // A room's `updated_at` moves with every event in its log; its row reads it from its own
+        // box, and only while it shows that time (`docs/inbox.md` §2).
+        didSet {
+            let activity = Dictionary(rooms.map { ($0.id, $0.updatedAt) }, uniquingKeysWith: { first, _ in first })
+            rowSlots.update(\.activity, for: Array(rowSlots.keys)) { activity[$0] ?? nil }
+        }
+    }
     /// The gateway's room list has been read at least once, so a room it doesn't hold isn't one
     /// still on its way (a notice tapped as the app starts waits for this, `docs/notifications.md` §3).
     @ObservationIgnored private(set) var hasListed = false
@@ -31,11 +38,18 @@ final class GroupRooms {
     private(set) var unreadCounts: [String: Int] = [:] {
         didSet { if unreadCounts != oldValue { roster?.workspace?.unread.update() } }
     }
-    /// The first unseen message in a room that mentions the person: who, and where.
-    private(set) var mentions: [String: (memberID: String, seq: Int)] = [:]
+    /// The first unseen message in a room that mentions the person: who, and where. Rows follow
+    /// their own box (`rowSlot(_:)`), so a mention in one room redraws that row alone.
+    @ObservationIgnored private(set) var mentions: [String: (memberID: String, seq: Int)] = [:] {
+        didSet { rowSlots.update(\.mentioned, for: Array(rowSlots.keys)) { mentions[$0] != nil } }
+    }
     /// Each room's newest message, for its row (`docs/inbox.md` §2): read from the log's tail at
-    /// each refresh, and from what an open chat polls, whichever is newer.
-    private(set) var lines: [String: RoomRowLine] = [:]
+    /// each refresh, and from what an open chat polls, whichever is newer. Rows follow their own box.
+    @ObservationIgnored private(set) var lines: [String: RoomRowLine] = [:] {
+        didSet { rowSlots.update(\.line, for: Array(rowSlots.keys)) { lines[$0] } }
+    }
+    /// The rows' boxes, by room id.
+    @ObservationIgnored private var rowSlots = RowSlots<String, RoomRowSlot>()
     /// How far each room's log was read for its line.
     @ObservationIgnored private var lineSeq: [String: Int] = [:]
     /// Open chats, by room id.
@@ -188,6 +202,7 @@ final class GroupRooms {
         let ids = Set(rooms.map(\.id))
         if lines.keys.contains(where: { !ids.contains($0) }) { lines = lines.filter { ids.contains($0.key) } }
         lineSeq = lineSeq.filter { ids.contains($0.key) }
+        rowSlots.prune(keeping: ids)
     }
 
     /// A room's log was read up to `readTo`, with `line` the newest message in what was read.
@@ -296,13 +311,37 @@ final class GroupRooms {
         return chat.activeMemberID.map { [$0] } ?? []
     }
 
-    /// The newest message, when it was written and whether the room waits on the person, for the
-    /// roster row. The line is the room's whether or not it was opened this launch.
-    func summary(for id: String) -> (preview: String?, at: Date?, needsYou: Bool) {
-        let line = lines[id]
-        let members = room(id)?.members ?? []
-        let preview = line?.preview { memberID in members.first { $0.memberID == memberID }?.displayName ?? memberID }
-        return (preview, line?.at, chats[id]?.pendingApproval != nil)
+    /// The room's row box: its newest message, whether or not it was opened this launch, and
+    /// whether an unseen message mentions the person.
+    func rowSlot(_ id: String) -> RoomRowSlot {
+        rowSlots.slot(for: id) {
+            RoomRowSlot(line: lines[id], mentioned: mentions[id] != nil, activity: rooms.first { $0.id == id }?.updatedAt)
+        }
+    }
+
+    /// The room waits on the person: a member asked for an approval in a chat open this launch.
+    func needsYou(_ id: String) -> Bool {
+        chats[id]?.pendingApproval != nil
+    }
+}
+
+/// One group chat row's box (`GroupRooms.rowSlot(_:)`, `docs/inbox.md` §2).
+@Observable
+final class RoomRowSlot {
+    var line: RoomRowLine?
+    var mentioned: Bool
+    /// The room's `updated_at`: the row's time before it has a message, and while a turn runs.
+    var activity: Date?
+
+    init(line: RoomRowLine?, mentioned: Bool, activity: Date?) {
+        self.line = line
+        self.mentioned = mentioned
+        self.activity = activity
+    }
+
+    /// The newest message as the row shows it, with the member's name from `members`.
+    func preview(members: [GroupRoom.Member]) -> String? {
+        line?.preview { memberID in members.first { $0.memberID == memberID }?.displayName ?? memberID }
     }
 }
 

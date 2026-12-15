@@ -228,7 +228,6 @@ final class InspectorModel {
     @ObservationIgnored private var trees: [String: FileTreeModel] = [:]
     @ObservationIgnored private var reviews: [String: ChangesModel] = [:]
     @ObservationIgnored private var screen: ScreenController?
-    @ObservationIgnored private var artifactCache: (key: Int, artifacts: [Artifact])?
 
     init(conversation: ConversationModel, pins: InspectorPins) {
         self.conversation = conversation
@@ -373,17 +372,44 @@ final class InspectorModel {
     /// This chat's tabs, kept under its stored session once it has one.
     func restore(chatKey: String?, workspaceID: UUID) {
         guard let chatKey else { return }
-        let key = "inspector.tabs.\(workspaceID.uuidString).\(chatKey)"
+        let key = Self.storageKey(chatKey: chatKey, workspaceID: workspaceID)
         guard key != storageKey else { return }
         storageKey = key
+        // Nothing is written here: a chat that never opened a tab keeps no record, so opening it
+        // later makes no Inspector (`ConversationModel.shownInspector`).
         guard ownTabs.isEmpty, let data = UserDefaults.standard.data(forKey: key),
-              let saved = try? JSONDecoder().decode(SavedTabs.self, from: data) else {
-            save()
+              let saved = try? JSONDecoder().decode(SavedTabs.self, from: data) else { return }
+        guard !saved.tabs.isEmpty || saved.selected != nil || saved.turnBase != nil else {
+            // An empty record from an earlier version, which kept one for every chat it showed.
+            UserDefaults.standard.removeObject(forKey: key)
             return
         }
         ownTabs = InspectorTab.current(saved.tabs)
         selectedID = saved.selected.map { $0.hasPrefix("terminal:") ? InspectorTab.terminal.id : $0 }
         turnBase = saved.turnBase
+    }
+
+    /// Whether a chat kept tabs or a selection. A record holding only This Turn's base doesn't
+    /// count, so a turn having run doesn't make the chat set up its Inspector when shown.
+    static func hasSavedTabs(chatKey: String?, workspaceID: UUID) -> Bool {
+        guard let chatKey,
+              let data = UserDefaults.standard.data(forKey: storageKey(chatKey: chatKey, workspaceID: workspaceID)),
+              let saved = try? JSONDecoder().decode(SavedTabs.self, from: data) else { return false }
+        return !saved.tabs.isEmpty || saved.selected != nil
+    }
+
+    /// This Turn's base for a chat whose Inspector isn't loaded, written into its record, so a turn
+    /// starting makes no Inspector. Its tabs and selection stay as they were.
+    static func saveTurnBase(_ sha: String, chatKey: String, workspaceID: UUID) {
+        let key = storageKey(chatKey: chatKey, workspaceID: workspaceID)
+        var saved = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(SavedTabs.self, from: $0) }
+            ?? SavedTabs(tabs: [])
+        saved.turnBase = sha
+        UserDefaults.standard.set(try? JSONEncoder().encode(saved), forKey: key)
+    }
+
+    private static func storageKey(chatKey: String, workspaceID: UUID) -> String {
+        "inspector.tabs.\(workspaceID.uuidString).\(chatKey)"
     }
 
     private struct SavedTabs: Codable {
@@ -392,8 +418,13 @@ final class InspectorModel {
         var turnBase: String?
     }
 
+    /// Moves whenever any chat writes its tabs, so a chat that found none kept looks again
+    /// (`ConversationModel.shownInspector`).
+    private(set) static var savedTabsGeneration = 0
+
     private func save() {
         guard let storageKey else { return }
+        Self.savedTabsGeneration &+= 1
         UserDefaults.standard.set(try? JSONEncoder().encode(SavedTabs(tabs: ownTabs, selected: selectedID, turnBase: turnBase)), forKey: storageKey)
     }
 
@@ -460,14 +491,7 @@ final class InspectorModel {
     // MARK: The chat's folder and gateway
 
     /// Where Files and Changes look: the chat's working folder on the gateway.
-    var workingFolder: String? {
-        if let cwd = conversation?.liveWorkspace?.cwd, !cwd.isEmpty { return cwd }
-        if let placement = conversation?.placement {
-            if let cwd = placement.cwd { return cwd }
-            if let projectID = placement.projectID, let path = workspace?.projects.project(projectID)?.primaryPath { return path }
-        }
-        return workspace?.projects.defaultFolder
-    }
+    var workingFolder: String? { conversation?.workingFolder }
 
     /// The REST backend (`/api/fs`, `/api/git`, `/api/display`).
     var backend: BackendClient? { workspace?.roster?.boardClient }
@@ -721,26 +745,8 @@ final class InspectorModel {
         return []
     }
 
-    /// Artifacts found in the chat's replies (`artifact-detect.ts`), each with its versions.
-    var artifacts: [Artifact] {
-        guard let items = conversation?.items else { return [] }
-        let replies: [(turnID: String, text: String, at: Date?)] = items.compactMap { item in
-            guard case .assistant(let turn) = item, !turn.isWorking, !turn.answer.isEmpty else { return nil }
-            return (turn.id, turn.answer, turn.finishedAt ?? turn.startedAt)
-        }
-        // Every reply row asks, on every pass: the key has to be cheap. `utf8.count` is O(1);
-        // `count` walked every character of every reply, per row.
-        var hasher = Hasher()
-        for reply in replies {
-            hasher.combine(reply.turnID)
-            hasher.combine(reply.text.utf8.count)
-        }
-        let key = hasher.finalize()
-        if let cache = artifactCache, cache.key == key { return cache.artifacts }
-        let found = Artifact.collect(from: replies)
-        artifactCache = (key, found)
-        return found
-    }
+    /// Artifacts found in the chat's replies (`ConversationModel.artifacts`).
+    var artifacts: [Artifact] { conversation?.artifacts ?? [] }
 
     func artifact(_ slug: String) -> Artifact? {
         artifacts.first { $0.slug == slug }
@@ -809,11 +815,13 @@ final class InspectorModel {
     func turnStarted() {
         guard let folder = workingFolder, let backend else { return }
         Task {
-            if let sha = try? await backend.revParse(folder, ref: "HEAD") {
-                turnBase = sha
-                save()
-            }
+            if let sha = try? await backend.revParse(folder, ref: "HEAD") { turnBaseRecorded(sha) }
         }
+    }
+
+    func turnBaseRecorded(_ sha: String) {
+        turnBase = sha
+        save()
     }
 
     /// A tool wrote a file (`tool.complete` with a diff): localhost Previews reload, open files

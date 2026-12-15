@@ -27,7 +27,7 @@ struct ReplyPageCard: View {
     }
 
     private var path: String? {
-        page.path(in: conversation?.inspector.workingFolder ?? references.workspace?.projects.defaultFolder)
+        page.path(in: conversation?.workingFolder ?? references.workspace?.projects.defaultFolder)
     }
 
     private var isAllowed: Bool {
