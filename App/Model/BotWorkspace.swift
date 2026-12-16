@@ -129,6 +129,9 @@ final class BotWorkspace: Identifiable {
     let activity = LiveActivity()
     /// Agent widgets in this gateway's chats (`docs/widgets.md` §4).
     let widgets: WidgetStore
+    /// This gateway's scheduled tasks (`docs/tasks.md` §1). Kept here, not in Tasks, so opening
+    /// Tasks again shows the list it had at once while it reads again.
+    let tasks = TasksModel()
     /// Whether this Hermes keeps a Bot's message to another Bot going when the sender's chat
     /// closes, as its deliveries showed (`DeliveryProtection`, Settings → Setup): nil until a
     /// delivery has been seen on the current version. Kept per gateway on the device.

@@ -556,6 +556,11 @@ struct SwipeToReply: ViewModifier {
     @GestureState private var isDragging = false
     #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(macOS)
+    /// False in a chat kept hidden behind the shown one: its rows don't watch the scroll wheel,
+    /// so a swipe over the shown chat can't start in a hidden row beneath it (`docs/chat.md` §3c.8).
+    @Environment(\.isEnabled) private var listens
+    #endif
 
     private static let mark: CGFloat = 64
 
@@ -576,7 +581,7 @@ struct SwipeToReply: ViewModifier {
                 .gesture(SidewaysSwipePan(direction: .left, countsFromTouchDown: true, changed: follow, ended: { translation, _ in release(translation) }, cancelled: { release(0) }))
                 #else
                 .simultaneousGesture(drag)
-                .background(SidewaysScrollReader(follow: follow, release: release))
+                .background(SidewaysScrollReader(listens: listens, follow: follow, release: release))
                 .environment(\.replySwipe, ReplySwipe(rowID: rowID, follow: follow, release: release))
                 .onChange(of: isDragging) { _, dragging in
                     guard !dragging, isHorizontal != nil else { return }
@@ -645,14 +650,20 @@ extension EnvironmentValues {
 /// sideways) moves it as a drag does: SwiftUI has no scroll-wheel events, so this reads them from
 /// the window before the chat does (`SidewaysScroll`, `docs/inbox.md` §4). It never takes a click.
 private struct SidewaysScrollReader: NSViewRepresentable {
+    let listens: Bool
     let follow: (CGFloat) -> Void
     let release: (CGFloat) -> Void
 
-    func makeNSView(context: Context) -> ReaderView { ReaderView(follow: follow, release: release) }
+    func makeNSView(context: Context) -> ReaderView {
+        let view = ReaderView(follow: follow, release: release)
+        view.listens = listens
+        return view
+    }
 
     func updateNSView(_ view: ReaderView, context: Context) {
         view.follow = follow
         view.release = release
+        view.listens = listens
     }
 
     static func dismantleNSView(_ view: ReaderView, coordinator: ()) { view.stop() }
@@ -675,10 +686,22 @@ private struct SidewaysScrollReader: NSViewRepresentable {
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+        /// Watches the scroll wheel only while its row can be used.
+        var listens = true {
+            didSet {
+                guard listens != oldValue else { return }
+                start()
+            }
+        }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            start()
+        }
+
+        private func start() {
             stop()
-            guard window != nil else { return }
+            guard window != nil, listens else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
                 self?.handle(event) ?? event
             }

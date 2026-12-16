@@ -884,7 +884,8 @@ so the push handler itself only runs on a device.
 
 Measuring how chats open (iOS Debug, built with `SWIFT_OPTIMIZATION_LEVEL=-O` so the numbers mean
 something): `-HERMES_FRAME_LOG YES` logs every frame that kept the main thread busy, with its CPU
-time, `-HERMES_LOAD_LOG YES` times each step of loading a chat, and `-HERMES_OPEN_CYCLE
+time, `-HERMES_LOAD_LOG YES` times each step of loading a chat and lists each reply
+announcement a chat posts for VoiceOver (a chat kept hidden posts none), and `-HERMES_OPEN_CYCLE
 bot:ops,chat:<id>` opens those chats in turn (3 rounds, `-HERMES_OPEN_CYCLE_ROUNDS`), marking the
 frame log as each opens and 4 s later: the main thread's work per open, without taps or the
 accessibility queries a tapping tool sends. `--seed-bot-chat` with an export of long code replies

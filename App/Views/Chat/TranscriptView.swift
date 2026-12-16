@@ -120,6 +120,9 @@ struct TranscriptView: View {
     /// With VoiceOver on, nearing the top may be VoiceOver's own scroll to the loading row
     /// (`showEarlierAfterVoiceOver`).
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    /// False while the chat is kept hidden behind the shown one (`docs/chat.md` §3c.8) or behind
+    /// another place: it stays silent then, with no announcements or ticks of its own.
+    @Environment(\.isEnabled) private var isEnabled
     #if os(macOS)
     /// Only the window in front reads: a chat in a window behind another isn't being read.
     @Environment(\.controlActiveState) private var windowState
@@ -1882,7 +1885,7 @@ extension TranscriptView {
     fileprivate func inbox(_ content: some View, rowCount: Int, rowsChange: RowsChange) -> some View {
         content
             // A tick when messages arrive below, never as they're seen (`docs/inbox.md` §4).
-            .sensoryFeedback(.selection, trigger: below.arrivals) { old, new in new > old }
+            .sensoryFeedback(.selection, trigger: below.arrivals) { old, new in isEnabled && new > old }
             .sensoryFeedback(.impact(weight: .light), trigger: jumps)
             // The rows changed while the reader is up in the history: the pill counts every new
             // message below, however many came at once and in whatever order their replies ended.
@@ -1912,7 +1915,9 @@ extension TranscriptView {
             // VoiceOver hears the turn three times: "Ada is thinking", "Replying", "Reply finished".
             // Never each step, never the words as they stream (`docs/chat.md` §4a).
             .onChange(of: replyPhase) { old, new in
-                guard let words = ReplyPhase.announcement(from: old, to: new, name: botTitle ?? "Hermes") else { return }
+                guard isEnabled, let words = ReplyPhase.announcement(from: old, to: new, name: botTitle ?? "Hermes") else { return }
+                // `-HERMES_LOAD_LOG` lists what each chat said, so a hidden one shows it said nothing.
+                LoadTrace.mark(conversation.stableKey, "announced \(words)")
                 AccessibilityNotification.Announcement(words).post()
             }
             .onChange(of: conversation.flashRequest) { _, request in

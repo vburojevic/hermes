@@ -242,6 +242,10 @@ private struct InspectorSheet: View {
     private var isForm: Bool { placement == .formSheet }
     /// Full height with a title bar; the form sheet keeps the card and has no title bar.
     private var isLarge: Bool { !isForm && detent == .large }
+    private var cardShape: RoundedRectangle { RoundedRectangle(cornerRadius: 22, style: .continuous) }
+    /// How far the card's clip reaches past the tab at full height, where nothing is clipped:
+    /// further than any screen, so content drawn under the safe area still shows.
+    private static let unclipped: CGFloat = 10_000
 
     var body: some View {
         VStack(spacing: 0) {
@@ -256,21 +260,17 @@ private struct InspectorSheet: View {
                     .padding(.top, isLarge ? 0 : 14)
                     .padding(.bottom, 8)
                 if let tab = inspector.selected {
-                    if isLarge {
-                        // Full height: the sheet's own solid fill, down to the bottom edge.
-                        InspectorTabContent(tab: tab, inspector: inspector, conversation: conversation, workspace: workspace)
-                            .id(tab.id)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        // Medium: the sheet is glass and the content sits in a solid card.
-                        InspectorTabContent(tab: tab, inspector: inspector, conversation: conversation, workspace: workspace)
-                            .id(tab.id)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                            .padding(.horizontal, 10)
-                            .padding(.bottom, 10)
-                    }
+                    // Medium: the sheet is glass and the content sits in a solid card. Large: the
+                    // sheet's own solid fill, down to the bottom edge. One view for both, so a
+                    // detent change resizes the tab instead of building it again (its web view
+                    // and scroll place included); at large the card's clip grows past the edges.
+                    InspectorTabContent(tab: tab, inspector: inspector, conversation: conversation, workspace: workspace)
+                        .id(tab.id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(isLarge ? Color.clear : Theme.canvas, in: cardShape)
+                        .clipShape(cardShape.inset(by: isLarge ? -Self.unclipped : 0))
+                        .padding(.horizontal, isLarge ? 0 : 10)
+                        .padding(.bottom, isLarge ? 0 : 10)
                 }
             }
         }
