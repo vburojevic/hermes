@@ -4804,6 +4804,9 @@ def main():
         (lambda query, body: (404, {"detail": "No such API endpoint: /api/profiles/sessions"}))
         if args.older_hermes_chats else profile_sessions)
     CONFIG["seed_bot_chat"] = args.seed_bot_chat
+    # --quiet-world stops the modules' demo turns as well as the ambient routines, so a test that counts
+    # running turns (active_agents) sees only its own.
+    CONFIG["quiet_world"] = args.quiet_world
     CONFIG["group_counts"] = args.group_counts
     if args.token:
         CONFIG["token"] = args.token

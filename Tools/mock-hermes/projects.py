@@ -6,7 +6,8 @@ Shapes follow Hermes Agent (tui_gateway/contracts/projects_pets.py, methods_proj
 project_tree.py, hermes_cli/projects_db.py, web_routers/git.py). Demo data is the Elyx design's:
 Hermes App, Homelab, Blog, Hermes Agent fork and dotfiles, an archived Portfolio written by the
 desktop app (an `hsl(…)` colour and a codicon glyph), and two found repos, caffeinated-site and
-pantry. "Fix the reconnect after sleep" runs a long test turn so a project shows as working.
+pantry. "Fix the reconnect after sleep" runs a long test turn so a project shows as working, except
+with --quiet-world.
 
 Chats live in server.py's store (G.SESSIONS); this module adds `_cwd` and `_branch` to the rows.
 """
@@ -105,7 +106,8 @@ def install(backend_globals, gateway_module, chats_module):
         ("POST", "/api/git/worktree/add"): git_worktree_add,
     })
     threading.Thread(target=watch, daemon=True).start()
-    threading.Timer(1.0, start_running_turn).start()
+    if not B["CONFIG"].get("quiet_world"):
+        threading.Timer(1.0, start_running_turn).start()
 
 
 def guard(fn):

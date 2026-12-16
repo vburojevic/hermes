@@ -292,10 +292,6 @@ class Older(RoomCase):
         self.assertNotIn("seatable_profiles", capabilities)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RelayStates(MockCase):
     """The relayed gateway's states (web_server_session_relay.py@v1.0.0): `unavailable` and a
     `gateway_starting:` reason refuse a new socket with 4513 and `gateway_unavailable: <reason>`,
@@ -367,11 +363,29 @@ class RelayStates(MockCase):
         self.assertEqual(status, 400)
         self.assertIn("unavailable", body["detail"])
 
+    def active_agents(self):
+        return self.call("GET", "/api/status")[1]["active_agents"]
+
     def test_status_counts_running_replies(self):
-        self.assertEqual(self.call("GET", "/api/status")[1]["active_agents"], 2)
+        self.assertEqual(self.active_agents(), 2)
         answer = self.call("POST", "/api/mock/active-agents", {"count": None})[1]
         self.assertEqual(answer["active_agents"], 0)
-        self.assertEqual(self.call("GET", "/api/status")[1]["active_agents"], 0)
+        self.assertEqual(self.active_agents(), 0)
+        # A reply waiting on its approval card is running until the card is answered. The relay asks
+        # this socket as an older client, so the answer is the response to its request.
+        self.call("POST", "/api/mock/relay", {"state": "local"})
+        ws, sid, _ = self.open_chat()
+        self.assertEqual(self.active_agents(), 0)
+        self.assertIn("result", self.submit(ws, sid, "approve this cleanup"))
+        asked = self.until_request(ws, "approval")
+        self.assertEqual(self.active_agents(), 1)
+        ws.send({"jsonrpc": "2.0", "id": asked["id"], "result": {"choice": "deny"}})
+        self.until_event(ws, "session.info", where=lambda p: p.get("running") is False)
+        self.assertEqual(self.active_agents(), 0)
+        # Nothing of the mock's own starts later and counts: the projects demo turn, a second after
+        # start, stays off under --quiet-world.
+        time.sleep(1.5)
+        self.assertEqual(self.active_agents(), 0)
 
 
 class RelayFlagsNeedTheRelay(unittest.TestCase):
@@ -381,3 +395,7 @@ class RelayFlagsNeedTheRelay(unittest.TestCase):
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 2)
         self.assertIn("need --session-relay", done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
