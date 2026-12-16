@@ -172,16 +172,18 @@ waits 0.6 s). The mock prints the text each aside and background task carries, q
 live.", and "marathon please" runs twelve steps of 3.6 s, about 45 s. On the Mac:
 
 ```sh
-.../Hermes.app/Contents/MacOS/Hermes -HERMES_OPEN bot:default -HERMES_SEND_AFTER 6 \
+Scripts/run-mac-dev.sh -HERMES_OPEN bot:default -HERMES_SEND_AFTER 6 \
   -HERMES_SEND_FIRST "Show me the links" -HERMES_SEND "marathon please" \
   -HERMES_FOLLOWUP "What does it cover?" -HERMES_FOLLOWUP_MODE askAside \
   -HERMES_FOLLOWUP_QUOTE "Blog published" -HERMES_FOLLOWUP_SEND 8
 ```
 
-with the `-HERMES_BOOTSTRAP_*` flags and its own `CFFIXED_USER_HOME`. Two seconds into the marathon
-(`-HERMES_FOLLOWUP_AFTER`'s default) the bar shows the quote and the field the question; 8 s later
-both are empty, the turn still runs, and the mock prints the question behind a block quote of "Blog
-published". `-HERMES_FOLLOWUP_MODE background` does the same for Run in Background.
+with the `-HERMES_BOOTSTRAP_*` flags (`Scripts/run-mac-dev.sh` keeps the run apart from your own
+Hermes Dev: [Before and after screenshots](#before-and-after-screenshots), step 4). Two seconds
+into the marathon (`-HERMES_FOLLOWUP_AFTER`'s default) the bar shows the quote and the field the
+question; 8 s later both are empty, the turn still runs, and the mock prints the question behind a
+block quote of "Blog published". `-HERMES_FOLLOWUP_MODE background` does the same for Run in
+Background.
 
 ## Checks (continuous integration)
 
@@ -278,23 +280,31 @@ difference is the change.
    `xcrun simctl io "$udid" recordVideo after.mov` records motion until Ctrl-C. `simctl` takes
    `booted` instead of a UDID when only one simulator runs.
 
-4. **Mac.** Run Hermes Dev with its own `CFFIXED_USER_HOME`, so it keeps its data and settings in
-   that folder and the Hermes Dev you use on this Mac is left as it was. `-HERMES_MAC_DRIVE "look
-   dark"` (or `light`) picks the appearance for that run without changing the setting, `frame
-   <width> <height>` gives the window the same size on both sides, and `-HERMES_QUIT_AFTER` ends it:
+4. **Mac.** Run Hermes Dev through `Scripts/run-mac-dev.sh`, so the Hermes Dev you use on this
+   Mac keeps its data and settings. `CFFIXED_USER_HOME` alone moves caches and Application Support
+   to another folder, but settings go through `cfprefsd`, which still writes them to your own
+   `~/Library/Preferences/<bundle id>.plist`. The script runs a copy of the app under a throwaway
+   bundle id, signed ad hoc, with a fresh `CFFIXED_USER_HOME`, and deletes that copy, its folder
+   and its settings when the app quits. It passes everything after its own options to the app.
+   `-HERMES_MAC_DRIVE "look dark"` (or `light`) picks the appearance for that run without changing
+   the setting, `frame <width> <height>` gives the window the same size on both sides, and
+   `-HERMES_QUIT_AFTER` ends it:
 
    ```sh
-   home="$(mktemp -d)"
-   app=build/DerivedData-mac/Build/Products/Debug/Hermes.app/Contents/MacOS/Hermes
-   CFFIXED_USER_HOME="$home" "$app" \
+   Scripts/run-mac-dev.sh \
      -HERMES_BOOTSTRAP_URL http://127.0.0.1:18642 -HERMES_BOOTSTRAP_KEY dev-key-0123456789abcdef \
      -HERMES_BOOTSTRAP_BACKEND http://127.0.0.1:19119 -HERMES_OPEN bots \
      -HERMES_MAC_DRIVE "look dark; frame 1200 760" -HERMES_QUIT_AFTER 60
    ```
 
    Capture the window with ⇧⌘4, then Space and a click on it (hold Option to leave out the
-   shadow), or `screencapture -x -o -l <window id>`. Run Before's app from `../hermes-before` the
-   same way, with a folder of its own.
+   shadow), or `screencapture -x -o -l <window id>`. Run Before's app the same way with `--app
+   ../hermes-before/build/DerivedData-mac/Build/Products/Debug/Hermes.app`. `--home <dir>` keeps a
+   folder of your own, `--keep-defaults` keeps the settings for a look afterwards, and `--help`
+   lists the rest. Each run starts with no settings, which What's New would take for an update, so
+   the script passes `-HERMES_WHATS_NEW NO` unless you pass that flag yourself. The app group's
+   container and its shared settings are not moved, so a run still shares those with your own
+   Hermes Dev.
 
    A window other windows cover draws web views as an empty box: a reply's SVG picture and the
    page a `::preview` card shows stay blank in a copy launched with `-HERMES_LAUNCH_BEHIND`
@@ -976,18 +986,18 @@ those blocks to its replies in a scratch copy of the mock. Open the chat with
 `-HERMES_RESTORE session:<key>` and scroll it with `-HERMES_SCROLL_RUN 1 -HERMES_SCROLL_SPEED 3000`
 `-HERMES_SCROLL_AFTER 14 -HERMES_SCROLL_LOG 1` (the log marks each page it loads). On the Mac,
 build Debug (the launch flags need it) with `SWIFT_OPTIMIZATION_LEVEL=-O`
-`SWIFT_COMPILATION_MODE=wholemodule`, and run a copy with its own bundle id and
-`CFFIXED_USER_HOME`, so it keeps its own data and never meets the Hermes you use. A leg's cost is
-the main thread's CPU time over its wall time between its `SCROLLRUN` marks (`ps -M -p <pid>` at
-each mark): its busy share. An app in a simulator is a process on the Mac, so the same reading
-works there. Note the pages each leg loads (`earlier page`), the time to the top and the footprint
-before and after. One run is noise: compare a change with the build before it in interleaved pairs
-(B F F B B F F B B F, after an unmeasured run of each to warm caches, each run from the same copy
-of its home), with the load average and `memory_pressure -Q` noted for each run, and report the
-median and range. To see where the time goes, run `sample <pid> 30 1 -file <out>` from a leg's
-mark (a run apart from the measured ones: the sampler costs time), and read the main thread's own
-call graph. Most of a scroll's time is SwiftUI's attribute graph rather than any one body, so
-count what changes it: how many views each settled message builds, and how many stay in the
+`SWIFT_COMPILATION_MODE=wholemodule`, and run it with `Scripts/run-mac-dev.sh --home <dir>`, a
+copy under a throwaway bundle id that never meets the Hermes you use and prints its pid. A leg's
+cost is the main thread's CPU time over its wall time between its `SCROLLRUN` marks (`ps -M -p
+<pid>` at each mark): its busy share. An app in a simulator is a process on the Mac, so the same
+reading works there. Note the pages each leg loads (`earlier page`), the time to the top and the
+footprint before and after. One run is noise: compare a change with the build before it in
+interleaved pairs (B F F B B F F B B F, after an unmeasured run of each to warm caches, each run
+from the same copy of its home), with the load average and `memory_pressure -Q` noted for each run,
+and report the median and range. To see where the time goes, run `sample <pid> 30 1 -file <out>`
+from a leg's mark (a run apart from the measured ones: the sampler costs time), and read the main
+thread's own call graph. Most of a scroll's time is SwiftUI's attribute graph rather than any one
+body, so count what changes it: how many views each settled message builds, and how many stay in the
 window while it moves.
 
 Background processes (`Tools/mock-hermes/processes.py`, [background-processes.md](background-processes.md)),
@@ -1252,15 +1262,16 @@ fill and a checkout in the app's browser against the mock: put every value you t
 password, passwords, card number, the code; a short security code as `"cvc":"737"`) in a file
 outside the repo (`chmod 600`), one per line, and run `Scripts/dev/web-secret-search.sh --secrets
 <file> --udid <simulator> --mac --mock-log <mock output> --since 1h` (`--bundle <id>` for another
-simulator build, `--mac-bundle <id>` and `--mac-home <dir>` for a Mac build with its own bundle id or
-run under `CFFIXED_USER_HOME`). The values are read from the file only, never put on a command line,
-and looked for as typed, JSON-escaped, percent-encoded, as bare digits and in UTF-16. It searches
-the simulator's and this Mac's unified logs (info and debug too), the app's data, group containers,
-preferences, caches, web data and saved state, the folders older Mac builds kept straight under
-`~/Library/Caches` and `Application Support` (Transcripts, Sessions, Outbox…), crash reports and
-the mock's output. It prints where a value turned up (by line number, never the value) and
-exits 1; it exits 2 when anything couldn't be searched or no place was given; "Nothing found" and 0
-is the pass.
+simulator build, `--mac-bundle <id>` and `--mac-home <dir>` for a Mac build run with
+`Scripts/run-mac-dev.sh --bundle-id <id> --home <dir> --keep-defaults`, where `<id>` starts with
+`co.caffeinatedcode.hermes.dev.run.`; `defaults delete <id>` afterwards). The values are read from
+the file only, never put on a command line, and looked for as typed, JSON-escaped, percent-encoded,
+as bare digits and in UTF-16. It searches the simulator's and this Mac's unified logs (info and
+debug too), the app's data, group containers, preferences, caches, web data and saved state, the
+folders older Mac builds kept straight under `~/Library/Caches` and `Application Support`
+(Transcripts, Sessions, Outbox…), crash reports and the mock's output. It prints where a value
+turned up (by line number, never the value) and exits 1; it exits 2 when anything couldn't be
+searched or no place was given; "Nothing found" and 0 is the pass.
 
 **Browsing in this app** ([web.md](web.md) §6) needs Bot Mode signed in, as Hermes refuses the
 controller to Automatic sign-in: start the backend with `--password <anything>` and launch with
@@ -1449,10 +1460,10 @@ on screen: its top slides under the title bar and its bottom (the composer, the 
 is cut off; the backend's `--setup throttled-here` puts the priority notice in the sidebar's footer
 to check it. To check a change to what fills a column, start a Debug build from a shell (it opens
 behind the window in front) on a chat with a question card:
-`.../Hermes.app/Contents/MacOS/Hermes -HERMES_OPEN bot:researcher -HERMES_SEND_HERE "clarify pair"
--HERMES_SEND_HERE_AFTER 4` with the `-HERMES_BOOTSTRAP_*` flags and its own `CFFIXED_USER_HOME`.
-It should still be running a minute later; the loop shows first as SwiftUI's "Geometry action is
-cycling between duplicate values" in the log.
+`Scripts/run-mac-dev.sh -HERMES_OPEN bot:researcher -HERMES_SEND_HERE "clarify pair"
+-HERMES_SEND_HERE_AFTER 4` with the `-HERMES_BOOTSTRAP_*` flags. It should still be running a minute
+later; the loop shows first as SwiftUI's "Geometry action is cycling between duplicate values" in
+the log.
 
 And the Board (`Tools/mock-hermes/kanban.py`), shaped like the gateway's kanban plugin
 (`/api/plugins/kanban/*` and its event socket): Hermes App's board as the design draws it (two
