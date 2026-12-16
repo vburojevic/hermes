@@ -34,6 +34,7 @@ final class ConversationModel: Identifiable {
 
     private(set) var items: [TranscriptItem] = [] {
         didSet {
+            rowsVersion &+= 1
             lastLineVersion &+= 1
             syncDerivedState()
             refreshWidgetFacts()
@@ -49,7 +50,7 @@ final class ConversationModel: Identifiable {
     @ObservationIgnored private var widgetReplyMark: Date?
     private(set) var loadState: LoadState = .idle
     /// The user message of the turn in flight, shown until the server transcript has it.
-    private(set) var pendingUser: UserEntry? { didSet { lastLineVersion &+= 1; syncDerivedState(); refreshWidgetFacts() } }
+    private(set) var pendingUser: UserEntry? { didSet { rowsVersion &+= 1; lastLineVersion &+= 1; syncDerivedState(); refreshWidgetFacts() } }
     /// What the chat's rows say about its widgets: answers, questions moved past (`docs/widgets.md` §5).
     private(set) var widgetFacts = WidgetChatFacts()
     @ObservationIgnored fileprivate var widgetHostStorage: WidgetHost?
@@ -203,7 +204,7 @@ final class ConversationModel: Identifiable {
     /// (`QuestionPlacement`), until the stored one takes its place.
     @ObservationIgnored private var localItems: [(after: String?, item: TranscriptItem)] = []
     /// Receipts from the running turn: shown between its message and its reply.
-    private var turnReceipts: [TranscriptItem] = []
+    private var turnReceipts: [TranscriptItem] = [] { didSet { rowsVersion &+= 1 } }
     /// Receipts from a turn held on screen (`heldOver`) before Hermes stored its message: they
     /// stay after that turn, and go after its message once that is stored, by the turn's ids
     /// (`TurnPlacement.answersAnchor`). The newest stored message can be an older turn's then.
@@ -466,7 +467,7 @@ final class ConversationModel: Identifiable {
     /// The work of the running turn before a redirect, the mark where it changed course, and the
     /// redirect itself; or the notice a turn Hermes started by itself answers, until the chat has
     /// it (`adopt`). The stored transcript replaces them when the turn ends.
-    private(set) var redirectedParts: [TranscriptItem] = []
+    private(set) var redirectedParts: [TranscriptItem] = [] { didSet { rowsVersion &+= 1 } }
 
     /// The queued message being edited in the field, as it was. Its row stays in its place in Up
     /// Next, marked Editing, and the queue never sends it until the edit ends
@@ -1423,15 +1424,30 @@ final class ConversationModel: Identifiable {
     /// `rows` as the transcript lists them: the running reply is there by its outline
     /// (`liveOutline`), which holds still while its words stream in. The reply's own row reads
     /// `liveTurn`, so a streamed word redraws that row and not the whole transcript.
+    ///
+    /// Built once per change of what it's made of (`rowsVersion`), not on every redraw of the
+    /// transcript (`docs/chat.md` §3c.10). Each input is still read, so the transcript keeps
+    /// observing all of them.
     var listRows: [TranscriptItem] {
-        var rows = items
-        if let pendingUser { rows.append(.user(pendingUser)) }
-        rows += shownTurnReceipts
-        // A live notice of finished work joins the line just before it, as the stored chat folds it.
-        if !redirectedParts.isEmpty { rows = TranscriptBuilder.appending(redirectedParts, to: rows) }
-        if let liveOutline { rows.append(.assistant(liveOutline)) }
-        return rows
+        let items = items, pendingUser = pendingUser, receipts = shownTurnReceipts
+        let redirectedParts = redirectedParts, liveOutline = liveOutline
+        return listRowsMemo.value(for: rowsVersion) {
+            var rows = items
+            if let pendingUser { rows.append(.user(pendingUser)) }
+            rows += receipts
+            // A live notice of finished work joins the line just before it, as the stored chat folds it.
+            if !redirectedParts.isEmpty { rows = TranscriptBuilder.appending(redirectedParts, to: rows) }
+            if let liveOutline { rows.append(.assistant(liveOutline)) }
+            return rows
+        }
     }
+
+    /// Counts every change to what `listRows` is made of, so it and what the transcript works
+    /// out from it (`TranscriptView.Facts`) are built again only when the rows changed.
+    @ObservationIgnored private(set) var rowsVersion = 0
+    @ObservationIgnored private var listRowsMemo = Memo<Int, [TranscriptItem]>()
+    /// What the transcript last worked out from the rows (`TranscriptView.Facts`).
+    @ObservationIgnored var transcriptFacts = TranscriptView.Facts()
 
     /// The running turn's receipts as rows: an answered question shows in the reply instead
     /// (`liveTurn`), while there is one to show it in.
@@ -1472,7 +1488,7 @@ final class ConversationModel: Identifiable {
     /// The running (or just finished) reply without its words: what places and keys its row in
     /// the transcript (its id, start and state) and the helpers it started. It changes as steps
     /// start and the turn ends, not with every word.
-    private(set) var liveOutline: AssistantTurn?
+    private(set) var liveOutline: AssistantTurn? { didSet { rowsVersion &+= 1 } }
     /// What the transcript handed its rows last as what they can name (`ReferenceContext`).
     @ObservationIgnored private var lastReferences: ReferenceContext?
 
@@ -1483,6 +1499,35 @@ final class ConversationModel: Identifiable {
         if let pendingUser { tail.append(.user(pendingUser)) }
         if let turn = liveStorage, turn.isFinished { tail.append(.assistant(turn.turn)) }
         return (LastLine.of(items, then: tail), LastLine.asOf(items, then: tail) ?? .now)
+    }
+
+    /// What `lastReferences` was built from. Reading these keeps the transcript observing them.
+    private struct ReferenceInputs: Equatable {
+        var workspace: ObjectIdentifier?
+        var roster: ObjectIdentifier?
+        var catalog: ObjectIdentifier?
+        var visibleBots: [BotProfile]
+        var hiddenBots: [BotProfile]
+        var commands: [SlashCatalog.Entry]
+        var skills: Set<String>
+    }
+    @ObservationIgnored private var lastReferenceInputs: ReferenceInputs?
+
+    /// What the transcript's rows can name, built again only when the Bots, commands or skills
+    /// behind it change: the transcript asks on every update (each streamed token), and building
+    /// it collects every Bot's handles and every command into sets. Arrays compare by storage
+    /// first, so an unchanged roster costs almost nothing to check.
+    func references(in workspace: BotWorkspace?) -> ReferenceContext {
+        let catalog = slashCatalog
+        let roster = workspace?.roster
+        let inputs = ReferenceInputs(
+            workspace: workspace.map(ObjectIdentifier.init), roster: roster.map(ObjectIdentifier.init),
+            catalog: catalog.map(ObjectIdentifier.init), visibleBots: roster?.visibleBots ?? [],
+            hiddenBots: roster?.hiddenBots ?? [], commands: catalog?.commands ?? [], skills: catalog?.skillNames ?? []
+        )
+        if let lastReferences, inputs == lastReferenceInputs { return lastReferences }
+        lastReferenceInputs = inputs
+        return stableReferences(ReferenceContext(workspace: workspace, conversation: self, catalog: catalog))
     }
 
     /// `fresh`, or the equal one handed out before. The environment tells values apart by their
@@ -1757,10 +1802,14 @@ final class ConversationModel: Identifiable {
     }
 
     /// Off the main thread: the turns, and answers parsed into the Markdown cache: the newest
-    /// (`warming` 0), or the ones that many rows before the end (a page going in above).
+    /// (`warming` 0), or the ones that many rows before the end (a page going in above). The rows
+    /// wait only for the replies nearest the end, newest first; the rest are parsed after they go
+    /// in (`PrewarmOrder`, `docs/chat.md` §3c.10).
     private static func prepare(_ messages: [SessionMessage], hasEarlier: Bool, hidesSilence: Bool, warming end: Int = 0) async -> [TranscriptItem] {
         let built = await build(messages, hasEarlier: hasEarlier, hidesSilence: hidesSilence)
-        await MarkdownCache.prewarm(Self.answers(in: built.dropLast(min(end, built.count)).suffix(24)))
+        let warming = PrewarmOrder.split(Self.answers(in: built.dropLast(min(end, built.count)).suffix(24)))
+        await MarkdownCache.prewarm(warming.now)
+        if !warming.later.isEmpty { Task(priority: .utility) { await MarkdownCache.prewarm(warming.later) } }
         return built
     }
 
@@ -1830,8 +1879,9 @@ final class ConversationModel: Identifiable {
             // while Hermes hasn't stored it either.
             merged = TurnPlacement.place(held.shown, userRowID: held.persisted?.userRowID, after: held.after, in: merged, messages: messages)
         }
-        items = merged + heldReceipts
-        applyOverlays()
+        // Overlaid before it goes in: each write to `items` works out everything derived from it.
+        let rows = merged + heldReceipts
+        items = overlaid(rows) ?? rows
         if let stored = heldOver, held == nil {
             heldOver = nil
             handOverIdentity(shown: stored.shown, existing: existing, before: stored.before)
@@ -5211,9 +5261,15 @@ final class ConversationModel: Identifiable {
 
     /// Puts what only live turns knew back on the stored rows (`turnOverlays`, `toolOverlays`).
     private func applyOverlays() {
-        guard !turnOverlays.isEmpty || !toolOverlays.isEmpty else { return }
         // Changed rows go in at once: each write to `items` works out everything derived from it.
-        var updated = items
+        if let updated = overlaid(items) { items = updated }
+    }
+
+    /// `rows` with what the stored transcript can't say carried over from live turns, or nil when
+    /// nothing changed.
+    private func overlaid(_ rows: [TranscriptItem]) -> [TranscriptItem]? {
+        guard !turnOverlays.isEmpty || !toolOverlays.isEmpty else { return nil }
+        var updated = rows
         var changed = false
         for index in updated.indices {
             guard case .assistant(var turn) = updated[index] else { continue }
@@ -5250,7 +5306,7 @@ final class ConversationModel: Identifiable {
                 changed = true
             }
         }
-        if changed { items = updated }
+        return changed ? updated : nil
     }
 
     /// The stored transcript can't say a turn was stopped; carry that over from the live turn,

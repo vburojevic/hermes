@@ -172,17 +172,28 @@ struct TranscriptView: View {
         let first = firstShownIndex(in: all)
         let end = windowEnd(in: all, from: first)
         let reachesEnd = end == all.count
-        let separators = Self.separators(in: all, from: first, datesOpening: conversation.openedWithHistory)
+        // What the whole chat decides is worked out once per change of its rows (`Facts`), not
+        // on every redraw (a scroll, a step starting), `docs/chat.md` §3c.10.
+        let version = conversation.rowsVersion
+        let separators = conversation.transcriptFacts.separators.value(for: .init(
+            version: version, first: first, datesOpening: conversation.openedWithHistory,
+            today: Calendar.current.startOfDay(for: .now)
+        )) { Self.separators(in: all, from: first, datesOpening: conversation.openedWithHistory) }
         let rows = all[first..<end].map { DisplayRow(key: conversation.displayID(for: $0), item: $0) }
         // Calls that ended fold into their card (`callSummary`, `docs/voice.md` §4.3).
         let calls = TalkCenter.shared.records(for: conversation.sessionID)
         let folds = CallFolding.folds(Array(all[first..<end]), spans: calls.map { .init(id: $0.id, start: $0.startedAt, end: $0.endedAt) })
-        let unclaimed = Self.unclaimedTeams(in: all, store: conversation.helpers)
+        let unclaimed = Self.unclaimedTeams(in: all, store: conversation.helpers, facts: &conversation.transcriptFacts, version: version)
         // Replies to a voice message open with the Bot's voice (`docs/voice.md` §2).
-        let spokenReplies = VoiceReplies.turns(in: all, setting: VoiceRepliesSetting.shared.setting)
-        let latestReply = all.last { if case .assistant = $0 { true } else { false } }?.id
+        let voiceSetting = VoiceRepliesSetting.shared.setting
+        let spokenReplies = conversation.transcriptFacts.spokenReplies.value(for: .init(version: version, setting: voiceSetting)) {
+            VoiceReplies.turns(in: all, setting: voiceSetting)
+        }
+        let latestReply = conversation.transcriptFacts.latestReply.value(for: version) {
+            all.last { if case .assistant = $0 { true } else { false } }?.id
+        }
         // A reply to a routine's or a script's delivery, or to another Bot, says so (`docs/chat.md` §2a).
-        let deliveryReplies = Delivery.answering(in: all)
+        let deliveryReplies = conversation.transcriptFacts.deliveryReplies.value(for: version) { Delivery.answering(in: all) }
         ScrollView {
             VStack(alignment: .leading, spacing: Self.rowSpacing) {
                 if showsLoadingRow(first: first) {
@@ -438,9 +449,13 @@ struct TranscriptView: View {
             now.disablesAnimations = true
             withTransaction(now) { scrollToLatest() }
             #else
-            if abs(distance) < 600, !followsAtOnce {
-                withAnimation(.easeOut(duration: 0.24)) { scrollToLatest() }
+            if abs(distance) < 600 {
+                // A streaming reply grows many times a second: follow it at most 15 times a
+                // second, the last change caught up by a follow at the end of the interval
+                // (`docs/chat.md` §3c.10). A big change still goes at once.
+                followSoon()
             } else {
+                edge.lastFollow = .now
                 scrollToLatest()
             }
             #endif
@@ -1224,20 +1239,58 @@ struct TranscriptView: View {
     /// Helper teams no `delegate_task` in the chat claims (seen before the call returned, or a chat
     /// opened mid-run), for the latest reply. Reads only the store's team list, which changes when
     /// a team comes or goes, not on every helper event.
-    static func unclaimedTeams(in rows: [TranscriptItem], store: HelperStore) -> (turnID: String?, teams: [String]) {
+    /// The walk over the rows is kept in `facts` until they change; the store is asked every time,
+    /// so the transcript keeps observing its team list.
+    static func unclaimedTeams(in rows: [TranscriptItem], store: HelperStore, facts: inout Facts, version: Int) -> (turnID: String?, teams: [String]) {
         guard !store.teamKeys.isEmpty else { return (nil, []) }
-        var claimed = Set<String>()
-        var latest: String?
+        let claims = facts.claims.value(for: version) { Self.claims(in: rows) }
+        return (claims.latest, store.unanchoredTeamIDs(claimed: claims.claimed))
+    }
+
+    /// The chat's latest reply, and every helper team its `delegate_task` calls claim.
+    static func claims(in rows: [TranscriptItem]) -> Facts.Claims {
+        var claims = Facts.Claims()
         for item in rows {
             guard case .assistant(let turn) = item else { continue }
-            latest = turn.id
+            claims.latest = turn.id
             for step in turn.steps {
                 guard case .tool(let tool) = step, tool.name == "delegate_task" else { continue }
-                if let call = tool.callID { claimed.insert(call) }
-                if let stored = StoredDelegation(tool: tool) { claimed.insert(stored.delegationID) }
+                if let call = tool.callID { claims.claimed.insert(call) }
+                if let stored = StoredDelegation(tool: tool) { claims.claimed.insert(stored.delegationID) }
             }
         }
-        return (latest, store.unanchoredTeamIDs(claimed: claimed))
+        return claims
+    }
+
+    /// What a body pass works out from the whole chat, kept by the chat until its rows change
+    /// (`ConversationModel.rowsVersion`, `docs/chat.md` §3c.10). Each is worked out from the same
+    /// rows as before; only how often changes.
+    struct Facts {
+        struct SeparatorKey: Equatable {
+            var version: Int
+            var first: Int
+            var datesOpening: Bool
+            /// Today's line depends on what today is.
+            var today: Date
+        }
+
+        struct SpokenKey: Equatable {
+            var version: Int
+            var setting: VoiceReplies.Setting
+        }
+
+        struct Claims {
+            var latest: String?
+            var claimed: Set<String> = []
+        }
+
+        var separators = Memo<SeparatorKey, [String: Date]>()
+        var claims = Memo<Int, Claims>()
+        var spokenReplies = Memo<SpokenKey, Set<String>>()
+        var latestReply = Memo<Int, String?>()
+        /// The latest stored reply (not the running one), which Branch treats as the chat's end.
+        var latestStoredReply = Memo<Int, String?>()
+        var deliveryReplies = Memo<Int, [String: Answering]>()
     }
 
     /// Where the end of the chat is, and what moves it.
@@ -1284,6 +1337,10 @@ struct TranscriptView: View {
         var distance: CGFloat = .greatestFiniteMagnitude
         var flip = false
         var settle: Task<Void, Never>?
+        /// When the chat last followed its growing end, and the follow waiting for the interval
+        /// after it to pass (iPhone and iPad).
+        var lastFollow: ContinuousClock.Instant?
+        var pendingFollow: Task<Void, Never>?
         /// Where the newest turn's message starts and the chat's content ends, in the content's
         /// own coordinates.
         var anchorTop: CGFloat?
@@ -1404,7 +1461,7 @@ struct TranscriptView: View {
     /// What this chat's text can name: its gateway's Bots, files, and the skills and commands
     /// it knows. Drawn as pills and cards.
     private var references: ReferenceContext {
-        conversation.stableReferences(ReferenceContext(workspace: workspace, conversation: conversation, catalog: conversation.slashCatalog))
+        conversation.references(in: workspace)
     }
 
     private static let endID = "transcript-end"
@@ -1608,6 +1665,38 @@ struct TranscriptView: View {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, isFollowing, !isScrolledByHand, !keepsTop, !holdsTurn, !edge.landing, abs(edge.distance) > 1 else { return }
             withAnimation(followsAtOnce ? nil : .easeOut(duration: 0.24)) { scrollToLatest() }
+        }
+    }
+
+    /// The shortest time between two follows of a growing reply: 15 a second.
+    private static let followInterval = Duration.milliseconds(66)
+
+    /// Follows the end now, or once the follow interval since the last one has passed. Changes in
+    /// between are caught up by that one follow, which reads the end as it is then.
+    private func followSoon() {
+        let since = edge.lastFollow.map { ContinuousClock.now - $0 } ?? Self.followInterval
+        guard since < Self.followInterval else {
+            edge.pendingFollow?.cancel()
+            edge.pendingFollow = nil
+            follow()
+            return
+        }
+        guard edge.pendingFollow == nil else { return }
+        edge.pendingFollow = Task { @MainActor in
+            try? await Task.sleep(for: Self.followInterval - since)
+            guard !Task.isCancelled else { return }
+            edge.pendingFollow = nil
+            guard isFollowing, !isScrolledByHand, !keepsTop, !holdsTurn, !edge.landing, abs(edge.distance) > 0.5 else { return }
+            follow()
+        }
+    }
+
+    private func follow() {
+        edge.lastFollow = .now
+        if followsAtOnce {
+            scrollToLatest()
+        } else {
+            withAnimation(.easeOut(duration: 0.24)) { scrollToLatest() }
         }
     }
 
@@ -1852,7 +1941,11 @@ struct TranscriptView: View {
         guard let key = conversation.stableKey, workspace.session(forKey: key) != nil,
               workspace.capabilities?.features.sessionFork != false || conversation.canBranchFromPoint
         else { return nil }
-        let latest = conversation.items.last { if case .assistant = $0 { true } else { false } }?.id
+        // Asked for every reply on screen: the stored rows are walked once per change of them.
+        let items = conversation.items
+        let latest = conversation.transcriptFacts.latestStoredReply.value(for: conversation.rowsVersion) {
+            items.last { if case .assistant = $0 { true } else { false } }?.id
+        }
         return BranchAction(conversation: conversation, itemID: itemID, isLatest: latest == itemID)
     }
 }
@@ -2490,6 +2583,9 @@ struct VoiceOverLandingTarget: ViewModifier {
     var isLast = true
     @Environment(\.voiceOverLandingEnds) private var ends
     @Environment(\.voiceOverLanding) private var cue
+    /// Only VoiceOver lands on a row, so without it the element doesn't track where it sits:
+    /// every row's last element did, on every scroll (`docs/chat.md` §3c.10).
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var bound: Bound?
     @AccessibilityFocusState private var unbound: VoiceOverSpot?
     /// Where the element starts in the transcript's content, kept out of the view's state so a
@@ -2506,7 +2602,7 @@ struct VoiceOverLandingTarget: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        if ends && isLast {
+        if ends && isLast && voiceOver {
             content
                 .accessibilityFocused(bound?.focus ?? $unbound, equals: .row(bound?.key ?? ""))
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(TranscriptView.contentSpace)).minY } action: { [top] in

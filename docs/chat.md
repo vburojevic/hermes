@@ -998,6 +998,32 @@ what a chat shows: each point says what it does instead of the work it once did 
 9. **A chat starts its work once per visit.** Showing a chat runs one task for it, which loads
    it, tells its Inspector it's on screen and starts a Talk asked for elsewhere. It ran three, so
    each switch started and cancelled three.
+10. **A redraw doesn't do the same work again (every platform).** What a view drew from the same
+    input is kept and reused, so scrolling past a reply, a card or an inbox row costs its layout,
+    not its maths. Each cache is small and keeps the most recently used entries (`RecentCache`,
+    `Memo` in HermesKit). None of it changes what is shown or spoken.
+    - Formulas, diagrams and SVG pictures (§3a) are drawn once per source and size; a diagram's
+      labels are measured once. A formula or diagram that fails keeps failing without trying
+      again. Formulas still render on the main actor.
+    - Widget cards work out their models once: a calendar's grid and marks, an agenda's order and
+      overlaps, a timeline's now line, a chart's segments and callout, a pass's barcode image (one
+      shared Core Image context), and a diff card's word changes.
+    - A file change's diff measures its gutter once, and a group chat finds its "new messages"
+      divider once, not once per row.
+    - The transcript works out its separators, Team claims, spoken and delivered replies and the
+      latest stored reply once per change to its rows, and the references vocabulary once per
+      change to the Bots, projects and chats behind it. Quotes kept for a chat are read from disk
+      once.
+    - Opening a chat prepares its newest eight replies first and the older ones after, at low
+      priority.
+    - On iPhone and iPad a writing reply moves the transcript to its end at most 15 times a
+      second; a jump of 600 pt or more moves at once.
+    - An inbox row's time, its words and its spoken words are worked out once each time its
+      clock ticks, not on every redraw of the list ([inbox.md](inbox.md) §2), and again when the
+      language, time zone or 12- or 24-hour setting changes. Every row's label keeps its time,
+      for VoiceOver, Speak Screen, Hover Text and Full Keyboard Access alike. The transcript's
+      VoiceOver landing point exists only while VoiceOver is on, and appears as soon as it's
+      turned on.
 
 ## 4. Interaction
 

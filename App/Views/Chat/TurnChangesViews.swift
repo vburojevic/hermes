@@ -481,10 +481,14 @@ struct ChangedFileDiff: View {
         } else if file.rows.isEmpty {
             placeholder("equal", file.failures.isEmpty ? String(localized: "Nothing changed in this file.") : String(localized: "Nothing changed: its edits failed."))
         } else {
+            // Measured once per redraw: every row used to measure the font again and look
+            // through the whole file for the widest line number (`docs/chat.md` §3c.10).
+            let digit = charWidth
+            let gutter = numberWidth(digit)
             ScrollView(wraps ? .vertical : [.vertical, .horizontal]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(file.rows) { row in
-                        DiffRowView(row: row, text: styled[row.id], numberWidth: numberWidth, charWidth: charWidth, codeSize: codeSize, wraps: wraps)
+                        DiffRowView(row: row, text: styled[row.id], numberWidth: gutter, charWidth: digit, codeSize: codeSize, wraps: wraps)
                     }
                     if file.totalRows > file.rows.count {
                         Text("Showing the first \(file.rows.count.formatted()) of \(file.totalRows.formatted()) lines. Open the file to see it all.")
@@ -493,7 +497,7 @@ struct ChangedFileDiff: View {
                             .padding(12)
                     }
                 }
-                .frame(width: wraps ? nil : max(viewport, contentWidth), alignment: .leading)
+                .frame(width: wraps ? nil : max(viewport, contentWidth(numberWidth: gutter, charWidth: digit)), alignment: .leading)
                 .frame(maxWidth: wraps ? .infinity : nil, alignment: .leading)
                 .padding(.vertical, 6)
                 .textSelection(.enabled)
@@ -522,13 +526,13 @@ struct ChangedFileDiff: View {
     }
 
     /// The widest line number's room.
-    private var numberWidth: CGFloat {
+    private func numberWidth(_ charWidth: CGFloat) -> CGFloat {
         let largest = file.rows.reduce(0) { max($0, $1.oldLine ?? 0, $1.newLine ?? 0) }
         return CGFloat(max(2, String(largest).count)) * charWidth + 10
     }
 
     /// Unwrapped, every row as wide as the longest line, so the tints reach the edge.
-    private var contentWidth: CGFloat {
+    private func contentWidth(numberWidth: CGFloat, charWidth: CGFloat) -> CGFloat {
         let longest = file.rows.reduce(0) { max($0, $1.text.count) }
         return numberWidth * 2 + 22 + CGFloat(longest) * charWidth + 24
     }

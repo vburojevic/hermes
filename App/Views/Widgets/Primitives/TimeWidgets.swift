@@ -28,6 +28,10 @@ struct TimelineBody: View {
         if model.events.isEmpty {
             WidgetEmpty(context: context, fallback: String(localized: "No updates yet."))
         } else {
+            // Worked out once per redraw, not once per row (`docs/chat.md` §3c.10).
+            let shown = self.shown
+            let isToday = self.isToday
+            let nowIndex = now(in: shown, isToday: isToday)
             VStack(alignment: .leading, spacing: 0) {
                 if model.events.count > 8, model.direction == .past {
                     showAll
@@ -51,10 +55,9 @@ struct TimelineBody: View {
     }
 
     /// Where the device clock falls among the events (`timelineNow`); it marks nothing done.
-    private var nowIndex: Int? {
+    private func now(in shown: [TimelineWidget.Event], isToday: Bool) -> Int? {
         guard isToday else { return nil }
-        let times = shown.map { $0.time.flatMap(WidgetClock.date) }
-        return times.firstIndex { ($0 ?? .distantPast) > context.now } ?? shown.count
+        return shown.firstIndex { ($0.time.flatMap(WidgetClock.date) ?? .distantPast) > context.now } ?? shown.count
     }
 
     private var isToday: Bool {
@@ -212,18 +215,78 @@ struct AgendaBody: View {
     let context: WidgetContext
 
     @Environment(\.widgetFormatter) private var formatter
+
+    /// The agenda's zone, calendar, timed events in order and their overlaps, worked out once:
+    /// each event's time used to make the calendar again, and each event looked through the
+    /// whole sorted day for an overlap, on every redraw (`docs/chat.md` §3c.10).
+    struct Plan {
+        let zone: TimeZone
+        let calendar: Calendar
+        let timed: [AgendaWidget.Event]
+        /// The title of an event each timed one overlaps, in `timed`'s order.
+        let overlaps: [String?]
+
+        init(_ model: AgendaWidget, locale: Locale) {
+            let zone = model.timeZone.flatMap(TimeZone.init(identifier:))
+                ?? model.events.first.flatMap { WidgetFormatter.parse($0.start)?.1 } ?? .current
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = zone
+            calendar.locale = locale
+            self.zone = zone
+            self.calendar = calendar
+            let starts = model.events.map { Self.start($0, calendar) }
+            let finishes = zip(model.events, starts).map { event, start in event.end.flatMap(WidgetClock.date) ?? start }
+            let order = model.events.indices.filter { !model.events[$0].allDay }.sorted { starts[$0] < starts[$1] }
+            timed = order.map { model.events[$0] }
+            overlaps = order.enumerated().map { position, index in
+                order.enumerated().first { other in
+                    other.offset != position && starts[other.element] < finishes[index] && finishes[other.element] > starts[index]
+                }.map { model.events[$0.element].title }
+            }
+        }
+
+        func start(_ event: AgendaWidget.Event) -> Date {
+            Self.start(event, calendar)
+        }
+
+        private static func start(_ event: AgendaWidget.Event, _ calendar: Calendar) -> Date {
+            WidgetClock.date(event.start) ?? JSONSchemaValidator.parseDate(event.start).flatMap { calendar.date(from: $0) } ?? .distantPast
+        }
+    }
+
+    private struct PlanKey: Hashable {
+        let model: AgendaWidget
+        let locale: Locale
+    }
+
+    private static var plans = RecentCache<PlanKey, Plan>(capacity: 16)
+
+    var body: some View {
+        AgendaSchedule(model: model, context: context, plan: Self.plans.value(for: PlanKey(model: model, locale: formatter.locale)) {
+            Plan(model, locale: formatter.locale)
+        })
+    }
+
+    /// A free slot's length as the design writes it: "1 h 30", "2 h", "45 min".
+    static func slot(_ seconds: TimeInterval) -> String {
+        guard let minutes = Int(checking: (seconds / 60).rounded()) else { return WidgetFormatter.unknown }
+        let hours = minutes / 60, rest = minutes % 60
+        if hours == 0 { return String(localized: "\(rest) min") }
+        return rest == 0 ? String(localized: "\(hours) h") : String(localized: "\(hours) h \(String(format: "%02d", rest))")
+    }
+}
+
+/// The agenda drawn from its plan.
+private struct AgendaSchedule: View {
+    let model: AgendaWidget
+    let context: WidgetContext
+    let plan: AgendaBody.Plan
+
+    @Environment(\.widgetFormatter) private var formatter
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var zone: TimeZone {
-        model.timeZone.flatMap(TimeZone.init(identifier:)) ?? model.events.first.flatMap { WidgetFormatter.parse($0.start)?.1 } ?? .current
-    }
-
-    private var calendar: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = zone
-        calendar.locale = formatter.locale
-        return calendar
-    }
+    private var zone: TimeZone { plan.zone }
+    private var calendar: Calendar { plan.calendar }
 
     var body: some View {
         if model.events.isEmpty {
@@ -238,10 +301,6 @@ struct AgendaBody: View {
     }
 
     // MARK: Day
-
-    private var timed: [AgendaWidget.Event] {
-        model.events.filter { !$0.allDay }.sorted { start($0) < start($1) }
-    }
 
     private var day: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -281,7 +340,7 @@ struct AgendaBody: View {
         var entries: [Entry] = []
         var cursor: Date? = model.hours.flatMap { hours in dayTime(hours.start) }
         var nowPlaced = !isToday
-        for (index, event) in timed.enumerated() {
+        for (index, event) in plan.timed.enumerated() {
             let begins = start(event)
             if !nowPlaced, begins > context.now {
                 entries.append(.now)
@@ -290,10 +349,7 @@ struct AgendaBody: View {
             if model.complete, let cursor, begins.timeIntervalSince(cursor) >= 30 * 60 {
                 entries.append(.free(cursor, begins))
             }
-            let overlap = timed.enumerated().first { other in
-                other.offset != index && start(other.element) < finish(event) && finish(other.element) > begins
-            }?.element.title
-            entries.append(.event(event, overlaps: overlap))
+            entries.append(.event(event, overlaps: plan.overlaps[index]))
             cursor = max(cursor ?? finish(event), finish(event))
         }
         if model.complete, let cursor, let end = model.hours.flatMap({ dayTime($0.end) }), end.timeIntervalSince(cursor) >= 30 * 60 {
@@ -304,7 +360,7 @@ struct AgendaBody: View {
     }
 
     private func start(_ event: AgendaWidget.Event) -> Date {
-        WidgetClock.date(event.start) ?? JSONSchemaValidator.parseDate(event.start).flatMap { calendar.date(from: $0) } ?? .distantPast
+        plan.start(event)
     }
 
     private func finish(_ event: AgendaWidget.Event) -> Date {
@@ -372,16 +428,8 @@ struct AgendaBody: View {
         .rowActions(event.actions, item: (event.id, event.title), context: context)
     }
 
-    /// A free slot's length as the design writes it: "1 h 30", "2 h", "45 min".
-    static func slot(_ seconds: TimeInterval) -> String {
-        guard let minutes = Int(checking: (seconds / 60).rounded()) else { return WidgetFormatter.unknown }
-        let hours = minutes / 60, rest = minutes % 60
-        if hours == 0 { return String(localized: "\(rest) min") }
-        return rest == 0 ? String(localized: "\(hours) h") : String(localized: "\(hours) h \(String(format: "%02d", rest))")
-    }
-
     private func free(from: Date, to: Date) -> some View {
-        let duration = Self.slot(to.timeIntervalSince(from))
+        let duration = AgendaBody.slot(to.timeIntervalSince(from))
         return HStack(spacing: 8) {
             if !typeSize.isAccessibilitySize { Color.clear.frame(width: 44) }
             Text("Free · \(duration)")
