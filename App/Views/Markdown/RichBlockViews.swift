@@ -1,5 +1,6 @@
 import HermesMarkdown
 import HermesMath
+import os
 import SwiftUI
 import WebKit
 
@@ -285,13 +286,68 @@ private struct SVGFitted: View {
         let natural = picture.size.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } ?? SVGBlock.defaultSize
         let limit = maxWidth ?? (room > 0 ? room : natural.width)
         let width = min(natural.width, limit)
-        StillSVG(svg: picture.svg)
-            .frame(width: width, height: width * natural.height / natural.width)
+        let height = width * natural.height / natural.width
+        SVGPicture(svg: picture.svg, isStill: picture.isStill, size: CGSize(width: width, height: height))
+            .frame(width: width, height: height)
             .frame(maxWidth: maxWidth == nil ? .infinity : width)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if maxWidth == nil { room = $0 } }
             .accessibilityElement()
             .accessibilityLabel(Text("Picture"))
             .accessibilityAddTraits(.isImage)
+    }
+}
+
+/// The picture in its page. A still one is shown as the image its page drew, once it has drawn,
+/// so no page (and no web content process) stays open for a settled reply's picture; one that
+/// moves keeps its page.
+private struct SVGPicture: View {
+    let svg: String
+    let isStill: Bool
+    let size: CGSize
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    /// Bumped when the page's image is kept, so the view shows it.
+    @State private var kept = 0
+
+    var body: some View {
+        let _ = kept
+        let key = SVGSnapshots.key(svg: svg, size: size, dark: colorScheme == .dark, increasedContrast: contrast == .increased)
+        if isStill, let image = SVGSnapshots.image(for: key) {
+            Image(decorative: image, scale: CGFloat(image.width) / max(size.width, 1))
+                .resizable()
+        } else {
+            StillSVG(svg: svg, drawn: isStill ? { image, drawnSize in
+                // A page photographed at a size it no longer has is not this picture.
+                guard abs(drawnSize.width - size.width) < 0.5, abs(drawnSize.height - size.height) < 0.5 else { return }
+                SVGSnapshots.keep(image, for: key)
+                kept += 1
+            } : nil)
+        }
+    }
+}
+
+/// The images still pictures' pages drew, by picture, size, appearance and contrast, bounded by
+/// the memory they hold.
+private enum SVGSnapshots {
+    private static let images: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+
+    static func key(svg: String, size: CGSize, dark: Bool, increasedContrast: Bool) -> NSString {
+        let size = "\(Int((size.width * 4).rounded()))x\(Int((size.height * 4).rounded()))"
+        return "\(dark ? "dark" : "light") \(increasedContrast ? "more" : "normal") \(size) \(svg)" as NSString
+    }
+
+    static func image(for key: NSString) -> CGImage? { images.object(forKey: key) }
+
+    static func keep(_ image: CGImage, for key: NSString) {
+        images.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+        #if DEBUG
+        StillWebView.logger.debug("svg picture: kept its page's image, \(image.width)x\(image.height) px")
+        #endif
     }
 }
 
@@ -301,6 +357,8 @@ private struct SVGFitted: View {
 /// no taps or scrolls, so the chat scrolls over it.
 private struct StillSVG {
     let svg: String
+    /// Told the page's image once it has drawn, with the size it drew at.
+    var drawn: ((CGImage, CGSize) -> Void)?
 
     static let policy = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:"
 
@@ -314,7 +372,7 @@ private struct StillSVG {
         """
     }
 
-    func makeWebView() -> WKWebView {
+    func makeWebView(_ coordinator: StillSVGDrawing) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
@@ -333,48 +391,113 @@ private struct StillSVG {
         view.scrollView.isScrollEnabled = false
         view.isUserInteractionEnabled = false
         #endif
+        coordinator.drawn = drawn
+        view.navigationDelegate = coordinator
         load(svg, into: view)
         return view
     }
 
-    func update(_ view: WKWebView) {
+    func update(_ view: WKWebView, _ coordinator: StillSVGDrawing) {
+        coordinator.drawn = drawn
         guard let view = view as? StillWebView, view.shown != svg else { return }
         load(svg, into: view)
     }
 
     private func load(_ svg: String, into view: WKWebView) {
-        (view as? StillWebView)?.shown = svg
+        guard let view = view as? StillWebView else { return }
+        view.shown = svg
         let html = html
-        // Nothing loads until the rule list that blocks the network is in place.
-        Task { @MainActor [weak view] in
-            let rules = await InlinePage.ruleList()
-            guard let view, let rules, (view as? StillWebView)?.shown == svg else { return }
-            view.configuration.userContentController.removeAllContentRuleLists()
-            view.configuration.userContentController.add(rules)
-            view.loadHTMLString(html, baseURL: nil)
+        view.whenShown { [weak view] in
+            // Nothing loads until the rule list that blocks the network is in place.
+            Task { @MainActor [weak view] in
+                let rules = await InlinePage.ruleList()
+                guard let view, let rules, view.shown == svg else { return }
+                view.configuration.userContentController.removeAllContentRuleLists()
+                view.configuration.userContentController.add(rules)
+                view.loadHTMLString(html, baseURL: nil)
+                #if DEBUG
+                view.opened = true
+                StillWebView.logger.debug("svg picture: page opened")
+                #endif
+            }
         }
     }
 }
 
 /// A web view that only shows: on the Mac it lets clicks and scrolls through to the chat.
+///
+/// SwiftUI makes and drops these views while it measures a reply's blocks, before the reply is in
+/// a window, so a page loads only once its view is shown: a view that is only measured never
+/// opens a page (or a web content process).
 private final class StillWebView: WKWebView {
     var shown: String?
+    /// The page's load, waiting for the view to be in a window.
+    private var pending: (() -> Void)?
+
+    func whenShown(_ load: @escaping () -> Void) {
+        pending = load
+        startIfShown()
+    }
+
+    private func startIfShown() {
+        guard window != nil, let load = pending else { return }
+        pending = nil
+        load()
+    }
+
+    #if DEBUG
+    nonisolated static let logger = Logger(subsystem: "co.caffeinatedcode.hermes", category: "frames")
+    var opened = false
+    isolated deinit { if opened { Self.logger.debug("svg picture: page closed") } }
+    #endif
 
     #if os(macOS)
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        startIfShown()
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
+    #else
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        startIfShown()
+    }
     #endif
+}
+
+/// Photographs a still picture's page once it has loaded, for `SVGPicture` to show instead.
+private final class StillSVGDrawing: NSObject, WKNavigationDelegate {
+    var drawn: ((CGImage, CGSize) -> Void)?
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        let size = webView.bounds.size
+        guard drawn != nil, size.width > 0, size.height > 0, webView.window != nil else { return }
+        // After the page's next paint, so the picture is in it.
+        webView.takeSnapshot(with: WKSnapshotConfiguration()) { [weak self] image, _ in
+            #if os(macOS)
+            let picture = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            #else
+            let picture = image?.cgImage
+            #endif
+            guard let picture, picture.width > 0 else { return }
+            self?.drawn?(picture, size)
+        }
+    }
 }
 
 #if os(macOS)
 extension StillSVG: NSViewRepresentable {
-    func makeNSView(context: Context) -> WKWebView { makeWebView() }
-    func updateNSView(_ view: WKWebView, context: Context) { update(view) }
+    func makeCoordinator() -> StillSVGDrawing { StillSVGDrawing() }
+    func makeNSView(context: Context) -> WKWebView { makeWebView(context.coordinator) }
+    func updateNSView(_ view: WKWebView, context: Context) { update(view, context.coordinator) }
 }
 #else
 extension StillSVG: UIViewRepresentable {
-    func makeUIView(context: Context) -> WKWebView { makeWebView() }
-    func updateUIView(_ view: WKWebView, context: Context) { update(view) }
+    func makeCoordinator() -> StillSVGDrawing { StillSVGDrawing() }
+    func makeUIView(context: Context) -> WKWebView { makeWebView(context.coordinator) }
+    func updateUIView(_ view: WKWebView, context: Context) { update(view, context.coordinator) }
 }
 #endif
 

@@ -14,7 +14,18 @@ public enum SVGSanitizer {
         /// The picture's width and height from its `viewBox` (or `width` and `height`), for the
         /// room it takes; nil when it names neither.
         public let size: CGSize?
+
+        /// Whether the picture holds still: no CSS animation or transition and no inline GIF or
+        /// WebP, which can move. A still picture looks the same however long it is shown, so the
+        /// chat can draw it once and keep the image.
+        public var isStill: Bool {
+            let lowered = svg.lowercased()
+            return !SVGSanitizer.motion.contains { lowered.contains($0) }
+        }
     }
+
+    /// What makes a kept picture move.
+    static let motion = ["@keyframes", "animation", "transition", "data:image/gif", "data:image/webp"]
 
     /// The SVG, cleaned; nil when it isn't one well-formed `<svg>` the chat can draw (a DTD or an
     /// entity, which could expand without end, included).

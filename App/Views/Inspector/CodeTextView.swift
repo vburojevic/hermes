@@ -1,4 +1,6 @@
+import HermesKit
 import HermesMarkdown
+import OSLog
 import SwiftUI
 #if os(macOS)
 import AppKit
@@ -25,20 +27,14 @@ struct CodeTextView: View {
 
     /// Lines in `new` that aren't in `old` (insertions), 1-based.
     static func changedLines(from old: String, to new: String) -> Set<Int> {
-        guard old != new else { return [] }
-        let a = old.components(separatedBy: "\n"), b = new.components(separatedBy: "\n")
-        var lines = Set<Int>()
-        for change in b.difference(from: a) {
-            if case .insert(let offset, _, _) = change { lines.insert(offset + 1) }
-        }
-        return lines
+        TextChanges.between(old, new).lines
     }
 }
 
 /// Tints code with `CodeHighlighter`'s tokens, keeping the text (and so the selection) as is.
 @MainActor
 private enum CodeStyler {
-    static let highlightLimit = 300_000
+    nonisolated static let highlightLimit = 300_000
 
     #if os(macOS)
     typealias PlatformFont = NSFont
@@ -86,19 +82,45 @@ private enum CodeStyler {
         [.font: font, .foregroundColor: color(.plain), .paragraphStyle: paragraph]
     }
 
-    static func apply(to storage: NSTextStorage, language: String?) {
-        let string = storage.string
+    /// Code up to this long is coloured at once when it loads; longer code shows plain until its
+    /// colours are worked out off the main thread.
+    static let colorAtOnceLimit = 20_000
+
+    /// A coloured stretch of code, in UTF-16 offsets.
+    nonisolated struct Run: Sendable {
+        let range: NSRange
+        let kind: CodeHighlighter.Token.Kind
+    }
+
+    /// The coloured stretches of `string`: none past `highlightLimit`.
+    nonisolated static func runs(in string: String, language: String?) -> [Run] {
+        let length = string.utf16.count
+        guard length <= highlightLimit else { return [] }
+        var runs: [Run] = []
+        var location = 0
+        for token in CodeHighlighter.tokenize(string, language: language) {
+            let count = token.text.utf16.count
+            if token.kind != .plain, location + count <= length {
+                runs.append(Run(range: NSRange(location: location, length: count), kind: token.kind))
+            }
+            location += count
+        }
+        return runs
+    }
+
+    @concurrent
+    nonisolated static func workingRuns(in string: String, language: String?) async -> [Run] {
+        runs(in: string, language: language)
+    }
+
+    static func apply(_ runs: [Run], to storage: NSTextStorage) {
         storage.beginEditing()
         storage.setAttributes(baseAttributes, range: NSRange(location: 0, length: storage.length))
-        if storage.length <= highlightLimit {
-            var location = 0
-            for token in CodeHighlighter.tokenize(string, language: language) {
-                let length = (token.text as NSString).length
-                if token.kind != .plain, location + length <= storage.length {
-                    storage.addAttribute(.foregroundColor, value: color(token.kind), range: NSRange(location: location, length: length))
-                }
-                location += length
-            }
+        var colors: [CodeHighlighter.Token.Kind: PlatformColor] = [:]
+        for run in runs where NSMaxRange(run.range) <= storage.length {
+            let color = colors[run.kind] ?? color(run.kind)
+            colors[run.kind] = color
+            storage.addAttribute(.foregroundColor, value: color, range: run.range)
         }
         storage.endEditing()
     }
@@ -106,8 +128,7 @@ private enum CodeStyler {
     /// Where each line starts (UTF-16 offsets), for numbering line fragments.
     static func lineStarts(_ string: String) -> [Int] {
         var starts = [0]
-        let utf16 = Array(string.utf16)
-        for (index, unit) in utf16.enumerated() where unit == 10 { starts.append(index + 1) }
+        for (index, unit) in string.utf16.enumerated() where unit == 10 { starts.append(index + 1) }
         return starts
     }
 
@@ -120,6 +141,71 @@ private enum CodeStyler {
         }
         return low + 1
     }
+}
+
+/// Keeps a text view's colours: works out the tokens off the main thread and colours the text
+/// with them only if it hasn't changed since. The last colours stay for a redraw in light or
+/// dark, or at a new size.
+@MainActor
+private final class CodeColoring {
+    private var runs: [CodeStyler.Run]?
+    private var language: String?
+    private var working: Task<Void, Never>?
+    private var generation = 0
+
+    /// The text changed: colours it again after `delay` (typing), or now (a file loading).
+    func textChanged(_ storage: NSTextStorage, language: String?, after delay: Duration? = nil) {
+        generation += 1
+        runs = nil
+        working?.cancel()
+        working = nil
+        self.language = language
+        if delay == nil, storage.length <= CodeStyler.colorAtOnceLimit {
+            let runs = CodeStyler.runs(in: storage.string, language: language)
+            self.runs = runs
+            CodeStyler.apply(runs, to: storage)
+            #if DEBUG
+            Self.logger.debug("code colored at once, \(storage.length, privacy: .public) characters")
+            #endif
+        } else {
+            if delay == nil { CodeStyler.apply([], to: storage) }
+            work(on: storage, after: delay)
+        }
+    }
+
+    /// Colours the same text again, for a new appearance or size.
+    func restyle(_ storage: NSTextStorage) {
+        if let runs {
+            CodeStyler.apply(runs, to: storage)
+        } else if working == nil {
+            textChanged(storage, language: language)
+        }
+    }
+
+    func cancel() {
+        working?.cancel()
+        working = nil
+    }
+
+    private func work(on storage: NSTextStorage, after delay: Duration?) {
+        let generation = generation, language = language
+        working = Task { [weak self, weak storage] in
+            if let delay { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled, let string = storage?.string else { return }
+            let runs = await CodeStyler.workingRuns(in: string, language: language)
+            guard !Task.isCancelled, let self, self.generation == generation, let storage else { return }
+            self.working = nil
+            self.runs = runs
+            CodeStyler.apply(runs, to: storage)
+            #if DEBUG
+            Self.logger.debug("code colored off main, \(storage.length, privacy: .public) characters")
+            #endif
+        }
+    }
+
+    #if DEBUG
+    private static let logger = Logger(subsystem: "co.caffeinatedcode.hermes", category: "frames")
+    #endif
 }
 
 #if os(macOS)
@@ -168,7 +254,7 @@ private struct CodeTextRepresentable: NSViewRepresentable {
         context.coordinator.textView = textView
         context.coordinator.ruler = ruler
         textView.string = text
-        CodeStyler.apply(to: textView.textStorage!, language: language)
+        context.coordinator.coloring.textChanged(textView.textStorage!, language: language)
         context.coordinator.lineStarts = CodeStyler.lineStarts(text)
         ruler.lineStarts = context.coordinator.lineStarts
         return scroll
@@ -182,7 +268,7 @@ private struct CodeTextRepresentable: NSViewRepresentable {
         if textView.string != text {
             let selection = textView.selectedRanges
             textView.string = text
-            CodeStyler.apply(to: textView.textStorage!, language: language)
+            context.coordinator.coloring.textChanged(textView.textStorage!, language: language)
             context.coordinator.lineStarts = CodeStyler.lineStarts(text)
             context.coordinator.ruler?.lineStarts = context.coordinator.lineStarts
             textView.selectedRanges = selection.filter { $0.rangeValue.upperBound <= (text as NSString).length }
@@ -201,7 +287,7 @@ private struct CodeTextRepresentable: NSViewRepresentable {
         weak var textView: CodeNSTextView?
         weak var ruler: LineNumberRuler?
         var lineStarts: [Int] = [0]
-        private var restyle: Task<Void, Never>?
+        let coloring = CodeColoring()
 
         init(_ parent: CodeTextRepresentable) {
             self.parent = parent
@@ -209,17 +295,13 @@ private struct CodeTextRepresentable: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView else { return }
-            parent.text = textView.string
-            lineStarts = CodeStyler.lineStarts(textView.string)
+            let string = textView.string
+            parent.text = string
+            lineStarts = CodeStyler.lineStarts(string)
             ruler?.lineStarts = lineStarts
             textView.lineStarts = lineStarts
             ruler?.needsDisplay = true
-            restyle?.cancel()
-            restyle = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(150))
-                guard !Task.isCancelled, let textView = self?.textView else { return }
-                CodeStyler.apply(to: textView.textStorage!, language: self?.parent.language)
-            }
+            coloring.textChanged(textView.textStorage!, language: parent.language, after: .milliseconds(150))
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -236,16 +318,21 @@ final class CodeNSTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        guard !changedLines.isEmpty, let layoutManager, let textContainer else { return }
+        guard !changedLines.isEmpty, let layoutManager, let textContainer, let length = textStorage?.length else { return }
+        // Only the lines in the rect being drawn, so a long file isn't laid out past the screen.
+        let origin = textContainerOrigin
+        let glyphs = layoutManager.glyphRange(forBoundingRect: rect.offsetBy(dx: -origin.x, dy: -origin.y), in: textContainer)
+        let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        let first = CodeStyler.line(at: characters.location, in: lineStarts)
+        let last = CodeStyler.line(at: NSMaxRange(characters), in: lineStarts)
         NSColor(Theme.successTint).setFill()
-        for line in changedLines where line - 1 < lineStarts.count {
+        for line in changedLines where line >= first && line <= last && line - 1 < lineStarts.count {
             let start = lineStarts[line - 1]
-            guard start <= (string as NSString).length else { continue }
+            guard start <= length else { continue }
             let glyph = layoutManager.glyphIndexForCharacter(at: start)
             var fragment = layoutManager.lineFragmentRect(forGlyphAt: min(glyph, max(0, layoutManager.numberOfGlyphs - 1)), effectiveRange: nil)
-            if layoutManager.numberOfGlyphs == 0 || start == (string as NSString).length { fragment = layoutManager.extraLineFragmentRect }
-            _ = textContainer
-            let y = fragment.minY + textContainerOrigin.y
+            if layoutManager.numberOfGlyphs == 0 || start == length { fragment = layoutManager.extraLineFragmentRect }
+            let y = fragment.minY + origin.y
             NSRect(x: rect.minX, y: y, width: rect.width, height: fragment.height).fill()
         }
     }
@@ -311,7 +398,7 @@ private struct CodeTextRepresentable: UIViewRepresentable {
         view.delegate = context.coordinator
         view.text = text
         view.language = language
-        view.restyle()
+        view.textChanged()
         return view
     }
 
@@ -322,7 +409,7 @@ private struct CodeTextRepresentable: UIViewRepresentable {
             let selection = view.selectedRange
             view.text = text
             view.language = language
-            view.restyle()
+            view.textChanged()
             if selection.upperBound <= (text as NSString).length { view.selectedRange = selection }
         }
         if view.changedLines != changedLines {
@@ -334,7 +421,6 @@ private struct CodeTextRepresentable: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: CodeTextRepresentable
-        private var restyle: Task<Void, Never>?
 
         init(_ parent: CodeTextRepresentable) {
             self.parent = parent
@@ -343,14 +429,7 @@ private struct CodeTextRepresentable: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             guard let view = textView as? CodeUITextView else { return }
             parent.text = view.text
-            view.lineStarts = CodeStyler.lineStarts(view.text)
-            view.setNeedsLayout()
-            restyle?.cancel()
-            restyle = Task {
-                try? await Task.sleep(for: .milliseconds(150))
-                guard !Task.isCancelled else { return }
-                view.restyle()
-            }
+            view.textChanged(after: .milliseconds(150))
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
@@ -408,9 +487,18 @@ final class CodeUITextView: UITextView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func restyle() {
+    private let coloring = CodeColoring()
+
+    /// The text changed: new line numbers now, colours after `delay` (typing) or now (loading).
+    func textChanged(after delay: Duration? = nil) {
         lineStarts = CodeStyler.lineStarts(text)
-        CodeStyler.apply(to: textStorage, language: language)
+        coloring.textChanged(textStorage, language: language, after: delay)
+        setNeedsLayout()
+    }
+
+    /// The same text at a new size or appearance.
+    func restyle() {
+        coloring.restyle(textStorage)
         setNeedsLayout()
     }
 

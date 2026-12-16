@@ -3,6 +3,7 @@ import AppKit
 import QuartzCore
 import HermesKit
 import HermesPush
+import OSLog
 
 /// Drives the Mac app from inside for checks, without touching the person's screen: a window on
 /// another Space can't take input from outside (cua-driver refuses it), but the app can press its
@@ -38,8 +39,9 @@ import HermesPush
 /// `checkagain gateway <name>` what Check Again on its row does, for a gateway on this Mac only;
 /// `push` logs each gateway's notification state, the badge's count and the Dock's label;
 /// `send <text>` sends that text in the open chat, and `runtime` logs its session on the backend
-/// socket. `shares` publishes the Share menu's destinations and stages the shares waiting for
-/// Hermes. `look light|dark|system` sets the app's appearance for the run, without touching the
+/// socket. The File tab's editor: `edittype <text>` types at its caret and `editcaret <offset>`
+/// moves the caret. `shares` publishes the Share menu's destinations and stages the shares waiting
+/// for Hermes. `look light|dark|system` sets the app's appearance for the run, without touching the
 /// Appearance setting; `light+contrast` and `dark+contrast` add Increase Contrast. Each step logs
 /// `HERMES_MAC_DRIVE` with its result and the Settings window's title, which is the page it shows,
 /// to `-HERMES_MAC_DRIVE_LOG <file>` too when it's given.
@@ -187,6 +189,10 @@ enum MacDebugDriver {
                 ShareInbox.shared.drainPending(in: app)
             case "look":
                 result = look(argument)
+            case "edittype":
+                result = await editType(argument)
+            case "editcaret":
+                result = editCaret(argument)
             default:
                 result = "unknown step"
             }
@@ -585,6 +591,43 @@ enum MacDebugDriver {
         return "frame \(window.frame.size)"
     }
 
+    // MARK: The File tab's editor
+
+    /// The code editor in the chats window's Inspector.
+    private static var codeEditor: CodeNSTextView? {
+        func find(_ view: NSView) -> CodeNSTextView? {
+            if let editor = view as? CodeNSTextView { return editor }
+            for subview in view.subviews {
+                if let editor = find(subview) { return editor }
+            }
+            return nil
+        }
+        return mainWindow?.contentView.flatMap(find)
+    }
+
+    /// `edittype <text>`: types the text at the caret, a character every 40 ms, as the keyboard
+    /// would (through the text view's own insert, so its delegate and undo see each one).
+    private static func editType(_ text: String) async -> String {
+        guard let editor = codeEditor else { return "no code editor" }
+        guard editor.isEditable else { return "the code editor is read only" }
+        editor.window?.makeFirstResponder(editor)
+        for character in text {
+            editor.insertText(String(character), replacementRange: editor.selectedRange())
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        return "typed \(text.count) characters, \(editor.string.utf16.count) in the file"
+    }
+
+    /// `editcaret <offset>`: moves the caret to that character offset, as a click there would.
+    private static func editCaret(_ offset: String) -> String {
+        guard let editor = codeEditor else { return "no code editor" }
+        guard let offset = Int(offset) else { return "editcaret needs an offset" }
+        let location = min(max(offset, 0), editor.string.utf16.count)
+        editor.window?.makeFirstResponder(editor)
+        editor.setSelectedRange(NSRange(location: location, length: 0))
+        return "caret at \(location)"
+    }
+
     private static func find(_ label: String, in element: any NSAccessibilityProtocol, depth: Int) -> (any NSAccessibilityProtocol)? {
         guard depth < 40 else { return nil }
         // A toolbar item's group carries its button's label too; only the button is pressed.
@@ -913,9 +956,13 @@ enum MacDebugDriver {
         return "at \(Int(clip.bounds.minY))"
     }
 
+    private static let frames = Logger(subsystem: "co.caffeinatedcode.hermes", category: "frames")
+
     private static func log(_ line: String) {
         print("HERMES_MAC_DRIVE \(line)")
         fflush(stdout)
+        // In the frames log too, timed, so a step can be matched with what the app did after it.
+        frames.debug("HERMES_MAC_DRIVE \(line, privacy: .public)")
         guard let path = UserDefaults.standard.string(forKey: "HERMES_MAC_DRIVE_LOG"),
               let data = "HERMES_MAC_DRIVE \(line)\n".data(using: .utf8)
         else { return }

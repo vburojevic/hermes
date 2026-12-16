@@ -142,14 +142,6 @@ final class FileEditorModel {
     var isEdited: Bool { hasLoaded && text != original }
     var isEditable: Bool { hasLoaded && !isTruncated && !isBinary }
 
-    /// Lines changed since the file was opened or saved.
-    var changedLines: Int {
-        guard isEdited else { return 0 }
-        let a = original.components(separatedBy: "\n"), b = text.components(separatedBy: "\n")
-        let difference = b.difference(from: a)
-        return max(difference.insertions.count, difference.removals.count)
-    }
-
     func loadIfNeeded() async {
         if !hasLoaded, !isLoading { await load() }
     }

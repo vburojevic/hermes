@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import HermesKit
+import Synchronization
 
 /// Widget payloads kept on the device per gateway (Caches), so a reopened chat draws its cards
 /// at once (`docs/widgets.md` §4). Private payloads are sealed with a key that never leaves this
@@ -57,15 +58,24 @@ nonisolated enum WidgetCache {
         writes.async { try? FileManager.default.removeItem(at: folder) }
     }
 
-    /// The sealing key: made once, kept in the Keychain on this device only.
+    /// The sealing key once read, so each save and load doesn't go to the Keychain again.
+    private static let readKey = Mutex<SymmetricKey?>(nil)
+
+    /// The sealing key: made once, kept in the Keychain on this device only. Read and made under
+    /// the lock, so a load and a save at the same moment never make two.
     private static func key() -> SymmetricKey? {
-        if let stored = try? keychain.string(for: "cache-key"), let data = Data(base64Encoded: stored), data.count == 32 {
-            return SymmetricKey(data: data)
+        readKey.withLock { cached in
+            if let cached { return cached }
+            if let stored = try? keychain.string(for: "cache-key"), let data = Data(base64Encoded: stored), data.count == 32 {
+                cached = SymmetricKey(data: data)
+                return cached
+            }
+            let key = SymmetricKey(size: .bits256)
+            let data = key.withUnsafeBytes { Data($0) }
+            guard (try? keychain.setString(data.base64EncodedString(), for: "cache-key")) != nil else { return nil }
+            cached = key
+            return key
         }
-        let key = SymmetricKey(size: .bits256)
-        let data = key.withUnsafeBytes { Data($0) }
-        guard (try? keychain.setString(data.base64EncodedString(), for: "cache-key")) != nil else { return nil }
-        return key
     }
 
     // MARK: - This device's answers and view state
@@ -102,13 +112,16 @@ nonisolated enum WidgetCache {
         writes.async { done(loadViews(gateway: gateway)) }
     }
 
-    static func saveViews(_ views: [String: WidgetViewState], gateway: UUID) {
-        guard let folder = folder(gateway), let data = try? JSONEncoder().encode(views) else { return }
-        writes.async {
-            guard let key = key(), let box = try? ChaChaPoly.seal(data, using: key) else { return }
+    /// Encoded, sealed and written on the queue that loads them, after anything queued before.
+    /// `wait` holds the caller until it's written, for an app about to quit.
+    static func saveViews(_ views: [String: WidgetViewState], gateway: UUID, wait: Bool = false) {
+        guard let folder = folder(gateway) else { return }
+        let write: @Sendable () -> Void = {
+            guard let data = try? JSONEncoder().encode(views), let key = key(), let box = try? ChaChaPoly.seal(data, using: key) else { return }
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try? box.combined.write(to: folder.appending(path: "views.sealed"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             try? FileManager.default.removeItem(at: folder.appending(path: "views.json"))
         }
+        if wait { writes.sync(execute: write) } else { writes.async(execute: write) }
     }
 }

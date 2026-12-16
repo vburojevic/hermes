@@ -35,8 +35,8 @@ final class ScreenController {
     @ObservationIgnored private var viewerID: String?
     @ObservationIgnored private var socket: URLSessionWebSocketTask?
     @ObservationIgnored private var receiver: Task<Void, Never>?
-    @ObservationIgnored private var decoder = RFBDecoder()
-    @ObservationIgnored private var framebuffer = RFBFramebuffer()
+    /// Decodes the stream and draws frames off the main actor; one per socket.
+    @ObservationIgnored private var drawing: ScreenDrawing?
     @ObservationIgnored private var buttons: UInt8 = 0
     @ObservationIgnored private var retriedTicket = false
 
@@ -194,8 +194,8 @@ final class ScreenController {
     }
 
     private func open(_ socket: URLSessionWebSocketTask) {
-        decoder = RFBDecoder()
-        framebuffer = RFBFramebuffer()
+        let drawing = ScreenDrawing()
+        self.drawing = drawing
         self.socket = socket
         socket.resume()
         receiver = Task { [weak self] in
@@ -203,7 +203,10 @@ final class ScreenController {
                 do {
                     let message = try await socket.receive()
                     guard case .data(let data) = message else { continue }
-                    self?.feed(data)
+                    // Decoding, blitting and the frame's image are made on the drawing actor,
+                    // in order; only what the screen shows comes back here.
+                    let drawn = await drawing.feed(data)
+                    self?.apply(drawn, from: socket)
                 } catch {
                     self?.socketEnded(socket)
                     return
@@ -212,31 +215,28 @@ final class ScreenController {
         }
     }
 
-    private func feed(_ data: Data) {
-        var drew = false
-        for event in decoder.feed(data) {
+    private func apply(_ drawn: ScreenDrawing.Drawn, from source: URLSessionWebSocketTask) {
+        // A frame decoded for a socket that has since closed changes nothing.
+        guard source === socket else { return }
+        for event in drawn.events {
             switch event {
             case .send(let bytes):
                 socket?.send(.data(bytes)) { _ in }
             case .ready(let width, let height, let name):
-                framebuffer.apply(event)
                 size = CGSize(width: width, height: height)
                 desktopName = name
                 phase = .live
                 retriedTicket = false
             case .resized(let width, let height):
-                framebuffer.apply(event)
                 size = CGSize(width: width, height: height)
-            case .updateDone:
-                drew = true
             case .failed(let reason):
                 phase = .closed(.screenClosed(reason: reason))
                 socket?.cancel(with: .normalClosure, reason: nil)
             default:
-                framebuffer.apply(event)
+                break
             }
         }
-        if drew { image = Self.makeImage(framebuffer) }
+        if let frame = drawn.image { image = frame }
     }
 
     private func socketEnded(_ ended: URLSessionWebSocketTask) {
@@ -269,19 +269,11 @@ final class ScreenController {
         receiver = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
+        // The decoder, the framebuffer and the last frame are a few megabytes each; the tab
+        // is gone, so they go too.
+        drawing = nil
+        image = nil
         if phase == .live || phase == .connecting { phase = .idle }
-    }
-
-    private static func makeImage(_ framebuffer: RFBFramebuffer) -> CGImage? {
-        guard framebuffer.width > 0, framebuffer.height > 0 else { return nil }
-        let data = Data(framebuffer.pixels) as CFData
-        guard let provider = CGDataProvider(data: data) else { return nil }
-        return CGImage(
-            width: framebuffer.width, height: framebuffer.height, bitsPerComponent: 8, bitsPerPixel: 32,
-            bytesPerRow: framebuffer.width * 4, space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue),
-            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
-        )
     }
 
     // MARK: Input (only while the person holds the lease)
@@ -317,5 +309,52 @@ final class ScreenController {
         guard buttons != 0 else { return }
         buttons = 0
         socket?.send(.data(RFBMessages.pointer(x: 0, y: 0, buttons: 0))) { _ in }
+    }
+}
+
+/// The Bot Screen's stream, decoded and drawn off the main actor: the RFB decoder, the
+/// framebuffer it paints and each finished update's image. The controller gets back the events
+/// it acts on and the frame to show.
+actor ScreenDrawing {
+    struct Drawn: Sendable {
+        /// Replies to send, the desktop's size and name, and failures, in stream order.
+        var events: [RFBEvent] = []
+        /// The screen after an update finished, when one did.
+        var image: CGImage?
+    }
+
+    private let decoder = RFBDecoder()
+    private var framebuffer = RFBFramebuffer()
+
+    func feed(_ data: Data) -> Drawn {
+        var drawn = Drawn()
+        var finished = false
+        for event in decoder.feed(data) {
+            switch event {
+            case .send, .failed:
+                drawn.events.append(event)
+            case .ready, .resized:
+                framebuffer.apply(event)
+                drawn.events.append(event)
+            case .updateDone:
+                finished = true
+            default:
+                framebuffer.apply(event)
+            }
+        }
+        if finished { drawn.image = Self.makeImage(framebuffer) }
+        return drawn
+    }
+
+    private static func makeImage(_ framebuffer: RFBFramebuffer) -> CGImage? {
+        guard framebuffer.width > 0, framebuffer.height > 0 else { return nil }
+        let data = Data(framebuffer.pixels) as CFData
+        guard let provider = CGDataProvider(data: data) else { return nil }
+        return CGImage(
+            width: framebuffer.width, height: framebuffer.height, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: framebuffer.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+        )
     }
 }

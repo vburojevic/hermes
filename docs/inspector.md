@@ -384,8 +384,9 @@ a link to a file a reply sends included ([chat.md](chat.md) §2).
 `0.0.0.0`, `::1` and `*.localhost`; `PreviewTarget`). The gateway has no proxy for it.
 
 - **When the gateway runs on this machine** (a Mac running Hermes, or a loopback gateway): loads it
-  directly. A Mac recognises itself by host name, address, or a tailnet name that starts with the
-  machine's name.
+  directly. A Mac recognises itself by host name, Bonjour name, interface address, or a tailnet
+  name that starts with the machine's name (`ThisMachine`). It reads them from the system without
+  a network lookup, so a slow DNS never holds the Preview up.
 - **Another device:** rewrites the host to the backend's host (usually its tailnet name) and tries
   once. The URL bar still says `localhost:5173`, with "on Studio Mac" when there's room.
   - If the connection is refused, the tab shows `reachNote`: "localhost:5173 is on Studio Mac", and

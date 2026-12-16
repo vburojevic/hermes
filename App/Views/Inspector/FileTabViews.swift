@@ -1,5 +1,6 @@
 import HermesKit
 import HermesMarkdown
+import OSLog
 import SwiftUI
 
 // MARK: - Files
@@ -164,6 +165,9 @@ struct FileTabView: View {
 private struct FileEditorView: View {
     let inspector: InspectorModel
     let editor: FileEditorModel
+    /// What the edit changed, worked out off the main thread a moment after typing stops, so
+    /// moving the caret or resizing never runs the diff.
+    @State private var changes = TextChanges.none
 
     var body: some View {
         VStack(spacing: 0) {
@@ -189,7 +193,34 @@ private struct FileEditorView: View {
             }
         }
         .task { await editor.loadIfNeeded() }
+        .task(id: Edit(original: editor.original, text: editor.text)) { await recount() }
     }
+
+    /// The texts the changes are worked out between.
+    private struct Edit: Equatable {
+        let original: String
+        let text: String
+    }
+
+    private func recount() async {
+        let original = editor.original, text = editor.text
+        guard original != text else {
+            changes = .none
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(150))
+        guard !Task.isCancelled else { return }
+        let changes = await TextChanges.working(from: original, to: text)
+        guard !Task.isCancelled else { return }
+        self.changes = changes
+        #if DEBUG
+        Self.logger.debug("file editor: changes counted after the pause, \(changes.count, privacy: .public) lines")
+        #endif
+    }
+
+    #if DEBUG
+    private static let logger = Logger(subsystem: "co.caffeinatedcode.hermes", category: "frames")
+    #endif
 
     private var header: some View {
         HStack(spacing: 8) {
@@ -244,7 +275,7 @@ private struct FileEditorView: View {
                 text: Binding(get: { editor.text }, set: { editor.text = $0 }),
                 language: editor.language,
                 isEditable: editor.isEditable,
-                changedLines: CodeTextView.changedLines(from: editor.original, to: editor.text),
+                changedLines: changes.lines,
                 onCaretLine: { editor.caretLine = $0 }
             )
         }
@@ -287,7 +318,7 @@ private struct FileEditorView: View {
         if let language = CodeHighlighter.displayName(for: editor.language) { parts.append(language) }
         parts.append(String(localized: "line \(editor.caretLine)"))
         if editor.isTruncated { parts.append(String(localized: "first 512 KB, read only")) }
-        let changed = editor.changedLines
+        let changed = editor.isEdited ? changes.count : 0
         if changed > 0 {
             parts.append(changed == 1 ? String(localized: "you changed 1 line") : String(localized: "you changed \(changed) lines"))
         }
