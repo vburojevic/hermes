@@ -152,7 +152,7 @@ nonisolated final class ReplyText: @unchecked Sendable {
     ) -> ReplyText? {
         let units = ReplyPlainText.units(blocks)
         guard !units.isEmpty else { return nil }
-        let fonts = Fonts(compact: compact, typeSize: typeSize, legibility: legibility)
+        let fonts = Fonts.shared(compact: compact, typeSize: typeSize, legibility: legibility)
         let hosts = units.indices.map { ReplyPlainText.hosted(units[$0], names: named.contains($0)) }
         let unitFonts = units.indices.map { fonts.font(for: units[$0], hosted: hosts[$0] != nil) }
         let lineSpacings = units.indices.map { hosts[$0] == nil ? Metrics.lineSpacing(units[$0], font: unitFonts[$0]) : 0 }
@@ -321,6 +321,26 @@ nonisolated final class ReplyText: @unchecked Sendable {
         /// Bold words as SwiftUI draws them: on iPhone and iPad a text style's bold is its own
         /// emphasized weight (semibold for the body), which `systemFont(weight: .bold)` is not.
         private let strongs: [ReplyFont]
+
+        private struct Key: Hashable {
+            let compact: Bool
+            let typeSize: DynamicTypeSize
+            let legibility: LegibilityWeight?
+        }
+
+        private static let lock = NSLock()
+        /// Resolved once per text size: each font goes through SwiftUI's resolution, and every reply
+        /// at a size uses the same ones. Read and written under `lock`.
+        nonisolated(unsafe) private static var resolved: [Key: Fonts] = [:]
+
+        /// The fonts at this text size, resolved the first time they are asked for.
+        static func shared(compact: Bool, typeSize: DynamicTypeSize, legibility: LegibilityWeight?) -> Fonts {
+            let key = Key(compact: compact, typeSize: typeSize, legibility: legibility)
+            if let fonts = lock.withLock({ resolved[key] }) { return fonts }
+            let fonts = Fonts(compact: compact, typeSize: typeSize, legibility: legibility)
+            lock.withLock { resolved[key] = fonts }
+            return fonts
+        }
 
         init(compact: Bool, typeSize: DynamicTypeSize = .large, legibility: LegibilityWeight? = nil) {
             var environment = EnvironmentValues()
@@ -642,8 +662,9 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
     private var blocks: [Int: ReplyBlockAttachment] = [:]
     /// Each block's own view, over the space its attachment keeps in the text.
     private var blockViews: [Int: NSView] = [:]
-    /// Each block's view as SwiftUI measures it, away from the window.
-    private var blockMeasures: [Int: NSHostingController<ReplyBlockHost>] = [:]
+    /// Each block's SwiftUI host: the one that measures it is the one that shows it, so a block
+    /// that loads a page (an SVG, a page preview) loads it once.
+    private var blockHosts: [Int: NSHostingController<ReplyBlockHost>] = [:]
     /// Each block's height, by the width it was laid out at.
     private var blockHeights: [Int: [CGFloat: CGFloat]] = [:]
     /// The checklist items' boxes, by paragraph, beside their words.
@@ -724,7 +745,7 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
         for view in checkboxViews.values { view.removeFromSuperview() }
         blockViews = [:]
         checkboxViews = [:]
-        blockMeasures = [:]
+        blockHosts = [:]
         blockHeights = [:]
         headings = [:]
         text.enumerateAttribute(.replyBlock, in: NSRange(location: 0, length: text.length)) { value, range, _ in
@@ -775,7 +796,7 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
 
     func idealWidth() -> CGFloat {
         let blockWidths = blocks.values.map { attachment in
-            measuring(attachment).sizeThatFits(in: CGSize(width: CGFloat.infinity, height: .infinity)).width + attachment.indent
+            host(for: attachment).sizeThatFits(in: CGSize(width: CGFloat.infinity, height: .infinity)).width + attachment.indent
         }
         return ceil(max(measure.idealWidth(), blockWidths.max() ?? 0))
     }
@@ -879,17 +900,21 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
         } else if let kept = reply.heights.blockHeight(key) {
             kept
         } else {
-            measuring(attachment).sizeThatFits(in: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)).height
+            host(for: attachment).sizeThatFits(in: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)).height
         }
         blockHeights[index, default: [:]][width] = height
         reply.heights.recordBlock(height, at: key)
         return height
     }
 
-    private func measuring(_ attachment: ReplyBlockAttachment) -> NSHostingController<ReplyBlockHost> {
-        if let host = blockMeasures[attachment.paragraph] { return host }
-        let host = NSHostingController(rootView: blockView(attachment, resized: nil))
-        blockMeasures[attachment.paragraph] = host
+    /// The block's host, made the first time it is measured or placed. It tells the text when the
+    /// block's height changes where it is shown.
+    private func host(for attachment: ReplyBlockAttachment) -> NSHostingController<ReplyBlockHost> {
+        let index = attachment.paragraph
+        if let host = blockHosts[index] { return host }
+        let host = NSHostingController(rootView: blockView(attachment, resized: { [weak self] in self?.blockResized(index, to: $0) }))
+        host.sizingOptions = []
+        blockHosts[index] = host
         return host
     }
 
@@ -925,8 +950,7 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
             let bottom = top + blockHeight(attachment, width: width)
             let frame = NSRect(x: origin.x + attachment.indent, y: pixel(top), width: width, height: pixel(bottom) - pixel(top))
             let view = blockViews[index] ?? {
-                let view = NSHostingView(rootView: blockView(attachment, resized: { [weak self] in self?.blockResized(index, to: $0) }))
-                view.sizingOptions = []
+                let view = host(for: attachment).view
                 addSubview(view)
                 blockViews[index] = view
                 return view
@@ -1389,6 +1413,16 @@ nonisolated final class ReplyFragments: NSObject, NSTextLayoutManagerDelegate {
 nonisolated final class ReplyFragment: NSTextLayoutFragment {
     var raise: CGFloat = 0
     var scale: CGFloat = 2
+    /// Each underlined run's gaps, from the band's left edge: finding them traces every glyph's
+    /// outline, and the run's glyphs stay the same however often the fragment draws.
+    private var gapsByRun: [GapsKey: [ClosedRange<CGFloat>]] = [:]
+
+    private struct GapsKey: Hashable {
+        let location: Int
+        let length: Int
+        /// The band's top above the baseline.
+        let rise: CGFloat
+    }
 
     /// How far the glyphs move up: the raise, plus what puts the fragment's top on a whole pixel.
     private var lift: CGFloat {
@@ -1464,7 +1498,7 @@ nonisolated final class ReplyFragment: NSTextLayoutFragment {
                         ? baseline - font.xHeight / 2 - thickness / 2
                         : codeLink ? baseline + 0.5 : baseline + drop + 0.1
                     let band = CGRect(x: left, y: top, width: end - start, height: thickness)
-                    let gaps = key == .replyStrike ? [] : inkGaps(text.attributedSubstring(from: run), font: font, band: band, baseline: baseline)
+                    let gaps = key == .replyStrike ? [] : inkGaps(in: text, run: run, font: font, band: band, baseline: baseline)
                     context.setFillColor(color.cgColor)
                     for piece in pieces(of: band, around: gaps) {
                         var device = context.convertToDeviceSpace(piece)
@@ -1477,12 +1511,26 @@ nonisolated final class ReplyFragment: NSTextLayoutFragment {
         }
     }
 
-    /// Where descenders cross an underline, widened by its thickness and 0.375 pt more (measured):
-    /// SwiftUI leaves those gaps.
-    private func inkGaps(_ text: NSAttributedString, font: ReplyFont, band: CGRect, baseline: CGFloat) -> [ClosedRange<CGFloat>] {
+    /// The run's gaps under this band, worked out the first time the run draws.
+    private func inkGaps(
+        in text: NSAttributedString, run: NSRange, font: ReplyFont, band: CGRect, baseline: CGFloat
+    ) -> [ClosedRange<CGFloat>] {
+        let key = GapsKey(location: run.location, length: run.length, rise: baseline - band.maxY)
+        let gaps = gapsByRun[key] ?? {
+            let gaps = inkGaps(text.attributedSubstring(from: run), font: font, rise: key.rise, height: band.height)
+            gapsByRun[key] = gaps
+            return gaps
+        }()
+        return gaps.map { (band.minX + $0.lowerBound)...(band.minX + $0.upperBound) }
+    }
+
+    /// Where descenders cross an underline, from its left edge, widened by its thickness and
+    /// 0.375 pt more (measured): SwiftUI leaves those gaps. `rise` is the band's top above the
+    /// baseline.
+    private func inkGaps(_ text: NSAttributedString, font: ReplyFont, rise: CGFloat, height: CGFloat) -> [ClosedRange<CGFloat>] {
         let clearance = font.underlineThickness + 0.375
         // The band in a glyph's own space: y up from the baseline.
-        let slab = CGRect(x: -1_000, y: baseline - band.maxY, width: 100_000, height: band.height)
+        let slab = CGRect(x: -1_000, y: rise, width: 100_000, height: height)
         var gaps: [ClosedRange<CGFloat>] = []
         let runs = CTLineGetGlyphRuns(CTLineCreateWithAttributedString(text)) as? [CTRun] ?? []
         for run in runs {
@@ -1495,7 +1543,7 @@ nonisolated final class ReplyFragment: NSTextLayoutFragment {
                 guard let path = CTFontCreatePathForGlyph(font as CTFont, glyph, nil) else { continue }
                 let ink = path.intersection(CGPath(rect: slab, transform: nil)).boundingBoxOfPath
                 guard !ink.isNull, ink.width > 0 else { continue }
-                gaps.append((band.minX + position.x + ink.minX - clearance)...(band.minX + position.x + ink.maxX + clearance))
+                gaps.append((position.x + ink.minX - clearance)...(position.x + ink.maxX + clearance))
             }
         }
         return gaps
@@ -1531,6 +1579,9 @@ final class ReplyMeasure {
     private let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
     /// Called once the text is laid out at a new width, to adjust it as its view does.
     var laidOut: ((NSTextLayoutManager, NSTextContentStorage) -> Void)?
+    /// The text to measure, until a question needs it laid out: a reply whose heights are already
+    /// known (`MeasuredHeights`) never copies its text here.
+    private var pending: NSAttributedString?
 
     init() {
         container.lineFragmentPadding = 0
@@ -1540,7 +1591,8 @@ final class ReplyMeasure {
     }
 
     func load(_ text: NSAttributedString) {
-        storage.textStorage?.setAttributedString(text)
+        // The view's finished text: neither view changes it after loading it.
+        pending = text
         container.size.width = 0
     }
 
@@ -1579,6 +1631,10 @@ final class ReplyMeasure {
     }
 
     private func layOut(width: CGFloat) {
+        if let text = pending {
+            pending = nil
+            storage.textStorage?.setAttributedString(text)
+        }
         guard container.size.width != width else { return }
         container.size = CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)
         // TextKit 2 keeps its lines when only the container changes: lay them out again.

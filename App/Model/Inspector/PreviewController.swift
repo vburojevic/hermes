@@ -1,7 +1,11 @@
 import Foundation
 import HermesKit
 import Observation
+import OSLog
 import SwiftUI
+#if os(macOS)
+import SystemConfiguration
+#endif
 import WebKit
 
 /// One Preview tab (`docs/inspector.md` §2, §3): the app's own web view, its URL bar's state, how
@@ -40,6 +44,10 @@ final class PreviewController: NSObject {
         guard target.isLocalhost else { return nil }
         return String(localized: "on \(inspector?.gatewayMachineName ?? String(localized: "the gateway"))")
     }
+
+    #if DEBUG
+    private static let logger = Logger(subsystem: "co.caffeinatedcode.hermes", category: "frames")
+    #endif
 
     @ObservationIgnored private var webViewStorage: WKWebView?
     @ObservationIgnored private var triedRewrite = false
@@ -161,6 +169,9 @@ final class PreviewController: NSObject {
             let host = await self?.asksFirst(url)
             guard let self, generation == self.loadGeneration, webView === self.webViewStorage else { return }
             if let host {
+                #if DEBUG
+                Self.logger.debug("preview: asks before opening a page on this device's network")
+                #endif
                 askedURL = nil
                 reach = .asks(host: host)
                 return
@@ -204,7 +215,15 @@ final class PreviewController: NSObject {
             return GatewayFileScheme.url(for: path)
         case .localhost:
             guard let host = inspector?.gatewayHost else { return target.url }
-            if GatewayHost.isThisMachine(host) { return target.url }
+            if GatewayHost.isThisMachine(host) {
+                #if DEBUG
+                Self.logger.debug("preview: the gateway is this machine, so its localhost page opens as it is")
+                #endif
+                return target.url
+            }
+            #if DEBUG
+            Self.logger.debug("preview: the gateway is another machine, so its localhost page goes to the gateway's host")
+            #endif
             triedRewrite = true
             return target.rewritten(toHost: host)
         }
@@ -548,21 +567,54 @@ final class GatewayFileScheme: NSObject, WKURLSchemeHandler {
     }
 }
 
-/// Whether a gateway runs on this very machine (its localhost is ours).
+/// Whether a gateway runs on this very machine (its localhost is ours). The Mac's names and
+/// addresses come from the system as they are: `Host.current()` and `ProcessInfo.hostName` look
+/// names up over the network and could hold the main thread for seconds when DNS is slow.
 enum GatewayHost {
     static func isThisMachine(_ host: String) -> Bool {
         if PreviewTarget.isLocalHost(host) { return true }
         #if os(macOS)
-        let lowered = host.lowercased()
-        let names = Host.current().names.map { $0.lowercased() }
-        if names.contains(lowered) { return true }
-        // A tailnet name starts with the machine's own name (`studio-mac.tail1234.ts.net`).
-        let mine = ProcessInfo.processInfo.hostName.lowercased().split(separator: ".").first.map(String.init) ?? ""
-        let theirs = lowered.split(separator: ".").first.map(String.init) ?? ""
-        if !mine.isEmpty, mine == theirs { return true }
-        return Host.current().addresses.contains(lowered)
+        return ThisMachine.matches(host: host, names: ownNames(), addresses: ownAddresses())
         #else
         return false
         #endif
     }
+
+    #if os(macOS)
+    /// The host name and the Bonjour name (`studio-mac`, `studio-mac.local`), lowercased.
+    private static func ownNames() -> Set<String> {
+        var names: Set<String> = []
+        var buffer = [CChar](repeating: 0, count: Int(MAXHOSTNAMELEN) + 1)
+        if gethostname(&buffer, buffer.count - 1) == 0 {
+            names.insert(buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }.lowercased())
+        }
+        if let local = SCDynamicStoreCopyLocalHostName(nil) as String? {
+            names.insert(local.lowercased())
+            names.insert(local.lowercased() + ".local")
+        }
+        names.remove("")
+        return names
+    }
+
+    /// Every address of this Mac's network interfaces, as numbers (an IPv6 one also without its
+    /// `%en0` zone).
+    private static func ownAddresses() -> Set<String> {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return [] }
+        defer { freeifaddrs(list) }
+        var addresses: Set<String> = []
+        for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            guard let address = entry.pointee.ifa_addr else { continue }
+            let family = Int32(address.pointee.sa_family)
+            guard family == AF_INET || family == AF_INET6 else { continue }
+            let length = socklen_t(family == AF_INET ? MemoryLayout<sockaddr_in>.size : MemoryLayout<sockaddr_in6>.size)
+            var text = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(address, length, &text, socklen_t(text.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let number = text.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }.lowercased()
+            addresses.insert(number)
+            if let zone = number.firstIndex(of: "%") { addresses.insert(String(number[..<zone])) }
+        }
+        return addresses
+    }
+    #endif
 }

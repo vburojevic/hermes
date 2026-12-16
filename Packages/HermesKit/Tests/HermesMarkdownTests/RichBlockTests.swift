@@ -166,6 +166,18 @@ struct SVGSanitizerTests {
         #expect(!result.svg.contains("example.com"))
     }
 
+    @Test func stillPicturesAreKnown() throws {
+        let still = try #require(SVGSanitizer.sanitize(#"<svg width="10" height="10"><rect fill="red" width="4" height="4"/></svg>"#))
+        #expect(still.isStill)
+        let spinning = try #require(SVGSanitizer.sanitize(
+            #"<svg><style>@keyframes s { to { transform: rotate(1turn) } } rect { animation: s 1s infinite }</style><rect/></svg>"#))
+        #expect(!spinning.isStill)
+        let fading = try #require(SVGSanitizer.sanitize(#"<svg><rect style="transition: opacity 1s"/></svg>"#))
+        #expect(!fading.isStill)
+        let gif = try #require(SVGSanitizer.sanitize(#"<svg><image href="data:image/gif;base64,R0lGOD==" width="1" height="1"/></svg>"#))
+        #expect(!gif.isStill)
+    }
+
     @Test func refusesEntitiesAndBrokenXML() {
         #expect(SVGSanitizer.sanitize(#"<!DOCTYPE svg [<!ENTITY a "aaaa">]><svg>&a;</svg>"#) == nil)
         #expect(SVGSanitizer.sanitize("<svg><rect></svg>") == nil)

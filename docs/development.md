@@ -1429,7 +1429,10 @@ row checking, then its answer; it acts on local gateways only. `push` logs each 
 notification state, whether its stop is kept, the badge's count and the Dock's label, and
 `look light|dark|system` sets the app's appearance for that run without touching the Appearance
 setting, so one run can show a page both ways; `light+contrast` and `dark+contrast` add Increase
-Contrast. Each step (`App/Support/MacDebugDriver.swift`) logs `HERMES_MAC_DRIVE` with the Settings
+Contrast. In a File tab, `edittype <text>` types at the editor's caret, a character every 40 ms,
+and `editcaret <offset>` moves the caret; the frames log says when the change count is worked out
+("file editor: changes counted") and how the code was coloured ("code colored at once" or "off
+main"), so a run shows a caret move or a resize counting nothing. Each step (`App/Support/MacDebugDriver.swift`) logs `HERMES_MAC_DRIVE` with the Settings
 window's title, so the page shown can be checked without a screenshot, on standard output and in
 `-HERMES_MAC_DRIVE_LOG <file>` when it's given; `tabs` logs how many Settings tabs show, of how
 many, and `maintabs` which of the chats window's toolbar items show. Capture with
@@ -1491,7 +1494,8 @@ page, starts `npm run dev`, opens it in the Preview and drives it (`preview.act`
 to the project's `config.yaml` (the Inspector opens it and gets Hermes's 403) and a picture that
 isn't there (a 404), for the file errors in [errors.md](errors.md) §10.2 and §10.3
 (`-HERMES_INSPECTOR_FILE config.yaml` opens that file in the chat's Inspector with no click,
-`-HERMES_INSPECTOR_FILE_AFTER <s>` later). Mock-only: `POST
+`-HERMES_INSPECTOR_FILE_AFTER <s>` later, in the chat shown then, so it works with `-HERMES_OPEN
+chat:<id>`). Mock-only: `POST
 /api/mock/inspector/screen {action: evict|stop|start}` (close codes 4000 and 4001; Start Screen
 in the app is `display.start`), `{action: uninstall|install|unsupported|supported}` (the Screen's
 setup states, [setup.md](setup.md) §4.21), `GET …/screen/keys` (the keys the screen received

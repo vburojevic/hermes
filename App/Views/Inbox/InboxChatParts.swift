@@ -1,5 +1,6 @@
 import HermesKit
 import HermesPush
+import os
 import SwiftUI
 
 /// The New Messages line, where you stopped reading (`newMessagesDivider`, `docs/inbox.md` §4).
@@ -671,8 +672,7 @@ private struct SidewaysScrollReader: NSViewRepresentable {
     final class ReaderView: NSView {
         var follow: (CGFloat) -> Void
         var release: (CGFloat) -> Void
-        private var scroll = SidewaysScroll()
-        private var monitor: Any?
+        fileprivate var scroll = SidewaysScroll()
         /// Ends a mouse wheel's run of steps once they stop.
         private var quiet: Task<Void, Never>?
 
@@ -702,26 +702,18 @@ private struct SidewaysScrollReader: NSViewRepresentable {
         private func start() {
             stop()
             guard window != nil, listens else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-                self?.handle(event) ?? event
-            }
+            SidewaysScrollWatch.shared.add(self)
         }
 
         func stop() {
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
+            SidewaysScrollWatch.shared.remove(self)
             quiet?.cancel()
             quiet = nil
             scroll = SidewaysScroll()
         }
 
         /// The event, or nil once the scroll is the message's, so the chat doesn't move with it.
-        private func handle(_ event: NSEvent) -> NSEvent? {
-            guard event.window === window, let phase = Self.phase(of: event) else { return event }
-            if phase == .began || (phase == .step && scroll.isIdle), !starts(at: event) {
-                scroll.beganElsewhere()
-                return event
-            }
+        fileprivate func handle(_ event: NSEvent, phase: SidewaysScroll.Phase) -> NSEvent? {
             // A wheel's steps are lines; a trackpad's are points.
             let scale: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 10
             let action = scroll.scroll(phase, delta: CGPoint(x: event.scrollingDeltaX * scale, y: event.scrollingDeltaY * scale))
@@ -751,7 +743,7 @@ private struct SidewaysScrollReader: NSViewRepresentable {
 
         /// A scroll starts a swipe on this message only over it, and never over something inside
         /// it that scrolls sideways itself (a widget's strip of hours, a wide table).
-        private func starts(at event: NSEvent) -> Bool {
+        fileprivate func starts(at event: NSEvent) -> Bool {
             guard bounds.contains(convert(event.locationInWindow, from: nil)),
                   let root = window?.contentView else { return false }
             let point = root.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
@@ -763,7 +755,7 @@ private struct SidewaysScrollReader: NSViewRepresentable {
             return true
         }
 
-        private static func phase(of event: NSEvent) -> SidewaysScroll.Phase? {
+        fileprivate static func phase(of event: NSEvent) -> SidewaysScroll.Phase? {
             if !event.momentumPhase.isEmpty { return .momentum }
             let phase = event.phase
             if phase.isEmpty { return .step }
@@ -774,6 +766,64 @@ private struct SidewaysScrollReader: NSViewRepresentable {
             // A finger resting on the trackpad (`mayBegin`) moves nothing yet.
             return nil
         }
+    }
+}
+
+/// The one scroll-wheel watch behind every message's `SidewaysScrollReader`: a single local
+/// monitor for the whole app, kept while any row listens, instead of one per row. A scroll goes to
+/// the row it began over and to no other, so a long chat's rows don't each look at every step.
+@MainActor
+private final class SidewaysScrollWatch {
+    static let shared = SidewaysScrollWatch()
+    #if DEBUG
+    private static let logger = Logger(subsystem: "co.caffeinatedcode.hermes", category: "frames")
+    #endif
+
+    private let readers = NSHashTable<SidewaysScrollReader.ReaderView>.weakObjects()
+    private var monitor: Any?
+    /// The row the scroll under way began over, which gets its steps and its glide.
+    private weak var active: SidewaysScrollReader.ReaderView?
+
+    func add(_ reader: SidewaysScrollReader.ReaderView) {
+        readers.add(reader)
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            self?.handle(event) ?? event
+        }
+        #if DEBUG
+        Self.logger.debug("sideways scroll: watching the scroll wheel")
+        #endif
+    }
+
+    func remove(_ reader: SidewaysScrollReader.ReaderView) {
+        readers.remove(reader)
+        if active === reader { active = nil }
+        guard readers.count == 0, let monitor else { return }
+        NSEvent.removeMonitor(monitor)
+        self.monitor = nil
+        #if DEBUG
+        Self.logger.debug("sideways scroll: stopped watching the scroll wheel")
+        #endif
+    }
+
+    private func handle(_ event: NSEvent) -> NSEvent? {
+        guard let phase = SidewaysScrollReader.ReaderView.phase(of: event) else { return event }
+        if phase == .began || (phase == .step && active?.scroll.isIdle != false) {
+            // A new scroll: its glide is never the last one's row's.
+            active?.scroll.beganElsewhere()
+            active = reader(at: event)
+        }
+        guard let active, active.window === event.window else { return event }
+        return active.handle(event, phase: phase)
+    }
+
+    /// The listening row the scroll began over, if it starts a swipe there.
+    private func reader(at event: NSEvent) -> SidewaysScrollReader.ReaderView? {
+        guard let window = event.window else { return nil }
+        for reader in readers.allObjects where reader.window === window && reader.starts(at: event) {
+            return reader
+        }
+        return nil
     }
 }
 #endif

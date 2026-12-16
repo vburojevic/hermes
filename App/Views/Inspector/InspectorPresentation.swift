@@ -134,7 +134,7 @@ struct InspectorPresentation: ViewModifier {
                 }
             }
             #if DEBUG
-            .task { await DebugInspectorFile.open(in: conversation) }
+            .task(id: ObjectIdentifier(conversation)) { await DebugInspectorFile.open(in: conversation) }
             #endif
     }
 
@@ -152,15 +152,17 @@ struct InspectorPresentation: ViewModifier {
 #if DEBUG
 /// `-HERMES_INSPECTOR_FILE <path>` opens that file (relative to the chat's folder) in the first
 /// chat's Inspector, `-HERMES_INSPECTOR_FILE_AFTER <s>` later, so a file's card can be seen on a
-/// Mac with no click (`docs/development.md`).
+/// Mac with no click (`docs/development.md`). The chat a launch flag opens replaces the first
+/// one in place, so the file goes to whichever chat is still shown when the wait ends.
 private enum DebugInspectorFile {
     private static var done = false
 
     static func open(in conversation: ConversationModel) async {
         guard !done, let path = UserDefaults.standard.string(forKey: "HERMES_INSPECTOR_FILE"), !path.isEmpty else { return }
-        done = true
         let after = UserDefaults.standard.double(forKey: "HERMES_INSPECTOR_FILE_AFTER")
         if after > 0 { try? await Task.sleep(for: .seconds(after)) }
+        guard !Task.isCancelled, !done else { return }
+        done = true
         conversation.inspector.openFile(path)
     }
 }
