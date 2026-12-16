@@ -3,17 +3,19 @@
 Official builds are released by Caffeinated Code with `Scripts/release.sh`. It needs the studio's
 signing identities and keys, which live in its secret stores and never in this repository, so it
 only works where those are: the Release workflow on GitHub Actions, through its `release`
-environment, and the studio's trusted MacBook (§Where releases run). Forks build and sign with their own team (see [development.md](development.md)).
+environment, and the studio's trusted MacBook (§Where releases run). Forks build and sign with their
+own team (see [development.md](development.md)).
 
 ```sh
 Scripts/release.sh --dry-run        # sign, validate, notarize and package; publish nothing
 Scripts/release.sh                  # ship iOS to TestFlight and the Mac DMG
 ```
 
-**Every release ships iOS and macOS together** (the maintainers' standing rule since 2026-10-28). There
-is no one-platform release: `release.sh` refuses `--ios-only` and `--mac-only`, and the workflow has
-no platform choice. If one leg fails (an upload, notarization, the appcast), the release reports it.
-Fix the cause and release both again under a new build number, never one platform alone.
+**Every release ships iOS and macOS together** (the maintainers' standing rule since 2026-10-28).
+There is no one-platform release: `release.sh` refuses `--ios-only` and `--mac-only`, and the
+workflow has no platform choice. If one leg fails (an upload, notarization, the appcast), the
+release reports it. Fix the cause and release both again under a new build number, never one
+platform alone.
 
 - **iPhone and iPad → TestFlight.** The app and its four extensions (notifications, requests,
   widgets and share) are signed with the studio's Apple Distribution identity and App Store
@@ -26,25 +28,24 @@ Fix the cause and release both again under a new build number, never one platfor
   which allows the same iCloud key-value entitlement and is embedded in the app. The Share extension
   embeds its own "Hermes Share Developer ID" profile; both allow the team-prefixed App Group the
   app and the extension share (docs/composer.md §8.6). The release checks both profiles and the
-  group's entitlements, then the app is notarized and stapled, then
-  published with its `appcast.xml` as a release on
-  [vburojevic/hermes-releases](https://github.com/vburojevic/hermes-releases). The app reads
-  `…/releases/latest/download/appcast.xml`. That repository stays where it is: every Mac build has
-  the feed's URL built in.
+  group's entitlements, then the app is notarized and stapled, then published with its `appcast.xml`
+  as a release on [vburojevic/hermes-releases](https://github.com/vburojevic/hermes-releases). The
+  app reads `…/releases/latest/download/appcast.xml`. That repository stays where it is: every Mac
+  build has the feed's URL built in.
 - **Source → a tag, a release and the changelog** (§Public release below).
 - **The changelog in the app.** Both builds carry [CHANGELOG.md](../CHANGELOG.md), with this
   build's section in it (§Changelog in the app below).
 
 Signing identities are loaded into a temporary keychain that is deleted when the script exits;
-nothing is minted, and the login keychain is left as it was. Sparkle's EdDSA public key is built into
-every Mac release, so its private half must never change. Build numbers are UTC `yyMMddHHmm`, and
-the script refuses to ship a Release build that still contains the Debug demo code.
+nothing is minted, and the login keychain is left as it was. Sparkle's EdDSA public key is built
+into every Mac release, so its private half must never change. Build numbers are UTC `yyMMddHHmm`,
+and the script refuses to ship a Release build that still contains the Debug demo code.
 
 ## Where releases run
 
 Releases run in the **Release** workflow (`.github/workflows/release.yml`) on a GitHub-hosted Mac
-(the `xcode-27` runner, Xcode 27.2), a fresh one each run. The trusted MacBook can still run the same
-script (§On the MacBook).
+(the `xcode-27` runner, Xcode 27.2), a fresh one each run. The trusted MacBook can still run the
+same script (§On the MacBook).
 
 ### Through GitHub Actions
 
@@ -146,8 +147,8 @@ idle hours.
 ## Public TestFlight
 
 Every release puts its iOS build in the public beta, the "Public Beta" group
-([testflight.apple.com/join/CVhbq8Ur](https://testflight.apple.com/join/CVhbq8Ur)), and submits it for
-beta review. The step runs after the Mac, so the build has finished processing by then:
+([testflight.apple.com/join/CVhbq8Ur](https://testflight.apple.com/join/CVhbq8Ur)), and submits it
+for beta review. The step runs after the Mac, so the build has finished processing by then:
 
 1. `asc publish testflight` finds the build by number, waits until it's VALID (up to an hour), sets
    its What to Test, adds it to the group and submits it for review.

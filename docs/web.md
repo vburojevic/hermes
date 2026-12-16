@@ -228,11 +228,11 @@ answered again.
 - A card fill (`NoticePresentation`; `PushNotice.isPaymentFill`: the notice's `surface` is
   `vault-payment`, which the push plugin hears, or its command reads as one): "Fill your card on
   amazon.com?" · "Open the chat to decide. Fill Card asks for Face ID.", Time Sensitive, category
-  `APPROVAL_APP`, whose one action is Open in Hermes: it only opens the chat, and its long-press view
-  says a card fill is answered in Hermes, with Face ID ([notifications.md](notifications.md) §3).
-  `answersInBanner` is false for it on every
-  platform; Allow from an older notification opens the chat instead (`PushResponder`,
-  `MacNotifier`); the Live Activity and the Dynamic Island show no Allow for it.
+  `APPROVAL_APP`, whose one action is Open in Hermes: it only opens the chat, and its long-press
+  view says a card fill is answered in Hermes, with Face ID ([notifications.md](notifications.md)
+  §3). `answersInBanner` is false for it on every platform; Allow from an older notification opens
+  the chat instead (`PushResponder`, `MacNotifier`); the Live Activity and the Dynamic Island show
+  no Allow for it.
 - Unlock and code requests read "Hermes needs a password", without the site when details are
   hidden (`kind: password`).
 

@@ -397,24 +397,23 @@ they match). [Its README](../Tools/hermes-app-widgets/README.md) has the details
 and remove it like `hermes-app-push` (§2–§4), in the root and every profile:
 `hermes plugins install vburojevic/hermes-app-widgets --enable`. No restart is needed: hooks apply
 at once, and the tools and prompt section from each chat's next start. The app installs and updates
-it like the push plugin (§2.1), pinned in `AppPlugin.widgets` (1.2.0: the everyday cards' fields; since
-1.1.1 Bot group chats use its `room` command, and the app marks every chat it knows with one
+it like the push plugin (§2.1), pinned in `AppPlugin.widgets` (1.2.0: the everyday cards' fields;
+since 1.1.1 Bot group chats use its `room` command, and the app marks every chat it knows with one
 `session` call). 1.4.0 makes a widget a routine typed into its report the way the tool makes it,
 with the same access; with an older copy the app reads such a payload as its words (§6.1,
 [widgets.md](widgets.md) §2). 1.5.0 adds the source and slider glyphs, `unit_one` and `from_now`
 (design cbc510c) with the same access, so the app updates every profile to it quietly; it draws an
-older copy's cards as before, since every new field is optional.
-1.6.0 adds the `client` command, which tells a chat's model which Hermes app
-sent the turn and what it draws ([widgets.md](widgets.md) §11). It uses the `pre_llm_call` hook
-1.5.0 already registers, so its access is the same and the app updates to it quietly; an older copy
-answers "unknown command 'client'". 1.6.1 reads a compacted chat's earlier
-sessions through Hermes's storage interface (§6.5) with 1.6.0's access, so the app updates to it
-quietly as well. 1.7.0, the pinned version, lets `client` name everything the app draws: videos,
-files and documents from the gateway, display math, Mermaid, SVG, preview pages and link cards
-next to 1.6.x's five. It drops a name it doesn't know instead of refusing the command, and its
-line to the model grows to at most 500 characters. Its access is 1.6.1's. A 1.6.x copy refuses
-`client` for any of the new names, so the app sends it the five, by the survey's version or after
-one refusal ([widgets.md](widgets.md) §11).
+older copy's cards as before, since every new field is optional. 1.6.0 adds the `client` command,
+which tells a chat's model which Hermes app sent the turn and what it draws
+([widgets.md](widgets.md) §11). It uses the `pre_llm_call` hook 1.5.0 already registers, so its
+access is the same and the app updates to it quietly; an older copy answers
+"unknown command 'client'". 1.6.1 reads a compacted chat's earlier sessions through Hermes's storage
+interface (§6.5) with 1.6.0's access, so the app updates to it quietly as well. 1.7.0, the pinned
+version, lets `client` name everything the app draws: videos, files and documents from the gateway,
+display math, Mermaid, SVG, preview pages and link cards next to 1.6.x's five. It drops a name it
+doesn't know instead of refusing the command, and its line to the model grows to at most 500
+characters. Its access is 1.6.1's. A 1.6.x copy refuses `client` for any of the new names, so the
+app sends it the five, by the survey's version or after one refusal ([widgets.md](widgets.md) §11).
 
 ### 6.1 What it uses in Hermes
 

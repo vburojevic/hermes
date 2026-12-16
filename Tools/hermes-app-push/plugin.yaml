@@ -7,7 +7,8 @@ description: >
   Push notifications for the Hermes iPhone, iPad and Mac app: approvals, questions, password
   prompts, finished replies, scheduled tasks, background work and group chats, and Live
   Activities for chats and Board cards. Each notice is encrypted for the device and sent through
-  the Caffeinated Code push relay to Apple; the relay never sees the content. Answers go back over the normal gateway protocol.
+  the Caffeinated Code push relay to Apple; the relay never sees the content. Answers go back over
+  the normal gateway protocol.
 author: Caffeinated Code
 provides_hooks:
   - pre_llm_call

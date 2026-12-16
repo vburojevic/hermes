@@ -625,20 +625,19 @@ report a moment later with the widget as an inline block; "widget routine json" 
 agent typed the payload as a ` ```json ` block, delivered as 1.4.0 makes it; "widget routine json
 old" is the same as 1.3.0 left it; "widget routine broken" is a report whose payload stops
 halfway; "widget routine directive" repeats the stored widget's directive in the Bot's reply, and
-"widget routine missing" names one that was never stored (§2). Over the socket a chat the app
-didn't mark gets each widget's `fallback_text`, as the plugin's `transform_llm_output` gives it. `POST
+"widget routine missing" names one that was never stored (§2). Over the socket a chat the app didn't
+mark gets each widget's `fallback_text`, as the plugin's `transform_llm_output` gives it. `POST
 /api/mock/widget-answer {id, action}` answers from another device. `/app-widgets client` files
 markers with the plugin's checks and refusals (8 per chat, 10 minutes, in memory), and each socket
 `prompt.submit` uses up the oldest marker whose hash matches its text, as `pre_llm_call` would, and
 logs `[mock-widgets] prompt.submit in <chat>: text_sha256 <hash> matches the <device> app's client
-marker` (or "has no client marker", and "(held for the next turn)" after `prompt.submit` for a
-held message). By default it plays the pinned 1.7.0, which takes every render name;
+marker` (or "has no client marker", and "(held for the next turn)" after `prompt.submit` for a held
+message). By default it plays the pinned 1.7.0, which takes every render name;
 `--widgets-version 1.6.1` (or `1.6.0`) plays the plugin before it, which refuses `client` for any
 name but its five, and `--widgets-version 1.5.0` one where `client` is an unknown command; the
 backend still lists the pinned 1.7.0 as installed, so the app offers no update
-(`tests/test_widgets_client.py`). `--no-widgets` leaves
-the plugin out. Every payload, update and resolution the mock makes passes the plugin's own
-validator.
+(`tests/test_widgets_client.py`). `--no-widgets` leaves the plugin out. Every payload, update and
+resolution the mock makes passes the plugin's own validator.
 
 
 ## 14. What to check
