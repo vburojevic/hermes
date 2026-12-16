@@ -193,7 +193,14 @@ runs them all.
 
 - **Relay**: `npm ci`, `npm run typecheck` and `npm test` in Relay.
 - **Mock tests**: `python3 -I -m unittest discover -s Tools/mock-hermes/tests`.
-- **Script tests**: `python3 -I -m unittest discover -s Scripts/tests`, for the release notes.
+- **Script tests**: `python3 -I -m unittest discover -s Scripts/tests`, for the scripts in Scripts.
+- **Async closure check**: `python3 -I Scripts/check-awaited-result.py` reads the Swift in App,
+  Push, Share and Packages and fails on an async closure that returns a value from both a `do` that
+  awaits and its `catch`. Swift 6.4.2 miscompiles that shape at -O (swiftlang/swift#92698), so it
+  crashes only a Release build, which no other job makes; build the value with `Result.awaiting`
+  and return it once. Named functions are left alone. It runs when App, Push, Share, Packages or
+  Scripts change. CI doesn't run `AwaitedResultTests` in Release (its doc comment has the command),
+  because that rebuilds the whole package optimized, which takes minutes on a CI runner.
 - **Plugin tests**: the two plugins' tests against a Hermes Agent checkout pinned in the workflow
   (`HERMES_AGENT_REF`), in its own `uv` environment, with a throwaway `HOME` and `HERMES_HOME`.
 - **Swift tests**: `swift test` in Packages/HermesKit, on a macOS runner with Xcode 27.2 selected.
