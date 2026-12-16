@@ -11,9 +11,14 @@ Each profile keeps its own disabled list, seeded like `screens/iphone/skills.ely
 excalidraw off). With the gateway alongside, its `/v1/skills` lists the default profile's skills
 that are on, as Hermes's gateway does; `/api/skills` lists every skill with its `enabled` flag.
 
+`--skills-empty` (backend.py) starts with no skills installed: `/api/skills` answers `[]` for every
+profile and the gateway's `/v1/skills` `{"object": "list", "data": []}`, so the app shows its empty
+state.
+
 Mock-only: POST /api/mock/skills/reset puts the seeded skills back (and lets toggles save again);
 POST /api/mock/skills/toggle-fails {"on": true} makes each toggle answer 500, as Hermes does when it
-can't write the profile's config, so the app's switch goes back.
+can't write the profile's config, so the app's switch goes back. POST /api/mock/skills/empty
+{"on": true} empties both lists while the mock runs, and {"on": false} brings the skills back.
 """
 
 import threading
@@ -37,6 +42,7 @@ LIBRARY = [
 SEEDED_OFF = ("blogwatcher", "excalidraw")
 DISABLED = {}  # profile -> set of names that are off
 TOGGLE_FAILS = {"on": False}
+EMPTY = {"on": False}  # --skills-empty: no skills installed, in any profile
 
 
 def profile_of(query, body=None):
@@ -50,6 +56,8 @@ def disabled(profile):
 
 
 def listing(profile):
+    if EMPTY["on"]:
+        return []
     off = disabled(profile)
     rows = [{"name": name, "description": description, "category": category, "locked": locked,
              "enabled": name not in off, "usage": usage, "provenance": provenance}
@@ -88,12 +96,18 @@ def reset(query, body):
     with LOCK:
         DISABLED.clear()
         TOGGLE_FAILS["on"] = False
+        EMPTY["on"] = False
     return 200, {"ok": True}
 
 
 def toggle_fails(query, body):
     TOGGLE_FAILS["on"] = bool((body or {}).get("on", True))
     return 200, {"ok": True, "on": TOGGLE_FAILS["on"]}
+
+
+def empty(query, body):
+    EMPTY["on"] = bool((body or {}).get("on", True))
+    return 200, {"ok": True, "on": EMPTY["on"]}
 
 
 def gateway_skills():
@@ -110,5 +124,6 @@ def install(backend_globals, gateway_module=None):
     routes[("PUT", "/api/skills/toggle")] = toggle
     routes[("POST", "/api/mock/skills/reset")] = reset
     routes[("POST", "/api/mock/skills/toggle-fails")] = toggle_fails
+    routes[("POST", "/api/mock/skills/empty")] = empty
     if G is not None:
         G.SKILLS_SOURCE[:] = [gateway_skills]
