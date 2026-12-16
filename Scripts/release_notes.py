@@ -11,7 +11,9 @@
 Subjects read "Area: what changed for the person" (AGENTS.md), so they are the notes. Areas
 that don't change the app for the person using it (docs, tests, mocks, release tooling) are left
 out, and so are commits that change no files or only the repository's agent setup (agent skills
-and instructions), whatever their subject. The rest are grouped by area, each line listed once.
+and instructions), whatever their subject. A merge main took directly counts as a commit of its own,
+by what it changed on main, when its subject names an area; other merges make no line, as their
+commits are read on their own. The rest are grouped by area, each line listed once.
 """
 
 import datetime
@@ -74,18 +76,31 @@ def agent_setup_only(files):
     return bool(files) and all(setup(path) for path in files)
 
 
+def git(*args):
+    return subprocess.run(["git", "-c", "core.quotePath=false", *args],
+                          check=True, capture_output=True, text=True).stdout
+
+
 def changes(previous_tag):
-    """(area, text) for each commit since previous_tag (the whole history when there's none)."""
+    """(area, text) for each commit since previous_tag (the whole history when there's none).
+
+    A change that reached main as a merge commit carrying its subject (a merge whose branch was
+    itself merged, say) has no other commit with that subject on main, so the merges main took
+    directly (its first parents) count too, by the files they changed against main. Every other
+    merge, and any merge in git's own words ("Merge main at …", "Merge pull request …"), only
+    brings in commits that are read on their own; a correction still gives any of them a note."""
     rev = f"{previous_tag}..HEAD" if previous_tag else "HEAD"
-    log = subprocess.run(["git", "-c", "core.quotePath=false", "log", "--reverse", "--no-merges",
-                          "--name-only", "--format=%x1e%H %s", rev],
-                         check=True, capture_output=True, text=True).stdout
+    landed = set(git("rev-list", "--first-parent", "--merges", rev).split())
+    log = git("log", "--reverse", "--diff-merges=first-parent", "--name-only", "--format=%x1e%H%x1f%P%x1f%s", rev)
     fixed = corrections()
     rows = []
     for entry in log.split("\x1e")[1:]:
         line, *files = [text for text in entry.splitlines() if text]
-        sha, _, subject = line.partition(" ")
+        sha, parents, subject = line.split("\x1f", 2)
         subjects = corrected(sha, fixed)
+        merge = len(parents.split()) > 1
+        if subjects is None and merge and (sha not in landed or subject.startswith("Merge ")):
+            continue
         if subjects is None:
             # An empty commit names work kept elsewhere (the design project) or repeats the subject
             # of the commit below it; agent setup isn't the app, whatever the subject says.

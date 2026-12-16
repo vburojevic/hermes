@@ -51,6 +51,12 @@ class ReleaseNotesTests(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", subject)
         return self.git("rev-parse", "HEAD")
 
+    def merge(self, branch, subject, files=None, strategy="ort"):
+        """Merges branch into the current one as a merge commit under subject, with files (path: text)
+        changed in the merge itself, as a change made while resolving it is; returns its full hash."""
+        self.git("merge", "-q", "--no-ff", "--no-commit", "-s", strategy, branch)
+        return self.commit(subject, files)
+
     def correct(self, *lines):
         path = pathlib.Path(release_notes.CORRECTIONS)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -120,6 +126,78 @@ class ReleaseNotesTests(unittest.TestCase):
         self.correct(sha[:7])
         with self.assertRaises(SystemExit):
             release_notes.changes("start")
+
+    CONNECTING = "Connecting: chats, Bots, group chats and slash commands work fully on Hermes Agent 1.0"
+
+    def test_a_change_that_reached_main_only_as_merges_makes_one_line(self):
+        # The change was made while merging main into its branch, and that merge was merged into
+        # main under the same subject: no commit but the two merges carries it.
+        self.git("checkout", "-q", "-b", "connect")
+        self.commit("Plugins: push runs on Hermes Agent 1.0", {"Tools/push.py": "1"})
+        self.git("checkout", "-q", "main")
+        self.commit("Bots: the roster folds", {"App/Bots.swift": "1"})
+        self.git("checkout", "-q", "connect")
+        self.merge("main", self.CONNECTING, {"App/Connect.swift": "1"})
+        self.git("checkout", "-q", "main")
+        self.merge("connect", self.CONNECTING)
+        self.assertCountEqual(release_notes.changes("start"), [
+            ("Plugins", "push runs on Hermes Agent 1.0"), ("Bots", "the roster folds"),
+            ("Connecting", "chats, Bots, group chats and slash commands work fully on Hermes Agent 1.0"),
+        ])
+
+    def test_an_ordinary_merge_makes_no_line_and_its_commits_do(self):
+        self.git("checkout", "-q", "-b", "chat")
+        self.commit("Chat: replies stream in", {"App/Chat.swift": "1"})
+        self.git("checkout", "-q", "main")
+        self.commit("Talk: calls end on goodbye", {"App/Talk.swift": "1"})
+        self.git("checkout", "-q", "chat")
+        # Merges into a branch never make a line of their own, whatever their subject.
+        self.merge("main", "Chat: catch up with main", {"App/Chat.swift": "2"})
+        self.merge("main", "Merge main at abc1234")
+        self.git("checkout", "-q", "main")
+        self.merge("chat", "Merge pull request #12 from fork/chat")
+        self.git("checkout", "-q", "-b", "voice")
+        self.commit("Voice: clips play at 2x", {"App/Voice.swift": "1"})
+        self.git("checkout", "-q", "main")
+        self.merge("voice", "Merge branch 'voice': Voice")
+        self.assertCountEqual(release_notes.changes("start"), [
+            ("Chat", "replies stream in"), ("Talk", "calls end on goodbye"), ("Voice", "clips play at 2x"),
+        ])
+
+    def test_a_merge_repeating_a_commit_of_its_branch_is_listed_once(self):
+        self.git("checkout", "-q", "-b", "chat")
+        self.commit("Chat: replies stream in", {"App/Chat.swift": "1"})
+        self.git("checkout", "-q", "main")
+        self.commit("Talk: calls end on goodbye", {"App/Talk.swift": "1"})
+        self.merge("chat", "Chat: replies stream in")
+        rows = release_notes.changes("start")
+        self.assertCountEqual(rows, [("Chat", "replies stream in"), ("Talk", "calls end on goodbye")])
+        self.assertEqual(release_notes.grouped(rows).count("- **Chat:** replies stream in"), 1)
+
+    def branch_for_merge(self, name, files):
+        """A branch holding only a test change, so a merge of it is the one thing that can make a line."""
+        self.git("checkout", "-q", "-b", name)
+        self.commit("Tests: the change", files)
+        self.git("checkout", "-q", "main")
+
+    def test_merges_that_change_nothing_for_the_person_make_no_line(self):
+        self.branch_for_merge("docs", {"docs/chat.md": "1"})
+        self.merge("docs", "Docs: the chat spec")
+        self.branch_for_merge("agents", {"Tests/a.swift": "1"})
+        self.merge("agents", "Skills: agents read the charter first", {".claude/skills/a/SKILL.md": "1"},
+                   strategy="ours")
+        self.branch_for_merge("ours", {"Tests/b.swift": "1"})
+        self.merge("ours", "Chat: replies stream in", strategy="ours")
+        self.branch_for_merge("dropped", {"Tests/c.swift": "1"})
+        dropped = self.merge("dropped", "Talk: calls end on goodbye", {"App/Talk.swift": "1"})
+        self.correct(f"{dropped[:7]} -")
+        self.assertEqual(release_notes.changes("start"), [])
+
+    def test_a_correction_gives_a_merge_its_lines(self):
+        self.branch_for_merge("misc", {"Tests/a.swift": "1"})
+        sha = self.merge("misc", "Chat: misc", {"App/Chat.swift": "1"})
+        self.correct(f"{sha[:7]} Chat: replies stream in", f"{sha} Talk: calls end on goodbye")
+        self.assertEqual(release_notes.changes("start"), [("Chat", "replies stream in"), ("Talk", "calls end on goodbye")])
 
 
     CHANGELOG = (
