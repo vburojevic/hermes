@@ -96,15 +96,34 @@ class Mutations(MockCase):
         extra = self.mutate(ws, snapshot, "branch", {}, "extra", count=1)
         self.assertEqual(self.refusal(extra)[:2], (4001, "invalid_params"))
 
-    def test_only_policy_operations_must_name_the_generation(self):
-        # gateway/session_mutations.py@v1.0.0:153-158: `expected_generation` is optional, except for _POLICY.
+    def test_fenced_operations_must_name_the_generation(self):
+        # The socket refuses _POLICY without it (gateway/session_mutations.py@v1.0.3:176), the store refuses
+        # _GENERATION_REQUIRED (persistence/authority/runtime.py@v1.0.3:78, sqlite/authority/_mutation.py:56).
         ws, _sid, stored = self.chat_with_a_turn()
         snapshot = self.fences(ws, stored)
-        params = {"session_id": snapshot["session_id"], "request_id": "no-generation",
-                  "expected_revision": snapshot["revision"], "operation": "workspace", "payload": {"cwd": "~"}}
-        self.assertEqual(self.refusal(self.rpc(ws, "session.mutate", params))[:2], (4001, "invalid_params"))
-        branched = self.rpc(ws, "session.mutate", {**params, "operation": "branch", "payload": {}})
-        self.assertIn("result", branched)
+        params = {"session_id": snapshot["session_id"], "expected_revision": snapshot["revision"], "payload": {}}
+        for operation in ("model", "reasoning", "workspace", "editor_mcp", "edit_policy",
+                          "delete", "rewind", "reset", "branch", "compress"):
+            answer = self.rpc(ws, "session.mutate", {**params, "request_id": f"no-generation-{operation}",
+                                                      "operation": operation})
+            self.assertEqual(self.refusal(answer)[:2], (4001, "invalid_params"), operation)
+            self.assertNotIn("field", answer["error"]["data"], operation)
+        after = self.fences(ws, stored)
+        self.assertEqual((after["revision"], after["execution_generation"]),
+                         (snapshot["revision"], snapshot["execution_generation"]))
+
+    def test_other_operations_may_leave_the_generation_out(self):
+        # `sidebar` is in neither set, so it passes the fence; the mock then refuses it as an operation it
+        # doesn't model, by field, which the fence refusal never names.
+        ws, _sid, stored = self.chat_with_a_turn()
+        snapshot = self.fences(ws, stored)
+        answer = self.rpc(ws, "session.mutate", {"session_id": snapshot["session_id"], "request_id": "sidebar",
+                                                 "expected_revision": snapshot["revision"], "operation": "sidebar",
+                                                 "payload": {"pinned": True}})
+        self.assertEqual(self.refusal(answer)[:2], (4001, "invalid_params"))
+        self.assertEqual(answer["error"]["data"]["field"], "operation")
+        branched = self.mutate(ws, snapshot, "branch", {}, "with-generation")
+        self.assertIn("branched_session_id", branched["result"])
 
     def test_a_running_turn_refuses_with_session_busy(self):
         ws, sid, stored = self.open_chat()

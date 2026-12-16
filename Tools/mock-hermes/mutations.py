@@ -8,9 +8,12 @@ every chat runs on it). There the old one-call methods are gone
 (gateway/session_controls.py@v1.0.0:1007-1028, gateway/session_mutations.py:150-160):
 
 - the fields are `session_id`, `request_id`, `expected_revision`, `operation` and `payload`, plus an
-  optional `expected_generation` that the policy operations (`model`, `reasoning`, `workspace`,
-  `editor_mcp`, `edit_policy`) and `compress` must carry (the socket strips `profile` first), else
-  `invalid_params` (persistence/authority/runtime.py@v1.0.0 `_GENERATION_REQUIRED`);
+  `expected_generation` (the socket strips `profile` first). Two layers require the generation, each
+  refusing `invalid_params` without it: the socket for the policy operations (`model`, `reasoning`,
+  `workspace`, `editor_mcp`, `edit_policy`; gateway/session_mutations.py@v1.0.3:176 `_POLICY`), then the
+  store for `delete`, `rewind`, `reset`, `branch`, `model` and `compress`
+  (persistence/authority/runtime.py@v1.0.3 `_GENERATION_REQUIRED`, enforced in
+  persistence/sqlite/authority/_mutation.py:56). Other operations (`sidebar`, `import`…) may leave it out;
 - a stale revision or generation is refused `revision_conflict` / `stale_generation` (4001) with the fresh
   `revision` and `execution_generation` in `error.data`, so a client retries once without a re-read;
 - a running turn refuses with `session_busy`;
@@ -34,10 +37,11 @@ import uuid
 B = G = C = P = None
 
 FIELDS = {"session_id", "request_id", "expected_revision", "operation", "payload"}
-# Operations that change how the next turn runs, so they must name the generation they saw.
+# Operations that change how the next turn runs; the socket refuses them without the generation
+# (session_mutations.py `_POLICY`).
 POLICY = {"model", "reasoning", "workspace", "editor_mcp", "edit_policy"}
-# Operations that must also name the generation they saw (runtime.py `_GENERATION_REQUIRED`).
-GENERATION_REQUIRED = POLICY | {"compress"}
+# Operations the store refuses without the generation (runtime.py `_GENERATION_REQUIRED`).
+GENERATION_REQUIRED = {"delete", "rewind", "reset", "branch", "model", "compress"}
 COMPRESS_FIELDS = {"focus": str, "preview": bool, "partial": bool, "keep_last": int}
 RETIRED = ("session.branch", "session.undo", "session.close", "session.workspace.move", "session.compress")
 STATE = {"revision": {}, "results": {}, "conflicts": 0, "subscriptions": {}, "log": []}
@@ -108,7 +112,7 @@ def session_mutate(params):
                                                           "request_id")})
     if set(params) - {"profile", "expected_generation"} != FIELDS or not isinstance(params.get("payload"), dict):
         raise refuse("invalid_params")
-    if params["operation"] in GENERATION_REQUIRED and params.get("expected_generation") is None:
+    if params["operation"] in POLICY | GENERATION_REQUIRED and params.get("expected_generation") is None:
         raise refuse("invalid_params")
     sid, runtime, stored = resolve(params.get("session_id") or "")
     key = (stored, params["request_id"])
