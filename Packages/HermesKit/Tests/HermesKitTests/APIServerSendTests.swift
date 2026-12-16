@@ -15,10 +15,11 @@ struct APIServerSendTests {
     }
 
     /// Hermes answers a busy store, a retiring runtime and a chat that moved with a 503 that names
-    /// only its reason: each reads in words, as a refusal, and sending it again can help.
+    /// only its reason: each reads in words, as a refusal, and asking again can help. The first two
+    /// also refuse approvals, answers and Stop, so their words don't assume a message.
     @Test(arguments: [
-        ("storage_unavailable", "Hermes couldn't save this chat just now. Send it again in a moment."),
-        ("runtime_draining", "Hermes isn't taking new messages right now, usually because it's restarting. Send it again in a moment."),
+        ("storage_unavailable", "Hermes couldn't save this chat just now. Try again in a moment."),
+        ("runtime_draining", "Hermes isn't taking requests right now, usually because it's restarting. Try again in a moment."),
         ("chain_moved", "This chat changed while Hermes was taking your message. Send it again."),
     ])
     func retryableStoreRefusalsAreWords(code: String, words: String) {
