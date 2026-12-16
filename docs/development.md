@@ -757,16 +757,16 @@ session authority a stored chat changes through `session.mutate`, as on Hermes
 `turn_started_at`, so a running turn's clock starts from its stored message. A mutation takes
 exactly `session_id`, `request_id`, `expected_revision`, `operation` and `payload`, plus
 `expected_generation`, which the policy operations (`model`, `reasoning`, `workspace`,
-`editor_mcp`, `edit_policy`) and `compress` must carry (else 4001 `invalid_params`); `branch`
-(`through_message_id`) answers `branched_session_id`, `rewind` (`target_message_id`, a user row)
-drops that row and everything after it and moves the generation on, `workspace` (`cwd`) moves the
-chat, and `compress` (`focus`, `preview`, `partial`, `keep_last`, all optional) stores the summary
-in place, moves the generation on and answers Hermes's `summary`. A chat too short to shrink
-answers `status: "noop"` and a preview its `lines`, without a new revision. `session.compress`
-answers -32601 there, as on Hermes 1.0, and still compacts without the authority. A stale fence
-answers `revision_conflict` or `stale_generation` with the fresh `revision` and
-`execution_generation` in `data`, a running turn `session_busy`, and the same `request_id` again
-answers the first result.
+`editor_mcp`, `edit_policy`), `delete`, `rewind`, `reset`, `branch` and `compress` must carry
+(else 4001 `invalid_params`); `branch` (`through_message_id`) answers `branched_session_id`,
+`rewind` (`target_message_id`, a user row) drops that row and everything after it and moves the
+generation on, `workspace` (`cwd`) moves the chat, and `compress` (`focus`, `preview`, `partial`,
+`keep_last`, all optional) stores the summary in place, moves the generation on and answers Hermes's
+`summary`. A chat too short to shrink answers `status: "noop"` and a preview its `lines`, without a
+new revision. `session.compress` answers -32601 there, as on Hermes 1.0, and still compacts without
+the authority. A stale fence answers `revision_conflict` or `stale_generation` with the fresh
+`revision` and `execution_generation` in `data`, a running turn `session_busy`, and the same
+`request_id` again answers the first result.
 `mock.mutate.conflict {count}` makes the next mutations lose a race, to see the app's one retry.
 `session.detach` takes exactly `session_id` and `subscription_id` (and an `end_reason`) and answers
 `detached: false` for a subscription that isn't this socket's. Its tests: `python3 -I -m unittest
