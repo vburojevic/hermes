@@ -79,7 +79,8 @@ fi
 
 if [ "$dry_run" = 1 ]; then
   echo "Would copy $app"
-  echo "  and give the copy the bundle id $bundle_id (it is $source_id), signed ad hoc"
+  echo "  and give the copy the bundle id $bundle_id (it is $source_id), signed ad hoc" \
+    "without Hardened Runtime"
   echo "Would run Contents/MacOS/$executable with CFFIXED_USER_HOME=${home_dir:-<a new folder>}"
   [ ${#app_args[@]} -eq 0 ] || printf '  and the arguments:%s\n' "$(printf ' %q' "${app_args[@]}")"
   if [ "$keep_defaults" = 1 ]; then
@@ -144,6 +145,10 @@ plutil -replace CFBundleIdentifier -string "$bundle_id" "$copy/Contents/Info.pli
 
 # The new Info.plist breaks the app's seal, so sign it again ad hoc with the entitlements it had.
 # Nested code (frameworks, extensions) is signed first, so a build a team signed still loads it.
+# The signing flags stay behind: a build with Hardened Runtime has library validation, which
+# refuses ad hoc code (it has no team id), so the copy would stop in dyld before main on
+# Hermes.debug.dylib or Sparkle.framework.
+# Keeping "flags" alone keeps the runtime flag too, so neither is carried over.
 entitlements="$work/entitlements.plist"
 codesign -d --entitlements - --xml "$app" >"$entitlements" 2>/dev/null || : >"$entitlements"
 # codesign says "replacing existing signature" every time, so its words show only when it fails.
@@ -152,13 +157,13 @@ sign() {
   out="$(codesign --force --sign - "$@" 2>&1)" || { echo "$out" >&2; fail "couldn't sign the copy"; }
 }
 while IFS= read -r path; do
-  sign --preserve-metadata=identifier,entitlements,flags,runtime "$path"
+  sign --preserve-metadata=identifier,entitlements "$path"
 done < <(find "$copy/Contents" -mindepth 2 \( -name '*.framework' -o -name '*.dylib' \
   -o -name '*.appex' -o -name '*.xpc' -o -name '*.app' \) -prune -print 2>/dev/null | sort)
 if [ -s "$entitlements" ]; then
-  sign --entitlements "$entitlements" --preserve-metadata=flags,runtime "$copy"
+  sign --entitlements "$entitlements" "$copy"
 else
-  sign --preserve-metadata=flags,runtime "$copy"
+  sign "$copy"
 fi
 
 CFFIXED_USER_HOME="$home_dir" "$copy/Contents/MacOS/$executable" ${app_args[@]+"${app_args[@]}"} &

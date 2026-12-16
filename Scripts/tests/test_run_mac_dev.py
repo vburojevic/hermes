@@ -305,6 +305,25 @@ class Stubbed(unittest.TestCase):
         signed = [pathlib.Path(c["args"][-1]).name for c in self.calls("codesign") if "-d" not in c["args"]]
         self.assertEqual(signed, ["Sparkle.framework", "Hermes.app"])
 
+    def test_the_copy_leaves_hardened_runtime_behind(self):
+        # Library validation would refuse the ad hoc Sparkle.framework, and preserving "flags"
+        # alone keeps the runtime flag, so no signature carries either over.
+        framework = self.app / "Contents" / "Frameworks" / "Sparkle.framework"
+        framework.mkdir(parents=True)
+        (framework / "Sparkle").write_text("code")
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        signs = [c["args"] for c in self.calls("codesign") if "-d" not in c["args"]]
+        self.assertEqual(len(signs), 2)
+        for args in signs:
+            self.assertNotIn("--options", args)
+            self.assertNotIn("-o", args)
+            for arg in args:
+                if arg.startswith("--preserve-metadata="):
+                    kept = arg.split("=", 1)[1].split(",")
+                    self.assertNotIn("flags", kept)
+                    self.assertNotIn("runtime", kept)
+
     def test_the_apps_exit_status_comes_back_and_it_still_cleans_up(self):
         result = self.run_script("--bundle-id", RUN + "fails", env={"FAKE_APP_EXIT": "3"})
         self.assertEqual(result.returncode, 3)
@@ -434,6 +453,61 @@ class OnAMac(unittest.TestCase):
             self.assertEqual(plistlib.load(f)["CFBundleIdentifier"], SOURCE_ID)
         verify = subprocess.run(["codesign", "--verify", "--strict", str(app)], capture_output=True)
         self.assertEqual(verify.returncode, 0, "the build itself keeps its signature")
+
+
+# A Mach-O app that loads a framework from Contents/Frameworks, the way Hermes loads Sparkle.
+FRAMEWORK_C = "int answer(void) { return 42; }\n"
+LOADER_C = "int answer(void);\nint main(void) { return answer() == 42 ? 0 : 7; }\n"
+
+
+@unittest.skipUnless(sys.platform == "darwin" and shutil.which("xcrun"), "needs macOS and a compiler")
+class HardenedRuntimeOnAMac(unittest.TestCase):
+    """A build signed with Hardened Runtime has library validation, which refuses an ad hoc
+    framework. The copy is signed without it, so it loads the framework the script re-signed."""
+
+    def test_a_hardened_build_still_loads_its_framework(self):
+        root = pathlib.Path(tempfile.mkdtemp(prefix="run-mac-dev-hr."))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        tmp = root / "tmp"
+        tmp.mkdir()
+        app = make_app(root, "")
+        contents = app / "Contents"
+        framework = contents / "Frameworks" / "Answer.framework"
+        framework.mkdir(parents=True)
+        with open(framework / "Info.plist", "wb") as f:
+            plistlib.dump({"CFBundleIdentifier": "co.caffeinatedcode.answer", "CFBundleExecutable": "Answer",
+                           "CFBundlePackageType": "FMWK"}, f)
+        (root / "answer.c").write_text(FRAMEWORK_C)
+        (root / "main.c").write_text(LOADER_C)
+        build = [
+            ["xcrun", "clang", "-dynamiclib", "-o", str(framework / "Answer"), str(root / "answer.c"),
+             "-install_name", "@rpath/Answer.framework/Answer"],
+            ["xcrun", "clang", "-o", str(contents / "MacOS" / "Hermes"), str(root / "main.c"),
+             str(framework / "Answer"), "-Wl,-rpath,@executable_path/../Frameworks"],
+        ]
+        for command in build:
+            compiled = subprocess.run(command, capture_output=True, text=True)
+            if compiled.returncode != 0:
+                self.skipTest("no working C compiler: " + compiled.stderr.strip()[:200])
+        # Signed the way Xcode signs the Debug build: the framework first, then the app with the
+        # runtime flag. A team signature isn't needed: an ad hoc framework fails either way.
+        subprocess.run(["codesign", "--force", "--sign", "-", str(framework)], check=True, capture_output=True)
+        subprocess.run(["codesign", "--force", "--sign", "-", "--options", "runtime", str(app)],
+                       check=True, capture_output=True)
+        hardened = subprocess.run([str(contents / "MacOS" / "Hermes")], capture_output=True, text=True)
+        self.assertNotEqual(hardened.returncode, 0, "library validation refuses the ad hoc framework")
+        self.assertIn("Library not loaded", hardened.stderr)
+
+        bundle_id = f"co.caffeinatedcode.hermes.dev.run.hrtest-{os.getpid()}"
+        self.addCleanup(subprocess.run, ["defaults", "delete", bundle_id], capture_output=True)
+        result = subprocess.run(["bash", str(SCRIPT), "--app", str(app), "--bundle-id", bundle_id],
+                                env={**os.environ, "TMPDIR": str(tmp)}, capture_output=True, text=True,
+                                timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Library not loaded", result.stderr)
+        self.assertEqual(list(tmp.iterdir()), [], "the copy and its home are removed")
+        details = subprocess.run(["codesign", "-dv", str(app)], capture_output=True, text=True)
+        self.assertIn("runtime", details.stderr, "the build itself keeps its signature")
 
 
 if __name__ == "__main__":
