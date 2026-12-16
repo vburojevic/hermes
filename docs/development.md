@@ -1072,7 +1072,8 @@ second round, so each post leaves a newest message of its own (the row-line chec
 /api/mock/drop-sockets {}` reconnects without moving any count. Mute a Bot or a group from its
 row's menu, and turn Bot Mode off and on in Settings, to check that a muted row keeps its grey
 count and every badge returns as it was. `--quiet-world` stops the mock's own routines (the
-researcher's digest every two minutes), so a test's last message stays the newest on its row;
+researcher's digest every two minutes) and the projects' running demo turn, so a test's last message
+stays the newest on its row and `active_agents` counts only the test's own turns;
 `-HERMES_RESET_INBOX YES` starts the app's read marks and its rooms' seen marks from nothing, so
 marks kept from an earlier mock, whose rooms ran further, don't hide a fresh one's messages.
 
