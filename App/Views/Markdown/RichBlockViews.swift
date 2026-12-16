@@ -1,3 +1,4 @@
+import HermesKit
 import HermesMarkdown
 import HermesMath
 import os
@@ -22,6 +23,43 @@ struct RichBlockView: View {
     }
 }
 
+/// What each block draws, worked out once per source and text size rather than on every redraw
+/// of its reply: a stream, a Copy or Source tap or a width change redraws the block, and each
+/// redraw used to read the formula, lay out the diagram or clean the SVG again
+/// (`docs/chat.md` §3c.10). A source that can't be drawn is kept too, so it isn't tried again.
+/// On the main actor, which SwiftMath needs (it isn't thread-safe).
+@MainActor
+enum RichBlockDrawings {
+    private struct FormulaKey: Hashable {
+        let source: String
+        let fontSize: CGFloat
+    }
+
+    private struct DiagramKey: Hashable {
+        let source: String
+        let nodeFont: CGFloat
+        let labelFont: CGFloat
+    }
+
+    private static var formulas = RecentCache<FormulaKey, RenderedFormula?>(capacity: 64)
+    private static var diagrams = RecentCache<DiagramKey, DiagramDrawing?>(capacity: 32)
+    private static var pictures = RecentCache<String, SVGSanitizer.Result?>(capacity: 32)
+
+    static func formula(_ source: String, fontSize: CGFloat) -> RenderedFormula? {
+        formulas.value(for: FormulaKey(source: source, fontSize: fontSize)) { MathRenderer.render(source, fontSize: fontSize) }
+    }
+
+    static func diagram(_ source: String, nodeFont: CGFloat, labelFont: CGFloat) -> DiagramDrawing? {
+        diagrams.value(for: DiagramKey(source: source, nodeFont: nodeFont, labelFont: labelFont)) {
+            MermaidDiagram.parse(source).map { DiagramDrawing($0, nodeFont: nodeFont, labelFont: labelFont) }
+        }
+    }
+
+    static func picture(_ source: String) -> SVGSanitizer.Result? {
+        pictures.value(for: source) { SVGSanitizer.sanitize(source) }
+    }
+}
+
 // MARK: - Math
 
 private struct MathBlock: View {
@@ -32,7 +70,7 @@ private struct MathBlock: View {
     @State private var expanded = false
 
     var body: some View {
-        let formula = isSettled ? MathRenderer.render(source, fontSize: fontSize) : nil
+        let formula = isSettled ? RichBlockDrawings.formula(source, fontSize: fontSize) : nil
         RichBlockChrome(
             title: String(localized: "Math"), source: source,
             note: isSettled && formula == nil ? .failed(String(localized: "Couldn't draw this formula. Showing what Hermes wrote.")) : nil,
@@ -49,7 +87,7 @@ private struct MathBlock: View {
             }
         }
         .richExpansion(isPresented: $expanded, title: String(localized: "Math"), source: source) {
-            if let large = MathRenderer.render(source, fontSize: fontSize * 1.6) {
+            if let large = RichBlockDrawings.formula(source, fontSize: fontSize * 1.6) {
                 FormulaImage(formula: large)
             }
         }
@@ -80,7 +118,7 @@ private struct DiagramBlock: View {
     @State private var expanded = false
 
     var body: some View {
-        let drawing = isSettled ? MermaidDiagram.parse(source).map { DiagramDrawing($0, nodeFont: nodeFont, labelFont: labelFont) } : nil
+        let drawing = isSettled ? RichBlockDrawings.diagram(source, nodeFont: nodeFont, labelFont: labelFont) : nil
         RichBlockChrome(
             title: String(localized: "Diagram"), source: source,
             showsSource: drawing == nil ? nil : $showsSource,
@@ -107,6 +145,12 @@ struct DiagramDrawing {
     let layout: MermaidLayout
     let nodeFont: CGFloat
     let labelFont: CGFloat
+    /// Each node's words, measured once: the canvas draws them in these.
+    let nodeWords: [CGSize]
+    /// Each line's words, measured once, or nil for a line without any.
+    let labelWords: [CGSize?]
+    /// What VoiceOver reads: each line as "from, to", with its words.
+    let spoken: String
 
     /// The room around a node's words.
     static let padding = CGSize(width: 14, height: 8)
@@ -117,8 +161,8 @@ struct DiagramDrawing {
         self.labelFont = labelFont
         // Words wrap at about ten of their own size, so a node stays a node at every text size.
         let wrap = max(150, nodeFont * 10)
-        let nodeSizes = diagram.nodes.map { node -> CGSize in
-            let words = Self.measure(node.label, size: nodeFont, width: wrap)
+        let nodeWords = diagram.nodes.map { Self.measure($0.label, size: nodeFont, width: wrap) }
+        let nodeSizes = zip(diagram.nodes, nodeWords).map { node, words -> CGSize in
             var size = CGSize(width: words.width + Self.padding.width * 2, height: words.height + Self.padding.height * 2)
             switch node.shape {
             case .circle:
@@ -132,7 +176,10 @@ struct DiagramDrawing {
             return size
         }
         let labelSizes = diagram.edges.map { edge in edge.label.map { Self.measure($0, size: labelFont, width: wrap) } }
+        self.nodeWords = nodeWords
+        labelWords = labelSizes
         layout = MermaidLayout(diagram: diagram, nodeSizes: nodeSizes, labelSizes: labelSizes)
+        spoken = Self.spoken(diagram)
     }
 
     /// The words' size in the system font, as the canvas draws them.
@@ -149,8 +196,7 @@ struct DiagramDrawing {
         return CGSize(width: ceil(rect.width) + 2, height: ceil(rect.height))
     }
 
-    /// What VoiceOver reads: each line as "from, to", with its words.
-    var spoken: String {
+    private static func spoken(_ diagram: MermaidDiagram) -> String {
         let lines = diagram.edges.map { edge in
             let from = diagram.nodes[edge.from].label, to = diagram.nodes[edge.to].label
             return edge.label.map { "\(from) to \(to), \($0)" } ?? "\(from) to \(to)"
@@ -203,8 +249,8 @@ private struct DiagramCanvas: View {
         }
         // Words after every line, so no line runs over another line's words.
         for route in layout.routes {
-            if let label = diagram.edges[route.edge].label, let center = route.labelCenter {
-                let size = DiagramDrawing.measure(label, size: drawing.labelFont, width: max(150, drawing.nodeFont * 10))
+            if let label = diagram.edges[route.edge].label, let center = route.labelCenter,
+               let size = drawing.labelWords[route.edge] {
                 let rect = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
                 context.fill(Path(roundedRect: rect.insetBy(dx: -MermaidLayout.labelPlate, dy: -1), cornerRadius: 4, style: .continuous), with: .color(plate))
                 context.draw(Text(label).font(.system(size: drawing.labelFont)).foregroundStyle(Theme.secondaryText), in: rect)
@@ -220,7 +266,7 @@ private struct DiagramCanvas: View {
             }
             context.fill(shape, with: .color(Theme.surfaceRaised))
             context.stroke(shape, with: .color(Theme.hairline), lineWidth: 1)
-            let words = DiagramDrawing.measure(node.label, size: drawing.nodeFont, width: max(150, drawing.nodeFont * 10))
+            let words = drawing.nodeWords[index]
             let rect = CGRect(x: frame.midX - words.width / 2, y: frame.midY - words.height / 2, width: words.width, height: words.height)
             context.draw(Text(node.label).font(.system(size: drawing.nodeFont)).foregroundStyle(Theme.primaryText), in: rect)
         }
@@ -253,7 +299,7 @@ private struct SVGBlock: View {
     static let defaultSize = CGSize(width: 320, height: 160)
 
     var body: some View {
-        let picture = isSettled ? SVGSanitizer.sanitize(source) : nil
+        let picture = isSettled ? RichBlockDrawings.picture(source) : nil
         RichBlockChrome(
             title: String(localized: "SVG"), source: source,
             showsSource: picture == nil ? nil : $showsSource,

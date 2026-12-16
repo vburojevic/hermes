@@ -565,6 +565,26 @@ struct ChartBody: View {
         model.kind == .share ? !(model.parts ?? []).isEmpty : series.contains { $0.values.contains { $0 != nil } }
     }
 
+    /// What every mark reads, worked out once per redraw: each point used to count the gaps
+    /// before it and each bar to look up the called-out x again (`docs/chat.md` §3c.10).
+    private struct Facts {
+        /// The called-out x's index, if it is among the x values.
+        let callout: Int?
+        /// For each series, the segment each point belongs to: a line breaks at a gap.
+        let segments: [[String]]
+
+        init(_ model: ChartWidget, series: [ChartWidget.Series]) {
+            callout = model.callout.flatMap { callout in model.x?.values.firstIndex(of: callout.x) }
+            segments = series.indices.map { seriesIndex in
+                var gaps = 0
+                return series[seriesIndex].values.map { value in
+                    defer { if value == nil { gaps += 1 } }
+                    return "\(seriesIndex)-\(gaps)"
+                }
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let headline = model.headline {
@@ -580,7 +600,7 @@ struct ChartBody: View {
             } else if model.kind == .share {
                 share
             } else {
-                plot
+                plot(Facts(model, series: series))
                     .frame(height: context.density == .compact ? 120 : 140)
                     .accessibilityLabel(context.payload.envelope.summary ?? context.payload.title)
                     .accessibilityChartDescriptor(ChartAudioGraph(
@@ -607,7 +627,7 @@ struct ChartBody: View {
     private var isBar: Bool { model.kind == .bar || model.kind == .stacked }
 
     @ChartContentBuilder
-    private var marks: some ChartContent {
+    private func marks(_ facts: Facts) -> some ChartContent {
         if let baseline = model.baseline, !isBar {
             RectangleMark(yStart: .value("From", baseline.from), yEnd: .value("To", baseline.to))
                 .foregroundStyle(Theme.controlFill)
@@ -620,18 +640,18 @@ struct ChartBody: View {
                 if let value {
                     if isBar {
                         BarMark(x: .value("x", label(index)), y: .value(series.label, value))
-                            .foregroundStyle(barColor(index: index, series: seriesIndex, state: series.state))
+                            .foregroundStyle(barColor(index: index, series: seriesIndex, state: series.state, callout: facts.callout))
                             .cornerRadius(3)
                             .annotation(position: .top, spacing: 3) {
                                 // Bars have no y axis: the called-out bar carries its value (`chart.md`, callout).
-                                if seriesIndex == 0, let callout = model.callout, xValues.firstIndex(of: callout.x) == index {
+                                if seriesIndex == 0, let callout = model.callout, facts.callout == index {
                                     Text(callout.label ?? formatter.string(yQuantity(value)))
                                         .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                         .foregroundStyle(Theme.primaryText)
                                 }
                             }
                     } else {
-                        let segment = segmentID(series: seriesIndex, index: index, values: series.values)
+                        let segment = facts.segments[seriesIndex][index]
                         if model.kind == .area {
                             AreaMark(x: .value("x", index), y: .value(series.label, value), series: .value("segment", segment))
                                 .foregroundStyle(lineColor(seriesIndex, state: series.state).opacity(0.18))
@@ -655,7 +675,7 @@ struct ChartBody: View {
                     }
                 }
         }
-        if let callout = model.callout, let index = xValues.firstIndex(of: callout.x), !isBar,
+        if let callout = model.callout, let index = facts.callout, !isBar,
            let value = (series.first { $0.id == callout.series } ?? series.first)?.values[safe: index] ?? nil {
             PointMark(x: .value("x", index), y: .value("y", value))
                 .foregroundStyle(Theme.ink)
@@ -682,21 +702,21 @@ struct ChartBody: View {
     }
 
     @ViewBuilder
-    private var plot: some View {
+    private func plot(_ facts: Facts) -> some View {
         if isBar {
-            Chart { marks }
+            Chart { marks(facts) }
                 .chartYAxis(.hidden)
                 .chartXAxis {
                     AxisMarks { value in
                         AxisValueLabel {
                             let text = value.as(String.self) ?? ""
-                            Text(text).font(.system(size: 10, weight: text == calloutLabel ? .semibold : .regular))
+                            Text(text).font(.system(size: 10, weight: text == facts.callout.map(label) ? .semibold : .regular))
                         }
                     }
                 }
                 .chartXSelection(value: Binding(get: { selected.map(label) }, set: { selected = $0.flatMap(index(ofLabel:)) }))
         } else {
-            Chart { marks }
+            Chart { marks(facts) }
                 .chartXScale(domain: 0...max(xValues.count - 1, 1))
                 .chartYScale(domain: yDomain)
                 .chartYAxis {
@@ -760,14 +780,10 @@ struct ChartBody: View {
             .background(Theme.ink, in: Capsule())
     }
 
-    private var calloutLabel: String? {
-        model.callout.flatMap { callout in xValues.firstIndex(of: callout.x).map(label) }
-    }
-
-    private func barColor(index: Int, series: Int, state: ChartWidget.Series.State?) -> Color {
+    private func barColor(index: Int, series: Int, state: ChartWidget.Series.State?, callout: Int?) -> Color {
         if model.kind == .stacked { return lineColor(series, state: state) }
         if let state, state == .warning || state == .critical { return state == .critical ? Theme.danger : Theme.warning }
-        let isCallout = model.callout.map { xValues.firstIndex(of: $0.x) == index } ?? (index == xValues.count - 1)
+        let isCallout = model.callout.map { _ in callout == index } ?? (index == xValues.count - 1)
         return isCallout ? Theme.ink : Theme.secondaryText.opacity(0.55)
     }
 
@@ -777,12 +793,6 @@ struct ChartBody: View {
         case .warning?: return Theme.warning
         default: return [Theme.ink, Theme.secondaryText, Theme.tertiaryText][min(index, 2)]
         }
-    }
-
-    /// A line breaks at a gap (no reading), never bridging it: each run of values is its own segment.
-    private func segmentID(series: Int, index: Int, values: [Double?]) -> String {
-        let gaps = values.prefix(index).filter { $0 == nil }.count
-        return "\(series)-\(gaps)"
     }
 
     private var yDomain: ClosedRange<Double> {
@@ -855,34 +865,81 @@ struct CalendarBody: View {
 
     @Environment(\.widgetFormatter) private var formatter
 
-    private var calendar: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.locale = formatter.locale
-        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
-        switch model.weekStart {
-        case .monday: calendar.firstWeekday = 2
-        case .sunday: calendar.firstWeekday = 1
-        case .locale: calendar.firstWeekday = Calendar.current.firstWeekday
+    /// The card's calendar, days, weeks and marks, worked out once: the grid used to make a
+    /// calendar and the marks' table again for each of its cells, on every redraw
+    /// (`docs/chat.md` §3c.10).
+    private struct Layout {
+        let calendar: Calendar
+        let marks: [String: CalendarWidget.Mark]
+        let days: [Date]
+        let weeks: [[Date?]]
+        /// Each day's "YYYY-MM-DD", the key its mark has.
+        let keys: [Date: String]
+        let weekdaySymbols: [String]
+
+        init(_ model: CalendarWidget, locale: Locale, localeFirstWeekday: Int) {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.locale = locale
+            calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+            switch model.weekStart {
+            case .monday: calendar.firstWeekday = 2
+            case .sunday: calendar.firstWeekday = 1
+            case .locale: calendar.firstWeekday = localeFirstWeekday
+            }
+            self.calendar = calendar
+            marks = Dictionary(model.marks.map { ($0.date, $0) }, uniquingKeysWith: { first, _ in first })
+            var days: [Date] = []
+            if let start = Self.date(model.start, calendar), let end = Self.date(model.end, calendar), start <= end {
+                var day = start
+                while day <= end, days.count < 400 {
+                    days.append(day)
+                    day = calendar.date(byAdding: .day, value: 1, to: day) ?? end.addingTimeInterval(1)
+                }
+            }
+            self.days = days
+            keys = Dictionary(days.map { ($0, Self.isoDate($0, calendar)) }, uniquingKeysWith: { first, _ in first })
+            if let first = days.first {
+                let lead = (calendar.component(.weekday, from: first) - calendar.firstWeekday + 7) % 7
+                let cells: [Date?] = Array(repeating: nil, count: lead) + days.map { Optional($0) }
+                weeks = stride(from: 0, to: cells.count, by: 7).map { start in
+                    let week = Array(cells[start..<min(start + 7, cells.count)])
+                    return week + Array(repeating: nil, count: 7 - week.count)
+                }
+            } else {
+                weeks = []
+            }
+            let symbols = calendar.veryShortStandaloneWeekdaySymbols
+            let firstSymbol = calendar.firstWeekday - 1
+            weekdaySymbols = Array(symbols[firstSymbol...] + symbols[..<firstSymbol])
         }
-        return calendar
+
+        func isoDate(_ date: Date) -> String {
+            keys[date] ?? Self.isoDate(date, calendar)
+        }
+
+        private static func date(_ raw: String, _ calendar: Calendar) -> Date? {
+            JSONSchemaValidator.parseDate(raw).flatMap { calendar.date(from: $0) }
+        }
+
+        private static func isoDate(_ date: Date, _ calendar: Calendar) -> String {
+            let parts = calendar.dateComponents([.year, .month, .day], from: date)
+            return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+        }
     }
 
-    private var marks: [String: CalendarWidget.Mark] {
-        Dictionary(model.marks.map { ($0.date, $0) }, uniquingKeysWith: { first, _ in first })
+    private struct LayoutKey: Hashable {
+        let model: CalendarWidget
+        let locale: Locale
+        let localeFirstWeekday: Int
     }
 
-    private var days: [Date] {
-        guard let start = date(model.start), let end = date(model.end), start <= end else { return [] }
-        var days: [Date] = []
-        var day = start
-        while day <= end, days.count < 400 {
-            days.append(day)
-            day = calendar.date(byAdding: .day, value: 1, to: day) ?? end.addingTimeInterval(1)
-        }
-        return days
-    }
+    private static var layouts = RecentCache<LayoutKey, Layout>(capacity: 16)
 
     var body: some View {
+        let first = Calendar.current.firstWeekday
+        let layout = Self.layouts.value(for: LayoutKey(model: model, locale: formatter.locale, localeFirstWeekday: first)) {
+            Layout(model, locale: formatter.locale, localeFirstWeekday: first)
+        }
         VStack(alignment: .leading, spacing: 10) {
             if let streak = model.streak {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -899,41 +956,26 @@ struct CalendarBody: View {
             if model.marks.isEmpty {
                 WidgetEmpty(context: context, fallback: String(localized: "Nothing marked yet."))
             } else if model.style == .intensity {
-                intensity
+                intensity(layout)
             } else {
-                grid
+                grid(layout)
             }
-            legend
+            legend(layout)
         }
     }
 
-    private var weekdaySymbols: [String] {
-        let symbols = calendar.veryShortStandaloneWeekdaySymbols
-        let first = calendar.firstWeekday - 1
-        return Array(symbols[first...] + symbols[..<first])
-    }
-
-    private var weeks: [[Date?]] {
-        guard let first = days.first else { return [] }
-        let lead = (calendar.component(.weekday, from: first) - calendar.firstWeekday + 7) % 7
-        let cells: [Date?] = Array(repeating: nil, count: lead) + days.map { Optional($0) }
-        return stride(from: 0, to: cells.count, by: 7).map { start in
-            let week = Array(cells[start..<min(start + 7, cells.count)])
-            return week + Array(repeating: nil, count: 7 - week.count)
-        }
-    }
-
-    private var grid: some View {
-        Grid(horizontalSpacing: 4, verticalSpacing: 4) {
+    private func grid(_ layout: Layout) -> some View {
+        let today = layout.isoDate(.now)
+        return Grid(horizontalSpacing: 4, verticalSpacing: 4) {
             GridRow {
-                ForEach(Array(weekdaySymbols.enumerated()), id: \.offset) { _, symbol in
+                ForEach(Array(layout.weekdaySymbols.enumerated()), id: \.offset) { _, symbol in
                     Text(symbol).font(WidgetFont.caption).foregroundStyle(Theme.secondaryText).frame(maxWidth: .infinity)
                 }
             }
-            ForEach(Array(weeks.enumerated()), id: \.offset) { _, week in
+            ForEach(Array(layout.weeks.enumerated()), id: \.offset) { _, week in
                 GridRow {
                     ForEach(Array(week.enumerated()), id: \.offset) { _, day in
-                        if let day { cell(day) } else { Color.clear.frame(height: 30) }
+                        if let day { cell(day, layout: layout, today: today) } else { Color.clear.frame(height: 30) }
                     }
                 }
             }
@@ -942,13 +984,13 @@ struct CalendarBody: View {
     }
 
     @ViewBuilder
-    private func cell(_ day: Date) -> some View {
-        let key = isoDate(day)
-        let mark = marks[key]
-        let isToday = key == isoDate(.now)
+    private func cell(_ day: Date, layout: Layout, today: String) -> some View {
+        let key = layout.isoDate(day)
+        let mark = layout.marks[key]
+        let isToday = key == today
         if model.view == .month || model.style == .dot {
             VStack(spacing: 2) {
-                Text("\(calendar.component(.day, from: day))")
+                Text("\(layout.calendar.component(.day, from: day))")
                     .font(WidgetFont.label.monospacedDigit())
                     .foregroundStyle(isToday ? Theme.inkForeground : Theme.primaryText)
                     .frame(width: 26, height: 26)
@@ -957,7 +999,7 @@ struct CalendarBody: View {
             }
             .frame(maxWidth: .infinity, minHeight: 34)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(spoken(day, mark))
+            .accessibilityLabel(spoken(day, mark, calendar: layout.calendar))
         } else {
             // `Numbers.calendar`: done days filled grey with a tick, a missed one outlined with a
             // dash, today in a bold ink outline, days to come faint.
@@ -978,16 +1020,16 @@ struct CalendarBody: View {
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(spoken(day, mark))
+            .accessibilityLabel(spoken(day, mark, calendar: layout.calendar))
         }
     }
 
-    private var intensity: some View {
+    private func intensity(_ layout: Layout) -> some View {
         HStack(alignment: .top, spacing: 3) {
-            ForEach(Array(weeks.enumerated()), id: \.offset) { _, week in
+            ForEach(Array(layout.weeks.enumerated()), id: \.offset) { _, week in
                 VStack(spacing: 3) {
                     ForEach(Array(week.enumerated()), id: \.offset) { _, day in
-                        let mark = day.flatMap { marks[isoDate($0)] }
+                        let mark = day.flatMap { layout.marks[layout.isoDate($0)] }
                         RoundedRectangle(cornerRadius: 2)
                             .fill(day == nil ? .clear : intensityColor(mark?.level ?? (mark?.status == .done ? 1 : 0)))
                             .frame(width: 10, height: 10)
@@ -1002,7 +1044,7 @@ struct CalendarBody: View {
     }
 
     @ViewBuilder
-    private var legend: some View {
+    private func legend(_ layout: Layout) -> some View {
         let labels = Array(Set(model.marks.compactMap(\.label))).sorted()
         if model.style == .intensity {
             HStack(spacing: 4) {
@@ -1017,7 +1059,7 @@ struct CalendarBody: View {
             HStack(spacing: 10) {
                 ForEach(labels, id: \.self) { label in
                     HStack(spacing: 4) {
-                        Circle().fill(marks.values.first { $0.label == label }.map(markColor) ?? Theme.ink).frame(width: 5, height: 5)
+                        Circle().fill(layout.marks.values.first { $0.label == label }.map(markColor) ?? Theme.ink).frame(width: 5, height: 5)
                         Text(label).font(WidgetFont.caption).foregroundStyle(Theme.secondaryText)
                     }
                 }
@@ -1039,7 +1081,7 @@ struct CalendarBody: View {
         level <= 0 ? Theme.controlFill : Theme.ink.opacity(0.25 + 0.75 * min(level, 1))
     }
 
-    private func spoken(_ day: Date, _ mark: CalendarWidget.Mark?) -> String {
+    private func spoken(_ day: Date, _ mark: CalendarWidget.Mark?, calendar: Calendar) -> String {
         let date = day.formatted(Date.FormatStyle(locale: formatter.locale, timeZone: calendar.timeZone).weekday(.wide).day().month(.wide))
         guard let mark else { return date }
         let status = switch mark.status {
@@ -1048,15 +1090,6 @@ struct CalendarBody: View {
         case .missed: String(localized: "missed")
         }
         return [date, mark.label ?? status, mark.note].compactMap { $0 }.joined(separator: ", ")
-    }
-
-    private func date(_ raw: String) -> Date? {
-        JSONSchemaValidator.parseDate(raw).flatMap { calendar.date(from: $0) }
-    }
-
-    private func isoDate(_ date: Date) -> String {
-        let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
     }
 }
 

@@ -1744,7 +1744,17 @@ private extension PassWidget.Code.Format {
 
 /// The scannable code, drawn on this device by Core Image; its value is never read aloud.
 enum PassCode {
+    /// One context for every code: making one is costly, and the card used to make one each time
+    /// it was drawn, on every scroll (`docs/chat.md` §3c.10).
+    private static let context = CIContext()
+    /// The codes drawn lately, so a card scrolling past draws its code once.
+    private static var drawn = RecentCache<PassWidget.Code, CGImage?>(capacity: 16)
+
     static func image(_ code: PassWidget.Code) -> CGImage? {
+        drawn.value(for: code) { draw(code) }
+    }
+
+    private static func draw(_ code: PassWidget.Code) -> CGImage? {
         let data = Data(code.value.utf8)
         let output: CIImage?
         switch code.format {
@@ -1769,7 +1779,7 @@ enum PassCode {
         }
         guard let output else { return nil }
         let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
-        return CIContext().createCGImage(scaled, from: scaled.extent)
+        return context.createCGImage(scaled, from: scaled.extent)
     }
 }
 

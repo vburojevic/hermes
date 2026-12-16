@@ -162,10 +162,13 @@ struct GroupChatScreen: View {
                     .frame(maxWidth: .infinity)
                     .padding(.top, 80)
                 }
+                // Worked out once, not once per message (`docs/chat.md` §3c.10).
+                let fresh = newSeqs
+                let dividerRowID = fresh.first.map { "e\($0)" }
                 ForEach(chat.shownItems) { item in
                     VStack(alignment: .leading, spacing: 18) {
                         if item.id == dividerRowID {
-                            NewMessagesDivider(count: newCount)
+                            NewMessagesDivider(count: fresh.count)
                                 .transition(.opacity.animation(.easeOut(duration: 0.3)))
                         }
                         row(item)
@@ -276,12 +279,6 @@ struct GroupChatScreen: View {
             return seq
         }
     }
-
-    private var dividerRowID: String? {
-        newSeqs.first.map { "e\($0)" }
-    }
-
-    private var newCount: Int { newSeqs.count }
 
     /// A mention first, then what's new below, then the room at work; else the arrow.
     private var pill: JumpPill {

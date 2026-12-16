@@ -282,8 +282,37 @@ struct InboxTimeText: View {
         var zoned = calendar
         zoned.timeZone = timeZone
         return TimelineView(InboxTimeSchedule(date: date, calendar: zoned)) { context in
-            label(InboxTime(date, now: context.date, calendar: zoned), timeZone: timeZone)
+            label(Self.time(of: date, now: context.date, calendar: zoned), timeZone: timeZone)
         }
+    }
+
+    // Every row asks for its time and its words on each redraw of the list (a switch, a scroll,
+    // an unread count), and working them out was most of a row's time: both are kept, by what
+    // decides them (`docs/inbox.md` §2). The schedule only ever passes its own moments as `now`,
+    // so the same row in the same minute asks with the same key.
+    private struct TimeKey: Hashable {
+        let date: Date
+        let now: Date
+        let calendar: Calendar.Identifier
+        let timeZone: String
+    }
+
+    // The hour cycle is the system's 12- or 24-hour setting, which the locale's identifier
+    // doesn't carry: without it, switching that setting would keep showing the old clock times.
+    private struct WordsKey: Hashable {
+        let time: InboxTime
+        let timeZone: String
+        let locale: String
+        let hourCycle: Locale.HourCycle
+    }
+
+    private static var times = RecentCache<TimeKey, InboxTime>(capacity: 512)
+    private static var wordsKept = RecentCache<WordsKey, String>(capacity: 512)
+    private static var spokenKept = RecentCache<WordsKey, String>(capacity: 512)
+
+    static func time(of date: Date, now: Date = .now, calendar: Calendar = .autoupdatingCurrent) -> InboxTime {
+        let key = TimeKey(date: date, now: now, calendar: calendar.identifier, timeZone: calendar.timeZone.identifier)
+        return times.value(for: key) { InboxTime(date, now: now, calendar: calendar) }
     }
 
     private func label(_ time: InboxTime, timeZone: TimeZone) -> some View {
@@ -296,6 +325,15 @@ struct InboxTimeText: View {
     }
 
     static func words(_ time: InboxTime, timeZone: TimeZone = .autoupdatingCurrent) -> String {
+        wordsKept.value(for: wordsKey(time, timeZone: timeZone)) { formatted(time, timeZone: timeZone) }
+    }
+
+    private static func wordsKey(_ time: InboxTime, timeZone: TimeZone) -> WordsKey {
+        let locale = Locale.current
+        return WordsKey(time: time, timeZone: timeZone.identifier, locale: locale.identifier, hourCycle: locale.hourCycle)
+    }
+
+    private static func formatted(_ time: InboxTime, timeZone: TimeZone) -> String {
         switch time {
         case .now: String(localized: "now")
         case .minutes(let minutes): String(localized: "\(minutes) min")
@@ -319,12 +357,16 @@ struct InboxTimeText: View {
         }
     }
 
-    /// Spoken: "14:21", "yesterday".
+    /// Spoken: "14:21", "yesterday". Every row's label carries it, read by VoiceOver, Speak Screen,
+    /// Hover Text and Full Keyboard Access alike, so it's kept like the words shown.
     static func spoken(_ date: Date) -> String {
-        switch InboxTime(date) {
-        case .now: String(localized: "now")
-        case .minutes(let minutes): String(localized: "\(SpokenTime.minutes(minutes)) ago")
-        default: words(InboxTime(date))
+        let time = InboxTime(date)
+        return spokenKept.value(for: wordsKey(time, timeZone: .autoupdatingCurrent)) {
+            switch time {
+            case .now: String(localized: "now")
+            case .minutes(let minutes): String(localized: "\(SpokenTime.minutes(minutes)) ago")
+            default: words(time)
+            }
         }
     }
 }

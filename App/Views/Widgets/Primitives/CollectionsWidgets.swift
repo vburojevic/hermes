@@ -944,8 +944,17 @@ struct DiffBody: View {
         return parts.joined(separator: ", ")
     }
 
+    private struct TextKey: Hashable {
+        let before: String
+        let after: String
+    }
+
+    /// The word diffs worked out lately: comparing two passages word by word takes milliseconds,
+    /// so a card scrolling past compares its texts once (`docs/chat.md` §3c.10).
+    private static var diffs = RecentCache<TextKey, [WordDiff.Segment]>(capacity: 16)
+
     private func textDiff(_ text: DiffWidget.Text) -> some View {
-        let segments = WordDiff.diff(text.before, text.after)
+        let segments = Self.diffs.value(for: TextKey(before: text.before, after: text.after)) { WordDiff.diff(text.before, text.after) }
         var attributed = AttributedString()
         for segment in segments {
             var part = AttributedString(segment.text)
