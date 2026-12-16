@@ -262,8 +262,9 @@ the Debug build ("Hermes Dev") with these arguments (Edit Scheme → Arguments):
 -HERMES_BOOTSTRAP_BACKEND http://127.0.0.1:19119
 ```
 
-On the Mac, start Hermes Dev from Terminal with `CFFIXED_USER_HOME` set to a new empty folder, so
-the run keeps its data and settings apart from the Hermes Dev you already use
+On the Mac, start Hermes Dev from Terminal with `Scripts/run-mac-dev.sh` and these arguments: it
+runs the build in `build/DerivedData-mac`, or the one `--app` names, and keeps its data and
+settings apart from the Hermes Dev you already use
 ([how](docs/development.md#before-and-after-screenshots)). Simulator builds need no signing; for
 your own devices, set your team in `project.yml` ([docs/development.md](docs/development.md#build)).
 
