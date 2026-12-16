@@ -186,8 +186,10 @@ NETWORK = {"kbps": 0, "busy": 0}  # --bandwidth: a phone on Wi-Fi or Tailscale, 
 # --token-flush: how long the chat list waits on a reply that's running (`token_flush_wait`).
 TOKEN_FLUSH = {"seconds": 0.0}
 # --skills-500: `/v1/skills` fails as Hermes older than 0.23.6 can (its skill scan raising), with the
-# gateway's own envelope. SKILLS_SOURCE: backend.py's skills.py lists them when it runs alongside.
+# gateway's own envelope. --skills-empty: it lists none, as a Hermes with no skills installed does.
+# SKILLS_SOURCE: backend.py's skills.py lists them when it runs alongside (its own switch empties them).
 SKILLS_FAIL = {"on": False}
+SKILLS_EMPTY = {"on": False}
 SKILLS_SOURCE = []
 
 
@@ -1479,7 +1481,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/skills":
             if SKILLS_FAIL["on"]:
                 return self.send_json(500, {"error": {"message": "Failed to enumerate skills", "type": "server_error"}})
-            return self.send_json(200, {"object": "list", "data": SKILLS_SOURCE[0]() if SKILLS_SOURCE else SKILLS})
+            if SKILLS_SOURCE:
+                return self.send_json(200, {"object": "list", "data": SKILLS_SOURCE[0]()})
+            return self.send_json(200, {"object": "list", "data": [] if SKILLS_EMPTY["on"] else SKILLS})
         if path == "/v1/toolsets":
             return self.send_json(200, {"object": "list", "platform": "api_server", "data": TOOLSETS})
         if path == "/api/sessions":
@@ -1998,8 +2002,11 @@ def main():
                              "token barrier does (token_flush_wait; Hermes: 5)")
     parser.add_argument("--skills-500", action="store_true",
                         help="GET /v1/skills fails with 500 (Failed to enumerate skills), as some Hermes before 0.23.6 does")
+    parser.add_argument("--skills-empty", action="store_true",
+                        help="GET /v1/skills lists no skills, as a Hermes with none installed does")
     args = parser.parse_args()
     SKILLS_FAIL["on"] = args.skills_500
+    SKILLS_EMPTY["on"] = args.skills_empty
     if args.starve:
         STARVE.start(float("inf"), gap=STARVE.parse_gap(args.starve))
     TOKEN_FLUSH["seconds"] = args.token_flush

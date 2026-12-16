@@ -402,9 +402,13 @@ Skills (`Tools/mock-hermes/skills.py`, `docs/bots-groups-skills.md` §3): the ba
 `PUT /api/skills/toggle`; the gateway's `/v1/skills` lists the default profile's skills that are
 on. `--skills-500` (backend.py with `--gateway-port`, or server.py) makes `/v1/skills` answer 500,
 as a Hermes older than 0.23.6 can; without Bot Mode that's the Link Bot Mode notice, with it the
-list still loads. `POST /api/mock/skills/toggle-fails {"on": true}` makes each toggle answer 500,
-so a switch goes back and shows its banner. `POST /api/mock/skills/reset` puts the seeded skills
-back and lets toggles save again.
+list still loads. `--skills-empty` (backend.py, or server.py) starts with no skills installed:
+`/api/skills` lists none for any profile, nor does `/v1/skills`, so Skills shows its empty state;
+without Bot Mode linked (no `-HERMES_BOOTSTRAP_BACKEND`) the Bot Mode setup row sits under it.
+`POST /api/mock/skills/empty {"on": true}` empties both lists while the backend runs and
+`{"on": false}` brings them back. `POST /api/mock/skills/toggle-fails {"on": true}` makes each
+toggle answer 500, so a switch goes back and shows its banner. `POST /api/mock/skills/reset` puts
+the seeded skills back, lets toggles save again and ends an empty list.
 
 Onboarding (`Tools/mock-hermes/onboarding.py`): `setup.status`, `model.options`,
 `model.save_key` and `free_tier.provision`. `--no-model` starts the backend with no model

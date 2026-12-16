@@ -1,18 +1,24 @@
 """Skills on the backend (`docs/bots-groups-skills.md` §3): `GET /api/skills` lists every skill with
 whether it's on, `PUT /api/skills/toggle` turns one on or off per profile, the gateway's `/v1/skills`
-lists the ones that are on, `--skills-500` fails it with Hermes's envelope, and `skills.manage`
+lists the ones that are on, `--skills-500` fails it with Hermes's envelope, `--skills-empty` (on
+backend.py and on server.py alone) and `POST /api/mock/skills/empty` list none, and `skills.manage`
 answers an action it doesn't know with 4017.
 
     python3 -I -m unittest discover -s Tools/mock-hermes/tests -p test_skills.py
 """
 
 import json
+import os
+import subprocess
+import sys
 import unittest
 import urllib.error
 import urllib.request
 
-from test_audio import Socket
-from test_sending import TOKEN, MockCase
+from test_audio import Socket, free_port
+from test_sending import KEY, TOKEN, MockCase, wait_for
+
+SERVER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server.py")
 
 
 class BackendSkills(MockCase):
@@ -80,6 +86,15 @@ class BackendSkills(MockCase):
             self.assertEqual(caught.exception.code, 401)
             self.assertEqual(json.loads(caught.exception.read()), {"detail": "Unauthorized"})
 
+    def test_empty_switch_empties_both_lists_and_reset_brings_them_back(self):
+        self.assertEqual(self.call("POST", "/api/mock/skills/empty", {"on": True}), (200, {"ok": True, "on": True}))
+        self.assertEqual(self.skills(), [])
+        self.assertEqual(self.skills("ops"), [])
+        self.assertEqual(self.call("GET", "/v1/skills", port=self.gateway), (200, {"object": "list", "data": []}))
+        self.assertEqual(self.call("POST", "/api/mock/skills/reset", {})[0], 200)
+        self.assertGreater(len(self.skills()), 0)
+        self.assertGreater(len(self.call("GET", "/v1/skills", port=self.gateway)[1]["data"]), 0)
+
     def test_skills_manage_unknown_action_is_4017(self):
         ws = Socket(self.port, f"/api/ws?token={TOKEN}")
         self.addCleanup(ws.close)
@@ -104,6 +119,49 @@ class GatewaySkills500(MockCase):
         status, body = self.call("GET", "/api/skills")
         self.assertEqual(status, 200)
         self.assertGreater(len(body), 0)
+
+
+class BackendSkillsEmpty(MockCase):
+    """`--skills-empty` with the gateway alongside: Bot Mode's list and the gateway's are both empty."""
+    flags = ("--skills-empty",)
+
+    def test_api_skills_is_an_empty_list_for_every_profile(self):
+        for path in ("/api/skills", "/api/skills?profile=default", "/api/skills?profile=ops"):
+            self.assertEqual(self.call("GET", path), (200, []), path)
+
+    def test_v1_skills_is_an_empty_list_envelope(self):
+        self.assertEqual(self.call("GET", "/v1/skills", port=self.gateway), (200, {"object": "list", "data": []}))
+
+    def test_the_switch_brings_the_skills_back_while_it_runs(self):
+        self.addCleanup(self.call, "POST", "/api/mock/skills/empty", {"on": True})
+        self.assertEqual(self.call("POST", "/api/mock/skills/empty", {"on": False}), (200, {"ok": True, "on": False}))
+        self.assertIn("arxiv", {row["name"] for row in self.call("GET", "/api/skills")[1]})
+        self.assertIn("arxiv", {row["name"] for row in self.call("GET", "/v1/skills", port=self.gateway)[1]["data"]})
+
+
+class GatewayOnlySkills(unittest.TestCase):
+    """server.py on its own, as a gateway without Bot Mode: its built-in list, or none with `--skills-empty`."""
+
+    def start(self, *flags):
+        port = free_port()
+        server = subprocess.Popen([sys.executable, "-I", SERVER, "--port", str(port), "--key", KEY, *flags],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(server.wait, timeout=10)
+        self.addCleanup(server.terminate)
+        wait_for(f"http://127.0.0.1:{port}/health", server)
+        request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/skills")
+        request.add_header("Authorization", f"Bearer {KEY}")
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return response.status, json.loads(response.read())
+
+    def test_lists_its_skills_by_default(self):
+        status, body = self.start()
+        self.assertEqual(status, 200)
+        self.assertEqual(body["object"], "list")
+        self.assertGreater(len(body["data"]), 0)
+
+    def test_skills_empty_lists_none(self):
+        self.assertEqual(self.start("--skills-empty"), (200, {"object": "list", "data": []}))
 
 
 if __name__ == "__main__":

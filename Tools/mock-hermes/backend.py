@@ -4665,6 +4665,9 @@ def main():
     parser.add_argument("--skills-500", action="store_true",
                         help="with --gateway-port: the gateway's GET /v1/skills fails with 500, as some Hermes "
                              "before 0.23.6 does; /api/skills here still lists them (skills.py)")
+    parser.add_argument("--skills-empty", action="store_true",
+                        help="no skills installed: /api/skills lists none for every profile, and with --gateway-port "
+                             "neither does the gateway's /v1/skills (skills.py)")
     parser.add_argument("--bandwidth", type=int, default=0, metavar="KBPS",
                         help="answer HTTP like a phone over the network at this many kbit/s (0: localhost speed)")
     parser.add_argument("--long-chat", action="store_true", help="seed 'Homelab rebuild', a chat as big as a long real one, and the chats "
@@ -4940,6 +4943,7 @@ def main():
     _skills.install(globals(), gateway if args.gateway_port else None)
     if args.skills_500 and args.gateway_port:
         gateway.SKILLS_FAIL["on"] = True
+    _skills.EMPTY["on"] = args.skills_empty
     # Passwords (docs/web.md §3): the vault.* methods on the socket.
     _spec = _util.spec_from_file_location("mock_vault", _pathlib.Path(__file__).resolve().parent / "vault.py")
     _vault = _util.module_from_spec(_spec)
