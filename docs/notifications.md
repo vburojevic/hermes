@@ -789,12 +789,12 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
   - While you're away: Replies (on, turns over 30 s), Scheduled tasks (All / Failures Only / Off;
     default All), Bots and group chats (All / Mentions / Off; default Mentions).
   - Lock Screen (iPhone and iPad): Show Message Text (on), Live Activity (on) and Board work (on,
-    dimmed while Live Activity is off, §4.3). The footer
-    explains Show Previews' When Unlocked and ends in the Notification Settings link (ink), which
-    opens Hermes's page in iOS Settings. "When Unlocked" is left to iOS's Show Previews. The words
-    fit the device (`LockScreenWording`): iPad says iPad and leaves out the Dynamic Island, and the
-    footer names Face ID or Touch ID only on a device that unlocks with it (hardware with no face
-    or finger enrolled doesn't count), otherwise the text waits until the device is unlocked.
+    dimmed while Live Activity is off, §4.3). The footer explains Show Previews' When Unlocked and
+    ends in the Notification Settings link (ink), which opens Hermes's page in iOS Settings. "When
+    Unlocked" is left to iOS's Show Previews. The words fit the device (`LockScreenWording`): iPad
+    says iPad and leaves out the Dynamic Island, and the footer names Face ID or Touch ID only on a
+    device that unlocks with it (hardware with no face or finger enrolled doesn't count), otherwise
+    the text waits until the device is unlocked.
   - App Icon Badge (Dock Badge on the Mac): a menu, Unread Chats or Needs You, with a footer that
     says what each counts.
   - Gateways: each gateway's state ("Push on", "Needs the Hermes app plugin…" with Set Up…, "Needs
@@ -880,11 +880,12 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
 - iOS targets embedded in the app (`project.yml`): `HermesNotificationService` (opens notices, the
   communication intent), `HermesNotificationContent` for the `APPROVAL`, `APPROVAL_APP`, `QUESTION`
   and `CARD` categories and their slots (`notificationExpanded`: the command, Hermes's description
-  of the risk, why it's answered in Hermes, how long is left; a question; a card's question), and `HermesWidgets` for the Live Activity.
+  of the risk, why it's answered in Hermes, how long is left; a question; a card's question), and
+  `HermesWidgets` for the Live Activity.
 - Categories are registered at launch and whenever the gateways change (`NotificationCatalog`):
   `APPROVAL`, `APPROVAL_APP`, `QUESTION`, `REPLY`, `MESSAGE`, `TASK`, `OPEN`, `PASSWORD`, `MEMORY`,
-  `CARD` and `BOARD`, each also once per gateway slot. A question's choices change per request: the payload
-  carries them and the content extension sets them as the expanded notification's actions
+  `CARD` and `BOARD`, each also once per gateway slot. A question's choices change per request: the
+  payload carries them and the content extension sets them as the expanded notification's actions
   (`extensionContext.notificationActions`).
 - Mac: the same categories, without hidden-preview text. A local question with choices gets its own
   category (`QUESTION.local.<id>`). Banners show the first action and an Options menu

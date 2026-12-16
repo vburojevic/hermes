@@ -181,10 +181,11 @@ line of its newest reply; tapping it opens the Bot Chat). The Mac has no Bot wid
   Chat lifts the row until its reply ends.
   Hidden Bots fold under "Hidden · N" in the sidebar. Their news shows on their own rows there,
   and counts like a muted Bot's: never on the app icon or Dock badge, nor in the Bots count
-  ([notifications.md](notifications.md) §2 Badge). Show in Roster counts it again. The sidebar's "Your Bots" lists group chats
-  first, then Bots, or the sections Desktop made (§1.2a). The context menu offers Edit Bot…, Routines…, Pin or Unpin, Hide from Roster
-  or Show in Roster, and Copy @handle. Pin and Hide move the Bot at once; roster reads keep the
-  change while `saveMeta` takes it to the gateway, and a failure moves it back with the error.
+  ([notifications.md](notifications.md) §2 Badge). Show in Roster counts it again. The sidebar's
+  "Your Bots" lists group chats first, then Bots, or the sections Desktop made (§1.2a). The context
+  menu offers Edit Bot…, Routines…, Pin or Unpin, Hide from Roster or Show in Roster, and Copy
+  @handle. Pin and Hide move the Bot at once; roster reads keep the change while `saveMeta` takes it
+  to the gateway, and a failure moves it back with the error.
 - **Names:** Desktop's precedence: the meta `title`, then `display_name`, then "Hermes" for the
   primary profile, then the profile name title-cased. The role line is the meta `description`,
   else the profile description without its "<title> — " prefix.

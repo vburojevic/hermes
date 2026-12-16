@@ -359,18 +359,18 @@ refusal's message is its bare reason, as Hermes's. `GET /v1/runs/{id}` carries
 generation as soon as the card is up and drops the prompt with it, as Hermes does: the next read of
 the run's status announces it (`approval.settled` with the old generation), so a card still up goes
 then, an answer sent meanwhile is refused stale and finds the run no longer lists it, and the turn
-asks again 30 s later. "approve stale retry" keeps the prompt under the new generation, which Hermes never does,
-to exercise the app's one defensive retry. When Hermes stops waiting on an approval, however that
-came about, the run's events say `approval.settled` with its `prompt_id` and generation. "approve
-elsewhere" allows it on another device after 5 s, then runs the command for 20 s (the card's answer
-in that time finds nothing waiting), and "approve timeout" stops waiting after 20 s (`timeout_s`)
-and denies the command. "approve script" asks for a 20-line heredoc, taller than the card's
-command box (docs/quick-actions.md §1), so the box caps its height and scrolls. "approve flagged"
-asks for a command Hermes's safety check flagged (`smart_denied`, once and deny only, on the
-session stream too), so the card offers Allow Once and Deny and its notice only Open in Hermes
-(docs/notifications.md §3). With "legacy" in
-the message (say "approve elsewhere legacy") the events are an older gateway's:
-`approval.responded` after this device's answer, and nothing when another device answers.
+asks again 30 s later. "approve stale retry" keeps the prompt under the new generation, which Hermes
+never does, to exercise the app's one defensive retry. When Hermes stops waiting on an approval,
+however that came about, the run's events say `approval.settled` with its `prompt_id` and
+generation. "approve elsewhere" allows it on another device after 5 s, then runs the command for
+20 s (the card's answer in that time finds nothing waiting), and "approve timeout" stops waiting
+after 20 s (`timeout_s`) and denies the command. "approve script" asks for a 20-line heredoc, taller
+than the card's command box (docs/quick-actions.md §1), so the box caps its height and scrolls.
+"approve flagged" asks for a command Hermes's safety check flagged (`smart_denied`, once and deny
+only, on the session stream too), so the card offers Allow Once and Deny and its notice only Open in
+Hermes (docs/notifications.md §3). With "legacy" in the message (say "approve elsewhere legacy") the
+events are an older gateway's: `approval.responded` after this device's answer, and nothing when
+another device answers.
 
 "approve" with a photo (`-HERMES_PASTEBOARD image:<path> -HERMES_DRAFT approve`, then ⌘V in the
 composer and Send: `-HERMES_ATTACH` at launch can come before the gateway says the chat takes
@@ -740,25 +740,25 @@ generation, so the app's answer is refused as stale. `POST /api/mock/refuse-answ
 next answer with `{"reason": …}` (`invalid_params` by default) while its prompt keeps waiting.
 `--session-relay` serves the socket as Hermes Agent 1.0.0's `hermes serve` relays it to the gateway
 (it implies `--session-authority` and reports version 1.0.0). `--cold-start SECONDS` (with
-`--session-relay`) plays a backend whose gateway is still starting: for that long `/api/status`
-says `session_relay.state` `starting` and a new socket waits before `gateway.ready`, as Hermes 1.0
-waits up to 60 s for its gateway. `--relay-state unavailable|starting|local` (with
-`--relay-reason <code>`) starts it with its gateway stopped, starting or replaced by the backend
-itself, and `POST /api/mock/relay {"state", "reason", "close"}` changes that while it runs (`{}` is
-ready; `close: true` also closes open sockets): while unavailable or starting, a new socket is
-closed with 4513 and `gateway_unavailable: <reason>`, as Hermes 1.0 does (setup.md §4.25,
-errors.md §7.5). `--active-agents COUNT` or `POST /api/mock/active-agents {"count"}` sets
-`/api/status.active_agents` (`null` counts the turns running), which the restart warning reads.
-The log numbers each `/api/status` read and says each 4513 refusal. A request in a shape the relay
-rewrites (`session.activate`, a `session.create` with `idempotency_key`, `reasoning_effort`, `cols`,
-`fast`, `close_on_disconnect`, `room_plumbing` or source `desktop`, a `session.resume` with `lazy`,
-a `prompt.submit` without `submission_id`) still works, but marks the socket old, and the log says
-so once. Its slash catalog is Hermes 1.0's: `/reload` (with `mcp` and `skills`) replaces
-`/reload-mcp`, `commands.catalog` carries `retired` ("`/reload-mcp` is now `/reload mcp`."), and
-running a retired name answers that notice and runs nothing. Once the socket is marked old, its
-prompts arrive as `relay-prompt-<prompt_id>` server requests and their end as `request.cancel`. Its
-answer (the JSON-RPC response, `clarify.lock`, or an `approval.respond` with only `request_id`) goes
-on without the `profile`, so a Bot's is refused and only logged, as on Hermes. An answer or
+`--session-relay`) plays a backend whose gateway is still starting: for that long `/api/status` says
+`session_relay.state` `starting` and a new socket waits before `gateway.ready`, as Hermes 1.0 waits
+up to 60 s for its gateway. `--relay-state unavailable|starting|local` (with `--relay-reason
+<code>`) starts it with its gateway stopped, starting or replaced by the backend itself, and `POST
+/api/mock/relay {"state", "reason", "close"}` changes that while it runs (`{}` is ready; `close:
+true` also closes open sockets): while unavailable or starting, a new socket is closed with 4513 and
+`gateway_unavailable: <reason>`, as Hermes 1.0 does (setup.md §4.25, errors.md §7.5).
+`--active-agents COUNT` or `POST /api/mock/active-agents {"count"}` sets `/api/status.active_agents`
+(`null` counts the turns running), which the restart warning reads. The log numbers each
+`/api/status` read and says each 4513 refusal. A request in a shape the relay rewrites
+(`session.activate`, a `session.create` with `idempotency_key`, `reasoning_effort`, `cols`, `fast`,
+`close_on_disconnect`, `room_plumbing` or source `desktop`, a `session.resume` with `lazy`, a
+`prompt.submit` without `submission_id`) still works, but marks the socket old, and the log says so
+once. Its slash catalog is Hermes 1.0's: `/reload` (with `mcp` and `skills`) replaces `/reload-mcp`,
+`commands.catalog` carries `retired` ("`/reload-mcp` is now `/reload mcp`."), and running a retired
+name answers that notice and runs nothing. Once the socket is marked old, its prompts arrive as
+`relay-prompt-<prompt_id>` server requests and their end as `request.cancel`. Its answer (the
+JSON-RPC response, `clarify.lock`, or an `approval.respond` with only `request_id`) goes on without
+the `profile`, so a Bot's is refused and only logged, as on Hermes. An answer or
 `session.events.since` that names another profile than its session's (the gateway's own without one)
 answers 4001 `not_found`, a `session.create` takes `request_id` and refuses a `source` other than
 `cli`, `tui`, `gui`, `acp`, `tool` or `oneshot`, and a question times out after 90 s. With the
@@ -777,17 +777,17 @@ generation on, `workspace` (`cwd`) moves the chat, and `compress` (`focus`, `pre
 new revision. `session.compress` answers -32601 there, as on Hermes 1.0, and still compacts without
 the authority. A stale fence answers `revision_conflict` or `stale_generation` with the fresh
 `revision` and `execution_generation` in `data`, a running turn `session_busy`, and the same
-`request_id` again answers the first result.
-`mock.mutate.conflict {count}` makes the next mutations lose a race, to see the app's one retry.
-`session.detach` takes exactly `session_id` and `subscription_id` (and an `end_reason`) and answers
-`detached: false` for a subscription that isn't this socket's. Its tests: `python3 -I -m unittest
-discover -s Tools/mock-hermes/tests -p test_mutations.py`. `session.steer` refuses 4010 "agent does
-not support steer" in a turn's first half second (its agent being built; 6 s when the message says
-"cold start", as on a loaded Mac) and answers `rejected` when idle; while Hermes compacts the chat
-(a "snapshot" message with "compact", or a Bot Chat's "slow … compact", compacts for 8 s after its
-first step, `status.update` kind `compacting`) a steer or redirect is held for the next turn and
-answered `queued`; `session.interrupt` empties the queue held for the next turn. With
-`--session-relay`, `session.steer` and `session.redirect` take exactly `{session_id, profile?, text,
+`request_id` again answers the first result. `mock.mutate.conflict {count}` makes the next mutations
+lose a race, to see the app's one retry. `session.detach` takes exactly `session_id` and
+`subscription_id` (and an `end_reason`) and answers `detached: false` for a subscription that isn't
+this socket's. Its tests: `python3 -I -m unittest discover -s Tools/mock-hermes/tests -p
+test_mutations.py`. `session.steer` refuses 4010 "agent does not support steer" in a turn's first
+half second (its agent being built; 6 s when the message says "cold start", as on a loaded Mac) and
+answers `rejected` when idle; while Hermes compacts the chat (a "snapshot" message with "compact",
+or a Bot Chat's "slow … compact", compacts for 8 s after its first step, `status.update` kind
+`compacting`) a steer or redirect is held for the next turn and answered `queued`;
+`session.interrupt` empties the queue held for the next turn. With `--session-relay`,
+`session.steer` and `session.redirect` take exactly `{session_id, profile?, text,
 execution_generation}` as Hermes 1.0 does (else 4001 `invalid_params`) and only for the running turn
 (else `stale_generation`); in the agent's first half second a steer is latched (`queued`) and a
 redirect answers `rejected` with `delivered: false`, and every answer carries the generation. With
@@ -1050,9 +1050,9 @@ answer only with `--session-relay`; without it they're -32601 "unknown method" a
 
 Roster sections ([bots-groups-skills.md](bots-groups-skills.md) §1.2a):
 `backend.py --roster-sections` files the Bots into sections as Hermes Desktop does (`sectionId` and
-`sectionName` in their `ui_meta`): Home, Research and Work with two Bots, in the order the Bots
-come in `profiles.list`, with Scout shown and in no section, so the sidebar shows Group chats, the three sections and Other Bots. Without it no Bot
-has a section and the sidebar is one "Your Bots" list.
+`sectionName` in their `ui_meta`): Home, Research and Work with two Bots, in the order the Bots come
+in `profiles.list`, with Scout shown and in no section, so the sidebar shows Group chats, the three
+sections and Other Bots. Without it no Bot has a section and the sidebar is one "Your Bots" list.
 
 A Bot's other chats ([bots-groups-skills.md](bots-groups-skills.md) §1.2b): `backend.py
 --bot-chats` gives Research Buddy six chats beside its Bot Chat, one of them ("KV cache papers")
@@ -1125,11 +1125,10 @@ answer with an inline block. `POST /api/mock/widget-answer {id?, action, device?
 the newest widget from another device; `--no-widgets` leaves the plugin out. `/app-widgets client`
 (which app sent a turn, [widgets.md](widgets.md) §11) answers as the pinned plugin 1.7.0 does,
 refusals included, and takes the rich-media render names; `--widgets-version 1.6.1` (either server)
-plays the plugin before it, which refuses `client` for any name but its five, and
-`--widgets-version 1.5.0` one where `client` is an unknown command and `status` says 1.5.0. On a simulator,
-enrol Face ID with `xcrun simctl spawn <udid> notifyutil -s com.apple.BiometricKit.enrollmentChanged
-1` (then `-p` the same name) and pass a check with `notifyutil -p
-com.apple.BiometricKit_Sim.pearl.match`.
+plays the plugin before it, which refuses `client` for any name but its five, and `--widgets-version
+1.5.0` one where `client` is an unknown command and `status` says 1.5.0. On a simulator, enrol Face
+ID with `xcrun simctl spawn <udid> notifyutil -s com.apple.BiometricKit.enrollmentChanged 1` (then
+`-p` the same name) and pass a check with `notifyutil -p com.apple.BiometricKit_Sim.pearl.match`.
 
 Boards from Hermes Desktop (`Tools/mock-hermes/genui.py`, [chat.md](chat.md) §3,
 [setup.md](setup.md) §4.26) play on the backend mock, in gateway runs, socket chats and Bot Chat
@@ -1386,58 +1385,57 @@ Debug app from inside instead: `wait <s>`, `press <toolbar item>` (a Settings ta
 pushed page's back button), `key cmd+[`, `menu <title>` (a menu bar menu's items and shortcuts,
 which a locked or off-Space screen can't capture), `frame <width> <height>` (resizes the chats
 window), `item View > Show Sidebar` (chooses a menu item), `mainkey esc` (Esc in the chats
-window, or its sheet), `mainkey cmd+r` (⌘R there, then the menus, which answer from the key
-window's focused values),
-`mainkey tab|up|down|left|right|return` (typed into the chats window, as the project home's lanes
-read them), `key cmd+r` (⌘R in the Settings window, then the menus, as Setup's Check Again answers),
-`sidebar` (the sidebar button's action), `select group:<id>` or `select bot:<name>` (that sidebar
-row, as a click on it would, to leave a chat and open it again in one launch; `select bots` goes
-back to the Bots home and its tiles, as `-HERMES_OPEN bots` opens it), and `dump` / `views`
-to see what's there (`maindump` the chats window's accessibility tree). For the ⌘K palette
-(`-HERMES_PALETTE <text>` opens it in each
-chats window once connected, and fills its field with that text each time it opens): `paletteopen`
-(⌘K in the first window), `palettekey up|down|return|esc|space|cmd+return|cmd+1` (any digit; a ⌘
-key goes to the window's key equivalents, then the menus, as the app routes one), `palettetype
-<text>` (one key per character, so it goes through the field editor as typing does; `palettekey
-space` types a space), `paletteblur` (takes the field out of editing, as a click elsewhere does)
-and `palette` (logs the field's text, whether it's being edited, its field editor's text
-replacement, spelling correction and spell checking, and the chats windows with their titles, which
-name what each shows; the rows and the selection aren't in it, so read them from a screenshot or
-the accessibility tree). `badge needsYou|unreadChats` sets what the Dock badge counts, as the Dock
-Badge pop-up in Settings → Notifications does, `mute chat:<id>|bot:<name>|group:<id>` mutes that row
-until it's turned back on, as its context menu's Mute does (an id or name not in the lists logs
-`unknown target`), `unread` and `read` with the same targets do what its Mark as Unread and Mark as
-Read do (a group chat's context menu has only Mark as Read, so `unread group:<id>` logs a refusal
-and does nothing), and `remove gateway <name>` removes a gateway as Remove in Settings → Gateways
-does once its alert is confirmed, without the alert; it removes only a gateway at 127.0.0.1,
-localhost or ::1 and logs a refusal for any other, so a drive can't remove a real gateway from the
-shared Hermes Dev preferences. `stopnotifications gateway <name>` does what Stop Notifications on
-that gateway's notification page does once confirmed, and `setup gateway <name>` what Set Up… on its
-row does (it clears the stop and checks again), for the same local gateways only. `checkagain
-gateway <name>` does what Check Again on such a row does and returns at once, so the `push` steps
-after it show the row checking, then its answer; it acts on local gateways only. `push` logs each
-gateway's notification state, whether its stop is kept, the badge's count and the Dock's label, and
+window, or its sheet), `mainkey cmd+r` (⌘R there, then the menus, which answer from the key window's
+focused values), `mainkey tab|up|down|left|right|return` (typed into the chats window, as the
+project home's lanes read them), `key cmd+r` (⌘R in the Settings window, then the menus, as Setup's
+Check Again answers), `sidebar` (the sidebar button's action), `select group:<id>` or
+`select bot:<name>` (that sidebar row, as a click on it would, to leave a chat and open it again in
+one launch; `select bots` goes back to the Bots home and its tiles, as `-HERMES_OPEN bots` opens
+it), and `dump` / `views` to see what's there (`maindump` the chats window's accessibility tree).
+For the ⌘K palette (`-HERMES_PALETTE <text>` opens it in each chats window once connected, and fills
+its field with that text each time it opens): `paletteopen` (⌘K in the first window),
+`palettekey up|down|return|esc|space|cmd+return|cmd+1` (any digit; a ⌘ key goes to the window's key
+equivalents, then the menus, as the app routes one), `palettetype <text>` (one key per character, so
+it goes through the field editor as typing does; `palettekey space` types a space), `paletteblur`
+(takes the field out of editing, as a click elsewhere does) and `palette` (logs the field's text,
+whether it's being edited, its field editor's text replacement, spelling correction and spell
+checking, and the chats windows with their titles, which name what each shows; the rows and the
+selection aren't in it, so read them from a screenshot or the accessibility tree).
+`badge needsYou|unreadChats` sets what the Dock badge counts, as the Dock Badge pop-up in Settings →
+Notifications does, `mute chat:<id>|bot:<name>|group:<id>` mutes that row until it's turned back on,
+as its context menu's Mute does (an id or name not in the lists logs `unknown target`), `unread` and
+`read` with the same targets do what its Mark as Unread and Mark as Read do (a group chat's context
+menu has only Mark as Read, so `unread group:<id>` logs a refusal and does nothing), and
+`remove gateway <name>` removes a gateway as Remove in Settings → Gateways does once its alert is
+confirmed, without the alert; it removes only a gateway at 127.0.0.1, localhost or ::1 and logs a
+refusal for any other, so a drive can't remove a real gateway from the shared Hermes Dev
+preferences. `stopnotifications gateway <name>` does what Stop Notifications on that gateway's
+notification page does once confirmed, and `setup gateway <name>` what Set Up… on its row does (it
+clears the stop and checks again), for the same local gateways only. `checkagain gateway <name>`
+does what Check Again on such a row does and returns at once, so the `push` steps after it show the
+row checking, then its answer; it acts on local gateways only. `push` logs each gateway's
+notification state, whether its stop is kept, the badge's count and the Dock's label, and
 `look light|dark|system` sets the app's appearance for that run without touching the Appearance
 setting, so one run can show a page both ways; `light+contrast` and `dark+contrast` add Increase
-Contrast. Each step (`App/Support/MacDebugDriver.swift`) logs
-`HERMES_MAC_DRIVE` with the Settings window's title, so the page shown can be checked without a
-screenshot, on standard output and in `-HERMES_MAC_DRIVE_LOG <file>` when it's given; `tabs` logs
-how many Settings tabs show, of how many, and `maintabs` which of the chats window's toolbar items
-show. Capture with `screencapture -x -o -l <window id>`. `-HERMES_SETTINGS_TABS_START <width>`
-starts the Settings tabs' width too narrow, to watch the toolbar check widen it.
-`-HERMES_LAUNCH_AGENTS_DIR <folder>` points Run at Full Priority (Setup → Priority) at a stand-in
-LaunchAgents folder and only logs its `launchctl` calls (`HERMES_LAUNCHCTL …`); the mock's
-`throttled-here` and `priority-here` states use `build/mock-launch-agents`. The main window's bars
-(the sidebar's footer, the composer) don't draw in an off-Space capture, so `-HERMES_GALLERY
-priority` shows the footer with its priority notice (at the sidebar's narrowest and usual widths,
-and with large text where SwiftUI scales it) and the update's result for the connected gateway;
-`priority:update` updates Hermes first, and `priority:update:fix` then runs Run at Full Priority
-(docs/setup.md §4.17). With `priority-here`, `priority:update` shows the app putting the gateway
-back at full priority by itself, and `priority:restart` does the same after Plugins' Restart Gateway
-(the mock's plist in `build/mock-launch-agents` says Interactive again; pointed at another folder,
-it stays without). `priority:states` draws each of the Mac line's states (`macPriorityNotice`, its
-next start, restarting and restored variants, and the connection alone) at the same widths and sizes
-from sample reads, with no Bot Mode. `-appearance light` or `dark` picks the gallery's look,
+Contrast. Each step (`App/Support/MacDebugDriver.swift`) logs `HERMES_MAC_DRIVE` with the Settings
+window's title, so the page shown can be checked without a screenshot, on standard output and in
+`-HERMES_MAC_DRIVE_LOG <file>` when it's given; `tabs` logs how many Settings tabs show, of how
+many, and `maintabs` which of the chats window's toolbar items show. Capture with
+`screencapture -x -o -l <window id>`. `-HERMES_SETTINGS_TABS_START <width>` starts the Settings
+tabs' width too narrow, to watch the toolbar check widen it. `-HERMES_LAUNCH_AGENTS_DIR <folder>`
+points Run at Full Priority (Setup → Priority) at a stand-in LaunchAgents folder and only logs its
+`launchctl` calls (`HERMES_LAUNCHCTL …`); the mock's `throttled-here` and `priority-here` states use
+`build/mock-launch-agents`. The main window's bars (the sidebar's footer, the composer) don't draw
+in an off-Space capture, so `-HERMES_GALLERY priority` shows the footer with its priority notice (at
+the sidebar's narrowest and usual widths, and with large text where SwiftUI scales it) and the
+update's result for the connected gateway; `priority:update` updates Hermes first, and
+`priority:update:fix` then runs Run at Full Priority (docs/setup.md §4.17). With `priority-here`,
+`priority:update` shows the app putting the gateway back at full priority by itself, and
+`priority:restart` does the same after Plugins' Restart Gateway (the mock's plist in
+`build/mock-launch-agents` says Interactive again; pointed at another folder, it stays without).
+`priority:states` draws each of the Mac line's states (`macPriorityNotice`, its next start,
+restarting and restored variants, and the connection alone) at the same widths and sizes from sample
+reads, with no Bot Mode. `-appearance light` or `dark` picks the gallery's look,
 `-HERMES_GALLERY_LOOK light+contrast` or `dark+contrast` adds Increase Contrast, and `+reducemotion`
 (`light+reducemotion`) Reduce Motion, which holds the restarting spinner still.
 
@@ -1697,41 +1695,43 @@ to update multiple times per frame"'` counts them for that run.
 Run the mock backend with a relay to try notifications end to end:
 `python3 Tools/mock-hermes/backend.py --port 19119 --gateway-port 18642 --push-relay https://push.hermesapp.dev`
 (real APNs sandbox to an Apple-silicon simulator). `--push-relay simctl` is the default but never
-runs the service extension, and `none` plays a gateway without the plugin. In a Bot Chat,
-"approve", "ask", "sudo" and "long" (a Live Activity turn; "long … approve" asks mid-way) send
-notices. Use the iOS 26.5 simulator: iOS 27.0 never shows the notification permission prompt.
-A Board card a Bot picks up push-starts its Live Activity, and "helpers" counts helpers on the
-chat's (both need a relay to reach the simulator). `--push-version 1.4.11` plays a plugin too old
-for either: Settings → Notifications reads "Push on. Board work needs a plugin update." with
-Update…, since the app pins 1.5.0. A simulator can't take Live Activity pushes, so
-`-HERMES_ACTIVITY_DEMO helpers1|helpers3|helpersNeedsYou|board|boardNeedsYou|boardDone` starts one
-in that state 2 s after launch, with no push, for the Lock Screen and the Island
-([notifications.md](notifications.md) §4.1, §4.3).
+runs the service extension, and `none` plays a gateway without the plugin. In a Bot Chat, "approve",
+"ask", "sudo" and "long" (a Live Activity turn; "long … approve" asks mid-way) send notices. Use the
+iOS 26.5 simulator: iOS 27.0 never shows the notification permission prompt. A Board card a Bot
+picks up push-starts its Live Activity, and "helpers" counts helpers on the chat's (both need a
+relay to reach the simulator). `--push-version 1.4.11` plays a plugin too old for either: Settings →
+Notifications reads "Push on. Board work needs a plugin update." with Update…, since the app pins
+1.5.0. A simulator can't take Live Activity pushes, so `-HERMES_ACTIVITY_DEMO
+helpers1|helpers3|helpersNeedsYou|board|boardNeedsYou|boardDone` starts one in that state 2 s after
+launch, with no push, for the Lock Screen and the Island ([notifications.md](notifications.md)
+§4.1, §4.3).
 
 ### The app's plugins
 
 The mock plays the app's own plugins per profile (`Tools/mock-hermes/app_plugins.py`, wrapping
-`plugins.manage`, [plugins.md](plugins.md) §2.1). `--app-plugins current` (the default) has
-both plugins in every profile, installed by hand; `missing` (the default with `--push-relay
-none`) has them nowhere, and `/app-push` answers 4018 until the root has it; `partial` leaves out Ada
+`plugins.manage`, [plugins.md](plugins.md) §2.1). `--app-plugins current` (the default) has both
+plugins in every profile, installed by hand; `missing` (the default with `--push-relay none`) has
+them nowhere, and `/app-push` answers 4018 until the root has it; `partial` leaves out Ada
 (`writer`) and Scout; `old` has the previous versions everywhere (push 1.1.0, widgets 1.5.0: the
 same access), so the app updates them quietly; `widened` has widgets 1.1.0, whose pin adds a hook,
 so the update waits for the consent card; `off` has the root's hermes-app-push turned off (Turn On);
 `failing` has them nowhere and every install fails like a gateway that can't reach GitHub;
-`unreadable` has them everywhere but Ada's list fails (5026), so Setup shows Partly set up. `gone` has them nowhere and every pinned install fails like a commit GitHub no longer has (5026, "could not be fetched"), so the card offers Check for Updates on a Mac. Installs
-answer with an `activation` like Hermes's (hooks and commands now, tools and the prompt section
-from the next chat). `POST /api/mock/app-plugins
-{state}` sets it again while the app runs. Installs take 0.8 s, refuse like Hermes (5026 without
-`force`, a short `ref`, a pinned copy without a new one; 4064 for an unknown profile), and
-`POST /api/gateway/restart` answers like the real backend and gives the gateway a new `pid` in
-`GET /health/detailed`; `GET /api/actions/gateway-restart/status` streams its log for about 5 s
-(what /restart's card shows), and `POST /api/mock/restart {"fails": true}` makes it exit 1. `-HERMES_PLUGINS_ASK YES` opens the ask
-for the current gateway once Bot Mode connects, whatever was answered before;
-`-HERMES_PLUGINS_FORGET YES` forgets this device's answers and lets the app decide;
-`-HERMES_PLUGINS_ASKED YES` plays a device that answered the ask in an older app (no per-plugin
-yes), so a widened pin waits. UI tests: `PluginsUITests` (the ask once per gateway, installing in
-5 profiles, the consent card, a failed install, no ask without Bot Mode, the hub without Bot Mode,
-Don't Suggest Again and Show Again).
+`unreadable` has them everywhere but Ada's list fails (5026), so Setup shows Partly set up. `gone`
+has them nowhere and every pinned install fails like a commit GitHub no longer has (5026, "could not
+be fetched"), so the card offers Try Again and Copy Details, plus Check for Updates in a Mac build
+that updates itself (Release; a Debug build has no Sparkle updater). Installs answer with an
+`activation` like Hermes's (hooks and commands now, tools and the prompt section from the next
+chat). `POST /api/mock/app-plugins {state}` sets it again while the app runs. Installs take 0.8 s,
+refuse like Hermes (5026 without `force`, a short `ref`, a pinned copy without a new one; 4064 for
+an unknown profile), and `POST /api/gateway/restart` answers like the real backend and gives the
+gateway a new `pid` in `GET /health/detailed`; `GET /api/actions/gateway-restart/status` streams its
+log for about 5 s (what /restart's card shows), and `POST /api/mock/restart {"fails": true}` makes
+it exit 1. `-HERMES_PLUGINS_ASK YES` opens the ask for the current gateway once Bot Mode connects,
+whatever was answered before; `-HERMES_PLUGINS_FORGET YES` forgets this device's answers and lets
+the app decide; `-HERMES_PLUGINS_ASKED YES` plays a device that answered the ask in an older app (no
+per-plugin yes), so a widened pin waits. UI tests: `PluginsUITests` (the ask once per gateway,
+installing in 5 profiles, the consent card, a failed install, no ask without Bot Mode, the hub
+without Bot Mode, Don't Suggest Again and Show Again).
 
 Hermes's catalog (`Tools/mock-hermes/plugin_hub.py`): the backend serves the catalog feed at
 `/docs/api/plugin-catalog.json` (`Tools/mock-hermes/plugin-catalog.json`: twenty entries in the
