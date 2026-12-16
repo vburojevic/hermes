@@ -983,6 +983,19 @@ what a chat shows: each point says what it does instead of the work it once did 
    opens in it, when the chat kept tabs from before or the Bot pins some ([inspector.md](inspector.md)
    §1). Flicking through chats with it closed makes none, reads and writes nothing for it, and
    asks no Bot Screen status (§2.6 there waits a second).
+8. **The last chat shown stays built (iPad).** Going back to a chat shown a moment ago doesn't
+   build its transcript and replies again: an iPad keeps the last one (none in a narrow window),
+   and iPhone none, even in a wide window, where memory is tightest (`WarmPool`). The Mac keeps
+   none either: a hidden chat still lays out with the window on every switch, and measured on the
+   switching bench three hidden chats more than doubled the switches over 100 ms and made going
+   back to a kept chat slower than building it again (about 70 ms against 52 ms). Kept chats stay
+   under the chat on screen, hidden as in §3c.2: no clicks, keys, swipes, focus or VoiceOver, no
+   announcements or ticks of their own, and no decorative motion. A hidden one goes when it's let
+   go (§3c.5) or deleted, when the app switches to another gateway, and when the system runs low on
+   memory. Showing one more chat lets the oldest one go.
+9. **A chat starts its work once per visit.** Showing a chat runs one task for it, which loads
+   it, tells its Inspector it's on screen and starts a Talk asked for elsewhere. It ran three, so
+   each switch started and cancelled three.
 
 ## 4. Interaction
 

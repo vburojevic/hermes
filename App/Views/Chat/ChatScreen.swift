@@ -58,6 +58,22 @@ struct ChatScreen: View {
     /// The open panel's own layer, which reaches under the bars.
     @State private var botCardsLayerFrame: CGRect = .zero
 
+    private var isMac: Bool {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
+    }
+
+    private var isPad: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        false
+        #endif
+    }
+
     private var isWide: Bool {
         #if os(macOS)
         true
@@ -132,9 +148,15 @@ struct ChatScreen: View {
                 // checker's limit.
                 .modifier(ComposerFocusRequest(workspace: workspace, conversation: conversation, isActive: isActive, focused: $composerFocused))
             // The screen stays as chats change (switching is a data change, not a rebuild of
-            // the toolbar and composer); the chat's own content starts fresh for each one.
-            content
-                .id(ObjectIdentifier(conversation))
+            // the toolbar and composer); the chat's own content is its own for each one, and the
+            // last few stay built behind it so going back is instant (`docs/chat.md` §3c).
+            WarmChatStack(
+                conversation: conversation,
+                workspace: workspace,
+                capacity: WarmPool<ObjectIdentifier>.capacity(isMac: isMac, isPad: isPad, isRegularWidth: horizontalSizeClass == .regular),
+                isWide: isWide,
+                composerFocused: $composerFocused
+            )
             // Behind another route the Bot's cards stop being read, as when the chat closes.
             if let botCards, isActive {
                 BotCardsLifetime(model: botCards)
@@ -277,9 +299,6 @@ struct ChatScreen: View {
         .toolbarTitleDisplayMode(.inline)
         #endif
         .keepsTopBarShown()
-        .task(id: conversation.id) {
-            conversation.loadIfNeeded()
-        }
         // First send in an empty chat on iPad and Mac: the centred composer glides to the bottom.
         .onChange(of: centersComposer) {
             withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .snappy(duration: 0.42, extraBounce: 0.04)) {
@@ -355,16 +374,24 @@ struct ChatScreen: View {
             }
         }
         .animation(.snappy(duration: 0.25), value: TalkCenter.shared.isExpanded)
-        // While this chat is on screen its Inspector keeps its previews; switching away or
-        // leaving cancels the task, and they're let go a while later. Another route over a warm
-        // screen (Mac) counts as leaving: its polling stops until the chat is back.
+        // One task per chat and route, so a switch starts and cancels one task rather than three.
+        // It loads the chat. While this chat is on screen its Inspector keeps its previews;
+        // switching away or leaving cancels the task, and they're let go a while later. Another
+        // route over a warm screen (Mac) counts as leaving: its polling stops until the chat is back.
         .task(id: "\(conversation.id)-\(isActive)") {
+            conversation.loadIfNeeded()
             guard isActive else { return }
             let shown = conversation
             shown.inspectorIfLoaded?.chatOnScreen()
             // While it shows, its background processes are looked at every 5 s (`docs/background-processes.md`
             // §1) and a turn going on elsewhere every 10 s.
             shown.screenChanged(shown: true)
+            // Talk asked for before this chat was on screen (a project home's composer) starts here.
+            if workspace.voiceModeRequested {
+                workspace.voiceModeRequested = false
+                try? await Task.sleep(for: .milliseconds(350))
+                startTalk()
+            }
             while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
             shown.screenChanged(shown: false)
             shown.inspectorIfLoaded?.chatLeftScreen()
@@ -377,12 +404,6 @@ struct ChatScreen: View {
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled else { return }
             await conversation.refreshScreenStatus()
-        }
-        .task(id: "\(conversation.id)-\(isActive)") {
-            guard isActive, workspace.voiceModeRequested else { return }
-            workspace.voiceModeRequested = false
-            try? await Task.sleep(for: .milliseconds(350))
-            startTalk()
         }
     }
 
@@ -508,87 +529,8 @@ struct ChatScreen: View {
         return "Hermes"
     }
 
-    /// Who reads this chat's replies aloud (`docs/voice.md` §3).
-    private var listenContext: ListenContext {
-        let audio = conversation.audioBackend
-        let speaker = conversation.botName.map { roster?.bot(named: $0)?.title ?? $0 } ?? "Hermes"
-        var appearance = BotAppearance(profile: "hermes")
-        if let roster = workspace.roster {
-            if let name = conversation.botName, let bot = roster.bot(named: name) {
-                appearance = roster.appearance(for: bot)
-            } else if let main = roster.visibleBots.first(where: \.isDefault) {
-                appearance = roster.appearance(for: main)
-            }
-        }
-        let title = navigationTitle
-        // When Listen falls back to this device's voice, the mini player says why (`docs/voice.md` §6.1).
-        let setup = VoiceSetup.of(workspace)
-        let botName = conversation.botName
-        let note = setup.status("listen", profile: botName).flatMap { $0.state == .limited ? $0 : nil }
-        return ListenContext(title: title.isEmpty ? speaker : title, speaker: speaker, appearance: appearance,
-                             backend: audio?.client, profile: audio?.profile, setupNote: note,
-                             onSpeechFailure: { [weak setup] why in setup?.noteSpeechFailure(why, profile: botName) })
-    }
-
     private var navigationTitle: String {
-        if let roster, let name = conversation.botName {
-            return roster.bot(named: name)?.title ?? name
-        }
-        guard let key = conversation.stableKey, let session = workspace.session(forKey: key) else { return "" }
-        return session.displayTitle
-    }
-
-    // MARK: Content
-
-    @ViewBuilder
-    private var content: some View {
-        switch conversation.loadState {
-        case .idle where conversation.isEmpty && !conversation.isKnownEmpty,
-             .loading where conversation.isEmpty:
-            // An existing chat on its way: no greeting, no centred composer, and the chat's shape
-            // if it takes a moment.
-            ChatSkeleton()
-        case .failed(let problem) where conversation.isEmpty:
-            ChatLoadProblem(problem: problem, conversation: conversation)
-        default:
-            if conversation.isEmpty, let roster, let name = conversation.botName {
-                if roster.hasLoaded || roster.state.isOnline {
-                    BotHelloView(
-                        roster: roster,
-                        botName: name,
-                        conversation: conversation,
-                        workspace: workspace,
-                        centersComposer: centersComposer,
-                        composerFocused: $composerFocused
-                    )
-                } else {
-                    ChatSkeleton()
-                }
-            } else if conversation.isEmpty {
-                EmptyChatView(
-                    workspace: workspace,
-                    conversation: conversation,
-                    centersComposer: centersComposer,
-                    composerFocused: $composerFocused
-                )
-            } else {
-                Group {
-                    #if os(iOS)
-                    // A tap on the chat puts the keyboard away, as dragging it down does.
-                    TranscriptView(conversation: conversation, workspace: workspace, onTap: composerFocused ? { composerFocused = false } : nil)
-                    #else
-                    TranscriptView(conversation: conversation, workspace: workspace)
-                    #endif
-                }
-                // Voice messages and the Bot's audio play from the chat's gateway; replies are
-                // read in the Bot's voice (`docs/voice.md` §2, §3).
-                .environment(\.clipBackend, conversation.audioBackend?.client)
-                .environment(\.listenContext, listenContext)
-                .task(id: workspace.roster?.isConnected) {
-                    await VoiceSetup.of(workspace).checkIfStale(profile: conversation.botName)
-                }
-            }
-        }
+        ChatContent.title(of: conversation, workspace: workspace)
     }
 
     /// How far to raise the composer so it sits a little above the middle of an empty chat,
@@ -1361,5 +1303,221 @@ private final class ChatHeights {
         let bottomPadding: CGFloat = isWide ? 14 : 6
         let fromBottom = total * 0.5 - composer / 2 - chips - bottomPadding
         return max(0, min(fromBottom, total - composer - chips - 220)).rounded()
+    }
+}
+
+// MARK: - Content kept warm
+
+/// One chat's content under the screen's bars: its transcript, or what shows before it has one.
+/// Built per chat, so a chat kept warm behind the shown one keeps its own (`WarmChatStack`).
+private struct ChatContent: View {
+    let conversation: ConversationModel
+    let workspace: BotWorkspace
+    /// Wide layouts centre the composer on an empty chat.
+    let centersComposer: Bool
+    @Binding var composerFocused: Bool
+
+    /// Set when this is a Bot's Bot Chat.
+    private var roster: BotRoster? {
+        conversation.isBotChat ? workspace.roster : nil
+    }
+
+    /// The chat's title: its Bot's name in a Bot Chat, otherwise the session's title.
+    static func title(of conversation: ConversationModel, workspace: BotWorkspace) -> String {
+        if conversation.isBotChat, let roster = workspace.roster, let name = conversation.botName {
+            return roster.bot(named: name)?.title ?? name
+        }
+        guard let key = conversation.stableKey, let session = workspace.session(forKey: key) else { return "" }
+        return session.displayTitle
+    }
+
+    /// Who reads this chat's replies aloud (`docs/voice.md` §3).
+    private var listenContext: ListenContext {
+        let audio = conversation.audioBackend
+        let speaker = conversation.botName.map { roster?.bot(named: $0)?.title ?? $0 } ?? "Hermes"
+        var appearance = BotAppearance(profile: "hermes")
+        if let roster = workspace.roster {
+            if let name = conversation.botName, let bot = roster.bot(named: name) {
+                appearance = roster.appearance(for: bot)
+            } else if let main = roster.visibleBots.first(where: \.isDefault) {
+                appearance = roster.appearance(for: main)
+            }
+        }
+        let title = Self.title(of: conversation, workspace: workspace)
+        // When Listen falls back to this device's voice, the mini player says why (`docs/voice.md` §6.1).
+        let setup = VoiceSetup.of(workspace)
+        let botName = conversation.botName
+        let note = setup.status("listen", profile: botName).flatMap { $0.state == .limited ? $0 : nil }
+        return ListenContext(title: title.isEmpty ? speaker : title, speaker: speaker, appearance: appearance,
+                             backend: audio?.client, profile: audio?.profile, setupNote: note,
+                             onSpeechFailure: { [weak setup] why in setup?.noteSpeechFailure(why, profile: botName) })
+    }
+
+    var body: some View {
+        switch conversation.loadState {
+        case .idle where conversation.isEmpty && !conversation.isKnownEmpty,
+             .loading where conversation.isEmpty:
+            // An existing chat on its way: no greeting, no centred composer, and the chat's shape
+            // if it takes a moment.
+            ChatSkeleton()
+        case .failed(let problem) where conversation.isEmpty:
+            ChatLoadProblem(problem: problem, conversation: conversation)
+        default:
+            if conversation.isEmpty, let roster, let name = conversation.botName {
+                if roster.hasLoaded || roster.state.isOnline {
+                    BotHelloView(
+                        roster: roster,
+                        botName: name,
+                        conversation: conversation,
+                        workspace: workspace,
+                        centersComposer: centersComposer,
+                        composerFocused: $composerFocused
+                    )
+                } else {
+                    ChatSkeleton()
+                }
+            } else if conversation.isEmpty {
+                EmptyChatView(
+                    workspace: workspace,
+                    conversation: conversation,
+                    centersComposer: centersComposer,
+                    composerFocused: $composerFocused
+                )
+            } else {
+                Group {
+                    #if os(iOS)
+                    // A tap on the chat puts the keyboard away, as dragging it down does.
+                    TranscriptView(conversation: conversation, workspace: workspace, onTap: composerFocused ? { composerFocused = false } : nil)
+                    #else
+                    TranscriptView(conversation: conversation, workspace: workspace)
+                    #endif
+                }
+                // Voice messages and the Bot's audio play from the chat's gateway; replies are
+                // read in the Bot's voice (`docs/voice.md` §2, §3).
+                .environment(\.clipBackend, conversation.audioBackend?.client)
+                .environment(\.listenContext, listenContext)
+                .task(id: workspace.roster?.isConnected) {
+                    await VoiceSetup.of(workspace).checkIfStale(profile: conversation.botName)
+                }
+            }
+        }
+    }
+}
+
+/// The shown chat's content over the few kept built behind it (`docs/chat.md` §3c): going back to
+/// one of those shows it as it was left, scroll place included, without building its transcript
+/// again. The hidden ones can't be touched, focused or read by VoiceOver, and their motion is
+/// paused. They go, least recently shown first, past `capacity`, on a memory warning, with
+/// another gateway, and once their chat is deleted or let go of (`BotWorkspace.loadedConversation`).
+private struct WarmChatStack: View {
+    let conversation: ConversationModel
+    let workspace: BotWorkspace
+    /// How many hidden chats it keeps (`WarmPool.capacity(isMac:isPad:isRegularWidth:)`).
+    let capacity: Int
+    let isWide: Bool
+    @Binding var composerFocused: Bool
+    @State private var pool: WarmPool<ObjectIdentifier>
+    /// The chats the pool's entries stand for.
+    @State private var chats: [ObjectIdentifier: ConversationModel] = [:]
+
+    init(conversation: ConversationModel, workspace: BotWorkspace, capacity: Int, isWide: Bool, composerFocused: Binding<Bool>) {
+        self.conversation = conversation
+        self.workspace = workspace
+        self.capacity = capacity
+        self.isWide = isWide
+        _composerFocused = composerFocused
+        _pool = State(initialValue: WarmPool(capacity: capacity))
+    }
+
+    var body: some View {
+        let shown = ObjectIdentifier(conversation)
+        ZStack {
+            ForEach(entries, id: \.self) { key in
+                if let chat = key == shown ? conversation : chats[key] {
+                    let isShown = key == shown
+                    ChatContent(
+                        conversation: chat,
+                        workspace: workspace,
+                        centersComposer: isWide && chat.isKnownEmpty,
+                        composerFocused: isShown ? $composerFocused : .constant(false)
+                    )
+                    .modifier(WarmEntry(isShown: isShown))
+                }
+            }
+        }
+        .onChange(of: shown, initial: true) { keep(conversation) }
+        .onChange(of: capacity) { _, capacity in forget(pool.setCapacity(capacity)) }
+        // A chat deleted, or let go of by the gateway's window, goes from here too.
+        .onChange(of: entries) { forget(pool.removeHidden { !isLoaded(chats[$0]) }) }
+        .onChange(of: ObjectIdentifier(workspace)) {
+            pool.removeAll()
+            chats = [:]
+            keep(conversation)
+        }
+        .onReceive(MemoryWarning.publisher) { _ in forget(pool.removeHidden()) }
+    }
+
+    /// The pool's chats still loaded, in a stable order, with the shown one. With no room for
+    /// hidden ones only the shown one, so the last chat never lingers for a frame.
+    private var entries: [ObjectIdentifier] {
+        let shown = ObjectIdentifier(conversation)
+        guard pool.capacity > 0 else { return [shown] }
+        var keys = pool.keys.filter { $0 == shown || isLoaded(chats[$0]) }
+        if !keys.contains(shown) { keys.append(shown) }
+        return keys
+    }
+
+    private func isLoaded(_ chat: ConversationModel?) -> Bool {
+        guard let chat else { return false }
+        return workspace.loadedConversation(id: chat.id) === chat
+    }
+
+    private func keep(_ chat: ConversationModel) {
+        let key = ObjectIdentifier(chat)
+        chats[key] = chat
+        forget(pool.show(key))
+    }
+
+    private func forget(_ keys: [ObjectIdentifier]) {
+        for key in keys { chats[key] = nil }
+    }
+}
+
+/// A chat kept warm: drawn, but out of sight, out of reach and still.
+private struct WarmEntry: ViewModifier {
+    let isShown: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isShown ? 1 : 0)
+            .allowsHitTesting(isShown)
+            .disabled(!isShown)
+            .accessibilityHidden(!isShown)
+            .transformEnvironment(\.pausesDecorativeMotion) { if !isShown { $0 = true } }
+            .zIndex(isShown ? 1 : 0)
+    }
+}
+
+/// The system asking the app to use less memory: iOS's memory warning, the Mac's memory pressure.
+/// What the app keeps only to be quick (`WarmChatStack`) lets go when it comes.
+enum MemoryWarning {
+    #if os(macOS)
+    nonisolated static let name = Notification.Name("HermesMemoryWarning")
+    /// Started on first use, and kept for the app's life.
+    private static let source: any DispatchSourceMemoryPressure = {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { NotificationCenter.default.post(name: MemoryWarning.name, object: nil) }
+        source.activate()
+        return source
+    }()
+    #endif
+
+    static var publisher: NotificationCenter.Publisher {
+        #if os(macOS)
+        _ = source
+        return NotificationCenter.default.publisher(for: name)
+        #else
+        return NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+        #endif
     }
 }

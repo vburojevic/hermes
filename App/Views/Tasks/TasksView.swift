@@ -4,7 +4,8 @@ import SwiftUI
 struct TasksView: View {
     let workspace: BotWorkspace
 
-    @State private var model = TasksModel()
+    /// The workspace's, so it outlives a visit (`BotWorkspace.tasks`).
+    private var model: TasksModel { workspace.tasks }
     @State private var isCreating = false
     /// What New Task opens with when something suggested the task.
     @State private var prefill: TaskPrefill?

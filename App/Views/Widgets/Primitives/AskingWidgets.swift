@@ -659,6 +659,8 @@ struct ApprovalBody: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var editing = false
     @State private var announcedCountdown = false
+    /// False in a chat kept hidden behind the shown one, which says nothing (`docs/chat.md` §3c.8).
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -672,7 +674,7 @@ struct ApprovalBody: View {
                 context.answer(.approval(context.payload, .edit(text)))
             }
         }
-        .task(id: context.now) { await announceCountdown() }
+        .task(id: CountdownTrigger(now: context.now, isEnabled: isEnabled)) { await announceCountdown() }
     }
 
     private var showsTiles: Bool {
@@ -790,9 +792,14 @@ struct ApprovalBody: View {
         .accessibilityElement(children: .combine)
     }
 
+    private struct CountdownTrigger: Equatable {
+        let now: Date
+        let isEnabled: Bool
+    }
+
     /// The countdown is announced once, under two minutes; never every tick.
     private func announceCountdown() async {
-        guard voiceOver, !announcedCountdown, let expires = WidgetClock.date(context.payload.envelope.expiresAt) else { return }
+        guard voiceOver, isEnabled, !announcedCountdown, let expires = WidgetClock.date(context.payload.envelope.expiresAt) else { return }
         let left = expires.timeIntervalSince(context.now)
         if left > 120 {
             try? await Task.sleep(for: .seconds(left - 120))

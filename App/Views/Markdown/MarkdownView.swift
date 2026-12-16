@@ -264,7 +264,9 @@ struct MarkdownBlockView: View, Equatable {
                     .fill(Theme.hairline)
                     .frame(width: MarkdownSpacing.quoteBar)
                     .modifier(StreamingAppear())
-                AnyView(MarkdownBlocksView(blocks: blocks))
+                // Nested blocks by their own type, never type-erased: SwiftUI diffs them
+                // like the top level instead of rebuilding the quote on every redraw.
+                MarkdownBlocksView(blocks: blocks)
                     .foregroundStyle(Theme.secondaryText)
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -442,7 +444,7 @@ private struct MarkdownListView: View {
                 HStack(alignment: .firstTextBaseline, spacing: MarkdownSpacing.marker) {
                     marker(index: index, item: item)
                         .modifier(StreamingAppear())
-                    AnyView(MarkdownBlocksView(blocks: item.blocks))
+                    MarkdownBlocksView(blocks: item.blocks)
                         // Its marker reads first, so the last item's text ends the list
                         // (`docs/chat.md` §1).
                         .modifier(VoiceOverLandingEnds(isLast: index == list.items.count - 1))

@@ -446,6 +446,8 @@ struct AlertBody: View {
     @Environment(\.widgetFormatter) private var formatter
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// False in a chat kept hidden behind the shown one, which says nothing (`docs/chat.md` §3c.8).
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -482,7 +484,7 @@ struct AlertBody: View {
         }
         .onAppear {
             // A new critical alert in view is announced once; its updates aren't.
-            if model.severity == .critical, model.status != .resolved, voiceOver {
+            if model.severity == .critical, model.status != .resolved, voiceOver, isEnabled {
                 AccessibilityNotification.Announcement(String(localized: "Critical: \(context.payload.title)")).post()
             }
         }

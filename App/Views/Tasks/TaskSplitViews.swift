@@ -86,7 +86,8 @@ struct TasksSplitView: View {
 
     private var list: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
+            // Lazy: only the rows in view are built, however many tasks the gateway has.
+            LazyVStack(alignment: .leading, spacing: 8) {
                 #if os(iOS)
                 Text("Tasks")
                     .font(.largeTitle.weight(.bold))
