@@ -89,8 +89,9 @@ The mocks, the plugins, the relay and the docs need no Mac at all.
    -HERMES_BOOTSTRAP_BACKEND http://127.0.0.1:19119
    ```
 
-   On the Mac, start it from Terminal with its own `CFFIXED_USER_HOME` (a new empty folder) to
-   keep the run's data and settings apart from the Hermes Dev you already use
+   On the Mac, start it from Terminal with `Scripts/run-mac-dev.sh` and the same arguments: it
+   runs the build in `build/DerivedData-mac`, or the one `--app` names, and keeps the run's data
+   and settings apart from the Hermes Dev you already use
    ([how](docs/development.md#before-and-after-screenshots)).
 3. Make the change, with tests in `Packages/HermesKit/Tests` for any logic it adds, and a mock for
    any new gateway call, shaped like the real one in the Hermes Agent source, refusals included.
@@ -156,9 +157,9 @@ so they decide how fast a change gets reviewed. The full recipe is in
   xcrun simctl io booted screenshot after-iphone-dark.png
   ```
 
-- **Mac.** Run Hermes Dev from Terminal with its own `CFFIXED_USER_HOME`, so your own Hermes Dev
-  keeps its data, and `-HERMES_MAC_DRIVE "look dark"` for the look. Capture the window with ⇧⌘4,
-  then Space.
+- **Mac.** Run Hermes Dev from Terminal with `Scripts/run-mac-dev.sh`, so your own Hermes Dev
+  keeps its data and settings, and `-HERMES_MAC_DRIVE "look dark"` for the look. Capture the
+  window with ⇧⌘4, then Space.
 - **Light and dark**, on each platform the change touches, iPad in both orientations when its
   layout changed. A short `.mp4` or `.mov` shows motion better than stills.
 - **Drag them into the pull request's table**, so GitHub hosts them. Never commit screenshots,

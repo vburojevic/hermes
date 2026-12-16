@@ -65,6 +65,12 @@ Launch a Debug build ("Hermes Dev", `co.caffeinatedcode.hermes.dev`) with
 drive the scenarios ("approve", "slow", "fail", "batch", "helpers", "pricing"…), and `-HERMES_*`
 launch flags open any screen in any state: both are listed in [docs/development.md](docs/development.md).
 
+On the Mac, launch every Debug build through `Scripts/run-mac-dev.sh`, with the flags after it. It
+runs a copy of the app under a throwaway bundle id and a fresh `CFFIXED_USER_HOME`, and deletes the
+copy, its settings and that folder when the app quits. Launched straight, Hermes Dev reads the
+settings of the Hermes Dev the person uses: the `-HERMES_BOOTSTRAP_*` flags apply only when no
+gateway is saved, so it skips the mocks, reconnects to their real gateway and edits their settings.
+
 - Never point a test at a real gateway or at `~/.hermes`, never read `~/.hermes/.env`, and never
   start paid model calls.
 - Every new gateway call gets a mock in `Tools/mock-hermes` in the same change, shaped like the real
@@ -249,8 +255,8 @@ These bind every agent that opens or updates a pull request on `vburojevic/herme
   from `main`, **After** from the branch, both against `Tools/mock-hermes` with the same launch
   flags, in light and dark, on every platform it changes (iPhone, iPad, Mac). The recipe is in
   [docs/development.md](docs/development.md#before-and-after-screenshots): on a simulator by UDID,
-  on the Mac with Hermes Dev under its own `CFFIXED_USER_HOME`, so the Hermes Dev you or a person
-  uses on that Mac keeps its data and settings. A short recording shows motion better than stills.
+  on the Mac through `Scripts/run-mac-dev.sh`, so the Hermes Dev you or a person uses on that Mac
+  keeps its data and settings. A short recording shows motion better than stills.
 - No pull request that changes the UI merges without real before and after screenshots, or a
   screen recording, uploaded to its description (owner, 2026-12-15). The PR Screenshots check runs
   on every pull request, from any branch or fork, and nothing skips it. Never merge a UI pull
