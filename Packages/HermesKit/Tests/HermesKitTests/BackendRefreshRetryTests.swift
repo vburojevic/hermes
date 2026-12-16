@@ -112,12 +112,16 @@ struct BackendRefreshRetryTests {
         let failures = await withTaskGroup(of: Bool.self) { group in
             for _ in 0..<8 {
                 group.addTask {
+                    // One return: a `do` that awaits and its `catch` each returning miscompile at
+                    // -O (swiftlang/swift#92698, Scripts/check-awaited-result.py).
+                    let refused: Bool
                     do {
                         _ = try await client.recentSessions(profile: nil)
-                        return false
+                        refused = false
                     } catch {
-                        return error as? BackendClient.Failure == .signInRequired
+                        refused = error as? BackendClient.Failure == .signInRequired
                     }
+                    return refused
                 }
             }
             return await group.reduce(0) { $0 + ($1 ? 1 : 0) }

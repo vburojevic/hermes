@@ -53,6 +53,7 @@ jobs:
             apple:
               - 'App/**'
               - 'Push/**'
+              - 'Share/**'
               - 'Packages/**'
               - 'project.yml'
               - 'Hermes.xcodeproj/**'
@@ -127,9 +128,26 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
-      # The release notes script and its tests are standard library only; each test builds its own
-      # throwaway git repository.
+      # Standard library only; the release notes' tests each build a throwaway git repository.
       - run: python3 -I -m unittest discover -s Scripts/tests -v
+
+  # Swift 6.4.2 miscompiles an async closure that returns a value from both a `do` that awaits and
+  # its `catch` at -O (swiftlang/swift#92698): only a Release build crashes, so neither the Debug
+  # builds nor `swift test` see it. This reads the source instead, in seconds.
+  awaited-result:
+    name: Async closure check
+    needs: changes
+    if: needs.changes.outputs.apple == 'true' || needs.changes.outputs.scripts == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - run: python3 -I Scripts/check-awaited-result.py
 
   plugin-tests:
     name: Plugin tests
@@ -303,7 +321,8 @@ jobs:
 
   ci:
     name: CI
-    needs: [changes, relay, mock-tests, scripts-tests, plugin-tests, swift-test, build-ios, build-mac]
+    needs: [changes, relay, mock-tests, scripts-tests, awaited-result, plugin-tests, swift-test,
+            build-ios, build-mac]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
