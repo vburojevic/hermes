@@ -78,6 +78,26 @@ enum FollowUpMode: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
+    var busySendIntent: ComposerBusySendIntent {
+        switch self {
+        case .steer: .steer
+        case .redirect: .redirect
+        case .sendNext: .sendNext
+        case .askAside: .askAside
+        case .background: .background
+        }
+    }
+
+    init(_ intent: ComposerBusySendIntent) {
+        switch intent {
+        case .steer: self = .steer
+        case .redirect: self = .redirect
+        case .sendNext: self = .sendNext
+        case .askAside: self = .askAside
+        case .background: self = .background
+        }
+    }
+
     static let preferenceKey = "followUpDefault"
 
     /// Settings → Chat → "Sending while Hermes works". The app defaults to Steer: it never throws
@@ -92,7 +112,7 @@ enum FollowUpMode: String, CaseIterable, Identifiable, Codable, Sendable {
 /// `SteerNote`; a redirect becomes rows of the transcript.
 struct FollowUpRecord: Identifiable, Equatable {
     enum State: Equatable {
-        /// `session.steer` → `queued`: accepted, not read yet (dashed bubble with a spinner).
+        /// `session.steer` → `queued`: accepted, not read yet (dashed bubble, no spinner).
         case steerWaiting
         /// The turn ended before Hermes read it; Hermes sends it as the next message.
         case steerCarriedOver

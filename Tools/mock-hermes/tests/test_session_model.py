@@ -65,6 +65,53 @@ class SessionModel(MockCase):
         _, row = self.call("GET", f"/api/sessions/{stored}", port=self.gateway)
         self.assertEqual(row["session"]["model"], "openai/gpt-5")
 
+    def test_reset_model_and_reasoning_on_chat_session(self):
+        ws, sid, stored = self.open_chat()
+        self.rpc(ws, "config.set", {"session_id": sid, "key": "model", "value": "openai/gpt-5 --provider openrouter"})
+        self.rpc(ws, "config.set", {"session_id": sid, "key": "reasoning", "value": "high"})
+        _, resumed = self.second_client(stored)
+        self.assertEqual(resumed["info"]["model"], "openai/gpt-5")
+        self.assertEqual(resumed["info"]["reasoning_effort"], "high")
+
+        # Reset clears both the session model override and reasoning override back to gateway default.
+        self.rpc(ws, "config.set", {"session_id": sid, "key": "model", "value": "reset"})
+        _, after_reset = self.second_client(stored)
+        self.assertEqual(after_reset["info"]["model"], "anthropic/claude-sonnet-4.6")
+        self.assertNotIn("reasoning_effort", after_reset["info"])
+
+    def test_bot_profile_model_configure_and_session_override(self):
+        self.next_id = 0
+        ws = Socket(self.port, f"/api/ws?token={TOKEN}")
+        self.addCleanup(ws.close)
+        ws.sock.settimeout(40)
+        # Expensive model asks for confirmation and writes nothing until confirmed.
+        guarded = self.rpc(ws, "profiles.configure", {
+            "name": "writer", "model": "anthropic/claude-opus-4.6", "provider": "openrouter",
+        })["result"]
+        self.assertTrue(guarded["confirm_required"])
+        self.assertFalse(guarded["ok"])
+
+        # Confirmed save updates the Bot profile model.
+        saved = self.rpc(ws, "profiles.configure", {
+            "name": "writer", "model": "openai/gpt-5", "provider": "openrouter",
+        })["result"]
+        self.assertTrue(saved["ok"])
+        self.assertTrue(saved["applied"]["model"])
+        listed = self.rpc(ws, "profiles.list", {"include_sessions": False})["result"]["profiles"]
+        writer = next(p for p in listed if p["name"] == "writer")
+        self.assertEqual((writer["model"], writer["provider"]), ("openai/gpt-5", "openrouter"))
+
+        # Bot session override and reset work on Bot chats too.
+        created = self.rpc(ws, "session.create", {"profile": "writer", "title": "Bot Chat"})["result"]
+        sid = created["session_id"]
+        self.rpc(ws, "config.set", {"session_id": sid, "key": "model", "value": "x-ai/grok-4.5 --provider openrouter"})
+        self.rpc(ws, "config.set", {"session_id": sid, "key": "reasoning", "value": "medium"})
+        info = self.until_event(ws, "session.info", where=lambda p: p.get("reasoning_effort") == "medium")
+        self.assertEqual(info["model"], "x-ai/grok-4.5")
+        self.rpc(ws, "config.set", {"session_id": sid, "key": "model", "value": "reset"})
+        reset_info = self.until_event(ws, "session.info", where=lambda p: p.get("model") == "openai/gpt-5")
+        self.assertNotIn("reasoning_effort", reset_info)
+
 
 if __name__ == "__main__":
     unittest.main()

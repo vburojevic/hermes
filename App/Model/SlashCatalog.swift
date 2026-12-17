@@ -82,11 +82,13 @@ final class SlashCatalog {
                     if let meta = item["meta"]?.stringValue { descriptions[name] = meta }
                 }
             }
-            apply(catalog: catalog, descriptions: descriptions)
+            let backend = roster.boardClient
+            let profileSkills = (try? await backend.backendSkills(profile: profile)) ?? []
+            apply(catalog: catalog, descriptions: descriptions, profileSkills: profileSkills)
         }
     }
 
-    private func apply(catalog: JSONValue, descriptions: [String: String]) {
+    private func apply(catalog: JSONValue, descriptions: [String: String], profileSkills: [Skill] = []) {
         let runs = Self.appCommands.union(Self.dashboardCommands)
         let parsed = SlashCommandCatalog.parse(catalog, descriptions: descriptions, hidden: Self.hiddenCommands, appRuns: runs)
         var listed = parsed.commands
@@ -98,9 +100,102 @@ final class SlashCatalog {
         commands = SlashCommandCatalog.sorted(listed).map {
             Entry(name: $0.name, kind: .command, summary: $0.info.summary, info: $0.info, unavailable: $0.unavailable)
         }
-        skills = parsed.skills.map { Entry(name: $0.name, kind: .skill, summary: $0.summary, category: $0.category) }
-        skillNames = Set(parsed.skills.map(\.name))
+        let disabledReason = String(localized: "Unavailable · turned off in Skills.")
+        let profileByName = Dictionary(
+            profileSkills.map { (MessageParts.canonicalSkillName($0.name), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var mergedSkills: [Entry] = parsed.skills.map { skill in
+            let canonical = MessageParts.canonicalSkillName(skill.name)
+            let profileSkill = profileByName[canonical]
+            let unavailable = (profileSkill?.isEnabled == false) ? disabledReason : nil
+            return Entry(
+                name: skill.name,
+                kind: .skill,
+                summary: skill.summary.isEmpty ? (profileSkill?.description ?? "") : skill.summary,
+                category: skill.category ?? profileSkill?.category,
+                unavailable: unavailable
+            )
+        }
+        var seen = Set(mergedSkills.map { MessageParts.canonicalSkillName($0.name) })
+        // Include installed skills from this profile that are turned off so the menu surfaces
+        // why they can't be attached (`docs/commands-and-references.md`).
+        for profileSkill in profileSkills {
+            let canonical = MessageParts.canonicalSkillName(profileSkill.name)
+            guard seen.insert(canonical).inserted else { continue }
+            mergedSkills.append(Entry(
+                name: profileSkill.name,
+                kind: .skill,
+                summary: profileSkill.description ?? "",
+                category: profileSkill.category,
+                unavailable: profileSkill.isEnabled ? nil : disabledReason
+            ))
+        }
+        skills = mergedSkills.sorted { lhs, rhs in
+            if (lhs.unavailable == nil) != (rhs.unavailable == nil) { return lhs.unavailable == nil }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+        skillNames = Set(skills.map(\.name))
         isLoaded = true
+    }
+
+    /// Updates a skill's enabled/unavailable status in place when toggled in the Skills tab.
+    func syncSkillEnabled(_ name: String, enabled: Bool) {
+        let canonical = MessageParts.canonicalSkillName(name)
+        let reason = enabled ? nil : String(localized: "Unavailable · turned off in Skills.")
+        var changed = false
+        for index in skills.indices where MessageParts.canonicalSkillName(skills[index].name) == canonical {
+            skills[index].unavailable = reason
+            changed = true
+        }
+        if changed {
+            skills.sort { lhs, rhs in
+                if (lhs.unavailable == nil) != (rhs.unavailable == nil) { return lhs.unavailable == nil }
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
+        }
+    }
+
+    /// Resolves live availability for a skill against the gateway connection and profile state.
+    func availabilityReason(
+        for skillName: String,
+        entryUnavailable: String?,
+        isGatewayConnected: Bool,
+        profileSkills: [Skill]
+    ) -> String? {
+        if !isGatewayConnected {
+            return String(localized: "Unavailable · gateway is offline.")
+        }
+        let canonical = MessageParts.canonicalSkillName(skillName)
+        if let profileSkill = profileSkills.first(where: { MessageParts.canonicalSkillName($0.name) == canonical }) {
+            return profileSkill.isEnabled ? nil : String(localized: "Unavailable · turned off in Skills.")
+        }
+        if let catalogEntry = skills.first(where: { MessageParts.canonicalSkillName($0.name) == canonical }) {
+            return catalogEntry.unavailable
+        }
+        return entryUnavailable
+    }
+
+    /// Returns displayed skill rows annotated with their live profile and connection availability.
+    func resolvedSkills(
+        _ entries: [Entry],
+        isGatewayConnected: Bool,
+        profileSkills: [Skill]
+    ) -> [Entry] {
+        entries.map { entry in
+            var copy = entry
+            copy.unavailable = availabilityReason(
+                for: entry.name,
+                entryUnavailable: entry.unavailable,
+                isGatewayConnected: isGatewayConnected,
+                profileSkills: profileSkills
+            )
+            return copy
+        }
+        .sorted { lhs, rhs in
+            if (lhs.unavailable == nil) != (rhs.unavailable == nil) { return lhs.unavailable == nil }
+            return false
+        }
     }
 
     // MARK: Filtering

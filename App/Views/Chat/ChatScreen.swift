@@ -15,6 +15,8 @@ struct ChatScreen: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
     @State private var composerFocused = false
+    /// Scoped Model & Effort popover above the bottom composer anchor (`docs/polish-wave1.md` §1A).
+    @State private var showsModelPopover = false
     /// The bottom bar's glass: the approval card and error banner grow out of the composer's.
     @Namespace private var bottomGlass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -162,16 +164,24 @@ struct ChatScreen: View {
                 BotCardsLifetime(model: botCards)
                     .id(botCards.profile)
             }
-            // The open cards close on a tap or a scroll anywhere in the chat (`docs/bots-groups-skills.md` §1.4).
-            if botCardsPanelIsOpen {
+            // The open cards (or bottom Model & Effort popover) close on a tap or scroll in the chat.
+            if botCardsPanelIsOpen || showsModelPopover {
                 Color.clear
                     .contentShape(Rectangle())
-                    .onTapGesture { botCards?.setOpen(false) }
-                    .simultaneousGesture(DragGesture(minimumDistance: 6).onChanged { _ in botCards?.setOpen(false) })
+                    .onTapGesture {
+                        botCards?.setOpen(false)
+                        showsModelPopover = false
+                    }
+                    .simultaneousGesture(DragGesture(minimumDistance: 6).onChanged { _ in
+                        botCards?.setOpen(false)
+                        showsModelPopover = false
+                    })
                     .accessibilityHidden(true)
-                // Typing closes them too. Only while they're open: watching the draft from the
-                // screen itself redrew the whole chat on every keystroke (`docs/chat.md` §3c).
-                DraftWatcher(conversation: conversation) { botCards?.setOpen(false) }
+                if botCardsPanelIsOpen {
+                    // Typing closes Bot cards too. Only while they're open: watching the draft from the
+                    // screen itself redrew the whole chat on every keystroke (`docs/chat.md` §3c).
+                    DraftWatcher(conversation: conversation) { botCards?.setOpen(false) }
+                }
             }
         }
         // The Mac never opens the cards' panel (`BotCardsPlacement`), so it skips the global
@@ -322,11 +332,15 @@ struct ChatScreen: View {
         .onChange(of: conversation.id) {
             // Another chat in the same screen: nothing of the last one's carries over.
             composerFocused = false
+            showsModelPopover = false
             showsPermissions = false
         }
         // A screen kept warm behind another route gives up the keyboard to it.
         .onChange(of: isActive) { _, active in
-            if !active { composerFocused = false }
+            if !active {
+                composerFocused = false
+                showsModelPopover = false
+            }
         }
         .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
             // Every drop is taken, and what this chat can't send is said in the composer's
@@ -536,9 +550,10 @@ struct ChatScreen: View {
     /// How far to raise the composer so it sits a little above the middle of an empty chat,
     /// leaving room above it for the greeting.
     /// Measurements only re-fit a centred composer (window resized, keyboard shown); the glide
-    /// down on the first send is `onChange(of: centersComposer)`'s, animated.
+    /// down on the first send is `onChange(of: centersComposer)`'s, animated. Opening or resizing
+    /// the scoped Model & Effort popover never refits the lift, so the bottom anchor stays pinned.
     private func refitLift() {
-        if centersComposer { updateLift() }
+        if centersComposer, !showsModelPopover { updateLift() }
     }
 
     private func updateLift() {
@@ -592,9 +607,15 @@ struct ChatScreen: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .transition(ComposerView.rowAppears)
                     }
-                    ComposerView(conversation: conversation, workspace: workspace, focused: $composerFocused, onVoiceMode: voiceModeAction)
+                    ComposerView(
+                        conversation: conversation,
+                        workspace: workspace,
+                        focused: $composerFocused,
+                        onVoiceMode: voiceModeAction,
+                        showsModelPopover: $showsModelPopover,
+                        onPanelHeightChange: { heights.composer = $0; refitLift() }
+                    )
                         .glassEffectID("composer", in: bottomGlass)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { heights.composer = $0 }
                     if centersComposer, !startsInProject {
                         centredChips
                             .padding(.top, 6)
@@ -604,10 +625,16 @@ struct ChatScreen: View {
                 }
             }
         }
-        .frame(maxWidth: Theme.readableWidth + 40)
+        .frame(maxWidth: Self.bottomBarMaxWidth)
         .padding(.horizontal, isWide ? 20 : 10)
         .padding(.bottom, (isWide ? 14 : 6) + metrics.lift)
     }
+
+    #if os(macOS)
+    private static let bottomBarMaxWidth: CGFloat = 720
+    #else
+    private static let bottomBarMaxWidth: CGFloat = Theme.readableWidth + 40
+    #endif
 
     // MARK: Toolbar
 

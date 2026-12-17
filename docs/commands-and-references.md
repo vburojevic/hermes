@@ -34,21 +34,25 @@ use compact. The command pill in the field is 28 pt.
 
 | Typed | What appears | Design |
 |---|---|---|
-| `/` or `/g…` at the start of the field | The typed text sits in a grey query capsule; the slash menu opens above the composer. With nothing typed after `/`: the first three skills and "Show all N skills", then commands by group. With a query: one "Matches for /g" section, skills then commands, up to 12 rows (name prefix first, then word prefix, then anywhere) | `queryToken`, `slashMenu`, `slashMenuFiltered` |
+| `/` or `/g…` at the start of the field, or `/skill` mid-sentence | The typed text sits in a grey query capsule at the caret; the slash menu opens above the composer (`22 pt` radius on iOS, `16 pt` on Mac). At the start of an empty message: the first three skills and "Show all N skills", then commands by group (or "Matches for /g"). Mid-sentence: filtered skills only ("Skills matching /g · applies to whole message" or "whole-message tray (N of 5)"), never matching URLs, file paths, or active IME marked text. On Mac and hardware keyboards, the footer shows `↑↓ Move · ↩ Add to message · ⇥ Complete · esc Close` | `queryToken`, `slashMenu`, `slashMenuFiltered`, `macSkillsCaret` |
 | `@` or `@wri…` in any word | The same query capsule; the roster's Bots and, over the gateway protocol, paths on the gateway (`complete.path`) | `queryToken`, `composerMention` |
-| A skill picked | A chip in the tray above the text, up to five, no duplicates; the `/name` text leaves the field | `composerSkills`, `skillChip` |
+| A skill picked | Moves to the whole-message tray above the text (up to five, `MessageParts.maxSkills`); `/query` is removed cleanly without altering surrounding text, inline pills, or IME marked text. A 240 ms caret cue (`Added to message ↑`, `skillArrivalCue`) flashes at the insertion site and the landed chip holds a 400 ms `1.5 pt ink` highlight (`skillChipArrived`) before settling. Under Reduce Motion the chip appears statically with a single VoiceOver announcement (`"Skill added to message"`). Duplicate picks, 6th-skill attempts (`5 skills max per message`), unavailable skills, and busy-turn skills (`Skills send as Send Next when this reply finishes.`) show a quiet inline notice between tray and input without clearing the draft | `composerSkills`, `skillChip`, `skillArrivalCue`, `skillChipArrived`, `skillTrayNotice*` |
 | A Bot or gateway file picked | The query becomes a pill in the text. A folder stays as text, so completion can go on into it | `composerReferences`, `inlineFlow` |
 | A command with no argument, or an optional one (`/usage`, `/new`, `/title`), picked | Runs at once; it is not placed in the field | — |
 | A command that needs an argument or offers values (`/goal`, `/steer`, `/queue`, `/btw`, `/plan`, `/bg`, `/model`, `/reasoning`) picked | Command mode: the command pill starts the field, a placeholder asks for the argument ("What should Hermes work toward?"), a one-line hint sits under the field ("Hermes keeps the goal across turns until you clear it."), and Send stays off until the argument is there. `/model` and `/reasoning` list their values above the field (models by provider with pricing, the current one first) | `composerCommand`, `slashMenuArgs` |
 | Long press a pill (hover on the Mac) | A preview: what it is, its status, and Remove and Open | `referencePreview`, `referencePreviewSkill`, `referencePreviewFile` |
 
 The menu's entries come from `commands.catalog {profile}` (commands and skills), with descriptions
-from one `complete.slash {text: "/"}`; both load once per profile and the menu filters on the
-device. Until they've loaded they're asked for again when the chat's connection comes up and when
-the menu opens (a first ask before the socket was up used to leave only the app's own commands for
-the rest of the session). Skills are offered over the gateway protocol only, and only while the
-tray has room. Without the gateway protocol the menu lists only the commands the app runs itself
-(§4).
+from one `complete.slash {text: "/"}` and profile skill enabled flags from `/api/skills?profile=`;
+they load once per profile and the menu filters on the device. Until they've loaded they're asked
+for again when the chat's connection comes up and when the menu opens (a first ask before the socket
+was up used to leave only the app's own commands for the rest of the session). Skills that are
+turned off in Skills or cached while the gateway is offline stay visible dimmed with an
+`Unavailable` badge and reason; choosing one rechecks live availability, leaves the draft intact,
+adds no chip, and shows the caution notice. Opening **Skills…** or **Commands…** from the `+`
+attach menu opens the menu without touching the current draft, references, or IME marked text.
+Without the gateway protocol (and no cached skills) the menu lists only the commands the app runs
+itself (§4).
 
 - **Parsed in HermesKit** (`SlashCommandCatalog`). Skill keys come as `/name` and also appear in
   `pairs`: they're listed once, as skills. Aliases aren't listed. Commands the app knows get its
@@ -71,10 +75,11 @@ from `complete.path {word, session_id}` (debounced, the first 12 items).
 - **Atomic.** A pill is one character for editing (a text attachment): the caret moves around it,
   one Delete removes it whole, selection covers it whole. It never turns back into half-deleted
   text. If the text a pill stands for is edited away, the pill goes with it.
-- **Query capsule.** Starts at the trigger (`/` only at the start of the field, `@` in any word)
+- **Query capsule.** Starts at the trigger (`/` at the start of the field or at a valid mid-sentence word boundary via `SkillSlashQuery.detect`, `@` in any word; never overlapping active IME marked text)
   and grows as the person types; it shows while the menu has rows. Picking a row replaces it
-  with a pill. Escape, a space, or moving the caret away turns it back into plain text. Typing a
-  roster Bot's whole `@handle` and a space makes a pill too.
+  with a pill (or removes the `/skill` token cleanly and flashes the 240 ms caret-to-chip arrival
+  cue while landing the skill in the whole-message tray). Escape, a space, or moving the caret away
+  turns it back into plain text. Typing a roster Bot's whole `@handle` and a space makes a pill too.
 - **Keys.** The arrow keys move through the menu, Return chooses, Tab completes, Escape closes.
 - **Command mode.** Typing a command that takes an argument and a space ("/goal ") enters it too.
   The caret can't go before the command pill. Delete on an empty argument, or Escape, removes the

@@ -92,14 +92,25 @@ struct SlashMenu: View {
     let selection: SlashChoice.ID?
     var showsKeyHints: Bool
     var hiddenSkillCount = 0
+    /// True when Return adds a skill to the whole-message tray (`screens/mac/polish-skills-caret.elyx`).
+    var returnAddsSkill = false
     /// The composer under it, for the room it has (`nil`: its own cap).
     var composerTop: ComposerTop?
     /// The gap between it and the composer.
     var spacing: CGFloat = 8
     let onChoose: (SlashChoice) -> Void
     var onShowAllSkills: () -> Void = {}
+    /// Shown when opened from the attach menu (`+ → Skills…` / `+ → Commands…`) so touch users
+    /// can dismiss without modifying the draft.
+    var onDismiss: (() -> Void)? = nil
 
     @Environment(\.composerCeiling) private var ceiling
+
+    #if os(macOS)
+    private static let cornerRadius: CGFloat = 16
+    #else
+    private static let cornerRadius: CGFloat = 22
+    #endif
 
     struct Section: Identifiable {
         var id: String { title }
@@ -112,14 +123,31 @@ struct SlashMenu: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(sections) { section in
-                            Text(section.title)
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(Theme.secondaryText)
-                                .padding(.horizontal, 10)
-                                .padding(.top, 8)
-                                .padding(.bottom, 4)
-                                .accessibilityAddTraits(.isHeader)
+                        ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                            HStack(spacing: 8) {
+                                Text(section.title)
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(Theme.secondaryText)
+                                    .accessibilityAddTraits(.isHeader)
+                                Spacer(minLength: 8)
+                                if index == 0, let onDismiss {
+                                    Button(action: onDismiss) {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(Theme.secondaryText)
+                                            .frame(width: 44, height: 44)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.vertical, -10)
+                                    .padding(.trailing, -10)
+                                    .accessibilityLabel("Close")
+                                    .accessibilityIdentifier("composer.slashMenu.close")
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.top, 8)
+                            .padding(.bottom, 4)
                             ForEach(section.choices) { choice in
                                 SlashRow(choice: choice, isSelected: choice.id == selection, showsKeyHint: showsKeyHints)
                                     .id(choice.id)
@@ -148,35 +176,24 @@ struct SlashMenu: View {
             }
             if showsKeyHints {
                 Divider().padding(.horizontal, 4)
-                HStack(spacing: 16) {
-                    Label("Move", systemImage: "arrow.up.arrow.down")
-                    Label("Choose", systemImage: "return.left")
-                    Label("Complete · esc Close", systemImage: "arrow.right.to.line")
-                }
-                .labelStyle(KeyHintLabelStyle())
-                .font(.footnote)
-                .foregroundStyle(Theme.secondaryText)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .accessibilityHidden(true)
+                Text(returnAddsSkill
+                     ? String(localized: "↑↓ Move · ↩ Add to message · ⇥ Complete · esc Close")
+                     : String(localized: "↑↓ Move · ↩ Choose · ⇥ Complete · esc Close"))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Theme.tertiaryText)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .accessibilityHidden(true)
             }
         }
         .padding(6)
         .frame(maxHeight: ComposerMenuRoom.height(ceiling: ceiling, panelTop: composerTop?.y, spacing: spacing))
         .fixedSize(horizontal: false, vertical: true)
-        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .glassEffect(.regular, in: .rect(cornerRadius: Self.cornerRadius))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Commands and skills")
-    }
-}
-
-private struct KeyHintLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 4) {
-            configuration.icon.imageScale(.small)
-            configuration.title
-        }
     }
 }
 
@@ -211,9 +228,9 @@ private struct SlashRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if isSkill {
-                TagLabel(title: String(localized: "Skill"))
+                TagLabel(title: unavailable == nil ? String(localized: "Skill") : String(localized: "Unavailable"))
             }
-            if isSelected, showsKeyHint {
+            if isSelected, showsKeyHint, unavailable == nil {
                 Text("↩")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(Theme.secondaryText)
@@ -225,6 +242,7 @@ private struct SlashRow: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .frame(minHeight: 50)
+        .opacity(unavailable == nil ? 1 : 0.55)
         .background {
             if isSelected {
                 RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.surfaceRaised)

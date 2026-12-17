@@ -527,6 +527,7 @@ final class BotWorkspace: Identifiable {
         do {
             let saved = try await backend.toggleSkill(name: name, enabled: enabled, profile: bot.profileName)
             skillCatalog.toggleSaved(name, enabled: saved)
+            slashCatalog(profile: bot.profileName).syncSkillEnabled(name, enabled: saved)
         } catch {
             let context = problemContext(for: error)
             skillCatalog.toggleFailed(
@@ -1384,6 +1385,12 @@ final class BotWorkspace: Identifiable {
             merged.preview = String(text.prefix(60))
         }
         allSessions[index] = merged
+    }
+
+    /// The gateway's own default model and provider from `model.options`, when known.
+    var gatewayDefaultModel: ModelSelection? {
+        guard let model = modelOptions?.model, !model.isEmpty else { return nil }
+        return ModelSelection(provider: modelOptions?.provider ?? "", model: model)
     }
 
     func rememberModelChoice(_ model: ModelSelection?, effort: ReasoningEffort?) {
