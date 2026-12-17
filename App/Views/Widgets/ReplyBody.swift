@@ -17,31 +17,70 @@ struct ReplyBody: View, Equatable {
     var typedAsText = false
     /// The sentence Listen is reading (`docs/voice.md` §3), in a reply that's all Markdown.
     var highlight: SpokenSentence?
+    @Environment(\.widgetHost) private var host
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.text == rhs.text && lhs.streaming == rhs.streaming && lhs.caches == rhs.caches
+            && lhs.inlineWidgets == rhs.inlineWidgets && lhs.typedAsText == rhs.typedAsText
+            && lhs.highlight == rhs.highlight
+    }
 
     var body: some View {
         let segments = ReplySplitter.split(text, inlineWidgets: inlineWidgets, streaming: streaming, typedAsText: typedAsText)
         if segments.count == 1, case .markdown(let markdown) = segments[0] {
             MarkdownView(text: markdown, caches: caches, highlight: highlight, selectsWhole: true)
         } else {
-            VStack(alignment: .leading, spacing: 14) {
+            let roles = ChartAgendaPairing.roles(for: segments.map { visibleWidgetType(of: $0) })
+            let lastVisible = segments.indices.last { !isHidden($0, in: segments) } ?? (segments.count - 1)
+            ChartAgendaStack(spacing: 14) { showsSideBySide in
                 ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
-                    // Only the last segment can end the row (`docs/chat.md` §1): text before a
-                    // widget never does, and a widget that ends a reply with no words lands on its
-                    // card (`WidgetSlot`).
-                    Group {
-                        switch segment {
-                        case .markdown(let markdown): MarkdownView(text: markdown, caches: caches, selectsWhole: true)
-                        case .widget(let directive): WidgetSlot(directive: directive)
-                        case .inline(let json): InlineWidgetSlot(json: json)
-                        case .typed(let json): WidgetFallbackView(fallback: Self.typedFallback(json))
-                        case .unreadable: WidgetFallbackView(fallback: Self.unreadableFallback)
-                        case .blocks(let id): BoardSlot(id: id, caches: caches)
-                        case .preview(let page): ReplyPageCard(page: page)
-                        }
-                    }
-                    .modifier(VoiceOverLandingEnds(isLast: index == segments.count - 1))
+                    // Only the last visible segment can end the row (`docs/chat.md` §1): text before
+                    // a widget never does, and in a chart+agenda pair only the final card lands
+                    // VoiceOver (`VoiceOverLandingTarget`), in both wide and stacked layouts.
+                    segmentView(segment)
+                        .environment(\.widgetFillsContainer, showsSideBySide && roles[index] != .none)
+                        .layoutValue(key: ChartAgendaPairRoleKey.self, value: roles[index])
+                        .modifier(VoiceOverLandingEnds(isLast: index == lastVisible))
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func segmentView(_ segment: ReplySegment) -> some View {
+        switch segment {
+        case .markdown(let markdown): MarkdownView(text: markdown, caches: caches, selectsWhole: true)
+        case .widget(let directive): WidgetSlot(directive: directive)
+        case .inline(let json): InlineWidgetSlot(json: json)
+        case .typed(let json): WidgetFallbackView(fallback: Self.typedFallback(json))
+        case .unreadable: WidgetFallbackView(fallback: Self.unreadableFallback)
+        case .blocks(let id): BoardSlot(id: id, caches: caches)
+        case .preview(let page): ReplyPageCard(page: page)
+        }
+    }
+
+    private func isHidden(_ index: Int, in segments: [ReplySegment]) -> Bool {
+        switch segments[index] {
+        case .widget(let directive):
+            return host?.store.hidden.contains(directive.id) == true
+        case .inline(let json):
+            guard let id = json["id"]?.stringValue else { return false }
+            return host?.store.hidden.contains(id) == true
+        default:
+            return false
+        }
+    }
+
+    private func visibleWidgetType(of segment: ReplySegment) -> WidgetType? {
+        switch segment {
+        case .widget(let directive):
+            guard host?.store.hidden.contains(directive.id) != true else { return nil }
+            return host?.store.payload(directive.id)?.type
+        case .inline(let json):
+            if let id = json["id"]?.stringValue, host?.store.hidden.contains(id) == true { return nil }
+            return json["type"]?.stringValue.flatMap(WidgetType.init(rawValue:))
+        default:
+            return nil
         }
     }
 
@@ -225,5 +264,140 @@ struct ActionBubble: View {
         case "set": "slider.horizontal.3"
         default: "checkmark"
         }
+    }
+}
+
+/// Role of a child inside `ChartAgendaStackLayout`, preserving flat `ForEach` identity while
+/// placing immediately adjacent chart + agenda pairs side by side on wide iPad layouts.
+nonisolated enum ChartAgendaPairRole: Hashable, Sendable {
+    case none
+    case chart(Int)
+    case agenda(Int)
+}
+
+nonisolated struct ChartAgendaPairRoleKey: LayoutValueKey {
+    static let defaultValue: ChartAgendaPairRole = .none
+}
+
+nonisolated enum ChartAgendaPairing {
+    static func roles(for types: [WidgetType?]) -> [ChartAgendaPairRole] {
+        var result = Array(repeating: ChartAgendaPairRole.none, count: types.count)
+        var index = 0
+        while index + 1 < types.count {
+            if types[index] == .chart, types[index + 1] == .agenda {
+                result[index] = .chart(index)
+                result[index + 1] = .agenda(index)
+                index += 2
+            } else {
+                index += 1
+            }
+        }
+        return result
+    }
+}
+
+/// Container that keeps children in a flat identity-stable stack while pairing immediately adjacent
+/// `(chart, agenda)` cards into a `760 pt` side-by-side row (flexible chart + `14 pt` gap +
+/// `310 pt` agenda) on wide iPad layouts (`screens/ipad/polish-chart-scrub.elyx`). Keeps narrow
+/// screens, AX5, and Mac's `720 pt` column stacked vertically.
+struct ChartAgendaStack<Content: View>: View {
+    var spacing: CGFloat = 14
+    @ViewBuilder let content: (_ showsSideBySide: Bool) -> Content
+
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var availableWidth: CGFloat = 0
+
+    private var showsSideBySide: Bool {
+        #if os(iOS)
+        return sizeClass == .regular
+            && !typeSize.isAccessibilitySize
+            && availableWidth >= WidgetDensity.chartAgendaPairMinWidth
+        #else
+        return false
+        #endif
+    }
+
+    var body: some View {
+        ChartAgendaStackLayout(spacing: spacing, allowsSideBySide: showsSideBySide) {
+            content(showsSideBySide)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
+    }
+}
+
+nonisolated struct ChartAgendaStackLayout: Layout {
+    var spacing: CGFloat = 14
+    var pairGap: CGFloat = WidgetDensity.chartAgendaPairGap
+    var pairMaxWidth: CGFloat = WidgetDensity.chartAgendaPairWidth
+    var pairMinWidth: CGFloat = WidgetDensity.chartAgendaPairMinWidth
+    var agendaWidth: CGFloat = WidgetDensity.chartAgendaSidebarWidth
+    var allowsSideBySide: Bool
+
+    private struct Placement {
+        var frames: [CGRect]
+        var width: CGFloat
+        var height: CGFloat
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let layout = compute(proposal: proposal, subviews: subviews)
+        return CGSize(width: layout.width, height: layout.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? bounds.width
+        let layout = compute(proposal: ProposedViewSize(width: width, height: proposal.height), subviews: subviews)
+        for (subview, frame) in zip(subviews, layout.frames) {
+            subview.place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                proposal: ProposedViewSize(frame.size)
+            )
+        }
+    }
+
+    private func compute(proposal: ProposedViewSize, subviews: Subviews) -> Placement {
+        guard !subviews.isEmpty else {
+            return Placement(frames: [], width: proposal.width ?? 0, height: 0)
+        }
+        let proposedWidth = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let canPair = allowsSideBySide && (proposedWidth ?? 0) >= pairMinWidth
+
+        var frames: [CGRect] = []
+        frames.reserveCapacity(subviews.count)
+        var y: CGFloat = 0
+        var maxRowWidth: CGFloat = 0
+        var index = 0
+
+        while index < subviews.count {
+            if !frames.isEmpty { y += spacing }
+
+            if canPair,
+               let width = proposedWidth,
+               index + 1 < subviews.count,
+               case .chart(let chartID) = subviews[index][ChartAgendaPairRoleKey.self],
+               case .agenda(let agendaID) = subviews[index + 1][ChartAgendaPairRoleKey.self],
+               chartID == agendaID {
+                let rowWidth = min(width, pairMaxWidth)
+                let chartWidth = max(0, rowWidth - pairGap - agendaWidth)
+                let chartSize = subviews[index].sizeThatFits(ProposedViewSize(width: chartWidth, height: nil))
+                let agendaSize = subviews[index + 1].sizeThatFits(ProposedViewSize(width: agendaWidth, height: nil))
+                frames.append(CGRect(x: 0, y: y, width: chartWidth, height: chartSize.height))
+                frames.append(CGRect(x: chartWidth + pairGap, y: y, width: agendaWidth, height: agendaSize.height))
+                y += max(chartSize.height, agendaSize.height)
+                maxRowWidth = max(maxRowWidth, rowWidth)
+                index += 2
+            } else {
+                let size = subviews[index].sizeThatFits(ProposedViewSize(width: proposedWidth, height: nil))
+                frames.append(CGRect(x: 0, y: y, width: size.width, height: size.height))
+                y += size.height
+                maxRowWidth = max(maxRowWidth, size.width)
+                index += 1
+            }
+        }
+
+        let resolvedWidth = proposedWidth ?? maxRowWidth
+        return Placement(frames: frames, width: resolvedWidth, height: y)
     }
 }

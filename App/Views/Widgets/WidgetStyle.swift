@@ -18,10 +18,22 @@ nonisolated enum WidgetDensity: Hashable, Sendable {
     static let tileRadius: CGFloat = 8
     static let barRadius: CGFloat = 3
     static let inlineGap: CGFloat = 6
+    /// Reserved fixed-height headline slot and plot geometry for scrubbable charts
+    /// (`blocks/polish-chart-scrub.elyx`, `screens/iphone/polish-chart-scrub-ax5.elyx`).
+    static let chartHeadlineHeight: CGFloat = 52
+    static let chartHeadlineAXHeight: CGFloat = 160
+    static let chartPlotHeight: CGFloat = 118
+    static let chartPlotCompactHeight: CGFloat = 104
+    static let chartPlotAXHeight: CGFloat = 112
     /// A single widget's width on iPad and Mac, so data stays scannable; wide layouts (lanes,
     /// option cards, a stack's grid) take more.
     static let maxWidth: CGFloat = 560
     static let wideMaxWidth: CGFloat = 720
+    /// Side-by-side chart + adjacent agenda pair on iPad landscape (`screens/ipad/polish-chart-scrub.elyx`).
+    static let chartAgendaPairWidth: CGFloat = 760
+    static let chartAgendaPairMinWidth: CGFloat = 680
+    static let chartAgendaPairGap: CGFloat = 14
+    static let chartAgendaSidebarWidth: CGFloat = 310
 
     static var platform: WidgetDensity {
         #if os(macOS)
@@ -34,6 +46,8 @@ nonisolated enum WidgetDensity: Hashable, Sendable {
 
 extension EnvironmentValues {
     @Entry var widgetDensity: WidgetDensity = .platform
+    /// True when a parent pair layout assigns the card's width (for example, iPad landscape chart + agenda).
+    @Entry var widgetFillsContainer = false
 }
 
 /// The widget type roles (`tokens/widgets.elyx` `widget-type`). On iPhone and iPad they are the
@@ -48,6 +62,9 @@ nonisolated enum WidgetFont {
     static let valueHero = Font.system(size: 30, weight: .bold)
     static let value = Font.system(size: 22, weight: .semibold)
     static let valueSmall = Font.system(size: 16, weight: .semibold)
+    /// Fixed-headline chart readout and clear hint (`blocks/polish-chart-scrub.elyx`).
+    static let chartHeadline = Font.system(size: 26, weight: .bold)
+    static let chartHint = Font.system(size: 10, weight: .medium)
     static let badge = Font.system(size: 11, weight: .semibold)
     static let mono = Font.system(size: 12, design: .monospaced)
     static let amount = Font.system(size: 24, weight: .bold)
@@ -62,6 +79,9 @@ nonisolated enum WidgetFont {
     static let valueHero = Font.largeTitle.bold()
     static let value = Font.title2.weight(.semibold)
     static let valueSmall = Font.headline
+    /// Fixed-headline chart readout and clear hint (`blocks/polish-chart-scrub.elyx`).
+    static let chartHeadline = Font.title.bold()
+    static let chartHint = Font.caption2.weight(.medium)
     static let badge = Font.caption.weight(.semibold)
     static let mono = Font.system(.caption, design: .monospaced)
     /// An approval's amount (`Asking.approval`: title 1, bold).
