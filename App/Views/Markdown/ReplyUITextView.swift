@@ -107,24 +107,56 @@ final class ReplySelectionView: UIView {
         if text.frame.width != bounds.width { endSelection() }
     }
 
-    /// The press held long enough at `point`: on the words, the reply shows as one text with the
-    /// word there selected, and this answers true. Elsewhere it stays as it was, for the
-    /// message's menu.
-    fileprivate func beginSelection(at point: CGPoint) -> Bool {
-        guard text == nil, bounds.width > 0, let reply = reply() else { return false }
+    fileprivate enum PressOutcome {
+        case none
+        case selection
+        case blockCopy
+    }
+
+    /// The press held long enough at `point`: on a quote or list item, lifts that single block
+    /// into the block-scoped copy overlay (`docs/chat.md` §3); on other words, shows the reply as
+    /// one text with the word there selected; elsewhere it stays as it was, for the message's menu.
+    fileprivate func beginPress(at point: CGPoint) -> PressOutcome {
+        guard text == nil, bounds.width > 0, let reply = reply() else { return .none }
         let text = ReplyUIKitTextView(reply: reply)
         text.environment.values = environment
         // Laid out for this screen's pixels before the words are looked for, so nothing moves
         // once it is shown.
         text.followScale(traitCollection.displayScale)
         text.frame = CGRect(x: 0, y: 0, width: bounds.width, height: text.height(for: bounds.width))
-        guard text.isOnWords(point, layingOut: true) else { return false }
+        if let blockCopy = environment.blockCopy,
+           let hit = text.copyBlockTarget(at: point, layingOut: true) {
+            let sourceRect = convert(hit.rect, to: nil)
+            let generator = UIImpactFeedbackGenerator(style: .medium)
+            generator.impactOccurred()
+            blockCopy.present(hit.slice, sourceRect: sourceRect, isCompact: reply.compact)
+            return .blockCopy
+        }
+        guard text.isOnWords(point, layingOut: true) else { return .none }
+        mountSelectionText(text, at: point)
+        return .selection
+    }
+
+    /// Transitions a held drag on a quote or list item into native in-place word selection,
+    /// dismissing the lifted block card so quote-only and list-only replies stay selectable.
+    fileprivate func transitionBlockCopyToSelection(from startPoint: CGPoint) -> Bool {
+        environment.blockCopy?.dismiss()
+        guard text == nil, bounds.width > 0, let reply = reply() else { return false }
+        let text = ReplyUIKitTextView(reply: reply)
+        text.environment.values = environment
+        text.followScale(traitCollection.displayScale)
+        text.frame = CGRect(x: 0, y: 0, width: bounds.width, height: text.height(for: bounds.width))
+        guard text.isOnWords(startPoint, layingOut: true) else { return false }
+        mountSelectionText(text, at: startPoint)
+        return true
+    }
+
+    private func mountSelectionText(_ text: ReplyUIKitTextView, at point: CGPoint) {
         text.light(highlight)
         addSubview(text)
         self.text = text
         selecting(true)
         text.beginSelection(at: point) { [weak self] in self?.endSelection() }
-        return true
     }
 
     private func endSelection() {
@@ -136,15 +168,20 @@ final class ReplySelectionView: UIView {
     }
 }
 
-/// The long press that selects a reply's words, one for the chat. The message's menu
-/// (`.contextMenu` on the row, one interaction for the whole screen) waits until it fails: off the
-/// words, on a block, or let go too soon. Whether the finger is on the words is asked only once the
-/// press has been held, so touching the chat to scroll costs nothing.
+/// The long press that lifts a quote/list item for block copy or selects a reply's words, one for
+/// the chat. The message's menu (`.contextMenu` on the row, one interaction for the whole screen)
+/// waits until it fails: off the words, on a code/table/image block, or let go too soon. Whether
+/// the finger is on the words is asked only once the press has been held, so touching the chat to
+/// scroll costs nothing.
 final class ReplyPressRecognizer: UILongPressGestureRecognizer, UIGestureRecognizerDelegate {
     private let replies = NSHashTable<ReplySelectionView>.weakObjects()
     private weak var pressed: ReplySelectionView?
     /// Where the pressed reply sat in the window as its words were picked.
     private var pressedOrigin: CGPoint?
+    /// Where the long press began inside `pressed`, so dragging off a quote/list item transitions
+    /// cleanly into native character selection.
+    private var pressStartPoint: CGPoint?
+    private var pressOutcome: ReplySelectionView.PressOutcome = .none
 
     /// Follows a reply's presses, from the view that holds the message's menu.
     static func follow(_ reply: ReplySelectionView) {
@@ -180,8 +217,12 @@ final class ReplyPressRecognizer: UILongPressGestureRecognizer, UIGestureRecogni
     }
 
     func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-        guard let reply = pressed, reply.beginSelection(at: location(in: reply)) else { return false }
+        guard let reply = pressed else { return false }
+        let start = location(in: reply)
+        pressOutcome = reply.beginPress(at: start)
+        guard pressOutcome != .none else { return false }
         pressedOrigin = reply.convert(CGPoint.zero, to: nil)
+        pressStartPoint = start
         return true
     }
 
@@ -191,26 +232,43 @@ final class ReplyPressRecognizer: UILongPressGestureRecognizer, UIGestureRecogni
     }
 
     @objc private func pressChanged() {
-        guard let reply = pressed, let text = reply.text else { return }
+        guard let reply = pressed else { return }
         switch state {
         case .began:
             // The message's menu follows the touch from the moment it lands, so it is already
-            // under way when the words are picked: stop it, or it opens over them.
+            // under way when the words or block are picked: stop it, or it opens over them.
             for other in view?.gestureRecognizers ?? [] where other !== self && !(other is UIHoverGestureRecognizer)
                 && (other.state == .began || other.state == .changed) {
                 other.isEnabled = false
                 other.isEnabled = true
             }
         case .changed:
+            if pressOutcome == .blockCopy, let start = pressStartPoint {
+                let current = location(in: reply)
+                if hypot(current.x - start.x, current.y - start.y) >= 12,
+                   reply.transitionBlockCopyToSelection(from: start) {
+                    pressOutcome = .selection
+                    pressedOrigin = reply.convert(CGPoint.zero, to: nil)
+                    if let text = reply.text {
+                        text.extendSelection(to: location(in: text))
+                    }
+                }
+                return
+            }
+            guard pressOutcome == .selection, let text = reply.text else { return }
             // Selecting takes the keyboard focus, so the composer's keyboard goes down and the
             // chat slides under a finger that hasn't moved: the words picked stay picked.
             let origin = reply.convert(CGPoint.zero, to: nil)
             guard let start = pressedOrigin, abs(origin.y - start.y) < 1, abs(origin.x - start.x) < 1 else { return }
             text.extendSelection(to: location(in: text))
         case .ended, .cancelled:
-            text.presentMenu()
+            if pressOutcome == .selection, let text = reply.text {
+                text.presentMenu()
+            }
             pressed = nil
             pressedOrigin = nil
+            pressStartPoint = nil
+            pressOutcome = .none
         default:
             break
         }
@@ -481,6 +539,11 @@ final class ReplyUIKitTextView: UITextView, ReplyBlockOwner, UITextViewDelegate 
         blockViews.values.lazy.map(\.view).first { $0.frame.contains(point) }
     }
 
+    /// The paragraph index of the hosted block whose view contains `point`, if any.
+    private func blockIndex(at point: CGPoint) -> Int? {
+        blockViews.first { $0.value.view.frame.contains(point) }?.key
+    }
+
     private var hasSelection: Bool {
         selectedRanges.contains { $0.length > 0 }
     }
@@ -499,6 +562,20 @@ final class ReplyUIKitTextView: UITextView, ReplyBlockOwner, UITextViewDelegate 
         return fragment.textLineFragments.contains { line in
             line.typographicBounds.offsetBy(dx: frame.minX, dy: frame.minY).insetBy(dx: -6, dy: -2).contains(inContainer)
         }
+    }
+
+    /// The copyable quote block or list item under `point`, routing copyable hosted prose (such as
+    /// list items starting with a quote or heading) through `ReplyText.blockCopyTarget` while
+    /// keeping trailing margins, embedded code blocks, tables, rules and cards excluded (`docs/chat.md` §3).
+    func copyBlockTarget(at point: CGPoint, layingOut: Bool = false) -> (slice: BlockCopySlice, rect: CGRect)? {
+        guard bounds.contains(point) else { return nil }
+        if let index = blockIndex(at: point),
+           let hosted = reply.paragraphs[index].hosted,
+           ReplyPlainText.hostedBlockCopyTarget(for: reply.paragraphs[index].unit, hosted: hosted) == nil {
+            return nil
+        }
+        if layingOut { reply.roundUpToPixels(in: layout, content: contentStorage, scale: fragments.scale) }
+        return reply.blockCopyTarget(at: point, in: layout, content: contentStorage, origin: origin, width: bounds.width)
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -680,15 +757,41 @@ final class ReplyUIKitTextView: UITextView, ReplyBlockOwner, UITextViewDelegate 
     }
 
     private func editMenu(suggestedActions: [UIMenuElement]) -> UIMenu {
+        var leading: [UIMenuElement] = []
         let passage = selectionText
-        guard let replyQuote = environment.values.replyQuote, QuotedReply.quotes(passage) else {
-            return UIMenu(children: suggestedActions)
+        if let replyQuote = environment.values.replyQuote, QuotedReply.quotes(passage) {
+            leading.append(UIAction(title: String(localized: "Reply"), image: UIImage(systemName: "arrowshape.turn.up.left")) { [weak self] _ in
+                replyQuote.quote(passage)
+                self?.clearSelection()
+            })
         }
-        let reply = UIAction(title: String(localized: "Reply"), image: UIImage(systemName: "arrowshape.turn.up.left")) { [weak self] _ in
-            replyQuote.quote(passage)
-            self?.clearSelection()
+        let selected = selectedRanges.filter { $0.length > 0 }
+        if let first = selected.first {
+            let union = selected.dropFirst().reduce(first) { NSUnionRange($0, $1) }
+            if let slice = ReplyPlainText.blockCopySlice(
+                for: union, in: reply.placed, drawn: reply.storage.string as NSString,
+                hidden: reply.hidden, document: reply.document
+            ) {
+                if slice.hasMarkdown {
+                    leading.append(UIAction(title: String(localized: "Copy Markdown"), image: UIImage(systemName: "doc.text")) { [weak self] _ in
+                        guard let self else { return }
+                        let reduceMotion = self.environment.values.accessibilityReduceMotion
+                        if let blockCopy = self.environment.values.blockCopy {
+                            blockCopy.copyMarkdown(slice, reduceMotion: reduceMotion)
+                        } else if let markdown = slice.markdown {
+                            Pasteboard.copy(markdown)
+                        }
+                        self.clearSelection()
+                    })
+                } else {
+                    leading.append(UIAction(
+                        title: slice.fallback?.note ?? BlockCopySlice.Fallback.defaultNote,
+                        attributes: .disabled
+                    ) { _ in })
+                }
+            }
         }
-        return UIMenu(children: [reply] + suggestedActions)
+        return UIMenu(children: leading + suggestedActions)
     }
 
     private var selectionText: String {
@@ -810,6 +913,233 @@ extension ReplyText {
             for (range, style) in styles { text.addAttribute(.paragraphStyle, value: style, range: range) }
         }
         layout.ensureLayout(for: layout.documentRange)
+    }
+}
+
+// MARK: - Block-scoped quote and list copy overlay (iPhone & iPad)
+
+/// Detail-column overlay for block-scoped quote and list copy (`docs/chat.md` §3):
+/// - Dims the reading column with `Theme.scrim` (leaving the iPad sidebar untouched).
+/// - Lifts the isolated quote or list item onto a `16 pt` opaque reading card
+///   (`liftedQuoteBlock` / `liftedListItemBlock`) with a two-action Liquid Glass menu beneath it
+///   (`blockCopyMenu`, or `blockCopyMenuPartialFallback` when exact Markdown is unavailable).
+/// - Renders the quiet zero-reflow copy confirmation pill (`copyReceiptQuiet`) above the composer.
+struct BlockCopyOverlay: View {
+    let coordinator: BlockCopyCoordinator
+    /// Height of the bottom composer bar so the quiet copy receipt clears it without reflowing the
+    /// transcript.
+    var bottomBarHeight: CGFloat = 0
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            ZStack {
+                if let presented = coordinator.presented {
+                    liftedPresentation(presented)
+                        .transition(.opacity)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(reduceMotion ? nil : Theme.cardMotion, value: coordinator.presented != nil)
+            .zIndex(2)
+
+            if let receipt = coordinator.receipt {
+                BlockCopyReceiptPill(text: receipt.text)
+                    .padding(.bottom, max(bottomBarHeight + 8, 120))
+                    .transition(.opacity)
+                    .id(receipt.id)
+                    .animation(nil, value: coordinator.presented != nil)
+                    .zIndex(3)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .sensoryFeedback(.success, trigger: coordinator.receipt?.id) { _, new in new != nil }
+    }
+
+    private func liftedPresentation(_ presented: BlockCopyCoordinator.Presented) -> some View {
+        GeometryReader { proxy in
+            let globalOrigin = proxy.frame(in: .global).origin
+            let columnWidth = min(max(proxy.size.width - 40, 240), Theme.readableWidth - 40)
+            let maxCardHeight = min(proxy.size.height * 0.44, 340)
+            let estimatedStackHeight: CGFloat = 220
+            let rawTop: CGFloat = {
+                if let rect = presented.sourceRect {
+                    return rect.minY - globalOrigin.y - 12
+                }
+                return (proxy.size.height - estimatedStackHeight) * 0.42
+            }()
+            let minTop = proxy.safeAreaInsets.top + 24
+            let maxTop = max(minTop, proxy.size.height - proxy.safeAreaInsets.bottom - estimatedStackHeight - 24)
+            let clampedTop = min(max(rawTop, minTop), maxTop)
+            let menuWidth = dynamicTypeSize.isAccessibilitySize
+                ? columnWidth
+                : min(columnWidth, presented.slice.hasMarkdown ? 244 : 256)
+
+            ZStack(alignment: .top) {
+                Theme.scrim
+                    .ignoresSafeArea(edges: [.top, .bottom])
+                    .contentShape(Rectangle())
+                    .onTapGesture { dismiss() }
+                    .accessibilityLabel(Text("Dismiss copy menu"))
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityIdentifier("blockCopy.scrim")
+
+                VStack(alignment: .leading, spacing: 12) {
+                    liftedCard(for: presented, maxHeight: maxCardHeight)
+                        .frame(width: columnWidth, alignment: .leading)
+                    copyMenu(for: presented.slice)
+                        .frame(width: menuWidth, alignment: .leading)
+                }
+                .padding(.top, clampedTop)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.96, anchor: .top).combined(with: .opacity))
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
+            .background {
+                Button("") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .hidden()
+            }
+        }
+    }
+
+    private func dismiss() {
+        if reduceMotion {
+            coordinator.dismiss()
+        } else {
+            withAnimation(Theme.snappy) { coordinator.dismiss() }
+        }
+    }
+
+    @ViewBuilder
+    private func liftedCard(for presented: BlockCopyCoordinator.Presented, maxHeight: CGFloat) -> some View {
+        let font = presented.isCompact ? Theme.Typography.compactMessage : Theme.Typography.message
+        ScrollView(.vertical, showsIndicators: false) {
+            Group {
+                switch presented.slice.kind {
+                case .blockQuote:
+                    if case .blockQuote(let children) = presented.slice.block {
+                        HStack(alignment: .top, spacing: 12) {
+                            Capsule()
+                                .fill(Theme.ink)
+                                .frame(width: 3)
+                            MarkdownBlocksView(blocks: children)
+                                .foregroundStyle(Theme.primaryText)
+                                .environment(\.markdownBodyFont, font)
+                                .environment(\.markdownCaches, true)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 14)
+                        .padding(.horizontal, 16)
+                    }
+                case .listItem(let marker):
+                    if case .list(let list) = presented.slice.block, let item = list.items.first {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            listItemMarker(marker, font: font)
+                            MarkdownBlocksView(blocks: item.blocks)
+                                .foregroundStyle(Theme.primaryText)
+                                .environment(\.markdownBodyFont, font)
+                                .environment(\.markdownCaches, true)
+                        }
+                        .padding(.vertical, 12)
+                        .padding(.horizontal, 16)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Keep the lifted preview card strictly non-interactive so inline links and
+            // x-hermes-gateway-file paths can never bypass the chat's openURL gate while the
+            // outer ScrollView still scrolls long blocks vertically.
+            .allowsHitTesting(false)
+            .environment(\.openURL, OpenURLAction { _ in .handled })
+        }
+        .contentShape(Rectangle())
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: maxHeight)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Theme.groupedCell, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Theme.hairline, lineWidth: 0.5)
+        }
+        .shadow(color: Theme.shadow, radius: 18, x: 0, y: 14)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("blockCopy.liftedCard")
+    }
+
+    @ViewBuilder
+    private func listItemMarker(_ marker: ReplyPlainText.Unit.Marker, font: Font) -> some View {
+        switch marker {
+        case .bullet:
+            Text("•")
+                .font(font.weight(.semibold))
+                .foregroundStyle(Theme.tertiaryText)
+                .frame(width: MarkdownSpacing.bulletWidth)
+        case .number(let number):
+            Text("\(number).")
+                .font(font.monospacedDigit())
+                .foregroundStyle(Theme.secondaryText)
+                .frame(minWidth: MarkdownSpacing.numberWidth, alignment: .trailing)
+        case .checkbox(let checked):
+            Image(systemName: checked ? "checkmark.square.fill" : "square")
+                .font(font)
+                .foregroundStyle(checked ? Theme.primaryText : Theme.tertiaryText)
+        }
+    }
+
+    private func copyMenu(for slice: BlockCopySlice) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            menuRow(title: String(localized: "Copy Text"), symbol: "doc.on.doc", id: "blockCopy.copyText") {
+                coordinator.copyText(slice, reduceMotion: reduceMotion)
+            }
+            if slice.hasMarkdown {
+                Rectangle()
+                    .fill(Theme.separator)
+                    .frame(height: 0.5)
+                menuRow(title: String(localized: "Copy Markdown"), symbol: "doc.text", id: "blockCopy.copyMarkdown") {
+                    coordinator.copyMarkdown(slice, reduceMotion: reduceMotion)
+                }
+            } else {
+                Text(slice.fallback?.note ?? BlockCopySlice.Fallback.defaultNote)
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(Theme.tertiaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .padding(.bottom, 4)
+                    .accessibilityIdentifier("blockCopy.fallbackNote")
+            }
+        }
+        .padding(.vertical, 6)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .accessibilityIdentifier("blockCopy.menu")
+    }
+
+    private func menuRow(title: String, symbol: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Text(title)
+                    .font(.body)
+                    .foregroundStyle(Theme.primaryText)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Image(systemName: symbol)
+                    .font(.system(size: 17, weight: .regular))
+                    .foregroundStyle(Theme.primaryText)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel(Text(title))
+        .accessibilityIdentifier(id)
     }
 }
 #endif

@@ -449,6 +449,8 @@ private struct MessageActions<More: View>: View {
     @ViewBuilder var more: () -> More
 
     @State private var copied = false
+    @State private var copyResetTask: Task<Void, Never>?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     // The glyphs grow with the text, but stop where five of them still fit on the narrowest
     // iPhone at the largest size (`docs/chat.md` §5).
     @ScaledMetric(relativeTo: .body) private var scaledGlyph: CGFloat = 15
@@ -461,18 +463,30 @@ private struct MessageActions<More: View>: View {
         HStack(spacing: 2) {
             Button {
                 Pasteboard.copy(text)
-                copied = true
-                Task {
-                    try? await Task.sleep(for: .seconds(1.5))
-                    copied = false
+                copyResetTask?.cancel()
+                if reduceMotion {
+                    copied = true
+                } else {
+                    withAnimation(Theme.gentle) { copied = true }
+                }
+                AccessibilityNotification.Announcement(String(localized: "Copied")).post()
+                copyResetTask = Task {
+                    try? await Task.sleep(for: .seconds(BlockCopyCoordinator.receiptHoldDuration))
+                    guard !Task.isCancelled else { return }
+                    if reduceMotion {
+                        copied = false
+                    } else {
+                        withAnimation(Theme.gentle) { copied = false }
+                    }
                 }
             } label: {
                 Image(systemName: copied ? "checkmark" : "square.on.square")
                     .font(.system(size: glyph, weight: .semibold))
-                    .contentTransition(.symbolEffect(.replace))
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
             }
             .help("Copy")
             .accessibilityLabel(copied ? "Copied" : "Copy")
+            .onDisappear { copyResetTask?.cancel() }
 
             ShareLink(item: text) {
                 Image(systemName: "square.and.arrow.up")

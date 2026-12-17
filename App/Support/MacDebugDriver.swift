@@ -85,6 +85,23 @@ enum MacDebugDriver {
                 result = tap(argument)
             case "maintap":
                 result = tap(argument, in: mainWindow)
+            case "rightmenu":
+                result = rightMenu(argument, in: mainWindow)
+            case "focusreply":
+                result = focusReply(in: mainWindow)
+            case "firstresponder":
+                result = mainWindow?.firstResponder.map { "\(type(of: $0))" } ?? "none"
+            case "quotedreply":
+                let quotes = workspace()?.currentConversation.replyingTo.passages.map(\.quote) ?? []
+                result = quotes.isEmpty ? "empty" : quotes.joined(separator: " | ")
+            case "replyax":
+                result = replyAccessibility(in: mainWindow)
+            case "selectwords":
+                result = selectWords(argument, in: mainWindow)
+            case "hscroll":
+                result = horizontalScroll(argument, in: mainWindow)
+            case "replyrect":
+                result = replyRects(in: mainWindow)
             case "sheettap":
                 result = tap(argument, in: mainWindow?.attachedSheet)
             case "tabs":
@@ -798,6 +815,222 @@ enum MacDebugDriver {
         return "tapped \(location)"
     }
 
+    /// `rightmenu <x> <y>` (or `rightmenu <x> <y> popup` or `rightmenu <x> <y> pick <title>`):
+    /// asks the hit view in `window` for its secondary-click context menu (`view.menu(for:)`),
+    /// lists its items, optionally pops up the real AppKit menu briefly (`popup`) to prove
+    /// native menu tracking, or triggers the named item (`pick`).
+    private static func rightMenu(_ argument: String, in window: NSWindow?) -> String {
+        let popupMode = argument.hasSuffix(" popup")
+        let trimmedArg = popupMode ? String(argument.dropLast(" popup".count)) : argument
+        let pickSplit = trimmedArg.components(separatedBy: " pick ")
+        let numbers = pickSplit[0].split(separator: " ").compactMap { Double($0) }
+        let pickTitle = pickSplit.count > 1 ? pickSplit[1].trimmingCharacters(in: .whitespaces) : nil
+        guard numbers.count == 2, let window, let content = window.contentView else {
+            return "rightmenu needs x y and a window"
+        }
+        let location = NSPoint(x: numbers[0], y: window.frame.height - numbers[1])
+        // hitTest takes a point in the receiver's superview (same convention as line 1363).
+        let rawHit = content.hitTest(content.superview?.convert(location, from: nil) ?? location)
+        var hit = rawHit
+        // Mirror NSWindow.sendEvent(.rightMouseDown): when the hit falls inside a ReplyNSTextView
+        // (including its hosted prose subviews), re-evaluate through ReplyNSTextView's
+        // secondary-click hit test.
+        var ancestor = hit
+        while let view = ancestor {
+            if let replyView = view as? ReplyNSTextView {
+                hit = replyView.secondaryClickHitTest(atWindowPoint: location)
+                break
+            }
+            ancestor = view.superview
+        }
+        guard let event = NSEvent.mouseEvent(
+            with: .rightMouseDown, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ) else { return "no event" }
+        var candidate = hit
+        while let view = candidate {
+            if let menu = view.menu(for: event) {
+                let items = menu.items.map { item -> String in
+                    if item.isSeparatorItem { return "—" }
+                    let shortcut = item.keyEquivalent.isEmpty ? "" : " " + shortcutText(item)
+                    return item.title + shortcut + (item.isEnabled ? "" : " (disabled)")
+                }
+                if popupMode {
+                    var began = false
+                    var ended = false
+                    let beginObs = NotificationCenter.default.addObserver(
+                        forName: NSMenu.didBeginTrackingNotification, object: menu, queue: .main
+                    ) { _ in MainActor.assumeIsolated { began = true } }
+                    let endObs = NotificationCenter.default.addObserver(
+                        forName: NSMenu.didEndTrackingNotification, object: menu, queue: .main
+                    ) { _ in MainActor.assumeIsolated { ended = true } }
+                    let cancelTimer = Timer(
+                        timeInterval: 0.15, target: menu,
+                        selector: #selector(NSMenu.cancelTrackingWithoutAnimation), userInfo: nil, repeats: false
+                    )
+                    RunLoop.main.add(cancelTimer, forMode: .common)
+                    let viewPoint = view.convert(location, from: nil)
+                    _ = menu.popUp(positioning: nil, at: viewPoint, in: view)
+                    cancelTimer.invalidate()
+                    NotificationCenter.default.removeObserver(beginObs)
+                    NotificationCenter.default.removeObserver(endObs)
+                    return "popup \(type(of: view)) began=\(began) ended=\(ended): " + items.joined(separator: " | ")
+                }
+                if let pickTitle {
+                    guard let chosenIndex = menu.items.firstIndex(where: { $0.title == pickTitle }),
+                          menu.items[chosenIndex].isEnabled else {
+                        return "cannot pick \(pickTitle) from \(items.joined(separator: " | "))"
+                    }
+                    // Mirror real AppKit menu tracking order: menuDidClose runs before dispatching
+                    // the chosen item's action so menu-lifetime regressions cannot hide.
+                    menu.delegate?.menuDidClose?(menu)
+                    menu.performActionForItem(at: chosenIndex)
+                    return "picked \(pickTitle) from \(type(of: view))"
+                }
+                return "\(type(of: view)): " + items.joined(separator: " | ")
+            }
+            candidate = view.superview
+        }
+        return "no menu (\(hit.map { "\(type(of: $0))" } ?? "none"))"
+    }
+
+    /// `replyax`: lists every copyable block accessibility child of the visible `ReplyNSTextView`
+    /// along with its custom action names (`Copy Text`, `Copy Markdown`).
+    private static func replyAccessibility(in window: NSWindow?) -> String {
+        guard let window, let content = window.contentView else { return "no chats window" }
+        func findReply(_ view: NSView) -> ReplyNSTextView? {
+            if let reply = view as? ReplyNSTextView, !reply.isHiddenOrHasHiddenAncestor, reply.bounds.height > 10 {
+                return reply
+            }
+            for sub in view.subviews {
+                if let found = findReply(sub) { return found }
+            }
+            return nil
+        }
+        guard let reply = findReply(content) else { return "no reply text view" }
+        let children = (reply.accessibilityChildren() ?? []).compactMap { child -> String? in
+            guard let element = child as? NSAccessibilityElement,
+                  let actions = element.accessibilityCustomActions(), !actions.isEmpty else { return nil }
+            let label = element.accessibilityLabel() ?? ""
+            let names = actions.map(\.name).joined(separator: ", ")
+            return "\(label.prefix(40)) [\(names)]"
+        }
+        return children.isEmpty ? "no block ax children" : children.joined(separator: " || ")
+    }
+
+    /// `focusreply`: makes the visible `ReplyNSTextView` first responder so keyboard-only block
+    /// navigation (`mainkey down`, `mainkey shift+cmd+c`, `mainkey shift+cmd+r`) can be exercised
+    /// without seeding focus via secondary-click.
+    private static func focusReply(in window: NSWindow?) -> String {
+        guard let window, let content = window.contentView else { return "no chats window" }
+        func findReply(_ view: NSView) -> ReplyNSTextView? {
+            if let reply = view as? ReplyNSTextView, !reply.isHiddenOrHasHiddenAncestor, reply.bounds.height > 10 {
+                return reply
+            }
+            for sub in view.subviews {
+                if let found = findReply(sub) { return found }
+            }
+            return nil
+        }
+        guard let reply = findReply(content) else { return "no reply text view" }
+        let ok = window.makeFirstResponder(reply)
+        return ok ? "focused ReplyNSTextView" : "refused"
+    }
+
+    /// `hscroll <dx>`: scrolls every horizontally overflowing `NSScrollView` in `window` (wide code
+    /// blocks and tables) by `dx` points and reports their before/after x offsets and widths.
+    private static func horizontalScroll(_ argument: String, in window: NSWindow?) -> String {
+        guard let window, let content = window.contentView else { return "no chats window" }
+        let dx = CGFloat(Double(argument.trimmingCharacters(in: .whitespaces)) ?? 240)
+        var scrollers: [NSScrollView] = []
+        func walk(_ view: NSView) {
+            if let scroll = view as? NSScrollView, !scroll.isHiddenOrHasHiddenAncestor,
+               let doc = scroll.documentView, doc.frame.width > scroll.contentView.bounds.width + 4 {
+                scrollers.append(scroll)
+            }
+            for sub in view.subviews { walk(sub) }
+        }
+        walk(content)
+        guard !scrollers.isEmpty else { return "no horizontal scrollers" }
+        let summary = scrollers.enumerated().map { idx, scroll -> String in
+            let clip = scroll.contentView
+            let docWidth = scroll.documentView?.frame.width ?? 0
+            let beforeX = clip.bounds.origin.x
+            let maxX = max(0, docWidth - clip.bounds.width)
+            let targetX = min(maxX, max(0, beforeX + dx))
+            clip.scroll(to: NSPoint(x: targetX, y: clip.bounds.origin.y))
+            scroll.reflectScrolledClipView(clip)
+            let afterX = clip.bounds.origin.x
+            return "#\(idx)(doc=\(Int(docWidth)) clip=\(Int(clip.bounds.width)) x:\(Int(beforeX))->\(Int(afterX)))"
+        }
+        return summary.joined(separator: " | ")
+    }
+
+    private static func replyRects(in window: NSWindow?) -> String {
+        guard let window, let content = window.contentView else { return "no chats window" }
+        var out: [String] = ["win=\(Int(window.frame.width))x\(Int(window.frame.height)) contentFlipped=\(content.isFlipped)"]
+        func walk(_ view: NSView) {
+            if let reply = view as? ReplyNSTextView, !reply.isHiddenOrHasHiddenAncestor, reply.bounds.height > 4 {
+                let wr = reply.convert(reply.bounds, to: nil)
+                let topY = window.frame.height - wr.maxY
+                let cx = wr.minX + min(50, wr.width * 0.3)
+                let cy = wr.maxY - min(12, wr.height * 0.5)
+                let loc = NSPoint(x: cx, y: cy)
+                let raw = content.hitTest(content.superview?.convert(loc, from: nil) ?? loc)
+                let ev = NSEvent.mouseEvent(
+                    with: .rightMouseDown, location: loc, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                )
+                let directMenu = ev.flatMap { reply.menu(for: $0) }?.items.map(\.title).joined(separator: ",") ?? "nil"
+                out.append("reply(\(Int(wr.minX)),\(Int(topY)),\(Int(wr.width))x\(Int(wr.height))) rawHit=\(raw.map { "\(type(of: $0))" } ?? "nil") direct=\(directMenu)")
+            }
+            for sub in view.subviews { walk(sub) }
+        }
+        walk(content)
+        return out.joined(separator: " || ")
+    }
+
+    /// `selectwords <substring>`: selects the first match of `<substring>` in the visible reply
+    /// text view and reports its context menu items at the selection center.
+    private static func selectWords(_ substring: String, in window: NSWindow?) -> String {
+        guard !substring.isEmpty, let window, let content = window.contentView else {
+            return "selectwords needs text and a window"
+        }
+        func findReply(_ view: NSView) -> ReplyNSTextView? {
+            if let reply = view as? ReplyNSTextView, !reply.isHiddenOrHasHiddenAncestor,
+               (reply.string as NSString).range(of: substring).location != NSNotFound {
+                return reply
+            }
+            for sub in view.subviews {
+                if let found = findReply(sub) { return found }
+            }
+            return nil
+        }
+        guard let reply = findReply(content) else { return "no reply containing \(substring)" }
+        let range = (reply.string as NSString).range(of: substring)
+        window.makeFirstResponder(reply)
+        reply.setSelectedRange(range)
+        let selectedPlain = reply.plainText(in: range)
+        let rect = reply.firstRect(forCharacterRange: range, actualRange: nil)
+        guard !rect.isEmpty else {
+            return "selected '\(selectedPlain)' (no rect)"
+        }
+        let inWindow = window.convertFromScreen(rect)
+        let center = NSPoint(x: inWindow.midX, y: inWindow.midY)
+        guard let event = NSEvent.mouseEvent(
+            with: .rightMouseDown, location: center, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ), let menu = reply.menu(for: event) else {
+            return "selected '\(selectedPlain)' (no menu)"
+        }
+        let items = menu.items.map { item -> String in
+            if item.isSeparatorItem { return "—" }
+            let shortcut = item.keyEquivalent.isEmpty ? "" : " " + shortcutText(item)
+            return item.title + shortcut + (item.isEnabled ? "" : " (disabled)")
+        }
+        return "selected '\(selectedPlain)' → " + items.joined(separator: " | ")
+    }
+
     private static func frame(_ size: String) -> String {
         let numbers = size.split(separator: " ").compactMap { Double($0) }
         guard numbers.count == 2, let window = mainWindow else { return "frame needs width height and a window" }
@@ -971,16 +1204,22 @@ enum MacDebugDriver {
             window.sendEvent(event)
             return "sent"
         }
-        guard combo == "esc" || combo == "cmd+r" else { return "only esc, cmd+r, tab, up, down, left, right and return are supported" }
-        let (flags, characters, code): (NSEvent.ModifierFlags, String, UInt16) =
-            combo == "esc" ? ([], "\u{1b}", 53) : (.command, "r", 15)
+        let (flags, characters, code): (NSEvent.ModifierFlags, String, UInt16)
+        switch combo {
+        case "esc": (flags, characters, code) = ([], "\u{1b}", 53)
+        case "cmd+r": (flags, characters, code) = (.command, "r", 15)
+        case "cmd+c": (flags, characters, code) = (.command, "c", 8)
+        case "shift+cmd+c": (flags, characters, code) = ([.command, .shift], "c", 8)
+        case "shift+cmd+r": (flags, characters, code) = ([.command, .shift], "r", 15)
+        default: return "only esc, cmd+r, cmd+c, shift+cmd+c, shift+cmd+r, tab, up, down, left, right and return are supported"
+        }
         // Esc goes to a sheet over the chats window when there is one, as it would typed.
         let target = combo == "esc" ? (mainWindow?.attachedSheet ?? mainWindow) : mainWindow
         guard let window = target, let event = keyEvent(characters, code: code, flags: flags, in: window) else {
             return "no chats window"
         }
         if window.performKeyEquivalent(with: event) { return "handled" }
-        guard combo == "cmd+r" else { return "not handled" }
+        guard combo == "cmd+r" || combo == "cmd+c" || combo == "shift+cmd+c" || combo == "shift+cmd+r" else { return "not handled" }
         return NSApp.mainMenu?.performKeyEquivalent(with: event) == true ? "handled by the menu" : "not handled"
     }
 
