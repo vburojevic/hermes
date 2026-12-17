@@ -432,11 +432,20 @@ final class BotRoster {
     /// New Group Chat is showing.
     var isCreatingGroup = false
 
+    /// Serializes Keychain credential writes with link changes and teardown so a superseded
+    /// client's delayed token refresh never overwrites another destination's credential.
+    @ObservationIgnored private let credentialGate: BackendCredentialGate
+
     init(botID: UUID, link: BackendLink, credential: BackendCredential?, store: BotStore) {
         self.botID = botID
         self.link = link
         self.store = store
-        self.client = Self.makeClient(botID: botID, link: link, credential: credential, store: store)
+        let gate = BackendCredentialGate(url: link.url)
+        self.credentialGate = gate
+        self.client = Self.makeClient(
+            botID: botID, link: link, credential: credential, store: store,
+            gate: gate, generation: gate.currentGeneration
+        )
         watermarks = UserDefaults.standard.dictionary(forKey: Self.watermarkKey(botID)) as? [String: Double] ?? [:]
         folds = RosterFolds(folded: Set(UserDefaults.standard.stringArray(forKey: Self.foldsKey(botID)) ?? []))
         freshStarts = (UserDefaults.standard.dictionary(forKey: Self.freshStartsKey(botID)) as? [String: Double] ?? [:])
@@ -482,12 +491,25 @@ final class BotRoster {
         }
     }
 
-    private static func makeClient(botID: UUID, link: BackendLink, credential: BackendCredential?, store: BotStore) -> BackendClient {
+    deinit {
+        credentialGate.invalidate()
+    }
+
+    private static func makeClient(
+        botID: UUID, link: BackendLink, credential: BackendCredential?, store: BotStore,
+        gate: BackendCredentialGate, generation: UInt64
+    ) -> BackendClient {
+        let expectedURL = link.url
         // An Automatic link's token changes whenever the backend restarts: a refusal reads it again
         // and asks once more before Bot Mode shows the sign-in as refused (`docs/setup.md` §4.1).
-        BackendClient(baseURL: link.url, credential: credential, rereadsSessionToken: link.signIn == .automatic) { credential in
-            // The gate refreshes cookies on use; keep the newest pair.
-            try? store.setBackendCredential(credential, for: botID)
+        return BackendClient(baseURL: expectedURL, credential: credential, rereadsSessionToken: link.signIn == .automatic) { credential in
+            // Serialize Keychain writes on MainActor with Edit Gateway (`AppModel.updateBot`) and
+            // reject callbacks from any superseded client or destination.
+            Task { @MainActor in
+                _ = gate.persistIfCurrent(generation: generation, expectedURL: expectedURL) {
+                    try? store.setBackendCredential(credential, for: botID)
+                }
+            }
         }
     }
 
@@ -706,7 +728,13 @@ final class BotRoster {
         }
         self.link = link
         disconnect()
-        client = Self.makeClient(botID: botID, link: link, credential: savedCredential(), store: store)
+        let previousClient = client
+        Task { await previousClient.invalidate() }
+        let generation = credentialGate.activate(url: link.url)
+        client = Self.makeClient(
+            botID: botID, link: link, credential: savedCredential(), store: store,
+            gate: credentialGate, generation: generation
+        )
         profiles = []
         visibleBots = []
         hiddenBots = []
@@ -798,7 +826,13 @@ final class BotRoster {
         do {
             if await client.credential == nil, let saved = savedCredential() {
                 // Unreadable as the app started (a locked Keychain), and readable now.
-                client = Self.makeClient(botID: botID, link: link, credential: saved, store: store)
+                let previousClient = client
+                Task { await previousClient.invalidate() }
+                let clientGeneration = credentialGate.activate(url: link.url)
+                client = Self.makeClient(
+                    botID: botID, link: link, credential: saved, store: store,
+                    gate: credentialGate, generation: clientGeneration
+                )
             }
             guard isCurrent() else { return }
             if await client.credential == nil {
@@ -897,27 +931,35 @@ final class BotRoster {
                 stopTrying(.refused)
                 return
             }
-            // Linked to sign in by itself, but the backend is gated: it refuses Bot Mode until a
-            // token or a password is chosen in Edit Gateway, so stop here (`docs/setup.md` §4.1).
-            if link.signIn == .automatic, Self.mayNeedPassword(error), await backendAsksForSignIn() {
+            // The gateway's API server refuses every Bot Mode request alike, and a backend that
+            // withholds its session token (Webapp, or Hermes 1.0+ off loopback) can't sign in by
+            // itself: one look at what answers there, then stop with `.wrongServer`,
+            // `.tokenWithheld` (when ungated) or `.refused` (when gated), rather than retry every
+            // 15 seconds (`docs/setup.md` §4.1).
+            if Self.mayBeWrongServer(error) {
+                let check = try? await client.check()
+                guard isCurrent() else { return }
+                if let check {
+                    let tokenNotFound = (error as? BackendClient.Failure) == .tokenNotFound
+                    if let stop = BotModeStop.after(check, signInRefused: false, tokenNotFound: tokenNotFound) {
+                        endPause()
+                        stopTrying(stop)
+                        return
+                    }
+                    if link.signIn == .automatic, Self.mayNeedPassword(error),
+                       case .backend(let signIns, _) = check, !signIns.contains(.automatic) {
+                        endPause()
+                        stopTrying(.refused)
+                        return
+                    }
+                }
+            } else if link.signIn == .automatic, Self.mayNeedPassword(error), await backendAsksForSignIn() {
+                // Linked to sign in by itself, but the backend is gated: it refuses Bot Mode until a
+                // token or a password is chosen in Edit Gateway, so stop here (`docs/setup.md` §4.1).
                 guard isCurrent() else { return }
                 endPause()
                 stopTrying(.refused)
                 return
-            }
-            // The gateway's API server refuses every Bot Mode request alike, and a gateway's
-            // Webapp never hands out its session token: one look at what answers there, then say
-            // so and stop, rather than retry it every 15 seconds. Another server keeps the usual
-            // retry, with its error (`docs/setup.md` §4.1).
-            if Self.mayBeWrongServer(error) {
-                let check = try? await client.check()
-                guard isCurrent() else { return }
-                let tokenNotFound = (error as? BackendClient.Failure) == .tokenNotFound
-                if let check, let stop = BotModeStop.after(check, signInRefused: false, tokenNotFound: tokenNotFound) {
-                    endPause()
-                    stopTrying(stop)
-                    return
-                }
             }
             handleConnectFailure(error)
         }
@@ -1272,7 +1314,8 @@ final class BotRoster {
 
     /// Connect again now. Also lifts a `stop`: this is Check Again, Retry and a new sign-in.
     func reconnectNow() async {
-        if stop != nil {
+        let refused = await client.isRefused
+        if stop != nil || refused {
             stop = nil
             await client.allowRequests()
         }
@@ -1329,6 +1372,9 @@ final class BotRoster {
 
     func tearDown() {
         isTornDown = true
+        credentialGate.invalidate()
+        let previousClient = client
+        Task { await previousClient.invalidate() }
         #if os(macOS)
         if let activationObserver { NotificationCenter.default.removeObserver(activationObserver) }
         activationObserver = nil

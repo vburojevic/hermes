@@ -16,15 +16,39 @@ struct BackendRefreshRetryTests {
         var pageToken: String?
         var acceptedToken: String?
         var refusals = 0
+        /// HTTP status for `GET /` (default 200; 404 simulates `serves_spa=False`).
+        var pageStatus = 200
+        /// Optional scripted sequence of HTTP statuses for `GET /` (pops from front before falling
+        /// back to `pageStatus`).
+        var pageStatusQueue: [Int] = []
+        /// Delay (seconds) before answering `GET /`, to hold a token refresh in flight deterministically.
+        var pageDelay: TimeInterval = 0
+        /// Delay (seconds) before answering a rejected `/api/ws`, to overlap a socket 403 with an
+        /// in-flight REST refresh deterministically.
+        var wsRejectDelay: TimeInterval = 0
+        /// Reject unauthorized `/api/ws` with HTTP 403 before 101 Switching Protocols, matching
+        /// Hermes Agent 1.0+'s pre-accept `ws.close(code=4401)`.
+        var rejectWSPreAccept = false
+        /// Return a fixed non-auth HTTP status (e.g. 502) on `/api/ws` and optionally `/api/sessions`.
+        var wsHTTPStatus: Int? = nil
+        var restHTTPStatus: Int? = nil
+        /// Mint a WS ticket on `POST /api/auth/ws-ticket` even if `/api/sessions` refuses cookies.
+        var mintWSTicket = false
     }
 
     @Test func oneRefusalAfterTheTokenChangedReadsItAgainAndRetries() async throws {
         let server = try await Self.backend(Backend(pageToken: "new", acceptedToken: "new"))
         defer { server.stop() }
         let saved = Mutex<[BackendCredential]>([])
-        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: true) { credential in
-            saved.withLock { $0.append(credential) }
-        }
+        let client = BackendClient(
+            baseURL: server.baseURL,
+            credential: .sessionToken("old"),
+            rereadsSessionToken: true,
+            onCredentialChange: { credential in
+                saved.withLock { $0.append(credential) }
+            },
+            localTokenProvider: nil
+        )
 
         _ = try await client.recentSessions(profile: nil)
 
@@ -38,7 +62,7 @@ struct BackendRefreshRetryTests {
     @Test func aPassingRefusalWithTheSameTokenClearsTheStopAndRetries() async throws {
         let server = try await Self.backend(Backend(pageToken: "same", acceptedToken: "same", refusals: 1))
         defer { server.stop() }
-        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("same"), rereadsSessionToken: true)
+        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("same"), rereadsSessionToken: true, localTokenProvider: nil)
 
         _ = try await client.recentSessions(profile: nil)
 
@@ -53,7 +77,7 @@ struct BackendRefreshRetryTests {
     @Test func aSignInStillRefusedStopsAfterTwoRequestsAndOnePageRead() async throws {
         let server = try await Self.backend(Backend(pageToken: "new", acceptedToken: nil))
         defer { server.stop() }
-        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: true)
+        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: true, localTokenProvider: nil)
 
         await #expect(throws: BackendClient.Failure.signInRequired) {
             _ = try await client.recentSessions(profile: nil)
@@ -72,15 +96,15 @@ struct BackendRefreshRetryTests {
     @Test func aPageWithoutATokenKeepsTheStop() async throws {
         let server = try await Self.backend(Backend(pageToken: nil, acceptedToken: nil))
         defer { server.stop() }
-        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: true)
+        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: true, localTokenProvider: nil)
 
-        await #expect(throws: BackendClient.Failure.signInRequired) {
+        await #expect(throws: BackendClient.Failure.tokenNotFound) {
             _ = try await client.recentSessions(profile: nil)
         }
         #expect(await client.isRefused)
         #expect(Self.paths(server) == ["/api/sessions", "/"])
 
-        await #expect(throws: BackendClient.Failure.signInRequired) {
+        await #expect(throws: BackendClient.Failure.tokenNotFound) {
             _ = try await client.recentSessions(profile: nil)
         }
         #expect(Self.paths(server).count == 2)
@@ -89,7 +113,7 @@ struct BackendRefreshRetryTests {
     @Test func concurrentRefusalsShareOnePageRead() async throws {
         let server = try await Self.backend(Backend(pageToken: "new", acceptedToken: "new"))
         defer { server.stop() }
-        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: true)
+        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: true, localTokenProvider: nil)
 
         try await withThrowingTaskGroup(of: Void.self) { group in
             for _ in 0..<8 {
@@ -107,7 +131,7 @@ struct BackendRefreshRetryTests {
     @Test func concurrentCallsToARefusingBackendShareOnePageReadAndThenStop() async throws {
         let server = try await Self.backend(Backend(pageToken: "new", acceptedToken: nil))
         defer { server.stop() }
-        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: true)
+        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: true, localTokenProvider: nil)
 
         let failures = await withTaskGroup(of: Bool.self) { group in
             for _ in 0..<8 {
@@ -141,7 +165,7 @@ struct BackendRefreshRetryTests {
     @Test func aRefusalAfterASuccessReadsTheTokenAgain() async throws {
         let server = try await Self.backend(Backend(pageToken: "same", acceptedToken: "same"), refusing: [1, 3])
         defer { server.stop() }
-        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("same"), rereadsSessionToken: true)
+        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("same"), rereadsSessionToken: true, localTokenProvider: nil)
 
         _ = try await client.recentSessions(profile: nil)
         _ = try await client.recentSessions(profile: nil)
@@ -159,7 +183,7 @@ struct BackendRefreshRetryTests {
             delays: [2: 0.4, 3: answeredAfterTheRetry ? 0.8 : 0]
         )
         defer { server.stop() }
-        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: true)
+        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: true, localTokenProvider: nil)
 
         let first = Task { try await client.recentSessions(profile: nil) }
         // The retry reached the backend, so the page was read, and its 401 is still held back.
@@ -185,7 +209,7 @@ struct BackendRefreshRetryTests {
     func tokenAndPasswordLinksStopAtTheFirstRefusal(credential: BackendCredential) async throws {
         let server = try await Self.backend(Backend(pageToken: "new", acceptedToken: "new"))
         defer { server.stop() }
-        let client = BackendClient(baseURL: server.baseURL, credential: credential)
+        let client = BackendClient(baseURL: server.baseURL, credential: credential, localTokenProvider: nil)
 
         await #expect(throws: BackendClient.Failure.signInRequired) {
             _ = try await client.recentSessions(profile: nil)
@@ -204,7 +228,7 @@ struct BackendRefreshRetryTests {
     @Test func checkAgainAllowsOneMoreRound() async throws {
         let server = try await Self.backend(Backend(pageToken: "new", acceptedToken: nil))
         defer { server.stop() }
-        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: true)
+        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: true, localTokenProvider: nil)
 
         _ = try? await client.recentSessions(profile: nil)
         await client.allowRequests()
@@ -223,7 +247,7 @@ struct BackendRefreshRetryTests {
     func aSocketRefusalStopsSocketsAndRequestsUntilCheckAgain(automatic: Bool) async throws {
         let server = try await Self.backend(Backend(pageToken: "new", acceptedToken: nil))
         defer { server.stop() }
-        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: automatic)
+        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: automatic, localTokenProvider: nil)
         let round = automatic ? ["/api/ws", "/", "/api/ws"] : ["/api/ws"]
 
         await #expect(throws: BackendClient.Failure.signInRequired) {
@@ -254,7 +278,7 @@ struct BackendRefreshRetryTests {
     @Test func aRotatedTokenOpensTheSocket() async throws {
         let server = try await Self.backend(Backend(pageToken: "new", acceptedToken: "new"))
         defer { server.stop() }
-        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: true)
+        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("old"), rereadsSessionToken: true, localTokenProvider: nil)
 
         let socket = try await client.connectGatewaySocket()
         await socket.close()
@@ -270,7 +294,7 @@ struct BackendRefreshRetryTests {
     @Test func aRefusalAfterASocketOpenedReadsTheTokenAgain() async throws {
         let server = try await Self.backend(Backend(pageToken: "same", acceptedToken: "same"), refusing: [2])
         defer { server.stop() }
-        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("same"), rereadsSessionToken: true)
+        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("same"), rereadsSessionToken: true, localTokenProvider: nil)
 
         try await client.connectGatewaySocket().close()
         try await client.connectGatewaySocket().close()
@@ -283,7 +307,7 @@ struct BackendRefreshRetryTests {
     @Test func aRequestRefusalAlsoStopsTheSocket() async throws {
         let server = try await Self.backend(Backend(pageToken: "new", acceptedToken: "new"))
         defer { server.stop() }
-        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("pasted"))
+        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("pasted"), localTokenProvider: nil)
 
         await #expect(throws: BackendClient.Failure.signInRequired) {
             _ = try await client.recentSessions(profile: nil)
@@ -299,7 +323,7 @@ struct BackendRefreshRetryTests {
     func savingATokenLiftsTheStop(token: String) async throws {
         let server = try await Self.backend(Backend(pageToken: nil, acceptedToken: "new"))
         defer { server.stop() }
-        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("pasted"))
+        let client = BackendClient(baseURL: server.baseURL, credential: .sessionToken("pasted"), localTokenProvider: nil)
 
         _ = try? await client.connectGatewaySocket()
         #expect(await client.isRefused)
@@ -323,7 +347,7 @@ struct BackendRefreshRetryTests {
             .page(status, "application/json", Data(#"{"detail":"The web UI isn't built."}"#.utf8))
         })
         defer { server.stop() }
-        let client = BackendClient(baseURL: server.baseURL, credential: nil)
+        let client = BackendClient(baseURL: server.baseURL, credential: nil, localTokenProvider: nil)
 
         await #expect(throws: BackendClient.Failure.tokenNotFound) {
             _ = try await client.discoverSessionToken()
@@ -333,11 +357,424 @@ struct BackendRefreshRetryTests {
     @Test func aStartPageWithoutATokenHasNone() async throws {
         let server = try await Self.backend(Backend(pageToken: nil, acceptedToken: nil))
         defer { server.stop() }
-        let client = BackendClient(baseURL: server.baseURL, credential: nil)
+        let client = BackendClient(baseURL: server.baseURL, credential: nil, localTokenProvider: nil)
 
         await #expect(throws: BackendClient.Failure.tokenNotFound) {
             _ = try await client.discoverSessionToken()
         }
+    }
+
+    // MARK: Hermes 1.0+ loopback rendezvous & pre-accept WS auth rejection
+
+    /// Hermes 1.0+ sets `html_token=False` and rejects bad `/api/ws` tokens before `ws.accept()`
+    /// (HTTP 403 -> `URLError.badServerResponse`). On loopback, an Automatic link recovers from a
+    /// restart's rotated token via `localTokenProvider`, saves it, and opens the socket.
+    @Test(arguments: [200, 404])
+    func automaticLinkRecoversFromPreAcceptWS403ViaLocalTokenProvider(pageStatus: Int) async throws {
+        let server = try await Self.backend(
+            Backend(pageToken: nil, acceptedToken: "fresh-1", pageStatus: pageStatus, rejectWSPreAccept: true)
+        )
+        defer { server.stop() }
+        let saved = Mutex<[BackendCredential]>([])
+        let client = BackendClient(
+            baseURL: server.baseURL,
+            credential: .sessionToken("stale"),
+            rereadsSessionToken: true,
+            onCredentialChange: { credential in
+                saved.withLock { $0.append(credential) }
+            },
+            localTokenProvider: { _ in "fresh-1" }
+        )
+
+        let socket = try await client.connectGatewaySocket()
+        await socket.close()
+
+        #expect(await client.isRefused == false)
+        #expect(await client.credential == .sessionToken("fresh-1"))
+        #expect(saved.withLock { $0 } == [.sessionToken("fresh-1")])
+        #expect(Self.paths(server) == ["/api/ws", "/", "/api/ws"])
+        #expect(Self.socketToken(in: server.requests.last ?? "") == "fresh-1")
+    }
+
+    /// A REST 401 on an Automatic link when HTML withholds the token (200 without token or 404)
+    /// also recovers via `localTokenProvider` and retries the request once.
+    @Test(arguments: [200, 404])
+    func automaticLinkRecoversFromREST401ViaLocalTokenProvider(pageStatus: Int) async throws {
+        let server = try await Self.backend(
+            Backend(pageToken: nil, acceptedToken: "fresh-rest", pageStatus: pageStatus)
+        )
+        defer { server.stop() }
+        let saved = Mutex<[BackendCredential]>([])
+        let client = BackendClient(
+            baseURL: server.baseURL,
+            credential: .sessionToken("stale"),
+            rereadsSessionToken: true,
+            onCredentialChange: { credential in
+                saved.withLock { $0.append(credential) }
+            },
+            localTokenProvider: { _ in "fresh-rest" }
+        )
+
+        _ = try await client.recentSessions(profile: nil)
+
+        #expect(await client.isRefused == false)
+        #expect(await client.credential == .sessionToken("fresh-rest"))
+        #expect(saved.withLock { $0 } == [.sessionToken("fresh-rest")])
+        #expect(Self.paths(server) == ["/api/sessions", "/", "/api/sessions"])
+        #expect(Self.token(in: server.heads.last ?? "") == "fresh-rest")
+    }
+
+    /// Without a local rendezvous token, an Automatic link hitting pre-accept WS 403 propagates
+    /// `Failure.tokenNotFound` (never `URLError.badServerResponse` and never generic
+    /// `signInRequired`) and latches the stop so no reconnect spin happens.
+    @Test func automaticLinkWithoutLocalTokenPropagatesTokenNotFoundOnPreAcceptWS403() async throws {
+        let server = try await Self.backend(
+            Backend(pageToken: nil, acceptedToken: "rotated", rejectWSPreAccept: true)
+        )
+        defer { server.stop() }
+        let client = BackendClient(
+            baseURL: server.baseURL,
+            credential: .sessionToken("stale"),
+            rereadsSessionToken: true,
+            localTokenProvider: nil
+        )
+
+        await #expect(throws: BackendClient.Failure.tokenNotFound) {
+            _ = try await client.connectGatewaySocket()
+        }
+        #expect(await client.isRefused)
+        #expect(Self.paths(server) == ["/api/ws", "/"])
+
+        await #expect(throws: BackendClient.Failure.tokenNotFound) {
+            _ = try await client.connectGatewaySocket()
+        }
+        #expect(Self.paths(server) == ["/api/ws", "/"], "No further requests once stopped")
+    }
+
+    /// When a re-read finds a token that the backend still rejects pre-accept, the REST probe
+    /// confirms 401, latches refusal, and throws `Failure.signInRequired` cleanly.
+    @Test func automaticLinkStillRejectedAfterLocalTokenLatchesRefusalViaRESTProbe() async throws {
+        let server = try await Self.backend(
+            Backend(pageToken: nil, acceptedToken: nil, rejectWSPreAccept: true)
+        )
+        defer { server.stop() }
+        let client = BackendClient(
+            baseURL: server.baseURL,
+            credential: .sessionToken("stale"),
+            rereadsSessionToken: true,
+            localTokenProvider: { _ in "also-rejected" }
+        )
+
+        await #expect(throws: BackendClient.Failure.signInRequired) {
+            _ = try await client.connectGatewaySocket()
+        }
+        #expect(await client.isRefused)
+        #expect(Self.paths(server) == ["/api/ws", "/", "/api/ws", "/api/sessions"])
+
+        await #expect(throws: BackendClient.Failure.signInRequired) {
+            _ = try await client.connectGatewaySocket()
+        }
+        #expect(Self.paths(server).count == 4, "No further requests once refused")
+    }
+
+    /// Token and password links encountering pre-accept WS 403 probe REST, observe 401, latch
+    /// refusal, and throw `Failure.signInRequired` instead of looping `URLError.badServerResponse`.
+    @Test(arguments: [
+        BackendCredential.sessionToken("stale-pasted"),
+        BackendCredential.cookies(["hermes_session_at": "stale-cookie"]),
+    ])
+    func tokenAndPasswordLinksClassifyPreAcceptWS403AsSignInRequired(credential: BackendCredential) async throws {
+        let server = try await Self.backend(
+            Backend(pageToken: nil, acceptedToken: "other", rejectWSPreAccept: true, mintWSTicket: true)
+        )
+        defer { server.stop() }
+        let client = BackendClient(baseURL: server.baseURL, credential: credential, localTokenProvider: nil)
+
+        await #expect(throws: BackendClient.Failure.signInRequired) {
+            _ = try await client.connectGatewaySocket()
+        }
+        #expect(await client.isRefused)
+        let expectedFirstRound = credential == .sessionToken("stale-pasted")
+            ? ["/api/ws", "/api/sessions"]
+            : ["/api/auth/ws-ticket", "/api/ws", "/api/sessions"]
+        #expect(Self.paths(server) == expectedFirstRound)
+
+        await #expect(throws: BackendClient.Failure.signInRequired) {
+            _ = try await client.connectGatewaySocket()
+        }
+        #expect(Self.paths(server) == expectedFirstRound, "Refused link sends nothing more")
+    }
+
+    /// A non-auth upgrade failure (such as a proxy 502) does not latch refusal and preserves
+    /// `URLError.badServerResponse` so `BotRoster` keeps its normal reconnect backoff.
+    @Test(arguments: [false, true])
+    func proxy502OnWSUpgradePreservesBadServerResponse(automatic: Bool) async throws {
+        let server = try await Self.backend(
+            Backend(pageToken: "tok", acceptedToken: "tok", wsHTTPStatus: 502, restHTTPStatus: 502)
+        )
+        defer { server.stop() }
+        let client = BackendClient(
+            baseURL: server.baseURL,
+            credential: .sessionToken("tok"),
+            rereadsSessionToken: automatic,
+            localTokenProvider: nil
+        )
+
+        var caughtCode: URLError.Code?
+        do {
+            _ = try await client.connectGatewaySocket()
+        } catch let error as URLError {
+            caughtCode = error.code
+        }
+        #expect(caughtCode == .badServerResponse)
+        #expect(await client.isRefused == false)
+    }
+
+    /// Overlapping stale REST 401 and pre-accept WS 403 while `GET /` is held back: the socket
+    /// starts `/api/ws` before `isRefused` is set, REST 401 provisionally latches `isRefused` and
+    /// holds `GET /` open, and the socket's 403 arrives mid-refresh. The socket joins the in-flight
+    /// Automatic refresh instead of interpreting the provisional latch as a permanent refusal.
+    @Test(arguments: ["fresh-overlap" as String?, nil])
+    func overlappingREST401AndPreAcceptWS403JoinsInflightRefresh(rotatedToken: String?) async throws {
+        let server = try await Self.backend(
+            Backend(
+                pageToken: rotatedToken,
+                acceptedToken: rotatedToken ?? "server-only",
+                pageDelay: 0.6,
+                wsRejectDelay: 0.25,
+                rejectWSPreAccept: true
+            )
+        )
+        defer { server.stop() }
+        let client = BackendClient(
+            baseURL: server.baseURL,
+            credential: .sessionToken("stale"),
+            rereadsSessionToken: true,
+            localTokenProvider: nil
+        )
+
+        // Start `/api/ws` first so it passes the initial `isRefused` check and waits for its delayed 403.
+        let wsTask = Task { try await client.connectGatewaySocket() }
+        while !Self.paths(server).contains("/api/ws") {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        // Now REST 401 arrives immediately, sets provisional `isRefused = true`, and starts delayed `GET /`.
+        let restTask = Task { try await client.recentSessions(profile: nil) }
+        while !Self.paths(server).contains("/") {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await client.isRefused)
+
+        if let rotatedToken {
+            _ = try await restTask.value
+            let socket = try await wsTask.value
+            await socket.close()
+            #expect(await client.isRefused == false)
+            #expect(await client.credential == .sessionToken(rotatedToken))
+            #expect(Self.paths(server).filter { $0 == "/api/ws" }.count == 2)
+        } else {
+            await #expect(throws: BackendClient.Failure.tokenNotFound) {
+                _ = try await restTask.value
+            }
+            await #expect(throws: BackendClient.Failure.tokenNotFound) {
+                _ = try await wsTask.value
+            }
+            #expect(await client.isRefused)
+            #expect(Self.paths(server).filter { $0 == "/api/ws" }.count == 1)
+        }
+        #expect(Self.paths(server).filter { $0 == "/" }.count == 1, "Both callers share one page read")
+    }
+
+    /// A transient discovery failure during an Automatic re-read (REST 401 or post-upgrade WS 4401)
+    /// releases the provisional latch and throws the transient error, so a later healthy restart
+    /// recovers automatically without `allowRequests()`.
+    @Test(arguments: [false, true])
+    func transientDiscoveryFailureRecoversOnHealthyRestartWithoutAllowRequests(viaSocket: Bool) async throws {
+        let server = try await Self.backend(
+            Backend(pageToken: "recovered-token", acceptedToken: "recovered-token", pageStatusQueue: [500])
+        )
+        defer { server.stop() }
+        let client = BackendClient(
+            baseURL: server.baseURL,
+            credential: .sessionToken("stale"),
+            rereadsSessionToken: true,
+            localTokenProvider: nil
+        )
+
+        await #expect(throws: BackendClient.Failure.http(500, "Not Found")) {
+            if viaSocket {
+                _ = try await client.connectGatewaySocket()
+            } else {
+                _ = try await client.recentSessions(profile: nil)
+            }
+        }
+        #expect(await client.isRefused == false, "Transient page error must not latch a permanent refusal")
+
+        // Next attempt recovers cleanly without `allowRequests()`.
+        if viaSocket {
+            let socket = try await client.connectGatewaySocket()
+            await socket.close()
+        } else {
+            _ = try await client.recentSessions(profile: nil)
+        }
+        #expect(await client.isRefused == false)
+        #expect(await client.credential == .sessionToken("recovered-token"))
+    }
+
+    /// A delayed local loopback refresh that finishes after switching the same Bot to a different
+    /// destination must never overwrite the new destination's credential.
+    @Test(arguments: [false, true])
+    func delayedLocalRefreshAfterDestinationSwitchLeavesNewCredentialIntact(invalidateOldClient: Bool) async throws {
+        let server = try await Self.backend(
+            Backend(pageToken: nil, acceptedToken: "local-loopback-secret", pageDelay: 0.4)
+        )
+        defer { server.stop() }
+
+        let persisted = Mutex<BackendCredential?>(.sessionToken("stale-local"))
+        let gate = BackendCredentialGate(url: server.baseURL)
+        let oldGeneration = gate.currentGeneration
+        let oldURL = server.baseURL
+        let oldClient = BackendClient(
+            baseURL: oldURL,
+            credential: .sessionToken("stale-local"),
+            rereadsSessionToken: true,
+            onCredentialChange: { newCredential in
+                _ = gate.persistIfCurrent(generation: oldGeneration, expectedURL: oldURL) {
+                    persisted.withLock { $0 = newCredential }
+                }
+            },
+            localTokenProvider: { _ in "local-loopback-secret" }
+        )
+
+        let refreshTask = Task { try? await oldClient.recentSessions(profile: nil) }
+        while !Self.paths(server).contains("/") {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        // Switch the same Bot to a remote backend and store its credential while `GET /` is in flight.
+        let remoteURL = URL(string: "https://remote.example.com:9119")!
+        let remoteCredential = BackendCredential.sessionToken("remote-secret")
+        gate.activate(url: remoteURL) {
+            persisted.withLock { $0 = remoteCredential }
+        }
+        if invalidateOldClient {
+            await oldClient.invalidate()
+        }
+
+        _ = await refreshTask.value
+        // Give the delayed `GET /` and any in-flight callback time to settle.
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(persisted.withLock { $0 } == remoteCredential)
+    }
+
+    /// Calling `refuse()` while an Automatic refresh's `GET /` is still in flight must keep the
+    /// explicit stop intact: no retry, no credential mutation or persistence, and subsequent calls
+    /// stay blocked until `allowRequests()`.
+    @Test(arguments: [false, true])
+    func explicitRefuseDuringDelayedAutomaticRefreshBlocksRetryAndWrite(htmlProvidesToken: Bool) async throws {
+        let server = try await Self.backend(
+            Backend(
+                pageToken: htmlProvidesToken ? "rotated" : nil,
+                acceptedToken: "rotated",
+                pageDelay: 0.35
+            )
+        )
+        defer { server.stop() }
+
+        let writes = Mutex<[BackendCredential]>([])
+        let localProvider: (@Sendable (URL) -> String?)?
+        if htmlProvidesToken {
+            localProvider = nil
+        } else {
+            localProvider = { _ in "rotated" }
+        }
+        let client = BackendClient(
+            baseURL: server.baseURL,
+            credential: .sessionToken("stale"),
+            rereadsSessionToken: true,
+            onCredentialChange: { credential in writes.withLock { $0.append(credential) } },
+            localTokenProvider: localProvider
+        )
+
+        let callTask = Task {
+            await #expect(throws: BackendClient.Failure.signInRequired) {
+                _ = try await client.recentSessions(profile: nil)
+            }
+        }
+        while !Self.paths(server).contains("/") {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        await client.refuse()
+        await callTask.value
+
+        // Wait past the delayed start page response to confirm nothing retries or writes late.
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(writes.withLock { $0 }.isEmpty)
+        #expect(await client.credential == .sessionToken("stale"))
+        #expect(await client.isRefused == true)
+        #expect(Self.paths(server).filter { $0 == "/api/sessions" }.count == 1)
+
+        // Subsequent signed-in requests stay stopped without hitting the backend.
+        await #expect(throws: BackendClient.Failure.signInRequired) {
+            _ = try await client.recentSessions(profile: nil)
+        }
+        #expect(Self.paths(server).filter { $0 == "/api/sessions" }.count == 1)
+        #expect(writes.withLock { $0 }.isEmpty)
+
+        // Lifting the stop via Check Again lets the next call refresh and succeed.
+        await client.allowRequests()
+        _ = try await client.recentSessions(profile: nil)
+        #expect(await client.isRefused == false)
+        #expect(await client.credential == .sessionToken("rotated"))
+        #expect(writes.withLock { $0 } == [.sessionToken("rotated")])
+    }
+
+    /// Even when a direct `discoverSessionToken()` finishes its delayed `GET /` after `refuse()`,
+    /// it rejects the superseded discovery without calling `localTokenProvider`, applying the token,
+    /// or clearing the explicit stop.
+    @Test func explicitRefuseDuringDelayedDiscoverSessionTokenDoesNotApplyOrWrite() async throws {
+        let server = try await Self.backend(
+            Backend(pageToken: nil, acceptedToken: "rotated-local", pageDelay: 0.25)
+        )
+        defer { server.stop() }
+
+        let writes = Mutex<[BackendCredential]>([])
+        let localReads = Mutex(0)
+        let client = BackendClient(
+            baseURL: server.baseURL,
+            credential: nil,
+            rereadsSessionToken: true,
+            onCredentialChange: { credential in writes.withLock { $0.append(credential) } },
+            localTokenProvider: { _ in
+                localReads.withLock { $0 += 1 }
+                return "rotated-local"
+            }
+        )
+
+        let discoverTask = Task {
+            await #expect(throws: BackendClient.Failure.signInRequired) {
+                _ = try await client.discoverSessionToken()
+            }
+        }
+        while !Self.paths(server).contains("/") {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        await client.refuse()
+        await discoverTask.value
+
+        #expect(localReads.withLock { $0 } == 0)
+        #expect(writes.withLock { $0 }.isEmpty)
+        #expect(await client.credential == nil)
+        #expect(await client.isRefused == true)
+
+        await client.allowRequests()
+        let token = try await client.discoverSessionToken()
+        #expect(token == "rotated-local")
+        #expect(await client.isRefused == false)
+        #expect(writes.withLock { $0 } == [.sessionToken("rotated-local")])
     }
 
     // MARK: Helpers
@@ -356,27 +793,55 @@ struct BackendRefreshRetryTests {
         return try await LoopbackServer.start(answeringHeads: { line, head, _ in
             let path = Self.path(of: line)
             if path == "/" {
-                let token = state.withLock { $0.pageToken }
-                let script = token.map { "<script>window.__HERMES_SESSION_TOKEN__=\"\($0)\";</script>" } ?? ""
-                return .page(200, "text/html", Data("<html><head>\(script)</head></html>".utf8))
+                let (status, token, delay) = state.withLock { backend -> (Int, String?, TimeInterval) in
+                    let nextStatus = backend.pageStatusQueue.isEmpty ? backend.pageStatus : backend.pageStatusQueue.removeFirst()
+                    return (nextStatus, backend.pageToken, backend.pageDelay)
+                }
+                let answer: LoopbackServer.Answer
+                if status != 200 {
+                    answer = .page(status, "application/json", Data(#"{"detail":"Not Found"}"#.utf8))
+                } else {
+                    let script = token.map { "<script>window.__HERMES_SESSION_TOKEN__=\"\($0)\";</script>" } ?? ""
+                    answer = .page(200, "text/html", Data("<html><head>\(script)</head></html>".utf8))
+                }
+                return delay > 0 ? .later(delay, answer) : answer
+            }
+            if path == "/api/auth/ws-ticket", state.withLock({ $0.mintWSTicket }) {
+                return .page(200, "application/json", Data(#"{"ticket":"mock-ticket"}"#.utf8))
             }
             let call = calls.withLock { count in
                 count += 1
                 return count
             }
-            let accepted = !refusing.contains(call) && state.withLock { backend in
+            let (accepted, rejectPreAccept, wsRejectDelay, wsStatus, restStatus) = state.withLock { backend -> (Bool, Bool, TimeInterval, Int?, Int?) in
+                if refusing.contains(call) {
+                    return (false, backend.rejectWSPreAccept, backend.wsRejectDelay, backend.wsHTTPStatus, backend.restHTTPStatus)
+                }
                 if backend.refusals > 0 {
                     backend.refusals -= 1
-                    return false
+                    return (false, backend.rejectWSPreAccept, backend.wsRejectDelay, backend.wsHTTPStatus, backend.restHTTPStatus)
                 }
                 let token = path == "/api/ws" ? Self.socketToken(in: line) : Self.token(in: head)
-                return backend.acceptedToken != nil && token == backend.acceptedToken
+                let ok = backend.acceptedToken != nil && token == backend.acceptedToken
+                return (ok, backend.rejectWSPreAccept, backend.wsRejectDelay, backend.wsHTTPStatus, backend.restHTTPStatus)
             }
             if path == "/api/ws" {
+                if let wsStatus {
+                    return .page(wsStatus, "text/plain", Data("Bad Gateway".utf8))
+                }
+                if !accepted, rejectPreAccept {
+                    let answer: LoopbackServer.Answer = .page(403, "application/json", Data(#"{"detail":"Forbidden"}"#.utf8))
+                    return wsRejectDelay > 0 ? .later(wsRejectDelay, answer) : answer
+                }
                 return accepted ? .webSocketFrames(Self.openSocket) : .webSocketFrames([.close(4401)])
             }
-            let answer: LoopbackServer.Answer = accepted ? .page(200, "application/json", Data(#"{"sessions":[]}"#.utf8))
-                : .page(401, "application/json", Data(#"{"detail":"Unauthorized"}"#.utf8))
+            let answer: LoopbackServer.Answer
+            if let restStatus {
+                answer = .page(restStatus, "text/plain", Data("Bad Gateway".utf8))
+            } else {
+                answer = accepted ? .page(200, "application/json", Data(#"{"sessions":[]}"#.utf8))
+                    : .page(401, "application/json", Data(#"{"detail":"Unauthorized"}"#.utf8))
+            }
             guard let delay = delays[call], delay > 0 else { return answer }
             return .later(delay, answer)
         })

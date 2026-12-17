@@ -38,6 +38,7 @@ import hmac
 import importlib.util
 import itertools
 import json
+import os
 import pathlib
 import re
 import secrets
@@ -239,20 +240,48 @@ CONFIG = {"token": secrets.token_urlsafe(24), "password": None, "username": "adm
 WEBAPP = {"gateway": None, "token": secrets.token_urlsafe(24), "sent": None}
 
 
+def write_rendezvous_files():
+    """Writes `host-serve.json` and mode-0600 `host-serve.token` when `--rendezvous-dir` is set,
+    matching `hermes-agent`'s `gateway/host_rendezvous.py` for loopback recovery testing."""
+    directory = CONFIG.get("rendezvous_dir")
+    port = CONFIG.get("port")
+    if not directory or not port:
+        return
+    base = pathlib.Path(directory)
+    base.mkdir(parents=True, exist_ok=True)
+    record_tmp = base / "host-serve.json.tmp"
+    record_tmp.write_text(json.dumps({"pid": os.getpid(), "port": int(port), "role": "serve"}) + "\n", encoding="utf-8")
+    os.replace(record_tmp, base / "host-serve.json")
+    token_tmp = base / "host-serve.token.tmp"
+    fd = os.open(str(token_tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, (CONFIG["token"] + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    os.replace(token_tmp, base / "host-serve.token")
+
+
 def rotate_token(body):
     """`POST /api/mock/rotate-token`: a backend that restarted with a new session token (`{}`,
-    or `{"token": "..."}` for a chosen one), a passing hiccup that refuses the next `blips`
-    signed-in calls even with the right token, or one that refuses every token (`{"refuse": true}`,
-    `false` to stop). The answer never carries the token."""
+    or `{"token": "..."}` for a chosen one; optional `{"close": true}` drops open sockets), a
+    passing hiccup that refuses the next `blips` signed-in calls even with the right token, or one
+    that refuses every token (`{"refuse": true}`, `false` to stop). The answer never carries the
+    token."""
     with LOCK:
         if "blips" not in body and "refuse" not in body:
             CONFIG["token"] = str(body.get("token") or secrets.token_urlsafe(24))
+            write_rendezvous_files()
         if "blips" in body:
             ROTATION["blips"] = max(0, int(body["blips"]))
         if "refuse" in body:
             ROTATION["refuse"] = bool(body["refuse"])
         ROTATION["log"] = True
-        return {"ok": True, "blips": ROTATION["blips"], "refuse": ROTATION["refuse"]}
+        peers = list(CLIENTS) if body.get("close") else []
+        answer = {"ok": True, "blips": ROTATION["blips"], "refuse": ROTATION["refuse"]}
+    for peer in peers:
+        peer.cut()
+    return answer
 
 
 # `POST /api/mock/fail {status, reason, message, page, slow, close, path, seconds}`: the backend
@@ -4471,8 +4500,13 @@ class Handler(BaseHTTPRequestHandler):
         key = self.headers.get("Sec-WebSocket-Key")
         if not key or (self.headers.get("Upgrade") or "").lower() != "websocket":
             return self.send_json(400, {"detail": "Expected a WebSocket upgrade"})
-        accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
         authorized = self.authorized(query)
+        if not authorized and CONFIG.get("ws_reject_pre_accept"):
+            # Hermes Agent 1.0+ (`web_routers/chat_ws.py`) calls `ws.close(code=4401)` before
+            # `ws.accept()`, so Starlette/Uvicorn rejects the HTTP upgrade with 403.
+            print("[backend] socket refused 403 (pre-accept 4401)", flush=True)
+            return self.send_json(403, {"detail": "Forbidden"})
+        accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
         self.wfile.write((f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                           f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode())
         self.wfile.flush()
@@ -4621,11 +4655,17 @@ def main():
                         help="with --password: sign in as the gateway's Webapp does (0.23.0 on), cookies "
                              "named `<name>_<ID>` (16 lowercase hex) and a `hermes_webapp_signin` binding")
     parser.add_argument("--withhold-token", choices=["page", "unbuilt", "stale"],
-                        help="serve Bot Mode as the gateway's own Webapp listener does (Hermes 0.23 on, "
-                             "gateway/run_api.py@v0.23.6 `withhold_session_token`): ungated, but GET / never "
+                        help="serve Bot Mode as the gateway's own Webapp listener or Hermes 1.0+ does "
+                             "(html_token=False / `withhold_session_token`): ungated, but GET / never "
                              "carries the session token (page: the page without it; unbuilt: the 404 of a "
                              "Webapp not built yet; stale: the 503 of one `hermes update` couldn't rebuild). "
                              "--token still signs in, in the session header and on the socket")
+    parser.add_argument("--ws-reject-pre-accept", action="store_true",
+                        help="reject unauthorized /api/ws upgrades with HTTP 403 before 101 Switching Protocols, "
+                             "matching Hermes Agent 1.0+'s pre-accept `ws.close(code=4401)`")
+    parser.add_argument("--rendezvous-dir", metavar="DIR",
+                        help="write `host-serve.json` and mode-0600 `host-serve.token` here (updated on "
+                             "`POST /api/mock/rotate-token`) for loopback rendezvous token testing")
     parser.add_argument("--hermes-version", default="0.21.6",
                         help="the version /api/status reports; before 0.23.1 the socket closes on a message over 16 MiB")
     parser.add_argument("--session-authority", action="store_true",
@@ -4769,6 +4809,8 @@ def main():
     WEBAPP["gateway"] = args.webapp_gateway
     CONFIG["api_server_only"] = args.api_server_only
     CONFIG["withhold_token"] = args.withhold_token
+    CONFIG["ws_reject_pre_accept"] = args.ws_reject_pre_accept
+    CONFIG["rendezvous_dir"] = args.rendezvous_dir
     CONFIG["gateway_key"] = args.gateway_key
     if args.auth_providers:
         CONFIG["auth_providers"] = [name.strip() for name in args.auth_providers.split(",") if name.strip()]
@@ -5001,8 +5043,9 @@ def main():
         install_authority_dispatch()  # after every plugin, so it sees each one's commands
     if not args.quiet_world:
         threading.Thread(target=ambient, daemon=True).start()
-    CONFIG["port"] = args.port
     server = ThreadingHTTPServer((args.host, args.port), Handler)
+    CONFIG["port"] = server.server_address[1]
+    write_rendezvous_files()
     server.daemon_threads = True
     mode = f"gated (admin / {args.password})" if args.password else f"ungated (token {CONFIG['token']})"
     if args.webapp_gateway:

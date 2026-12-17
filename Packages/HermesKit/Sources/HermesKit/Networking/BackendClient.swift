@@ -1,4 +1,72 @@
 import Foundation
+import Synchronization
+
+/// Serializes credential persistence with link changes and teardown so a delayed refresh from a
+/// superseded `BackendClient` cannot overwrite the Keychain entry of a newly saved destination.
+public final class BackendCredentialGate: Sendable {
+    private struct State: Sendable {
+        var generation: UInt64 = 1
+        var activeURL: URL?
+        var isInvalidated = false
+    }
+
+    private let state: Mutex<State>
+
+    public init(url: URL?) {
+        self.state = Mutex(State(generation: 1, activeURL: url, isInvalidated: false))
+    }
+
+    public var currentGeneration: UInt64 {
+        state.withLock { $0.generation }
+    }
+
+    /// Moves the gate to `url` under the lock, returning the generation token for the new client.
+    @discardableResult
+    public func activate(url: URL?) -> UInt64 {
+        activate(url: url, write: {})
+    }
+
+    /// Moves the gate to `url` under the lock, running `write` atomically before any later
+    /// `persistIfCurrent` check can proceed. Returns the generation token for the new client.
+    @discardableResult
+    public func activate(url: URL?, write: () throws -> Void) rethrows -> UInt64 {
+        try state.withLock { state in
+            state.generation &+= 1
+            state.activeURL = url
+            state.isInvalidated = false
+            try write()
+            return state.generation
+        }
+    }
+
+    /// Permanently rejects all further writes for this gate (roster teardown or removal).
+    public func invalidate() {
+        invalidate(write: {})
+    }
+
+    /// Permanently rejects all further writes for this gate (roster teardown or removal), running
+    /// `write` atomically under the lock.
+    public func invalidate(write: () throws -> Void) rethrows {
+        try state.withLock { state in
+            state.generation &+= 1
+            state.activeURL = nil
+            state.isInvalidated = true
+            try write()
+        }
+    }
+
+    /// Runs `write` only if `generation` is still active and pinned to `expectedURL`.
+    @discardableResult
+    public func persistIfCurrent(generation: UInt64, expectedURL: URL, write: () throws -> Void) rethrows -> Bool {
+        try state.withLock { state in
+            guard !state.isInvalidated, state.generation == generation, state.activeURL == expectedURL else {
+                return false
+            }
+            try write()
+            return true
+        }
+    }
+}
 
 /// How the app authenticates to a `hermes serve` backend.
 public enum BackendCredential: Sendable, Equatable, Codable {
@@ -107,20 +175,48 @@ public actor BackendClient {
     /// never turns into a request or a socket every few seconds (`docs/setup.md` §4.1).
     public private(set) var isRefused = false
     private let session: URLSession
+    private let localTokenProvider: (@Sendable (URL) -> String?)?
     private let onCredentialChange: (@Sendable (BackendCredential) -> Void)?
-    /// An Automatic link: the session token comes from the backend's start page, and Hermes mints
-    /// a new one each time `hermes serve` starts. A signed-in 401 reads the page again and asks
-    /// once more before it counts as a refusal (`docs/setup.md` §4.1).
+    /// An Automatic link: the session token comes from the backend's start page (or, on macOS
+    /// loopback, its live rendezvous token file), and Hermes mints a new one each time
+    /// `hermes serve` starts. A signed-in 401 reads it again and asks once more before it counts
+    /// as a refusal (`docs/setup.md` §4.1).
     private let rereadsSessionToken: Bool
-    /// How many page re-reads have finished, so a 401 to a request sent before the last one
+    /// How many token re-reads have finished, so a 401 to a request sent before the last one
     /// doesn't stop requests the new token is already making.
     private var tokenRereads = 0
     /// The re-read in flight: every refusal that arrives meanwhile waits for this one.
-    private var tokenReread: Task<Bool, Never>?
+    private var tokenReread: Task<RereadOutcome, Never>?
     /// No signed-in call has succeeded since the last re-read, so a 401 now refuses the token it
-    /// found and is no reason to read the page again. False at launch, so the first 401 still
-    /// re-reads after a restart that rotated the token.
+    /// found and is no reason to read again. False at launch, so the first 401 still re-reads
+    /// after a restart that rotated the token.
     private var rereadAwaitsSuccess = false
+    /// The last Automatic re-read saw the backend withhold its token (no HTML token and no local
+    /// rendezvous token), so latched refusals keep reporting `Failure.tokenNotFound` rather than
+    /// generic `Failure.signInRequired`.
+    private var tokenWithheld = false
+    /// `refuse()` was explicitly called (not merely a provisional latch during an Automatic re-read).
+    private var explicitRefusal = false
+    /// This client was superseded or torn down: stop any in-flight refresh from persisting credentials.
+    private var isInvalidated = false
+    /// Incremented whenever explicit control state changes (`refuse`, `allowRequests`, sign-in, or
+    /// `invalidate`) so a superseded discovery or re-read never applies its token or clears a stop.
+    private var controlEpoch: UInt64 = 0
+
+    private enum RereadOutcome: Sendable {
+        case refreshed
+        case tokenNotFound
+        case failed
+        case transient(any Error)
+    }
+
+    public static var defaultLocalTokenProvider: (@Sendable (URL) -> String?)? {
+        #if os(macOS)
+        { LocalRendezvousToken.read(for: $0) }
+        #else
+        nil
+        #endif
+    }
 
     /// How a signed-in request was turned away, for `send` to decide whether a re-read of the
     /// session token gets it one more try. Never leaves this type.
@@ -135,11 +231,13 @@ public actor BackendClient {
         baseURL: URL,
         credential: BackendCredential?,
         rereadsSessionToken: Bool = false,
-        onCredentialChange: (@Sendable (BackendCredential) -> Void)? = nil
+        onCredentialChange: (@Sendable (BackendCredential) -> Void)? = nil,
+        localTokenProvider: (@Sendable (URL) -> String?)? = BackendClient.defaultLocalTokenProvider
     ) {
         self.baseURL = baseURL
         self.credential = credential
         self.rereadsSessionToken = rereadsSessionToken
+        self.localTokenProvider = localTokenProvider
         self.onCredentialChange = onCredentialChange
         let configuration = URLSessionConfiguration.ephemeral
         // Bot Mode on a busy Mac answers late, not never.
@@ -167,13 +265,31 @@ public actor BackendClient {
     /// person asked for.
     public func allowRequests() {
         isRefused = false
+        explicitRefusal = false
         rereadAwaitsSuccess = false
+        tokenWithheld = false
+        controlEpoch &+= 1
+        tokenReread?.cancel()
+        tokenReread = nil
     }
 
     /// Holds signed-in requests back as a refusal would: the address turned out not to be a
     /// backend, so nothing sent there can work until the person changes it.
     public func refuse() {
         isRefused = true
+        explicitRefusal = true
+        controlEpoch &+= 1
+        tokenReread?.cancel()
+        tokenReread = nil
+    }
+
+    /// Stops any in-flight token refresh and suppresses further credential callbacks when this
+    /// client is replaced or torn down.
+    public func invalidate() {
+        isInvalidated = true
+        controlEpoch &+= 1
+        tokenReread?.cancel()
+        tokenReread = nil
     }
 
     // MARK: - Discovery
@@ -215,23 +331,48 @@ public actor BackendClient {
         return BackendStatus(json: json)
     }
 
-    /// Reads the token an ungated backend injects into its start page — the way Hermes
-    /// Desktop attaches to a local `hermes serve`. Only works over loopback.
+    /// Reads the token an ungated backend injects into its start page — or, on macOS loopback,
+    /// from its same-user rendezvous token file (`host-serve.token`) when Hermes 1.0+ withholds
+    /// `window.__HERMES_SESSION_TOKEN__` from HTML (`html_token=False`) or answers 404/503.
     ///
-    /// A gateway's Webapp (Hermes 0.23 and later) never puts it there. Its page has none, and
-    /// while its page isn't built it answers 404, or 503 with its own reason when `hermes update`
-    /// couldn't rebuild it. All of these throw `tokenNotFound`. A proxy's 503 carries no reason.
+    /// A gateway's Webapp (Hermes 0.23 and later) and non-local Hermes 1.0+ backends never put it
+    /// in the page: a page without a token, 404 while the page isn't built (or `serves_spa=False`),
+    /// and 503 with Hermes's own reason all fall back to the local rendezvous token on loopback and
+    /// otherwise throw `tokenNotFound`. A proxy's 503 carries no reason.
     public func discoverSessionToken() async throws -> String {
-        let data: Data
-        do {
-            (data, _) = try await send(path: "", authenticated: false, accept: "text/html")
-        } catch Failure.http(let status, let reason) where status == 404 || (status == 503 && reason != nil) {
-            throw Failure.tokenNotFound
-        }
-        let html = String(decoding: data, as: UTF8.self)
-        guard let token = Self.sessionToken(inHTML: html) else { throw Failure.tokenNotFound }
+        let startedEpoch = controlEpoch
+        guard !isInvalidated else { throw CancellationError() }
+        guard !explicitRefusal else { throw Failure.signInRequired }
+        let token = try await fetchDiscoveredSessionToken(startedEpoch: startedEpoch)
+        try Task.checkCancellation()
+        guard !isInvalidated else { throw CancellationError() }
+        guard !explicitRefusal, controlEpoch == startedEpoch else { throw Failure.signInRequired }
         updateCredential(.sessionToken(token))
         return token
+    }
+
+    private func fetchDiscoveredSessionToken(startedEpoch: UInt64) async throws -> String {
+        do {
+            let (data, _) = try await send(path: "", authenticated: false, accept: "text/html")
+            try Task.checkCancellation()
+            guard !isInvalidated else { throw CancellationError() }
+            guard !explicitRefusal, controlEpoch == startedEpoch else { throw Failure.signInRequired }
+            let html = String(decoding: data, as: UTF8.self)
+            if let token = Self.sessionToken(inHTML: html) {
+                return token
+            }
+        } catch Failure.http(let status, let reason) where status == 404 || (status == 503 && reason != nil) {
+            // Fall through to the local loopback rendezvous token below.
+        }
+        try Task.checkCancellation()
+        guard !isInvalidated else { throw CancellationError() }
+        guard !explicitRefusal, controlEpoch == startedEpoch else { throw Failure.signInRequired }
+        if LocalRendezvousToken.isLoopback(baseURL),
+           let token = localTokenProvider?(baseURL),
+           !token.isEmpty {
+            return token
+        }
+        throw Failure.tokenNotFound
     }
 
     static func sessionToken(inHTML html: String) -> String? {
@@ -286,11 +427,12 @@ public actor BackendClient {
     }
 
     /// Opens `/api/ws` under the same stop as every signed-in request (`docs/setup.md` §4.1): a
-    /// sign-in the socket refuses (close 4401) stops requests and sockets alike until the
-    /// credential changes or `allowRequests()`. An Automatic link reads the start page again once
-    /// first, for a token `hermes serve` rotated on restart; a handshake refused before the socket
-    /// opened gets that one re-read too, but isn't counted as a refusal. Throws
-    /// `Failure.signInRequired` once refused.
+    /// sign-in the socket refuses (close 4401, or Hermes 1.0+'s pre-accept close 4401 surfacing as
+    /// `URLError.badServerResponse` and confirmed by a lightweight authenticated REST 401 probe)
+    /// stops requests and sockets alike until the credential changes or `allowRequests()`. An
+    /// Automatic link re-reads the session token once first, propagating `Failure.tokenNotFound`
+    /// when the backend withholds it and no local rendezvous token is available. A non-auth
+    /// upgrade failure (such as a proxy 502) keeps `URLError.badServerResponse` for normal backoff.
     public func connectGatewaySocket() async throws -> GatewaySocket {
         func attempt() async throws -> GatewaySocket {
             try Task.checkCancellation()
@@ -306,17 +448,76 @@ public actor BackendClient {
             if sentAt == tokenRereads { rereadAwaitsSuccess = false }
             return socket
         }
+        let firstSentAt = tokenRereads
         do {
             return try await attempt()
         } catch let refusal as Refusal {
-            guard rereadsSessionToken, await rereadSessionToken(after: refusal) else { throw Failure.signInRequired }
-        } catch let error as URLError where error.code == .badServerResponse && rereadsSessionToken {
-            guard !isRefused, await rereadSessionToken(after: .answered(sentAt: tokenRereads)) else { throw error }
+            guard rereadsSessionToken else { throw refusalFailure() }
+            switch await rereadSessionToken(after: refusal) {
+            case .refreshed: break
+            case .tokenNotFound: throw Failure.tokenNotFound
+            case .failed: throw refusalFailure()
+            case .transient(let rereadError): throw rereadError
+            }
+        } catch let error as URLError where error.code == .badServerResponse {
+            try Task.checkCancellation()
+            // Join an in-flight Automatic refresh before interpreting a provisional `isRefused`
+            // latch set by a concurrent REST 401; preserve a settled stop when none is running.
+            if tokenReread == nil, isRefused { throw refusalFailure() }
+            guard rereadsSessionToken else {
+                try await probeAuthAfterUpgradeRejection(originalError: error)
+            }
+            switch await rereadSessionToken(after: .answered(sentAt: firstSentAt)) {
+            case .refreshed:
+                break
+            case .tokenNotFound:
+                throw Failure.tokenNotFound
+            case .failed:
+                if isRefused { throw refusalFailure() }
+                try await probeAuthAfterUpgradeRejection(originalError: error)
+            case .transient(let rereadError):
+                if isRefused { throw refusalFailure() }
+                throw rereadError
+            }
         }
         do {
             return try await attempt()
         } catch is Refusal {
-            throw Failure.signInRequired
+            throw refusalFailure()
+        } catch let error as URLError where error.code == .badServerResponse {
+            try Task.checkCancellation()
+            if isRefused { throw refusalFailure() }
+            try await probeAuthAfterUpgradeRejection(originalError: error)
+        }
+    }
+
+    private func refusalFailure() -> Failure {
+        tokenWithheld ? .tokenNotFound : .signInRequired
+    }
+
+    /// Confirms whether a pre-accept WebSocket rejection (`URLError.badServerResponse`, emitted by
+    /// `URLSessionWebSocketTask` when Hermes 1.0+ closes `/api/ws` with 4401 before `accept()`) is
+    /// an auth refusal via one cheap authenticated REST read (`GET /api/sessions?limit=1`). Latches
+    /// refusal and throws `Failure.signInRequired` on 401; otherwise preserves `originalError`.
+    private func probeAuthAfterUpgradeRejection(originalError: URLError) async throws -> Never {
+        let sentAt = tokenRereads
+        do {
+            _ = try await sendOnce(
+                path: "api/sessions", method: "GET",
+                query: [URLQueryItem(name: "limit", value: "1")],
+                body: nil, authenticated: true, accept: "application/json",
+                captureCookies: false, timeout: 15
+            )
+            throw originalError
+        } catch is Refusal {
+            throw refusalFailure()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // A non-auth probe failure (e.g. proxy 502) did not reject the token, so don't leave a
+            // speculative re-read blocking recovery on a later genuine 401.
+            if !isRefused, sentAt == tokenRereads { rereadAwaitsSuccess = false }
+            throw originalError
         }
     }
 
@@ -769,31 +970,41 @@ public actor BackendClient {
         do {
             return try await attempt()
         } catch let refusal as Refusal {
-            guard rereadsSessionToken, await rereadSessionToken(after: refusal) else { throw Failure.signInRequired }
+            guard rereadsSessionToken else { throw refusalFailure() }
+            switch await rereadSessionToken(after: refusal) {
+            case .refreshed: break
+            case .tokenNotFound: throw Failure.tokenNotFound
+            case .failed: throw refusalFailure()
+            case .transient(let rereadError): throw rereadError
+            }
         }
         do {
             return try await attempt()
         } catch is Refusal {
-            throw Failure.signInRequired
+            throw refusalFailure()
         }
     }
 
     /// Whether a refused request is worth one more try: the session token was read again since
     /// it was sent, by this call or by another refusal's re-read. Concurrent refusals share one
-    /// page read, and a refusal after a re-read that nothing has succeeded with since starts no
+    /// re-read, and a refusal after a re-read that nothing has succeeded with since starts no
     /// other. A read that finds the same token still lifts the stop, since a 401 can pass (a
-    /// backend restarting with a fixed token); one that finds no token keeps it.
-    private func rereadSessionToken(after refusal: Refusal) async -> Bool {
+    /// backend restarting with a fixed token); one that finds no token preserves `tokenNotFound`.
+    private func rereadSessionToken(after refusal: Refusal) async -> RereadOutcome {
         if let tokenReread { return await tokenReread.value }
         switch refusal {
         case .latched:
-            return false
+            return tokenWithheld ? .tokenNotFound : .failed
         case .answered(let sentAt) where sentAt != tokenRereads:
-            return !isRefused
+            if isRefused { return tokenWithheld ? .tokenNotFound : .failed }
+            return .refreshed
         case .answered where rereadAwaitsSuccess:
-            return false
+            return tokenWithheld ? .tokenNotFound : .failed
         case .answered:
-            let reread = Task { await self.readSessionTokenAgain() }
+            if explicitRefusal || isInvalidated { return .failed }
+            let startedAt = tokenRereads
+            let startedEpoch = controlEpoch
+            let reread = Task { await self.readSessionTokenAgain(startedAt: startedAt, startedEpoch: startedEpoch) }
             tokenReread = reread
             return await reread.value
         }
@@ -807,19 +1018,54 @@ public actor BackendClient {
         return .answered(sentAt: sentAt)
     }
 
-    private func readSessionTokenAgain() async -> Bool {
+    private func readSessionTokenAgain(startedAt: Int, startedEpoch: UInt64) async -> RereadOutcome {
+        var settled = false
         defer {
-            tokenRereads += 1
-            tokenReread = nil
-            rereadAwaitsSuccess = true
+            if startedEpoch == controlEpoch, !isInvalidated {
+                if settled {
+                    tokenRereads += 1
+                    rereadAwaitsSuccess = true
+                }
+                tokenReread = nil
+            }
         }
         do {
-            _ = try await discoverSessionToken()
-            // `discoverSessionToken` lifts the stop only when the token changed.
+            let token = try await fetchDiscoveredSessionToken(startedEpoch: startedEpoch)
+            guard !isInvalidated, !explicitRefusal, startedEpoch == controlEpoch else {
+                return .failed
+            }
+            updateCredential(.sessionToken(token))
+            // `updateCredential` lifts the stop only when the token changed.
             isRefused = false
-            return true
+            tokenWithheld = false
+            settled = true
+            return .refreshed
+        } catch Failure.tokenNotFound {
+            guard !isInvalidated, !explicitRefusal, startedEpoch == controlEpoch else {
+                return .failed
+            }
+            isRefused = true
+            tokenWithheld = true
+            settled = true
+            return .tokenNotFound
+        } catch Failure.signInRequired {
+            guard !isInvalidated, !explicitRefusal, startedEpoch == controlEpoch else {
+                return .failed
+            }
+            isRefused = true
+            settled = true
+            return .failed
         } catch {
-            return false
+            guard !isInvalidated, !explicitRefusal, startedEpoch == controlEpoch else {
+                return .failed
+            }
+            // Transient discovery failure (timeout, 502, dropped connection): release only the
+            // provisional refusal for this generation so normal backoff retries and recovers
+            // once the backend is healthy without requiring `allowRequests()`.
+            if !rereadAwaitsSuccess, !tokenWithheld, startedAt == tokenRereads {
+                isRefused = false
+            }
+            return .transient(error)
         }
     }
 
@@ -911,9 +1157,15 @@ public actor BackendClient {
     /// Keeps the session cookies current: the gate refreshes them in place, and a sign-in
     /// (`force`) replaces the saved set with the one it started.
     private func absorbCookies(from response: HTTPURLResponse, force: Bool) {
+        if !force, explicitRefusal || isInvalidated { return }
         var saved: [String: String] = [:]
         if case .cookies(let existing)? = credential { saved = existing } else if !force { return }
         guard let cookies = BackendSessionCookie.updated(saved, with: Self.cookies(in: response), signingIn: force) else { return }
+        if force {
+            controlEpoch &+= 1
+            tokenReread?.cancel()
+            tokenReread = nil
+        }
         updateCredential(.cookies(cookies))
     }
 
@@ -926,9 +1178,11 @@ public actor BackendClient {
     }
 
     private func updateCredential(_ new: BackendCredential) {
-        guard new != credential else { return }
+        guard !isInvalidated, new != credential else { return }
         credential = new
         isRefused = false
+        explicitRefusal = false
+        tokenWithheld = false
         onCredentialChange?(new)
     }
 }

@@ -194,38 +194,55 @@ The checks the page runs by itself, when it appears or Bot Mode connects or drop
 the stop. Before, Check Again on Bot Mode's own page only read the page again and sent the backend
 nothing, so the stop never lifted there.
 
-**A gateway's Webapp keeps its token to itself.** From Hermes 0.23 the gateway serves Bot Mode from
-its Webapp listener, whose start page never carries the session token (`html_token=False`,
-`withhold_session_token`): with the Webapp built the page has no token, without it `GET /` answers
-404 "The Webapp is not built. Run: hermes webapp", and when `hermes update` couldn't rebuild it, 503
-with that reason (a proxy's 503 has none, so it stays busy). `/api/status` still says
-`auth_required: false`, so Edit Gateway offers Automatic. Hermes has no way for an app to trade the
-gateway's API key for that token; Hermes Desktop asks for it too. So when Automatic finds no token
-on such a backend, Bot Mode stops (`.tokenWithheld`) and asks for it instead of retrying: the
-sidebar and the Bots page read "Bot Mode needs the session token" with the steps, and Sign In… opens
-Edit Gateway, where Session token takes the token from `webapp/session-token` in the gateway's
-Hermes folder (usually `~/.hermes`). Save with that sign-in lifts the stop. Before, the app retried
-Automatic every few seconds and showed "Bots offline" with "The Hermes backend answered 404." for as
-long as it ran.
+**A gateway's Webapp and Hermes 1.0+ keep their token out of HTML.** From Hermes 0.23 the gateway
+serves Bot Mode from its Webapp listener, whose start page never carries the session token
+(`html_token=False`, `withhold_session_token`), and Hermes 1.0+ sets `html_token=False` on
+`hermes dashboard` and `hermes serve` too (`hermes_cli/web_server_surface.py`): with the page
+built it has no token, without it (`serves_spa=False` or an unbuilt Webapp) `GET /` answers 404,
+and when `hermes update` couldn't rebuild it, 503 with that reason (a proxy's 503 has none, so it
+stays busy). `/api/status` still says `auth_required: false`, so Edit Gateway offers Automatic. On
+macOS loopback (`127.0.0.1`, `localhost`, `::1`), `BackendClient.discoverSessionToken` falls back
+to the same-user rendezvous token that `hermes dashboard` / `hermes serve` writes beside its live
+host record (`LocalRendezvousToken`: `host-serve.json` + mode-0600 `host-serve.token`, or
+`host-desktop-serve.*`, inside `$HERMES_GATEWAY_LOCK_DIR`, `$XDG_STATE_HOME/hermes/gateway-locks`
+or `~/.local/state/hermes/gateway-locks`, rejecting symlinks, wrong UIDs, group/other permissions,
+port mismatches and dead PIDs, and never reading `~/.hermes/.env`). When no HTML token and no
+valid local rendezvous token is available (including on iOS or off loopback), Automatic propagates
+`Failure.tokenNotFound` on both initial discovery and restart re-reads, and Bot Mode stops
+(`.tokenWithheld`) and asks for the token instead of retrying or showing `bot.refused`: the
+sidebar and the Bots page read "Bot Mode needs the session token" with the steps, and Sign In…
+opens Edit Gateway, where Session token takes the token from `webapp/session-token` in the
+gateway's Hermes folder (usually `~/.hermes`). Save with that sign-in lifts the stop. Before, the
+app retried Automatic every few seconds and showed "Bots offline" with "The Hermes backend
+answered 404.", or swallowed `tokenNotFound` on re-read into `bot.refused`.
 
-An Automatic link reads its session token from the backend's start page, and Hermes mints a new
-one each time `hermes serve` starts, so one 401 to a signed-in call isn't a refusal yet.
-`BackendClient` (made with `rereadsSessionToken` for Automatic links) reads the page once more,
-lifts its stop even when the page carries the same token, and asks that call once again. Calls
-refused while the page is being read wait for that one read and share it, and a 401 that comes
-after it, before any signed-in call has succeeded with the token it found, reads nothing more.
-Only a second 401, or a page without a token, counts as refused: the backend hears about two
-requests and one page read, and then nothing, as above. Token and password links stop at the
-first 401. Before, one passing 401 on an Automatic link stopped every call, and the chat showed
-"The backend refused Bot Mode's sign-in…" while the backend was fine.
+An Automatic link reads its session token from the backend's start page (or, on macOS loopback,
+its live rendezvous token file), and Hermes mints a new one each time `hermes dashboard` or
+`hermes serve` starts, so one 401 to a signed-in call isn't a refusal yet. `BackendClient` (made
+with `rereadsSessionToken` for Automatic links) re-reads the token once, lifts its stop even when
+the same token comes back, and asks that call once again. Calls refused while the re-read runs
+wait for that one read and share it, and a 401 that comes after it, before any signed-in call has
+succeeded with the token it found, reads nothing more. When no token is found on re-read, it stops
+with `Failure.tokenNotFound` (`.tokenWithheld` on an ungated backend, `.refused` on a gated one);
+a second 401 with a token counts as refused: the backend hears about two requests and one re-read,
+and then nothing, as above. Token and password links stop at the first 401. Before, one passing
+401 on an Automatic link stopped every call, and the chat showed "The backend refused Bot Mode's
+sign-in…" while the backend was fine.
 
 Bot Mode's socket goes through the same stop (`BackendClient.connectGatewaySocket`): a close for
-its sign-in (4401) is a 401. On an Automatic link it reads the page once and opens one more socket
-with the token it found; a second 4401 stops sockets and signed-in requests alike, and Bot Mode
-stops with "… refused Bot Mode's session token" (`bot.refused`) until Check Again or a new
-sign-in, which allow one more round, re-read included. A socket that opened vouches for its token,
-so a 4401 after a later restart reads the page again. Before, an Automatic link whose sign-in was
-refused reconnected for as long as the app ran: two sockets and one page read every 15 seconds.
+its sign-in (4401) is a 401. Hermes 1.0+ (`web_routers/chat_ws.py`) closes `/api/ws` with 4401
+before `ws.accept()`, so Starlette/Uvicorn rejects the HTTP upgrade with 403 and
+`URLSessionWebSocketTask` throws `URLError.badServerResponse`. On an Automatic link, either a
+close 4401 or `URLError.badServerResponse` triggers one token re-read (recovering via the macOS
+loopback rendezvous token on restarts, or propagating `Failure.tokenNotFound` when no token is
+available); if the retried socket still fails with `URLError.badServerResponse` (or on a token or
+password link on the first `URLError.badServerResponse`), one lightweight authenticated REST read
+(`GET /api/sessions?limit=1`) distinguishes an auth refusal (HTTP 401 latches `isRefused` and
+throws `Failure.signInRequired` -> `bot.refused`) from a transport or proxy failure such as 502
+(rethrows `URLError.badServerResponse` for normal reconnect backoff). A socket that opened vouches
+for its token, so a 4401 or pre-accept rejection after a later restart re-reads the token again.
+Before, an Automatic link whose sign-in was refused reconnected for as long as the app ran, and
+pre-accept WS 4401 looped `conn.badResponse` instead of recovering or stopping.
 
 Where the stop shows, as drawn:
 
