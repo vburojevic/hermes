@@ -10,7 +10,7 @@ struct BackendIntegrationTests {
     private var baseURL: URL { URL(string: ProcessInfo.processInfo.environment["HERMES_MOCK_BACKEND"]!)! }
 
     private func connect() async throws -> (BackendClient, GatewaySocket) {
-        let client = BackendClient(baseURL: baseURL, credential: nil)
+        let client = BackendClient(baseURL: baseURL, credential: nil, localTokenProvider: nil)
         _ = try await client.discoverSessionToken()
         let socket = GatewaySocket(url: try await client.gatewaySocketURL())
         try await socket.connect()
@@ -653,7 +653,11 @@ struct BackendIntegrationTests {
 @Suite("Real backend (read-only)", .enabled(if: ProcessInfo.processInfo.environment["HERMES_REAL_BACKEND"] != nil))
 struct RealBackendReadOnlyTests {
     @Test func rosterDecodes() async throws {
-        let client = BackendClient(baseURL: URL(string: ProcessInfo.processInfo.environment["HERMES_REAL_BACKEND"]!)!, credential: nil)
+        let client = BackendClient(
+            baseURL: URL(string: ProcessInfo.processInfo.environment["HERMES_REAL_BACKEND"]!)!,
+            credential: nil,
+            localTokenProvider: nil
+        )
         let status = try await client.status()
         print("[real] version \(status.version ?? "?") auth_required \(status.authRequired)")
         _ = try await client.discoverSessionToken()
@@ -704,7 +708,7 @@ struct BackendSignInIntegrationTests {
     @Test func signingInStartsASessionAndSigningInAgainReplacesIt() async throws {
         // Cookies from an earlier sign-in, another prefix and names from before the Webapp.
         let earlier = ["hermes_session_at": "earlier", "hermes_session_rt": "earlier", "__Host-hermes_session_at": "earlier"]
-        let client = BackendClient(baseURL: baseURL, credential: .cookies(earlier))
+        let client = BackendClient(baseURL: baseURL, credential: .cookies(earlier), localTokenProvider: nil)
         try await client.signIn(username: "admin", password: password)
         let first = await savedCookies(client)
         #expect(Set(first.keys) == expectedNames)
@@ -724,7 +728,7 @@ struct BackendSignInIntegrationTests {
     }
 
     @Test func aWrongPasswordIsRefused() async throws {
-        let client = BackendClient(baseURL: baseURL, credential: nil)
+        let client = BackendClient(baseURL: baseURL, credential: nil, localTokenProvider: nil)
         await #expect(throws: BackendClient.Failure.invalidCredentials) {
             try await client.signIn(username: "admin", password: "not-" + password)
         }
@@ -751,9 +755,9 @@ struct BackendRotationIntegrationTests {
 
     /// A client signed in with the page's token as it stands now.
     private func signedIn(rereads: Bool) async throws -> BackendClient {
-        let reader = BackendClient(baseURL: baseURL, credential: nil)
+        let reader = BackendClient(baseURL: baseURL, credential: nil, localTokenProvider: nil)
         let token = try await reader.discoverSessionToken()
-        return BackendClient(baseURL: baseURL, credential: .sessionToken(token), rereadsSessionToken: rereads)
+        return BackendClient(baseURL: baseURL, credential: .sessionToken(token), rereadsSessionToken: rereads, localTokenProvider: nil)
     }
 
     @Test func aRestartedBackendsNewTokenIsReadAgain() async throws {
@@ -842,7 +846,7 @@ struct BackendWithheldTokenIntegrationTests {
     private var baseURL: URL { URL(string: ProcessInfo.processInfo.environment["HERMES_MOCK_BACKEND_WITHHELD"]!)! }
 
     @Test func signingInByItselfFindsNoTokenAndBotModeStops() async throws {
-        let client = BackendClient(baseURL: baseURL, credential: nil)
+        let client = BackendClient(baseURL: baseURL, credential: nil, localTokenProvider: nil)
         await #expect(throws: BackendClient.Failure.tokenNotFound) {
             try await client.discoverSessionToken()
         }
@@ -852,7 +856,7 @@ struct BackendWithheldTokenIntegrationTests {
 
     @Test func thePastedTokenStillSignsIn() async throws {
         let token = try #require(ProcessInfo.processInfo.environment["HERMES_MOCK_BACKEND_TOKEN"])
-        let client = BackendClient(baseURL: baseURL, credential: .sessionToken(token))
+        let client = BackendClient(baseURL: baseURL, credential: .sessionToken(token), localTokenProvider: nil)
         let socket = GatewaySocket(url: try await client.gatewaySocketURL())
         try await socket.connect()
         defer { Task { await socket.close() } }
