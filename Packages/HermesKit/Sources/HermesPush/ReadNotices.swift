@@ -219,13 +219,30 @@ public struct UnreadChat: Codable, Sendable, Hashable {
     public func isSameChat(as other: UnreadChat) -> Bool {
         if key == other.key { return true }
         if let room, room == other.room { return true }
-        return !Set(ids).isDisjoint(with: other.ids)
+        if ids.isEmpty || other.ids.isEmpty { return false }
+        if ids.count == 1 { return other.ids.contains(ids[0]) }
+        if other.ids.count == 1 { return ids.contains(other.ids[0]) }
+        if ids.count <= 8 && other.ids.count <= 8 {
+            for id in ids where other.ids.contains(id) {
+                return true
+            }
+            return false
+        }
+        if ids.count <= other.ids.count {
+            return !Set(ids).isDisjoint(with: other.ids)
+        }
+        return !Set(other.ids).isDisjoint(with: ids)
     }
 
     /// Read since it became unread, by these marks.
     public func isRead(by marks: ReadMarks) -> Bool {
-        let times = ids.compactMap { marks.chats[$0] } + (room.flatMap { marks.rooms[$0] }.map { [$0] } ?? [])
-        return times.contains { $0 >= since }
+        if let room, let readAt = marks.rooms[room], readAt >= since {
+            return true
+        }
+        return ids.contains { id in
+            guard let readAt = marks.chats[id] else { return false }
+            return readAt >= since
+        }
     }
 }
 

@@ -1206,6 +1206,398 @@ struct IdleHygieneTests {
         #expect(awayBotFallback.count == shared.badge)
     }
 
+    @Test func awayUnreadListsLargeSyntheticListPreservesOrderAndMatchesPairwiseDeduplication() {
+        let t0 = Date(timeIntervalSince1970: 90_000)
+
+        var badgeChats: [UnreadChat] = []
+        var awaitingChats: [UnreadChat] = []
+        var onBadge: [UnreadChat] = []
+        var retained: [UnreadChat] = []
+        var countableIDs: Set<String> = []
+        var countableBots: Set<String> = []
+        var countableRooms: Set<String> = []
+        var unmarkedIDs: Set<String> = []
+        var readChats: [String: Date] = [:]
+        var mutedKeys: Set<String> = []
+
+        // 240 distinct direct chats interleaved with canonical-key and alias duplicates.
+        for i in 0..<240 {
+            let stable = "stable-\(i)"
+            let sess = "sess-\(i)"
+            let root = "root-\(i)"
+            badgeChats.append(UnreadChat(key: stable, ids: [sess, root], since: t0))
+            countableIDs.formUnion([stable, sess, root])
+            if i % 12 == 0 {
+                // Duplicate by canonical key with disjoint ids.
+                badgeChats.append(UnreadChat(key: stable, ids: ["other-\(i)"], since: t0.addingTimeInterval(1)))
+            }
+            if i % 15 == 0 {
+                // Duplicate by session alias only (`push:` entry from the extension).
+                badgeChats.append(UnreadChat(key: "push:\(root)", ids: [root], since: t0.addingTimeInterval(2)))
+            }
+        }
+
+        // Non-transitive alias edge case: A = [tx-a], B = [tx-a, tx-b] (skipped as duplicate of A),
+        // C = [tx-b] (must be kept because B was never added to counted).
+        badgeChats.append(UnreadChat(key: "tx-key-a", ids: ["tx-a"], since: t0))
+        badgeChats.append(UnreadChat(key: "tx-key-b", ids: ["tx-a", "tx-b"], since: t0))
+        badgeChats.append(UnreadChat(key: "tx-key-c", ids: ["tx-b"], since: t0))
+        countableIDs.formUnion(["tx-a", "tx-b"])
+
+        // 40 distinct group rooms interleaved with room-ID duplicates under alternate keys.
+        for r in 0..<40 {
+            let roomID = "room-\(r)"
+            badgeChats.append(UnreadChat(key: "group:\(roomID)", room: roomID, since: t0))
+            countableRooms.insert(roomID)
+            if r % 4 == 0 {
+                badgeChats.append(UnreadChat(key: "alt-group:\(roomID)", room: roomID, since: t0.addingTimeInterval(1)))
+            }
+        }
+
+        // 40 distinct Bot chats interleaved with Bot-key duplicates carrying empty or alternate ids.
+        for b in 0..<40 {
+            let botName = "bot-\(b)"
+            badgeChats.append(UnreadChat(key: "bot:\(botName)", ids: ["bot-sess-\(b)"], since: t0))
+            countableBots.insert(botName)
+            if b % 5 == 0 {
+                badgeChats.append(UnreadChat(key: "bot:\(botName)", ids: [], since: t0.addingTimeInterval(1)))
+                badgeChats.append(UnreadChat(key: "bot:\(botName)", ids: ["bot-sess-\(b)-alt"], since: t0.addingTimeInterval(2)))
+            }
+        }
+
+        // Awaiting chats: duplicates of badgeChats (skipped), new chats on badge (kept in order),
+        // and new chats absent from onBadge (skipped).
+        for i in 0..<20 {
+            let dup = UnreadChat(key: "push:sess-\(i)", ids: ["sess-\(i)"], since: t0)
+            awaitingChats.append(dup)
+            onBadge.append(dup)
+        }
+        for i in 0..<15 {
+            let awaiting = UnreadChat(key: "await-direct-\(i)", ids: ["await-sess-\(i)"], since: t0)
+            awaitingChats.append(awaiting)
+            onBadge.append(UnreadChat(key: "push:await-sess-\(i)", ids: ["await-sess-\(i)"], since: t0))
+        }
+        let awaitingRoom = UnreadChat(key: "group:room-await", room: "room-await", since: t0)
+        awaitingChats.append(awaitingRoom)
+        onBadge.append(UnreadChat(key: "alt:room-await", room: "room-await", since: t0))
+        let awaitingBot = UnreadChat(key: "bot:bot-await", ids: ["bot-await-sess"], since: t0)
+        awaitingChats.append(awaitingBot)
+        onBadge.append(UnreadChat(key: "bot:bot-await", ids: [], since: t0))
+        for i in 0..<10 {
+            awaitingChats.append(UnreadChat(key: "await-missing-\(i)", ids: ["await-missing-sess-\(i)"], since: t0))
+        }
+
+        // Retained entries: duplicates of counted, distinct retained direct/room/bot entries,
+        // first-match tie-breakers on `onBadge`, and excluded-then-accepted alias pairs.
+        for i in 0..<10 {
+            let retDup = UnreadChat(key: "push:root-\(i)", ids: ["root-\(i)"], since: t0)
+            retained.append(retDup)
+            onBadge.append(retDup)
+        }
+        for i in 0..<25 {
+            let id = "ret-sess-\(i)"
+            countableIDs.insert(id)
+            onBadge.append(UnreadChat(key: "push:\(id)", ids: [id], since: t0))
+            retained.append(UnreadChat(key: "push:\(id)", ids: [id], since: t0))
+        }
+        countableRooms.insert("room-ret")
+        onBadge.append(UnreadChat(key: "group:room-ret", room: "room-ret", since: t0))
+        retained.append(UnreadChat(key: "group:room-ret", room: "room-ret", since: t0))
+
+        countableBots.insert("bot-ret")
+        onBadge.append(UnreadChat(key: "bot:bot-ret", ids: ["bot-ret-sess"], since: t0))
+        retained.append(UnreadChat(key: "bot:bot-ret", ids: ["bot-ret-sess"], since: t0))
+
+        // First-match tie-breaker on `onBadge`: entry 0 matches by alias (`tie-alias`),
+        // entry 1 matches later by key (`tie-key`). `awayUnreadLists` must merge with entry 0.
+        countableIDs.formUnion(["tie-alias", "tie-first-only", "tie-second-only"])
+        onBadge.append(UnreadChat(key: "tie-first-key", ids: ["tie-alias", "tie-first-only"], since: t0))
+        onBadge.append(UnreadChat(key: "tie-key", ids: ["tie-second-only"], since: t0.addingTimeInterval(50)))
+        retained.append(UnreadChat(key: "tie-key", ids: ["tie-alias"], since: t0))
+
+        // Rejected retained entry must not block a later retained entry sharing an alias:
+        // earlier retained notice is already read (`since: t0`, read at `t0 + 5`), while the
+        // later retained notice has a newer `since: t0 + 10` on a distinct `onBadge` entry.
+        countableIDs.formUnion(["reopen-old", "reopen-shared", "reopen-new"])
+        readChats["reopen-old"] = t0.addingTimeInterval(5)
+        onBadge.append(UnreadChat(key: "push:reopen-old", ids: ["reopen-old", "reopen-shared"], since: t0))
+        onBadge.append(UnreadChat(key: "push:reopen-new", ids: ["reopen-new"], since: t0.addingTimeInterval(10)))
+        retained.append(UnreadChat(key: "push:reopen-old", ids: ["reopen-old", "reopen-shared"], since: t0))
+        retained.append(UnreadChat(key: "push:reopen-new", ids: ["reopen-new", "reopen-shared"], since: t0.addingTimeInterval(10)))
+
+        // Excluded retained entries: muted, unmarked, unlisted, and missing from onBadge.
+        countableIDs.formUnion(["ret-muted", "ret-unmarked"])
+        mutedKeys.insert("ret-muted")
+        unmarkedIDs.insert("ret-unmarked")
+        for id in ["ret-muted", "ret-unmarked", "ret-unlisted"] {
+            let entry = UnreadChat(key: "push:\(id)", ids: [id], since: t0)
+            onBadge.append(entry)
+            retained.append(entry)
+        }
+        retained.append(UnreadChat(key: "push:ret-not-on-badge", ids: ["ret-not-on-badge"], since: t0))
+
+        let countable = CountableChats(
+            ids: countableIDs,
+            bots: countableBots,
+            rooms: countableRooms,
+            unmarked: unmarkedIDs
+        )
+        let reads = ReadMarks(chats: readChats)
+        let isMuted: ([String]) -> Bool = { keys in keys.contains { mutedKeys.contains($0) } }
+        let resolveBotSession: (String) -> String? = { name in "canonical-\(name)" }
+        let resolveSession: (String) -> String? = { key in
+            if key == "tie-first-key" { return "resolved-tie-first" }
+            if key == "tie-key" { return "resolved-tie-second" }
+            if key.hasPrefix("stable-") { return "live-\(key)" }
+            return nil
+        }
+
+        let actual = UnreadSyncBuffer.awayUnreadLists(
+            badgeChats: badgeChats,
+            awaitingChats: awaitingChats,
+            onBadge: onBadge,
+            retained: retained,
+            countable: countable,
+            reads: reads,
+            isMuted: isMuted,
+            resolveBotSession: resolveBotSession,
+            resolveSession: resolveSession
+        )
+
+        // Pairwise reference implementation matching the original `isSameChat`-scanning behavior.
+        let expected: UnreadSyncBuffer.AwayUnread = {
+            var counted: [UnreadChat] = []
+            func appendUnique(_ chat: UnreadChat) {
+                guard !counted.contains(where: { $0.isSameChat(as: chat) }) else { return }
+                counted.append(chat)
+            }
+            for chat in badgeChats { appendUnique(chat) }
+            for chat in awaitingChats where onBadge.contains(where: { chat.isSameChat(as: $0) }) {
+                appendUnique(chat)
+            }
+            for entry in retained {
+                guard let badgeEntry = onBadge.first(where: { entry.isSameChat(as: $0) }) else { continue }
+                let mergedIDs = Array(Set(badgeEntry.ids).union(entry.ids)).sorted()
+                let mergedKey = badgeEntry.key.hasPrefix("push:") && !entry.key.hasPrefix("push:")
+                    ? entry.key : badgeEntry.key
+                let candidate = UnreadChat(
+                    key: mergedKey,
+                    ids: mergedIDs,
+                    room: badgeEntry.room ?? entry.room,
+                    since: max(badgeEntry.since, entry.since)
+                )
+                guard !counted.contains(where: { $0.isSameChat(as: candidate) }) else { continue }
+                guard !candidate.isRead(by: reads) else { continue }
+                let noticeChat = ReadNotices.Chat(
+                    ids: Set(candidate.ids),
+                    profile: candidate.key.hasPrefix("bot:") ? String(candidate.key.dropFirst(4)) : nil,
+                    room: candidate.room
+                )
+                guard countable.contains(noticeChat), !countable.isUnmarked(noticeChat) else { continue }
+                var muteKeys = candidate.ids
+                if !muteKeys.contains(candidate.key) { muteKeys.append(candidate.key) }
+                if let room = candidate.room {
+                    let roomKey = "group:\(room)"
+                    if !muteKeys.contains(roomKey) { muteKeys.append(roomKey) }
+                }
+                guard !isMuted(muteKeys) else { continue }
+                counted.append(candidate)
+            }
+            var chats: [String] = []
+            var seenChats: Set<String> = []
+            var rooms: [String] = []
+            var seenRooms: Set<String> = []
+            for chat in counted {
+                if let room = chat.room {
+                    if seenRooms.insert(room).inserted { rooms.append(room) }
+                    continue
+                }
+                let resolvedID: String?
+                if chat.key.hasPrefix("bot:") {
+                    resolvedID = resolveBotSession(String(chat.key.dropFirst(4))) ?? chat.ids.first
+                } else if let live = resolveSession(chat.key) {
+                    resolvedID = live
+                } else if let live = chat.ids.lazy.compactMap(resolveSession).first {
+                    resolvedID = live
+                } else if let firstID = chat.ids.first, !firstID.isEmpty {
+                    resolvedID = firstID
+                } else {
+                    let stripped = chat.key.hasPrefix("push:") ? String(chat.key.dropFirst(5)) : chat.key
+                    resolvedID = stripped.isEmpty ? nil : stripped
+                }
+                if let resolvedID, seenChats.insert(resolvedID).inserted {
+                    chats.append(resolvedID)
+                }
+            }
+            return UnreadSyncBuffer.AwayUnread(chats: chats, rooms: rooms)
+        }()
+
+        #expect(actual == expected)
+        // 240 direct + 2 non-transitive (tx-a, tx-b) + 40 bots + 15 awaiting direct + 1 awaiting bot
+        // + 25 retained direct + 1 retained bot + 1 tie-breaker + 1 reopened = 326 chats.
+        #expect(actual.chats.count == 326)
+        // 40 badge rooms + 1 awaiting room + 1 retained room = 42 rooms.
+        #expect(actual.rooms.count == 42)
+        // First-seen ordering spot checks across all sections.
+        #expect(actual.chats.first == "live-stable-0")
+        #expect(actual.chats[239] == "live-stable-239")
+        #expect(actual.chats[240] == "tx-a")
+        #expect(actual.chats[241] == "tx-b")
+        #expect(actual.chats[242] == "canonical-bot-0")
+        #expect(actual.chats.contains("resolved-tie-first"))
+        #expect(!actual.chats.contains("resolved-tie-second"))
+        #expect(actual.chats.last == "reopen-new")
+        #expect(actual.rooms.first == "room-0")
+        #expect(actual.rooms.last == "room-ret")
+    }
+
+    @Test func unreadChatIsSameChatAndAwayUnreadListsScaleCleanlyOnLargeLists() {
+        let t0 = Date(timeIntervalSince1970: 95_000)
+
+        // Direct checks of `UnreadChat.isSameChat` across empty, single, small (<= 8), and large (> 8)
+        // alias arrays, plus `isRead(by:)`.
+        let empty = UnreadChat(key: "k-empty", ids: [], since: t0)
+        let single = UnreadChat(key: "k-single", ids: ["a1"], since: t0)
+        let smallHit = UnreadChat(key: "k-small-hit", ids: ["x1", "x2", "a1", "x4"], since: t0)
+        let smallPairHit = UnreadChat(key: "k-small-pair-hit", ids: ["z1", "x4"], since: t0)
+        let smallMiss = UnreadChat(key: "k-small-miss", ids: ["y1", "y2", "y3"], since: t0)
+        let largeA = UnreadChat(key: "k-large-a", ids: (0..<12).map { "la-\($0)" }, since: t0)
+        let largeBHit = UnreadChat(key: "k-large-b", ids: (0..<16).map { $0 == 15 ? "la-11" : "lb-\($0)" }, since: t0)
+        let largeBMiss = UnreadChat(key: "k-large-c", ids: (0..<10).map { "lc-\($0)" }, since: t0)
+
+        #expect(!empty.isSameChat(as: single))
+        #expect(single.isSameChat(as: smallHit))
+        #expect(smallHit.isSameChat(as: single))
+        #expect(smallHit.isSameChat(as: smallPairHit))
+        #expect(smallPairHit.isSameChat(as: smallHit))
+        #expect(!smallHit.isSameChat(as: smallMiss))
+        #expect(largeA.isSameChat(as: largeBHit))
+        #expect(largeBHit.isSameChat(as: largeA))
+        #expect(!largeA.isSameChat(as: largeBMiss))
+        #expect(!largeBMiss.isSameChat(as: largeA))
+
+        let roomChat = UnreadChat(key: "group:r1", ids: ["s1"], room: "r1", since: t0)
+        #expect(roomChat.isRead(by: ReadMarks(rooms: ["r1": t0])))
+        #expect(!roomChat.isRead(by: ReadMarks(rooms: ["r1": t0.addingTimeInterval(-1)])))
+        #expect(roomChat.isRead(by: ReadMarks(chats: ["s1": t0.addingTimeInterval(1)])))
+
+        // Empty/idle fast path produces empty result cleanly with zero identity probes.
+        var idleProbes = 0
+        let idle = UnreadSyncBuffer.awayUnreadLists(
+            badgeChats: [],
+            awaitingChats: [],
+            onBadge: [],
+            identityProbes: &idleProbes
+        )
+        #expect(idle == UnreadSyncBuffer.AwayUnread())
+        #expect(idleProbes == 0)
+
+        struct ProportionalFixture {
+            let badgeChats: [UnreadChat]
+            let awaitingChats: [UnreadChat]
+            let retained: [UnreadChat]
+            let onBadge: [UnreadChat]
+            let expectedChatCount: Int
+        }
+
+        func makeFixture(scale: Int) -> ProportionalFixture {
+            let quarter = scale / 4
+            let badgeChats = (0..<scale).map { i in
+                UnreadChat(key: "large-chat-\(i)", ids: ["large-sess-\(i)", "large-root-\(i)"], since: t0)
+            }
+            let awaitingChats = (0..<quarter).map { i in
+                UnreadChat(key: "large-await-\(i)", ids: ["large-await-sess-\(i)"], since: t0)
+            }
+            let retained = (0..<quarter).map { i in
+                UnreadChat(key: "push:large-ret-\(i)", ids: ["large-ret-\(i)"], since: t0)
+            }
+            let onBadge = awaitingChats + retained + (0..<quarter).map { i in
+                UnreadChat(key: "push:extra-badge-\(i)", ids: ["extra-badge-\(i)"], since: t0)
+            }
+            return ProportionalFixture(
+                badgeChats: badgeChats,
+                awaitingChats: awaitingChats,
+                retained: retained,
+                onBadge: onBadge,
+                expectedChatCount: scale + quarter + quarter
+            )
+        }
+
+        // 1. Deterministic identity-probe linearity across proportional fixture sizes (200, 400, 1000).
+        func measureProbes(scale: Int) -> (result: UnreadSyncBuffer.AwayUnread, probes: Int) {
+            let fixture = makeFixture(scale: scale)
+            var probes = 0
+            let result = UnreadSyncBuffer.awayUnreadLists(
+                badgeChats: fixture.badgeChats,
+                awaitingChats: fixture.awaitingChats,
+                onBadge: fixture.onBadge,
+                retained: fixture.retained,
+                identityProbes: &probes
+            )
+            #expect(result.chats.count == fixture.expectedChatCount)
+            #expect(result.rooms.isEmpty)
+            #expect(result.chats.first == "large-sess-0")
+            #expect(result.chats[scale - 1] == "large-sess-\(scale - 1)")
+            #expect(result.chats[scale] == "large-await-sess-0")
+            #expect(result.chats.last == "large-ret-\(scale / 4 - 1)")
+            return (result, probes)
+        }
+
+        let probes200 = measureProbes(scale: 200).probes
+        let probes400 = measureProbes(scale: 400).probes
+        let probes1000 = measureProbes(scale: 1_000).probes
+        #expect(probes200 > 0)
+        #expect(probes200 <= 200 * 6)
+        #expect(probes400 == probes200 * 2)
+        #expect(probes1000 == probes200 * 5)
+
+        // 2. Black-box public-API scaling bound: compare 16 calls at scale=100 (2,400 chats total)
+        // against 1 call at scale=1,600 (2,400 chats total). Linear work yields a ~1x–2x ratio,
+        // while quadratic pairwise scanning yields ~16x and fails the < 6.0 bound.
+        let smallFixture = makeFixture(scale: 100)
+        let largeFixture = makeFixture(scale: 1_600)
+        let scaleFactor = 16
+
+        func runPublic(_ fixture: ProportionalFixture) -> Int {
+            UnreadSyncBuffer.awayUnreadLists(
+                badgeChats: fixture.badgeChats,
+                awaitingChats: fixture.awaitingChats,
+                onBadge: fixture.onBadge,
+                retained: fixture.retained
+            ).chats.count
+        }
+
+        // Warm caches/allocators before timing.
+        #expect(runPublic(smallFixture) == smallFixture.expectedChatCount)
+        #expect(runPublic(largeFixture) == largeFixture.expectedChatCount)
+
+        let clock = ContinuousClock()
+        var bestSmallBatch = Duration.seconds(60)
+        var bestLargeSingle = Duration.seconds(60)
+        for _ in 0..<5 {
+            let smallElapsed = clock.measure {
+                var total = 0
+                for _ in 0..<scaleFactor {
+                    total += runPublic(smallFixture)
+                }
+                #expect(total == smallFixture.expectedChatCount * scaleFactor)
+            }
+            if smallElapsed < bestSmallBatch { bestSmallBatch = smallElapsed }
+
+            let largeElapsed = clock.measure {
+                #expect(runPublic(largeFixture) == largeFixture.expectedChatCount)
+            }
+            if largeElapsed < bestLargeSingle { bestLargeSingle = largeElapsed }
+        }
+
+        func nanoseconds(_ duration: Duration) -> Double {
+            let (seconds, attoseconds) = duration.components
+            return Double(seconds) * 1_000_000_000.0 + Double(attoseconds) / 1_000_000_000.0
+        }
+        let growthRatio = nanoseconds(bestLargeSingle) / max(1.0, nanoseconds(bestSmallBatch))
+        #expect(growthRatio < 6.0)
+    }
+
     @Test func motionVisibilitySeparatesHiddenFromInactiveAndLowPower() {
         // Mac visible active window: everything runs.
         let macActive = MotionVisibility(
