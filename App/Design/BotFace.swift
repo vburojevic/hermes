@@ -534,7 +534,7 @@ struct BotFace: View, Equatable {
         if source.hasPrefix("data:") || source.hasPrefix("face://"), let image = FaceImageCache.image(for: source) {
             Image(platformImage: image).resizable().scaledToFill()
         } else if let url = URL(string: source), WebLink.loadsByItself(url) {
-            RemoteImage(url: url) { image in
+            RemoteImage(url: url, filling: size) { image in
                 image.resizable().scaledToFill()
             } placeholder: {
                 appearance.color.opacity(0.4)
@@ -709,6 +709,8 @@ enum FaceImageCache {
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
+                // Decoded here, off the main thread, not when the face is first drawn.
+                kCGImageSourceShouldCacheImmediately: true,
                 kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
             ]
             return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)

@@ -311,7 +311,7 @@ private struct RemoteThumbnail: View {
                 }
             } else if let url = URL(string: source), WebLink.loadsByItself(url) {
                 if fetches || WebLink.isOnGateway(url, gatewayHosts: gatewayHosts) {
-                    RemoteImage(url: url) { image in
+                    RemoteImage(url: url, filling: 120) { image in
                         image.resizable().scaledToFill()
                     } placeholder: {
                         Theme.surface

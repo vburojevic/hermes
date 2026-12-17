@@ -182,6 +182,10 @@ Two lines: 62 pt on iPhone and iPad, 46 pt on the Mac with 13 pt type (`InboxMet
   hands every row its room afresh; the row keeps only what it shows of it (name, members), and
   reads the room's time from its own entry, only before the first message and while a turn runs,
   so a poll that moved a room's log without changing what its row shows leaves every row alone.
+  A Bot's row and its tile read what they show of the roster (photo, other chats and their read
+  marks, the open chat, work elsewhere, active, new, hidden) from that Bot's own entry
+  (`BotRoster.botSlot(_:)`, `BotChats.share`), written only when it changes, so another Bot's
+  photo, chats or work redraws neither.
   The hidden Bots under "Hidden · N" read their list on their own, so a roster read that re-sorts
   them redraws none of the rows above. The last lines read at launch land together, at most once
   a frame. Entries for chats that left the list go.

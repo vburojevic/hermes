@@ -187,4 +187,26 @@ struct InspectorTests {
         let text = WorkspaceText(json: try json(#"{"path": "/r/a.ts", "text": "let a = 1", "language": "typescript", "mimeType": "text/typescript", "byteSize": 9, "truncated": false, "binary": false}"#), path: "/r/a.ts")
         #expect(text.language == "typescript" && text.byteSize == 9)
     }
+
+    // MARK: Project trees
+
+    @Test func aFilesTabsTreeGoesByItsFolderNotItsTabID() {
+        #expect(InspectorTreeRoots.root(ofTab: "files:/repo/app") == "/repo/app")
+        #expect(InspectorTreeRoots.root(ofTab: "file:/repo/app/a.swift") == nil)
+        #expect(InspectorTreeRoots.root(ofTab: "preview:http://localhost:3000") == nil)
+    }
+
+    @Test func treesNoOpenTabCanShowGo() {
+        // The last Files tab closed: its tree goes, as does a working folder no File tab is in.
+        #expect(InspectorTreeRoots.kept(openTabIDs: ["preview:http://localhost:3000"], workingFolder: "/repo").isEmpty)
+        #expect(InspectorTreeRoots.kept(openTabIDs: ["files:/repo", "files:/other"], workingFolder: nil) == ["/repo", "/other"])
+    }
+
+    @Test func aFileTabKeepsItsWorkingFoldersTreeBesideIt() {
+        let ids = ["file:/repo/app/a.swift", "file:/elsewhere/b.swift"]
+        #expect(InspectorTreeRoots.kept(openTabIDs: ids, workingFolder: "/repo") == ["/repo"])
+        #expect(InspectorTreeRoots.kept(openTabIDs: ["file:/elsewhere/b.swift"], workingFolder: "/repo").isEmpty)
+        // A sibling folder with a shared prefix doesn't keep the working folder's tree.
+        #expect(InspectorTreeRoots.kept(openTabIDs: ["file:/repo2/a.swift"], workingFolder: "/repo").isEmpty)
+    }
 }

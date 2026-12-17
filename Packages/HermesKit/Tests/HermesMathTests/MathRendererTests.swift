@@ -31,3 +31,28 @@ struct MathRendererTests {
         #expect(MathRenderer.render(long, fontSize: 20) == nil)
     }
 }
+
+@MainActor
+struct MathRendererFailureTests {
+    @Test func aFormulaItCannotReadIsTypesetOnce() {
+        // Unique per run, so an earlier test's entry doesn't answer it.
+        let broken = #"\frac{a}{"# + " \(Int.random(in: 1_000_000...9_999_999))"
+        let before = MathRenderer.typesetCount
+        #expect(MathRenderer.render(broken, fontSize: 20) == nil)
+        #expect(MathRenderer.typesetCount == before + 1)
+        #expect(MathRenderer.render(broken, fontSize: 20) == nil)
+        #expect(MathRenderer.typesetCount == before + 1)
+        // Another size is another formula, typeset on its own.
+        #expect(MathRenderer.render(broken, fontSize: 24) == nil)
+        #expect(MathRenderer.typesetCount == before + 2)
+    }
+
+    @Test func aDrawnFormulaIsTypesetOnce() throws {
+        let source = "x_{\(Int.random(in: 1_000...9_999))} + y"
+        let before = MathRenderer.typesetCount
+        let first = try #require(MathRenderer.render(source, fontSize: 18))
+        let second = try #require(MathRenderer.render(source, fontSize: 18))
+        #expect(first.image === second.image)
+        #expect(MathRenderer.typesetCount == before + 1)
+    }
+}

@@ -129,7 +129,7 @@ struct BoardSlot: View {
 
 /// Boards' text for this run of the app, so scrolling back to one shows it at once. A board
 /// changes in Desktop, so one read more than a minute ago is read again, its old text shown
-/// meanwhile; only a board that's gone loses it.
+/// meanwhile; only a board that's gone loses it, and the least recently shown past the last 64.
 enum BoardTexts {
     struct Key: Hashable {
         var id: String
@@ -137,23 +137,23 @@ enum BoardTexts {
         var profile: String?
     }
 
-    private static var texts: [Key: (markdown: String, at: Date)] = [:]
+    private static var texts = RecentCache<Key, (markdown: String, at: Date)>(capacity: 64)
     private static let freshFor: TimeInterval = 60
 
     static func text(_ id: String, client: BackendClient, profile: String?) -> String? {
-        texts[Key(id: id, client: ObjectIdentifier(client), profile: profile)]?.markdown
+        texts.value(for: Key(id: id, client: ObjectIdentifier(client), profile: profile))?.markdown
     }
 
     static func load(_ id: String, client: BackendClient, profile: String?) async -> String? {
         let key = Key(id: id, client: ObjectIdentifier(client), profile: profile)
-        if let kept = texts[key], Date().timeIntervalSince(kept.at) < freshFor { return kept.markdown }
+        if let kept = texts.value(for: key), Date().timeIntervalSince(kept.at) < freshFor { return kept.markdown }
         do {
             let markdown = try await client.genuiBoardMarkdown(id: id, profile: profile)
-            texts[key] = (markdown, Date())
+            texts.insert((markdown, Date()), for: key)
             return markdown
         } catch {
-            if GenuiBoard.unavailable(error) == .gone { texts[key] = nil }
-            return texts[key]?.markdown
+            if GenuiBoard.unavailable(error) == .gone { texts.removeValue(for: key) }
+            return texts.value(for: key)?.markdown
         }
     }
 }

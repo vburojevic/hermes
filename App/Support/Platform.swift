@@ -173,6 +173,10 @@ final class BackgroundActivity {
     }
 
     #if os(iOS)
+    /// Dropped without `end()`: the time goes back and the observers go, or the activity's
+    /// thread waits for an end that never comes.
+    isolated deinit { end() }
+
     /// The time went back by itself: the work wraps up once the main thread gets to it.
     private func gaveBack(_ given: Hold, reason: Hold.Reason) {
         guard hold === given else { return }

@@ -40,7 +40,7 @@ struct CodeBlockView: View {
 
             let shown = CodeBlockLayout.shown(code)
             if CodeBlockLayout.wraps(shown.text) {
-                Text(Self.highlight(shown.text, language: language, caches: caches))
+                Self.renderedText(shown.text, language: language, caches: caches)
                     .font(Theme.Typography.code)
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -49,7 +49,7 @@ struct CodeBlockView: View {
                     .padding(.bottom, shown.hidden > 0 ? 6 : 14)
                     .padding(.top, 2)
             } else {
-                let lines = Text(Self.highlight(shown.text, language: language, caches: caches))
+                let lines = Self.renderedText(shown.text, language: language, caches: caches)
                     .font(Theme.Typography.code)
                     .lineSpacing(2)
                     .fixedSize(horizontal: true, vertical: true)
@@ -76,12 +76,18 @@ struct CodeBlockView: View {
         .sensoryFeedback(.success, trigger: copied) { _, new in new }
     }
 
-    static func highlight(_ code: String, language: String?, caches: Bool = true) -> AttributedString {
-        guard caches else {
-            // Still streaming: the finished lines are highlighted once, the arriving ones each time.
-            return MarkdownCache.streamingHighlight(code, language: language, build: attributed)
+    static func renderedText(_ code: String, language: String?, caches: Bool) -> Text {
+        guard !caches else {
+            return Text(MarkdownCache.highlighted(code, language: language, build: attributed))
         }
-        return MarkdownCache.highlighted(code, language: language, build: attributed)
+        let parts = MarkdownCache.streamingHighlightParts(code, language: language, build: attributed)
+        if parts.rest.characters.isEmpty { return Text(parts.final) }
+        if parts.final.characters.isEmpty { return Text(parts.rest) }
+        return Text("\(Text(parts.final))\(Text(parts.rest))")
+    }
+
+    static func highlight(_ code: String, language: String?) -> AttributedString {
+        MarkdownCache.highlighted(code, language: language, build: attributed)
     }
 
     /// Off the main thread too: `MarkdownCache.prewarm` builds a transcript's code ahead.

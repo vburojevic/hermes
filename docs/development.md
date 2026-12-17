@@ -1067,7 +1067,8 @@ sections and Other Bots. Without it no Bot has a section and the sidebar is one 
 
 A Bot's other chats ([bots-groups-skills.md](bots-groups-skills.md) §1.2b): `backend.py
 --bot-chats` gives Research Buddy six chats beside its Bot Chat, one of them ("KV cache papers")
-working now, and Ada one ("Launch post draft"). `--older-hermes-chats` answers 404 for
+working now, and Ada one ("Launch post draft"); `--bot-chats-extra <N>` adds N extra idle chats
+to Research Buddy for eviction stress checks. `--older-hermes-chats` answers 404 for
 `/api/profiles/sessions`, as a Hermes before the list, so no Bot shows chats and New Chat is
 disabled. Deleting a chat that a live session holds is refused with 4023, as in Hermes. Debug flags:
 `-HERMES_OPEN botchat:<bot>:<chat id>` opens one of the chats (`botchat:researcher:new` opens New

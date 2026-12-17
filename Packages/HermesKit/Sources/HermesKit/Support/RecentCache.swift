@@ -60,6 +60,12 @@ public struct RecentCache<Key: Hashable, Value> {
         }
     }
 
+    /// Lets go of the value for `key`, when it's kept.
+    public mutating func removeValue(for key: Key) {
+        guard values.removeValue(forKey: key) != nil, let index = recency.firstIndex(of: key) else { return }
+        recency.remove(at: index)
+    }
+
     private mutating func touch(_ key: Key) {
         guard recency.last != key, let index = recency.firstIndex(of: key) else { return }
         recency.remove(at: index)

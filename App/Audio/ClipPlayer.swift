@@ -234,17 +234,18 @@ enum ClipFetcher {
     }
 }
 
-/// A clip's bars and length, read once.
+/// A clip's bars and length, read once. Only the most recent clips are kept; a clip on screen
+/// holds its own copy.
 @MainActor
 enum ClipShapes {
-    private static var cache: [String: (levels: [Float], duration: TimeInterval)] = [:]
+    private static var cache = RecentCache<String, (levels: [Float], duration: TimeInterval)>(capacity: 128)
 
-    static func cached(_ id: String) -> (levels: [Float], duration: TimeInterval)? { cache[id] }
+    static func cached(_ id: String) -> (levels: [Float], duration: TimeInterval)? { cache.value(for: id) }
 
     static func shape(of url: URL, id: String) async -> (levels: [Float], duration: TimeInterval)? {
-        if let known = cache[id] { return known }
+        if let known = cache.value(for: id) { return known }
         guard let shape = await read(url) else { return nil }
-        cache[id] = shape
+        cache.insert(shape, for: id)
         return shape
     }
 

@@ -44,7 +44,7 @@ struct BotSheet: View {
     private var faceID: String { editingName ?? "new-bot" }
 
     private func preview(for profile: String) -> BotAppearance {
-        if let bot, roster.photos[bot.name] != nil, draft == BotDraft(bot: bot, appearance: roster.appearance(for: bot)) {
+        if let bot, roster.botSlot(bot.name).photo != nil, draft == BotDraft(bot: bot, appearance: roster.appearance(for: bot)) {
             return roster.appearance(for: bot)
         }
         return BotAppearance(profile: faceID, shape: draft.shape.rawValue, color: draft.colorValue, customized: true)

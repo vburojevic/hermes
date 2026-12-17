@@ -21,7 +21,7 @@ struct BotChatTitle: View {
     private var otherChat: (id: String?, title: String)? {
         guard conversation.isOtherBotChat else { return nil }
         let id = BotChats.parse(key: conversation.stableKey ?? "")?.chatID
-        let chat = id.flatMap { id in roster.otherChats[botName]?.first { $0.id == id } }
+        let chat = id.flatMap { id in roster.chats(of: botName).first { $0.id == id } }
         return (id, chat?.displayTitle ?? String(localized: "New chat"))
     }
 
@@ -39,7 +39,7 @@ struct BotChatTitle: View {
 
     /// This chat's turn runs, here or in Hermes's one-shot process answering another Bot.
     private var chatWorks: Bool {
-        conversation.isWorking || conversation.runsElsewhere || roster.runningElsewhere[botName] != nil
+        conversation.isWorking || conversation.runsElsewhere || roster.botSlot(botName).elsewhere != nil
     }
 
     /// Only what the turn waits for is read from it, never its steps or words: the Mac rebuilds the
@@ -731,7 +731,7 @@ private struct BotTile: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .footnote) private var pinSize: CGFloat = 11
 
-    private var isUnread: Bool { roster.unread.contains(bot.name) }
+    private var isUnread: Bool { roster.isUnread(bot.name) }
     /// At the accessibility sizes a tile has the row to itself, so its words wrap instead of
     /// stopping a few letters in.
     private var wraps: Bool { dynamicTypeSize.isAccessibilitySize }
@@ -742,7 +742,7 @@ private struct BotTile: View {
     }
 
     /// Working, new, active or quiet: the dot's colour and the line beside it.
-    private var status: (color: Color, text: String) {
+    private func status(for bot: BotProfile) -> (color: Color, text: String) {
         if roster.isBusy(bot.name) {
             let detail = roster.workingStatus(bot.name)
             return (Theme.warning, detail.map { String(localized: "Working: \($0)") } ?? String(localized: "Working"))
@@ -760,7 +760,11 @@ private struct BotTile: View {
     }
 
     var body: some View {
-        let status = status
+        let bot = roster.botSlot(bot.name).profile ?? bot
+        #if DEBUG
+        let _ = BotRenderProbe.noteTile(bot.name)
+        #endif
+        let status = status(for: bot)
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
                 BotFace(appearance: roster.appearance(for: bot), size: 56, mood: mood, boopable: true)
@@ -887,7 +891,7 @@ struct BotChatMenu: View {
     let current: String?
 
     var body: some View {
-        let chats = roster.otherChats[botName] ?? []
+        let chats = roster.chats(of: botName)
         let menu = BotChats.menuRows(chats)
         Toggle(isOn: Binding(get: { current == nil }, set: { _ in open(.bot(botName)) })) {
             Text("Bot Chat")

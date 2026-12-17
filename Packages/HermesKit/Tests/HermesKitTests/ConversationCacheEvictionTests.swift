@@ -65,6 +65,223 @@ struct ConversationCacheEvictionTests {
         #expect(victims == ["a"])
     }
 
+    @Test func eligibilityProtectsActiveTurnsApprovalsRequestsAndUnsavedComposer() {
+        let idle = ConversationCacheEviction.Eligibility()
+        #expect(idle.canEvict)
+
+        let protectedStates: [(String, (inout ConversationCacheEviction.Eligibility) -> Void)] = [
+            ("onScreen", { $0.isOnScreen = true }),
+            ("inTalk", { $0.isInTalkCall = true }),
+            ("working", { $0.isWorking = true }),
+            ("finishing", { $0.isFinishing = true }),
+            ("liveTurn", { $0.hasLiveTurn = true }),
+            ("pendingUser", { $0.hasPendingUser = true }),
+            ("pendingApproval", { $0.hasPendingApproval = true }),
+            ("waitingApprovals", { $0.hasWaitingApprovals = true }),
+            ("openRequests", { $0.hasOpenRequests = true }),
+            ("queuedMessages", { $0.hasQueuedMessages = true }),
+            ("gatewayHeld", { $0.hasGatewayHeld = true }),
+            ("waitingOnGateway", { $0.hasWaitingOnGateway = true }),
+            ("draftText", { $0.hasDraftText = true }),
+            ("draftCommand", { $0.hasDraftCommand = true }),
+            ("draftQuotes", { $0.hasDraftQuotes = true }),
+            ("draftReferences", { $0.hasDraftReferences = true }),
+            ("dictating", { $0.isDictating = true }),
+            ("editingMessage", { $0.isEditingMessage = true }),
+            ("attachments", { $0.hasAttachments = true }),
+            ("files", { $0.hasFiles = true }),
+            ("skills", { $0.hasSkills = true }),
+            ("runningProcess", { $0.hasRunningProcess = true }),
+            ("detachedInspector", { $0.hasDetachedInspector = true }),
+            ("unsavedInspectorEdits", { $0.hasUnsavedInspectorEdits = true }),
+            ("pendingAttachment", { $0.hasPendingAttachment = true }),
+        ]
+        for (name, mutate) in protectedStates {
+            var state = idle
+            mutate(&state)
+            #expect(!state.canEvict, "Expected \(name) to block eviction")
+        }
+    }
+
+    @Test func botRosterEvictionPolicyUsesEligibilityAndReturnToIdle() {
+        // 15 other chats in LRU order: oldest four are protected by distinct states
+        // (active turn, waiting approval, quote-only draft, command pill, open request, unsaved file edit).
+        var order = (0..<16).map { "bot:researcher:chat:\($0)" }
+        var stateByKey: [String: ConversationCacheEviction.Eligibility] = Dictionary(
+            uniqueKeysWithValues: order.map { ($0, ConversationCacheEviction.Eligibility()) }
+        )
+        stateByKey["bot:researcher:chat:0"]?.isWorking = true
+        stateByKey["bot:researcher:chat:1"]?.hasPendingApproval = true
+        stateByKey["bot:researcher:chat:2"]?.hasDraftQuotes = true
+        stateByKey["bot:researcher:chat:3"]?.hasDraftCommand = true
+        stateByKey["bot:researcher:chat:4"]?.hasOpenRequests = true
+        stateByKey["bot:researcher:chat:5"]?.hasUnsavedInspectorEdits = true
+
+        let victims = ConversationCacheEviction.victims(
+            order: order, capacity: ConversationCacheEviction.defaultCapacity, pinned: ["bot:researcher:chat:15"]
+        ) { stateByKey[$0]?.canEvict == true }
+        // 16 - 12 = 4 excess -> skips protected 0..5, evicts oldest four idle chats 6..9.
+        #expect(victims == [
+            "bot:researcher:chat:6", "bot:researcher:chat:7",
+            "bot:researcher:chat:8", "bot:researcher:chat:9",
+        ])
+
+        order.removeAll { Set(victims).contains($0) }
+        // Return protected chats 0..5 to idle and open two more chats -> oldest 0 and 1 now evict.
+        for i in 0...5 { stateByKey["bot:researcher:chat:\(i)"] = ConversationCacheEviction.Eligibility() }
+        for id in ["bot:researcher:chat:16", "bot:researcher:chat:17"] {
+            order = ConversationCacheEviction.touching(id, in: order)
+            stateByKey[id] = ConversationCacheEviction.Eligibility()
+        }
+        let afterIdle = ConversationCacheEviction.victims(
+            order: order, capacity: ConversationCacheEviction.defaultCapacity, pinned: ["bot:researcher:chat:17"]
+        ) { stateByKey[$0]?.canEvict == true }
+        #expect(afterIdle == ["bot:researcher:chat:0", "bot:researcher:chat:1"])
+    }
+
+    @Test func evictionReleaseActionHandlesAuthorityLegacyAndReopen() {
+        // Hermes 1.0 session authority: detach this device's subscription id even if reopened.
+        #expect(ConversationCacheEviction.releaseAction(
+            sessionAuthority: true, runtime: "rt-1", subscription: "sub-1", reopened: false
+        ) == .detach(runtime: "rt-1", subscription: "sub-1"))
+        #expect(ConversationCacheEviction.releaseAction(
+            sessionAuthority: true, runtime: "rt-1", subscription: "sub-1", reopened: true
+        ) == .detach(runtime: "rt-1", subscription: "sub-1"))
+        #expect(ConversationCacheEviction.releaseAction(
+            sessionAuthority: true, runtime: "rt-1", subscription: nil, reopened: false
+        ) == .none)
+
+        // Legacy Hermes: close idle runtime when not reopened; skip close if rapidly reopened or busy.
+        #expect(ConversationCacheEviction.releaseAction(
+            sessionAuthority: false, runtime: "rt-1", subscription: nil, reopened: false
+        ) == .close(runtime: "rt-1"))
+        #expect(ConversationCacheEviction.releaseAction(
+            sessionAuthority: false, runtime: "rt-1", subscription: nil, reopened: true
+        ) == .none)
+        #expect(ConversationCacheEviction.releaseAction(
+            sessionAuthority: false, runtime: "rt-1", subscription: nil, reopened: false, sessionBusy: true
+        ) == .none)
+        #expect(ConversationCacheEviction.releaseAction(
+            sessionAuthority: true, runtime: "rt-1", subscription: "sub-1", reopened: false, sessionBusy: true
+        ) == .detach(runtime: "rt-1", subscription: "sub-1"))
+        #expect(ConversationCacheEviction.releaseAction(
+            sessionAuthority: false, runtime: nil, subscription: nil, reopened: false
+        ) == .none)
+    }
+
+    @Test func delayedResumeProtectsRunningAndApprovalAndEvictsIdleAfterApply() {
+        // 1. Delayed resume with a running turn: protected while pending AND stays protected after reply applies.
+        var runningState = ConversationCacheEviction.Eligibility(hasPendingAttachment: true)
+        #expect(!runningState.canEvict)
+        let runningSnapshot: JSONValue = .object(["session_id": .string("rt-run"), "running": .bool(true)])
+        #expect(ConversationCacheEviction.snapshotLooksBusy(runningSnapshot))
+        runningState.isWorking = true
+        runningState.hasPendingAttachment = false
+        #expect(!runningState.canEvict)
+
+        // 2. Delayed resume with an open request / approval or queued prompt: protected before and after apply.
+        let approvalSnapshot: JSONValue = .object([
+            "session_id": .string("rt-appr"),
+            "running": .bool(false),
+            "open_requests": .array([.object(["id": .string("req-1"), "method": .string("approval.request")])]),
+        ])
+        #expect(ConversationCacheEviction.snapshotLooksBusy(approvalSnapshot))
+        let promptSnapshot: JSONValue = .object([
+            "session_id": .string("rt-prompt"),
+            "running": .bool(false),
+            "prompts": .array([.object(["id": .string("p-1")])]),
+        ])
+        #expect(ConversationCacheEviction.snapshotLooksBusy(promptSnapshot))
+        var approvalState = ConversationCacheEviction.Eligibility(hasPendingAttachment: true)
+        #expect(!approvalState.canEvict)
+        approvalState.hasOpenRequests = true
+        approvalState.hasPendingAttachment = false
+        #expect(!approvalState.canEvict)
+
+        // 3. Delayed resume with an idle reply past capacity: protected while pending, then evicted on recheck.
+        var order = (0..<13).map { "bot:researcher:chat:\($0)" }
+        var stateByKey: [String: ConversationCacheEviction.Eligibility] = Dictionary(
+            uniqueKeysWithValues: order.map { ($0, ConversationCacheEviction.Eligibility()) }
+        )
+        stateByKey["bot:researcher:chat:0"]?.hasPendingAttachment = true
+        let whilePending = ConversationCacheEviction.victims(
+            order: order, capacity: 12, pinned: ["bot:researcher:chat:12"]
+        ) { stateByKey[$0]?.canEvict == true }
+        // Skips pending chat:0 and evicts oldest idle chat:1 instead.
+        #expect(whilePending == ["bot:researcher:chat:1"])
+        order.removeAll { $0 == "bot:researcher:chat:1" }
+
+        // Open one more chat (now 13 entries with chat:0 oldest and still pending -> evicts chat:2).
+        // Now mark chat:0 idle after its idle snapshot lands and recheck capacity with 13 entries.
+        let idleSnapshot: JSONValue = .object(["session_id": .string("rt-idle"), "running": .bool(false)])
+        #expect(!ConversationCacheEviction.snapshotLooksBusy(idleSnapshot))
+        order.append("bot:researcher:chat:13")
+        stateByKey["bot:researcher:chat:13"] = ConversationCacheEviction.Eligibility()
+        stateByKey["bot:researcher:chat:0"]?.hasPendingAttachment = false
+        let onRecheck = ConversationCacheEviction.victims(
+            order: order, capacity: 12, pinned: ["bot:researcher:chat:13"]
+        ) { stateByKey[$0]?.canEvict == true }
+        #expect(onRecheck == ["bot:researcher:chat:0"])
+    }
+
+    @Test func localMockGuardRefusesNonlocalAndMismatchedWorkspaces() throws {
+        let localGateway = try #require(URL(string: "http://127.0.0.1:18742"))
+        let localBackend = try #require(URL(string: "http://127.0.0.1:19219"))
+        let remoteGateway = try #require(URL(string: "https://hermes.example.com"))
+        let remoteBackend = try #require(URL(string: "https://backend.example.com"))
+        let otherLocalPort = try #require(URL(string: "http://127.0.0.1:8642"))
+        let ipv6Local = try #require(URL(string: "http://[::1]:19219"))
+
+        // Allowed only for matching loopback gateway + backend + mock token.
+        #expect(LocalMockGuard.allows(
+            gatewayURL: localGateway, backendURL: localBackend,
+            bootstrapGatewayURL: localGateway, bootstrapBackendURL: localBackend, mockToken: "dev-token"
+        ))
+        #expect(LocalMockGuard.allows(
+            gatewayURL: localGateway, backendURL: ipv6Local,
+            bootstrapGatewayURL: nil, bootstrapBackendURL: nil, mockToken: "dev-token"
+        ))
+
+        // Refused for nonlocal gateway or backend, missing backend, missing token, or mismatched bootstrap origin.
+        #expect(!LocalMockGuard.allows(
+            gatewayURL: remoteGateway, backendURL: localBackend,
+            bootstrapGatewayURL: localGateway, bootstrapBackendURL: localBackend, mockToken: "dev-token"
+        ))
+        #expect(!LocalMockGuard.allows(
+            gatewayURL: localGateway, backendURL: remoteBackend,
+            bootstrapGatewayURL: localGateway, bootstrapBackendURL: localBackend, mockToken: "dev-token"
+        ))
+        #expect(!LocalMockGuard.allows(
+            gatewayURL: localGateway, backendURL: nil,
+            bootstrapGatewayURL: localGateway, bootstrapBackendURL: localBackend, mockToken: "dev-token"
+        ))
+        #expect(!LocalMockGuard.allows(
+            gatewayURL: localGateway, backendURL: localBackend,
+            bootstrapGatewayURL: localGateway, bootstrapBackendURL: localBackend, mockToken: nil
+        ))
+        #expect(!LocalMockGuard.allows(
+            gatewayURL: otherLocalPort, backendURL: localBackend,
+            bootstrapGatewayURL: localGateway, bootstrapBackendURL: localBackend, mockToken: "dev-token"
+        ))
+    }
+
+    @Test func backgroundSyncDisjointBatchesExceedingCapacityPreserveCacheAndOrder() {
+        let foregroundOrder = (0..<12).map { "fg-\($0)" }
+        let cached = Set(foregroundOrder)
+        // Three disjoint background sync batches of 15 sessions each (45 > capacity 12), with no foreground miss.
+        for batchIndex in 0..<3 {
+            let batch = (0..<15).map { "bg-\(batchIndex)-\($0)" } + ["fg-2", "bg-\(batchIndex)-0"]
+            let targets = ConversationCacheEviction.syncTargets(for: batch, cached: cached)
+            #expect(targets.count == 16)
+            #expect(targets.contains(.cached("fg-2")))
+            let transientKeys = targets.compactMap { if case .transient(let k) = $0 { k } else { nil } }
+            #expect(transientKeys.count == 15)
+            #expect(Set(transientKeys).isDisjoint(with: cached))
+        }
+        // Foreground cache membership and order stay untouched and bounded at capacity.
+        #expect(foregroundOrder.count == ConversationCacheEviction.defaultCapacity)
+    }
+
     @Test func breakpointsPickTheLargestReached() {
         let marks: [CGFloat] = [824, 948]
         #expect(LayoutBucket.breakpoint(0, among: marks) == 0)

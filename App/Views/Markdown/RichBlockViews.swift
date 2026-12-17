@@ -449,6 +449,16 @@ private struct StillSVG {
         load(svg, into: view)
     }
 
+    /// A picture scrolled away lets go of its page at once: the load waiting for a window, the
+    /// delegate and the rule list, so neither the view nor its web content process lingers.
+    static func dismantle(_ view: WKWebView, _ coordinator: StillSVGDrawing) {
+        coordinator.drawn = nil
+        (view as? StillWebView)?.cancelPending()
+        view.navigationDelegate = nil
+        view.stopLoading()
+        view.configuration.userContentController.removeAllContentRuleLists()
+    }
+
     private func load(_ svg: String, into view: WKWebView) {
         guard let view = view as? StillWebView else { return }
         view.shown = svg
@@ -483,6 +493,11 @@ private final class StillWebView: WKWebView {
     func whenShown(_ load: @escaping () -> Void) {
         pending = load
         startIfShown()
+    }
+
+    func cancelPending() {
+        pending = nil
+        shown = nil
     }
 
     private func startIfShown() {
@@ -538,12 +553,14 @@ extension StillSVG: NSViewRepresentable {
     func makeCoordinator() -> StillSVGDrawing { StillSVGDrawing() }
     func makeNSView(context: Context) -> WKWebView { makeWebView(context.coordinator) }
     func updateNSView(_ view: WKWebView, context: Context) { update(view, context.coordinator) }
+    static func dismantleNSView(_ view: WKWebView, coordinator: StillSVGDrawing) { dismantle(view, coordinator) }
 }
 #else
 extension StillSVG: UIViewRepresentable {
     func makeCoordinator() -> StillSVGDrawing { StillSVGDrawing() }
     func makeUIView(context: Context) -> WKWebView { makeWebView(context.coordinator) }
     func updateUIView(_ view: WKWebView, context: Context) { update(view, context.coordinator) }
+    static func dismantleUIView(_ view: WKWebView, coordinator: StillSVGDrawing) { dismantle(view, coordinator) }
 }
 #endif
 
@@ -671,7 +688,7 @@ private struct RichSource: View {
 
     var body: some View {
         let shown = CodeBlockLayout.shown(source)
-        Text(CodeBlockView.highlight(shown.text, language: language, caches: caches))
+        CodeBlockView.renderedText(shown.text, language: language, caches: caches)
             .font(Theme.Typography.code)
             .lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)

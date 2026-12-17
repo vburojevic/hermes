@@ -76,9 +76,23 @@ final class BotRoster {
     private(set) var state: State = .idle {
         didSet {
             guard state != oldValue else { return }
+            syncConnected()
             ConnectionLog.logger.notice("bots: \(self.state.logLine, privacy: .public)")
             if state.isOnline { resumeConnectedWaiters() }
         }
+    }
+    /// Connected, or paused and coming back with the app (`isPaused`). Projected so version-only
+    /// updates to `state` (`.online(version: nil)` → `.online(version: "...")`) never invalidate
+    /// Bot rows or tiles.
+    private(set) var isConnected = false
+    /// Whether `state.isOnline` is true, projected so version-only updates don't redraw lists.
+    private(set) var isOnline = false
+
+    private func syncConnected() {
+        let online = state.isOnline
+        if online != isOnline { isOnline = online }
+        let connected = (socket != nil || isPaused) && online
+        if connected != isConnected { isConnected = connected }
     }
     /// A roster read that failed after the list loaded: the list stays, with a quiet line above
     /// it (`docs/errors.md` §7.2 `bot.refreshSilent`). Cleared by the next read that answers.
@@ -125,21 +139,33 @@ final class BotRoster {
     var hasLiveList: Bool { load.hasLiveList }
     /// Bots with activity the person hasn't seen (keyed by profile name).
     private(set) var unread: Set<String> = [] {
-        didSet { if unread != oldValue { workspace?.unread.update() } }
+        didSet {
+            guard unread != oldValue else { return }
+            workspace?.unread.update()
+            botSlots.update(\.unread, for: unread.symmetricDifference(oldValue)) { self.unread.contains($0) }
+        }
     }
     /// Bots marked unread by hand (here or on another device): a dot, not a count, until opened.
     private(set) var markedUnread: Set<String> = [] {
         didSet { if markedUnread != oldValue { workspace?.unread.update() } }
     }
     /// Wrote in the last 90 s, or a worker beat in the last 150 s (refreshed every poll).
-    private(set) var activeNames: Set<String> = []
+    private(set) var activeNames: Set<String> = [] {
+        didSet { botSlots.update(\.active, for: activeNames.symmetricDifference(oldValue)) { self.activeNames.contains($0) } }
+    }
     /// A background worker of theirs beat in the last 150 s.
-    private(set) var workingNames: Set<String> = []
+    private(set) var workingNames: Set<String> = [] {
+        didSet { botSlots.update(\.working, for: workingNames.symmetricDifference(oldValue)) { self.workingNames.contains($0) } }
+    }
     /// Bots answering another Bot where no events reach the app (`ElsewhereTurn`, `docs/chat.md`
     /// a turn going on elsewhere): Hermes runs that turn in a one-shot `hermes -p <bot> chat`, which
     /// `session.active_list` doesn't list. Read from the Bot Chat's last rows when it moves.
     private(set) var runningElsewhere: [String: ElsewhereTurn] = [:] {
-        didSet { if runningElsewhere != oldValue { workspace?.activity.elsewhereChanged() } }
+        didSet {
+            guard runningElsewhere != oldValue else { return }
+            workspace?.activity.elsewhereChanged()
+            botSlots.update(\.elsewhere, for: Set(runningElsewhere.keys).union(oldValue.keys)) { self.runningElsewhere[$0] }
+        }
     }
     /// Each Bot Chat as last read for `runningElsewhere` (id, count, last activity).
     @ObservationIgnored private var elsewhereTips: [String: String] = [:]
@@ -162,6 +188,7 @@ final class BotRoster {
             guard photos != oldValue else { return }
             shownPhotos = photos
             refreshMemberFaces()
+            botSlots.update(\.photo, for: Set(photos.keys).union(oldValue.keys)) { self.photos[$0] }
         }
     }
     /// The Bot Chat on screen, which never counts as unread.
@@ -170,11 +197,18 @@ final class BotRoster {
     var openBot: String?
     /// Another chat of a Bot's on screen (its key, `BotChats.key`): read as it's shown.
     var openChatKey: String? {
-        didSet { if let openChatKey { markChatRead(openChatKey) } }
+        didSet {
+            if let openChatKey { markChatRead(openChatKey) }
+            guard openChatKey != oldValue else { return }
+            let bots = [oldValue, openChatKey].compactMap { $0.flatMap(BotChats.parse(key:))?.bot }
+            botSlots.update(\.openChatKey, for: bots) { BotChats.openKey(self.openChatKey, of: $0) }
+        }
     }
 
     /// Each Bot's other chats, newest first (`docs/bots-groups-skills.md` §1.2b).
-    private(set) var otherChats: [String: [BotOtherChat]] = [:]
+    private(set) var otherChats: [String: [BotOtherChat]] = [:] {
+        didSet { botSlots.update(\.otherChats, for: Set(otherChats.keys).union(oldValue.keys)) { self.otherChats[$0] ?? [] } }
+    }
     /// Whether this Hermes lists a Bot's chats: an older one has no `/api/profiles/sessions`.
     private(set) var chatsSupport: BotChatsSupport = .unknown
     /// The other chats opened this launch, by key; a new chat is under its `new` key until Hermes
@@ -182,12 +216,25 @@ final class BotRoster {
     @ObservationIgnored private var chatConversations: [String: ConversationModel] = [:] {
         didSet { receiversStale = true }
     }
+    /// The other chats' keys, least recently opened first: past a dozen the oldest go
+    /// (`docs/chat.md` §3c.5).
+    @ObservationIgnored private var chatRecent: [String] = []
+    /// In-flight session releases for evicted other chats, by chat key, so a delete waits for
+    /// release and a rapid reopen never races an older close.
+    @ObservationIgnored private var evictingReleases: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     /// What each Bot's sessions looked like when its chats were last read, so only a Bot whose
     /// sessions moved is read again.
     @ObservationIgnored private var chatTips: [String: String] = [:]
     @ObservationIgnored private var chatReads: [String: Task<Void, Never>] = [:]
     /// When each other chat was last read on this device: a chat that moved since is unread.
-    private var chatReadMarks: [String: Date] = [:]
+    private var chatReadMarks: [String: Date] = [:] {
+        didSet {
+            // Only the Bots whose marks moved hear about it.
+            let bots = BotChats.bots(movedBetween: oldValue, and: chatReadMarks)
+            guard !bots.isEmpty else { return }
+            botSlots.update(\.readMarks, for: bots) { self.readMarks(of: $0) }
+        }
+    }
     /// Which Bots show their chats in the Bots list on this device.
     var chatFolds = BotChatFolds() {
         didSet { UserDefaults.standard.set(Array(chatFolds.open).sorted(), forKey: "botChats.open.\(botID.uuidString)") }
@@ -208,8 +255,9 @@ final class BotRoster {
     @ObservationIgnored private var client: BackendClient
     /// The backend's REST client, for the audio routes (`docs/voice.md` §10).
     var backendClient: BackendClient { client }
-    // Observed: `isConnected` reads it.
-    private var socket: GatewaySocket?
+    @ObservationIgnored private var socket: GatewaySocket? {
+        didSet { syncConnected() }
+    }
     @ObservationIgnored private var pumpTask: Task<Void, Never>?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
@@ -269,8 +317,14 @@ final class BotRoster {
     /// Photo fetches, by their `photoBook` ticket.
     @ObservationIgnored private var photoTasks: [Int: Task<Void, Never>] = [:]
     @ObservationIgnored private var index: [String: BotProfile] = [:] {
-        didSet { refreshMemberFaces() }
+        didSet {
+            refreshMemberFaces()
+            refreshBotSlots()
+        }
     }
+    /// Each Bot's own box for its row and tile, written only when its value changes: another Bot's
+    /// photo, chats, read marks or work redraws neither (`docs/inbox.md` §2). One per listed Bot.
+    @ObservationIgnored private var botSlots = RowSlots<String, BotSlot>()
     /// Each Bot's face and name as a group chat's row shows them, a box per Bot written only when
     /// they change: a roster read that moves something else (a chat's time) redraws no group row
     /// (`docs/inbox.md` §1). A box is made when a row first asks; a gateway has few Bots, so they stay.
@@ -351,7 +405,9 @@ final class BotRoster {
     /// its proof on coming back (`verify`), or closed as the Mac went to sleep. Meanwhile the Bots
     /// still count as connected: nothing on screen says otherwise for a few seconds after coming
     /// back, and what's asked of them waits for the new socket instead of failing (`request`).
-    private(set) var isPaused = false
+    private(set) var isPaused = false {
+        didSet { if isPaused != oldValue { syncConnected() } }
+    }
     @ObservationIgnored private var resumeDeadline: Task<Void, Never>?
     /// Requests waiting for the socket to come back from a pause.
     @ObservationIgnored private var socketWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
@@ -472,10 +528,7 @@ final class BotRoster {
     }
 
     func bot(named name: String) -> BotProfile? {
-        // `index` isn't observed: read `profiles`, which changes with it, so a view that looked a
-        // Bot up before the roster arrived (the Bot Chat title) redraws when it does.
-        access(keyPath: \.profiles)
-        return index[name]
+        botSlot(name).profile
     }
 
     /// Each Bot's own chat by session id (its first and its newest, and the one open here) to the
@@ -515,11 +568,65 @@ final class BotRoster {
     }
 
     func isActive(_ name: String) -> Bool {
-        activeNames.contains(name)
+        botSlot(name).active
+    }
+
+    /// The Bot has news the person hasn't seen, followed for that Bot alone.
+    func isUnread(_ name: String) -> Bool {
+        botSlot(name).unread
     }
 
     func appearance(for bot: BotProfile) -> BotAppearance {
-        Self.appearance(for: bot, photos: photos)
+        let slot = botSlot(bot.name)
+        return BotAppearance(
+            profile: bot.name,
+            shape: bot.meta.shape,
+            color: bot.meta.color,
+            image: slot.photo,
+            customized: bot.meta.isCustom
+        )
+    }
+
+    /// The Bot's own box (`BotSlot`). A listed Bot's is made when the list arrives, so a row
+    /// reading it follows nothing else; any other is made on first ask.
+    func botSlot(_ name: String) -> BotSlot {
+        botSlots.slot(for: name) { makeBotSlot(name) }
+    }
+
+    /// A Bot's other chats, newest first, followed for that Bot alone.
+    func chats(of name: String) -> [BotOtherChat] {
+        botSlot(name).otherChats
+    }
+
+    private func makeBotSlot(_ name: String) -> BotSlot {
+        let slot = BotSlot()
+        slot.profile = index[name]
+        slot.photo = photos[name]
+        slot.otherChats = otherChats[name] ?? []
+        slot.readMarks = readMarks(of: name)
+        slot.openChatKey = BotChats.openKey(openChatKey, of: name)
+        slot.elsewhere = runningElsewhere[name]
+        slot.working = workingNames.contains(name)
+        slot.active = activeNames.contains(name)
+        slot.unread = unread.contains(name)
+        slot.isHidden = index[name]?.meta.isHidden == true
+        return slot
+    }
+
+    /// A box for every listed Bot, the gone ones dropped, and who's hidden.
+    private func refreshBotSlots() {
+        for name in index.keys where botSlots[name] == nil {
+            _ = botSlots.slot(for: name) { makeBotSlot(name) }
+        }
+        if !index.isEmpty { botSlots.prune(keeping: Set(index.keys)) }
+        let keys = Array(botSlots.keys)
+        botSlots.update(\.profile, for: keys) { self.index[$0] }
+        botSlots.update(\.isHidden, for: keys) { self.index[$0]?.meta.isHidden == true }
+    }
+
+    /// The read marks of one Bot's other chats, by chat key.
+    private func readMarks(of name: String) -> [String: Date] {
+        BotChats.share(of: name, in: chatReadMarks)
     }
 
     private static func appearance(for bot: BotProfile, photos: [String: String]) -> BotAppearance {
@@ -561,7 +668,7 @@ final class BotRoster {
     /// runs answering another Bot ("Answering CORE") or following up on a routine.
     func workingStatus(_ name: String) -> String? {
         if let conversation = conversations[name], conversation.isWorking { return conversation.liveStatus }
-        guard let turn = runningElsewhere[name] else { return nil }
+        guard let turn = botSlot(name).elsewhere else { return nil }
         if let tool = turn.runningTool { return ToolDescriptor.describe(tool).activeTitle }
         if let sender = turn.answering { return String(localized: "Answering \(sender)") }
         return turn.routine.map { String(localized: "Following up on \($0)") }
@@ -570,7 +677,8 @@ final class BotRoster {
     /// Thinking in its Bot Chat here, answering another Bot elsewhere, or a background worker of
     /// its is beating.
     func isBusy(_ name: String) -> Bool {
-        conversations[name]?.isWorking == true || runningElsewhere[name] != nil || workingNames.contains(name)
+        let slot = botSlot(name)
+        return conversations[name]?.isWorking == true || slot.elsewhere != nil || slot.working
     }
 
     /// The face a Bot shows on the grid and in rosters (`docs/bot-faces.md` §3): its chat's turn
@@ -579,10 +687,11 @@ final class BotRoster {
     func faceMood(for name: String) -> BotMood {
         guard isConnected else { return .sleeping }
         if let mood = conversations[name]?.turnMood, mood != .idle { return mood }
-        if runningElsewhere[name] != nil || workingNames.contains(name) { return .working }
+        let slot = botSlot(name)
+        if slot.elsewhere != nil || slot.working { return .working }
         // Another of its chats running works the face too (`docs/bots-groups-skills.md` §1.2b).
         if anyChatRunning(name) { return .working }
-        if bot(named: name)?.meta.isHidden == true { return .sleeping }
+        if slot.isHidden { return .sleeping }
         return .idle
     }
 
@@ -1207,6 +1316,8 @@ final class BotRoster {
         ownTurns = []
         elsewhereTips = [:] // read again on reconnect
         runningElsewhere = [:]
+        evictingReleases.values.forEach { $0.task.cancel() }
+        evictingReleases = [:]
         if let socket {
             Task { await socket.close() }
             for conversation in allConversations {
@@ -1918,9 +2029,6 @@ final class BotRoster {
         _ = try? await client.discoverSessionToken()
     }
 
-    /// Connected, or paused and coming back with the app (`isPaused`).
-    var isConnected: Bool { (socket != nil || isPaused) && state.isOnline }
-
     // MARK: - Polling
 
     private func startPolling() {
@@ -2346,17 +2454,20 @@ final class BotRoster {
             if chatConversations[key]?.isEmpty == false || chatConversations[key]?.isWorking == true { chats.append(kept) }
         }
         chats = BotChats.ordered(chats)
+        // Written once at the end: each write tells the Bot's box.
+        var marks = chatReadMarks
         for chat in chats {
             let key = BotChats.key(name, chatID: chat.id)
             // Seeded on first sight: a chat that was already there isn't news.
-            if chatReadMarks[key] == nil { chatReadMarks[key] = chat.time ?? .now }
-            if key == openChatKey, Self.isInFront { chatReadMarks[key] = max(chatReadMarks[key] ?? .distantPast, chat.time ?? .now) }
+            if marks[key] == nil { marks[key] = chat.time ?? .now }
+            if key == openChatKey, Self.isInFront { marks[key] = max(marks[key] ?? .distantPast, chat.time ?? .now) }
             // Moved elsewhere while it sat idle here: its transcript is read again.
             if let conversation = chatConversations[key], conversation.loadState == .loaded, !conversation.isWorking,
                let old = otherChats[name]?.first(where: { $0.id == chat.id }), old.messageCount != chat.messageCount {
                 conversation.reload()
             }
         }
+        if marks != chatReadMarks { chatReadMarks = marks }
         saveChatReadMarks()
         if otherChats[name] != chats { otherChats[name] = chats }
     }
@@ -2371,14 +2482,131 @@ final class BotRoster {
     /// left empty is opened again rather than a second one made.
     func chatConversation(_ name: String, chatID: String?) -> ConversationModel {
         let key = BotChats.key(name, chatID: chatID)
-        if let existing = chatConversations[key] { return existing }
+        if let existing = chatConversations[key] {
+            if chatRecent.last != key { chatRecent = ConversationCacheEviction.touching(key, in: chatRecent) }
+            return existing
+        }
         let conversation = ConversationModel(roster: self, botName: name, chatID: chatID, workspace: workspace)
         chatConversations[key] = conversation
+        keepRecentChats(key)
         return conversation
+    }
+
+    /// Opening another chat lets the least recently opened ones go past a dozen, as the chat list's
+    /// chats do (`docs/chat.md` §3c.5): never the one opened or shown, nor one with something
+    /// under way or a pending `session.resume` (`ConversationModel.canEvictFromCache`). One that
+    /// goes loads again when opened.
+    private func keepRecentChats(_ key: String) {
+        chatRecent = ConversationCacheEviction.touching(key, in: chatRecent.filter { chatConversations[$0] != nil })
+        evictExcessChats(pinning: key)
+    }
+
+    /// Rechecks capacity once a pending `session.resume` finishes and applies its running/queued/
+    /// open-request state, so an idle chat that stayed protected during attach is evicted promptly.
+    func recheckChatCacheCapacity() {
+        evictExcessChats()
+    }
+
+    private func evictExcessChats(pinning extraPinned: String? = nil) {
+        chatRecent = chatRecent.filter { chatConversations[$0] != nil }
+        var pinned: Set<String> = []
+        if let extraPinned { pinned.insert(extraPinned) }
+        if let openChatKey { pinned.insert(openChatKey) }
+        let victims = ConversationCacheEviction.victims(
+            order: chatRecent, capacity: ConversationCacheEviction.defaultCapacity, pinned: pinned
+        ) { chatConversations[$0]?.canEvictFromCache == true }
+        guard !victims.isEmpty else { return }
+        for victim in victims {
+            if let conversation = chatConversations.removeValue(forKey: victim) {
+                evictOtherChat(victim, conversation)
+            }
+        }
+        let gone = Set(victims)
+        chatRecent.removeAll { gone.contains($0) }
+    }
+
+    /// Waits for any in-flight eviction release of `key` to finish so neither a rapid reopen nor
+    /// `session.delete` races the evicted model's detach or close.
+    func waitForEvictionRelease(for key: String) async {
+        while let entry = evictingReleases[key] {
+            let token = entry.id
+            await entry.task.value
+            if evictingReleases[key]?.id == token { break }
+        }
+    }
+
+    /// Tears down an evicted idle other chat and releases its gateway attachment without closing
+    /// a rapidly reopened session. Models with a pending `session.resume` are never evicted until
+    /// their reply has been applied and confirmed idle.
+    private func evictOtherChat(_ key: String, _ conversation: ConversationModel) {
+        let handoff = conversation.markEvictedForCache()
+        guard let runtime = handoff.runtime else { return }
+        let prior = evictingReleases[key]?.task
+        let token = UUID()
+        let task = Task { [weak self] in
+            defer {
+                if self?.evictingReleases[key]?.id == token {
+                    self?.evictingReleases[key] = nil
+                }
+            }
+            if let prior { await prior.value }
+            guard let self, !Task.isCancelled, self.isConnected else { return }
+            let authority = (try? await self.sessionAuthority()) == true
+            let reopened = self.chatConversations[key] != nil
+            switch ConversationCacheEviction.releaseAction(
+                sessionAuthority: authority, runtime: runtime, subscription: handoff.subscription, reopened: reopened
+            ) {
+            case .none:
+                break
+            case .detach(let runtimeID, let subscriptionID):
+                _ = try? await self.request(
+                    "session.detach",
+                    SessionMutation.detachParams(sessionID: runtimeID, subscriptionID: subscriptionID, profile: handoff.profile),
+                    timeout: .seconds(10)
+                )
+            case .close(let runtimeID):
+                _ = try? await CheckpointsClient { method, params in
+                    try await self.request(method, params, timeout: .seconds(10))
+                }.closeSession(sessionID: runtimeID)
+            }
+        }
+        evictingReleases[key] = (token, task)
     }
 
     /// The other chats' conversations opened this launch: LiveActivity and the rollup read them.
     var loadedChatConversations: [String: ConversationModel] { chatConversations }
+
+    #if DEBUG
+    /// Debug-only single-Bot mutation hooks for verifying per-Bot row and tile redraw isolation.
+    func debugMutateForProbe(bot name: String, kind: String) {
+        switch kind {
+        case "photo":
+            photos[name] = photos[name] == "probe-avatar-a" ? "probe-avatar-b" : "probe-avatar-a"
+        case "chats":
+            var list = otherChats[name] ?? []
+            if let first = list.first, first.id == "probe-chat" {
+                list.removeFirst()
+            } else {
+                list.insert(BotOtherChat(id: "probe-chat", title: "Probe chat", startedAt: .now, lastActive: .now), at: 0)
+            }
+            otherChats[name] = list
+        case "active":
+            if activeNames.contains(name) { activeNames.remove(name) } else { activeNames.insert(name) }
+        case "profile":
+            if var bot = index[name] {
+                bot.profileDescription = bot.profileDescription == "Probe role" ? "Updated role" : "Probe role"
+                index[name] = bot
+            }
+        case "version":
+            if state.isOnline {
+                state = .online(version: version == "0.23.4-probe" ? "0.23.5-probe" : "0.23.4-probe")
+                version = version == "0.23.4-probe" ? "0.23.5-probe" : "0.23.4-probe"
+            }
+        default:
+            break
+        }
+    }
+    #endif
 
     /// Hermes made the new chat (its first send): it's kept under its id, listed at once as
     /// "New chat", and the selection follows it.
@@ -2387,6 +2615,7 @@ final class BotRoster {
         let key = BotChats.key(name, chatID: id)
         if chatConversations[newKey] === conversation { chatConversations[newKey] = nil }
         chatConversations[key] = conversation
+        chatRecent = ConversationCacheEviction.touching(key, in: chatRecent.filter { $0 != newKey })
         conversation.rekeyOtherChat(key)
         chatReadMarks[key] = .now
         var chats = otherChats[name] ?? []
@@ -2402,8 +2631,9 @@ final class BotRoster {
     /// Whether the chat moved since this device last read it.
     func chatUnread(_ name: String, _ chat: BotOtherChat) -> UnreadBadge {
         let key = BotChats.key(name, chatID: chat.id)
-        if key == openChatKey { return .none }
-        guard let mark = chatReadMarks[key], let time = chat.time else { return .none }
+        let slot = botSlot(name)
+        if key == slot.openChatKey { return .none }
+        guard let mark = slot.readMarks[key], let time = chat.time else { return .none }
         return time > mark.addingTimeInterval(0.5) ? .dot : .none
     }
 
@@ -2448,9 +2678,14 @@ final class BotRoster {
     }
 
     /// Deletes another chat (`session.delete`). Hermes refuses while a session holds it, so this
-    /// device lets go of it first; a turn running anywhere refuses it (4023).
+    /// device lets go of it first (waiting on any in-flight eviction release too); a turn running
+    /// anywhere refuses it (4023).
     func deleteChat(_ name: String, id: String) async throws {
-        if let conversation = chatConversations[BotChats.key(name, chatID: id)] { await conversation.letGoOfSession() }
+        let key = BotChats.key(name, chatID: id)
+        await waitForEvictionRelease(for: key)
+        if let conversation = chatConversations[key] { await conversation.letGoOfSession() }
+        // A pending attach that settled idle during letGoOfSession may have queued an eviction release.
+        await waitForEvictionRelease(for: key)
         _ = try await request("session.delete", ["session_id": .string(id), "profile": .string(name)])
         dropChat(name, id: id)
     }
@@ -2458,6 +2693,7 @@ final class BotRoster {
     private func dropChat(_ name: String, id: String) {
         let key = BotChats.key(name, chatID: id)
         chatConversations.removeValue(forKey: key)?.cancelAll()
+        chatRecent.removeAll { $0 == key }
         otherChats[name]?.removeAll { $0.id == id }
         chatReadMarks[key] = nil
         saveChatReadMarks()
@@ -2478,13 +2714,13 @@ final class BotRoster {
 
     /// The Bot's row with its chats rolled in (`docs/bots-groups-skills.md` §1.2b).
     func chatsRollup(_ name: String, botChat: BotChatState, botChatTime: Date?) -> BotChatsRollup {
-        let chats = (otherChats[name] ?? []).map { ($0, chatState(name, $0)) }
+        let chats = chats(of: name).map { ($0, chatState(name, $0)) }
         return BotChatsRollup(botChat: botChat, botChatTime: botChatTime, chats: chats)
     }
 
     /// Any of the Bot's other chats is running.
     func anyChatRunning(_ name: String) -> Bool {
-        (otherChats[name] ?? []).contains { chatState(name, $0).running }
+        chats(of: name).contains { chatState(name, $0).running }
             || chatConversations.contains { BotChats.parse(key: $0.key)?.bot == name && $0.value.isWorking }
     }
 
@@ -3070,6 +3306,31 @@ final class MemberFace {
         self.appearance = appearance
         self.title = title
     }
+}
+
+/// One Bot's own box (`BotRoster.botSlot(_:)`): what its row in the list, its tile and its face
+/// show of the roster, so they redraw when that Bot changes and not when another one does.
+@Observable
+final class BotSlot {
+    /// The Bot's profile, updated only when that Bot's profile changes.
+    var profile: BotProfile?
+    /// Its photo, as a `FaceImageCache` key.
+    var photo: String?
+    /// Its other chats, newest first.
+    var otherChats: [BotOtherChat] = []
+    /// When each of its other chats was last read here, by chat key.
+    var readMarks: [String: Date] = [:]
+    /// Its other chat on screen, by key.
+    var openChatKey: String?
+    /// The turn it runs answering another Bot, where no events reach the app.
+    var elsewhere: ElsewhereTurn?
+    /// A background worker of its beat in the last 150 s.
+    var working = false
+    /// Wrote in the last 90 s, or a worker beat in the last 150 s.
+    var active = false
+    /// It has news the person hasn't seen.
+    var unread = false
+    var isHidden = false
 }
 
 /// What the New Bot and Edit Bot sheets collect.

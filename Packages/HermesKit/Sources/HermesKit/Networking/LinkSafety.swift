@@ -191,6 +191,27 @@ public enum RemotePicture {
     /// points) at 3×, with room to spare, so a huge file never decodes whole.
     public static let maxPixelSize = 2048
 
+    /// Identity of a picture decode: its URL and the requested pixel square side (nil for full
+    /// `maxPixelSize`). Tracking both ensures moving across displays or resizing re-decodes at
+    /// the new resolution instead of reusing a smaller bitmap.
+    public struct Request: Equatable, Hashable, Sendable {
+        public let url: URL
+        public let side: Int?
+
+        public init(url: URL, side: Int?) {
+            self.url = url
+            self.side = side.flatMap { $0 > 0 ? $0 : nil }
+        }
+
+        public init(url: URL, filling points: CGFloat?, scale: CGFloat) {
+            let scaled = points.flatMap { pointSize -> Int? in
+                guard pointSize > 0, pointSize.isFinite, scale > 0, scale.isFinite else { return nil }
+                return Int((pointSize * scale).rounded(.up))
+            }
+            self.init(url: url, side: scaled)
+        }
+    }
+
     public static let session: URLSession = {
         let configuration = URLSessionConfiguration.default
         configuration.httpShouldSetCookies = false
@@ -207,9 +228,11 @@ public enum RemotePicture {
         return URLSession(configuration: configuration, delegate: SameOriginRedirects.shared, delegateQueue: nil)
     }()
 
-    /// Fetches and decodes a picture, off the main actor.
-    public static func image(at url: URL, in session: URLSession = RemotePicture.session) async throws -> CGImage {
-        try decode(try await data(at: url, in: session))
+    /// Fetches and decodes a picture, off the main actor. One shown in a small square (a face, a
+    /// thumbnail, a logo) passes that square's side in pixels as `filling`, so it decodes at the
+    /// size it's drawn rather than at `maxPixelSize`.
+    public static func image(at url: URL, filling side: Int? = nil, in session: URLSession = RemotePicture.session) async throws -> CGImage {
+        try decode(try await data(at: url, in: session), filling: side)
     }
 
     /// The picture's bytes, once the server answered 2xx.
@@ -223,18 +246,38 @@ public enum RemotePicture {
         return data
     }
 
-    /// Decodes at most `maxPixelSize` on the longest side, upright.
-    public static func decode(_ data: Data) throws -> CGImage {
+    /// Decodes at most `maxPixelSize` on the longest side, upright. With `filling`, at most as
+    /// large as covers a square of that many pixels.
+    public static func decode(_ data: Data, filling side: Int? = nil) throws -> CGImage {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw Failure.notAPicture }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceThumbnailMaxPixelSize: pixelSize(filling: side, of: pixelDimensions(source)),
         ]
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else { throw Failure.notAPicture }
         return image
+    }
+
+    /// The longest side to decode a `width` × `height` picture at so its shorter side still covers
+    /// a square of `side` pixels (a picture filling it is cropped, never stretched): never above
+    /// `maxPixelSize` or the picture's own size. Without a side or its size, `maxPixelSize`.
+    public static func pixelSize(filling side: Int?, of size: (width: Int, height: Int)?) -> Int {
+        guard let side, side > 0, let size, size.width > 0, size.height > 0 else { return maxPixelSize }
+        let long = max(size.width, size.height), short = min(size.width, size.height)
+        let needed = Int(min((Double(side) * Double(long) / Double(short)).rounded(.up), Double(maxPixelSize)))
+        return min(maxPixelSize, long, needed)
+    }
+
+    private static func pixelDimensions(_ source: CGImageSource) -> (width: Int, height: Int)? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int
+        else { return nil }
+        // Its orientation may swap the sides; the square they cover is the same either way.
+        return (width, height)
     }
 }
 
@@ -311,5 +354,40 @@ public enum RemoteMedia {
         if error is CancellationError { return true }
         if let error = error as? URLError, error.code == .cancelled { return true }
         return false
+    }
+}
+
+/// Checks whether a Debug driver step is allowed to touch a workspace: both the gateway and its
+/// Bot Mode backend must be loopback addresses on this Mac, and when `-HERMES_BOOTSTRAP_*` flags
+/// are set they must point at the same local mock origins rather than a saved real gateway.
+public enum LocalMockGuard {
+    public static func isLoopback(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let rawHost = url.host()?.lowercased() else { return false }
+        let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return host == "127.0.0.1" || host == "localhost" || host == "::1"
+    }
+
+    public static func sameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
+        guard let lScheme = lhs.scheme?.lowercased(), let rScheme = rhs.scheme?.lowercased(), lScheme == rScheme,
+              let lHost = lhs.host()?.lowercased(), let rHost = rhs.host()?.lowercased(), lHost == rHost
+        else { return false }
+        let lPort = lhs.port ?? (lScheme == "https" ? 443 : 80)
+        let rPort = rhs.port ?? (rScheme == "https" ? 443 : 80)
+        return lPort == rPort
+    }
+
+    public static func allows(
+        gatewayURL: URL,
+        backendURL: URL?,
+        bootstrapGatewayURL: URL?,
+        bootstrapBackendURL: URL?,
+        mockToken: String?
+    ) -> Bool {
+        guard let mockToken, !mockToken.isEmpty else { return false }
+        guard isLoopback(gatewayURL), let backendURL, isLoopback(backendURL) else { return false }
+        if let bootstrapGatewayURL, !sameOrigin(gatewayURL, bootstrapGatewayURL) { return false }
+        if let bootstrapBackendURL, !sameOrigin(backendURL, bootstrapBackendURL) { return false }
+        return true
     }
 }

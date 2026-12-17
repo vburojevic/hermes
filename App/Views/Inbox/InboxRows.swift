@@ -23,7 +23,7 @@ struct ChatInboxRow: View {
         // until it ends.
         let running = state.map { $0.isLive && !$0.needsYou } ?? false
         let badge: UnreadBadge = running || row.isReading ? .none : row.badge
-        let muted = workspace.unread.isMuted(key)
+        let muted = row.isMuted
         // The open chat's draft is in its composer; the others' show on their row. The open one's
         // isn't read at all, so typing doesn't redraw its row.
         let draft = row.isOpen ? nil
@@ -87,13 +87,17 @@ struct BotInboxRow: View {
     let workspace: BotWorkspace
 
     var body: some View {
+        let bot = roster.botSlot(bot.name).profile ?? bot
         let key = UnreadStore.botKey(bot.name)
         let row = workspace.unread.slot(for: key)
         let activity = workspace.activity.slot(for: key)
+        #if DEBUG
+        let _ = BotRenderProbe.noteRow(bot.name)
+        #endif
         // A Bot backed out of on iPhone stays selected but isn't open, and one left open while
         // Hermes is away isn't being read: either way its news shows.
         let badge: UnreadBadge = row.isReading ? .none : row.badge
-        let muted = workspace.unread.isMuted(key)
+        let muted = row.isMuted
         // What the Bot does, not a reply's newest words: the face and the marks don't move with them.
         let state = activity.state
         // Its chat's unsent words show on its row once another chat is open, as a chat's do.
@@ -103,7 +107,7 @@ struct BotInboxRow: View {
         // The Bot's other chats roll into its row: the face works while any runs, their unread
         // adds up, the hand shows for any that needs you, the time is the newest
         // (`docs/bots-groups-skills.md` §1.2b).
-        let rollup = (roster.otherChats[bot.name] ?? []).isEmpty ? nil : roster.chatsRollup(
+        let rollup = roster.chats(of: bot.name).isEmpty ? nil : roster.chatsRollup(
             bot.name,
             botChat: BotChatState(needsYou: state?.needsYou ?? false, running: state?.isLive ?? false, unread: badge, muted: muted),
             botChatTime: roster.rowTime(for: bot)
@@ -191,7 +195,7 @@ struct GroupInboxRow: View, Equatable {
         // A group chat backed out of on iPhone stays selected but isn't open, and one left open
         // while Hermes is away isn't being read: either way its news shows.
         let badge: UnreadBadge = row.isReading ? .none : row.badge
-        let muted = workspace.unread.isMuted(key)
+        let muted = row.isMuted
         // The room's own box: news in another room leaves this row alone.
         let slot = roster.groupRooms.rowSlot(id)
         let preview = slot.preview(members: members)
@@ -392,3 +396,29 @@ struct RowPreview: View {
         .truncationMode(.tail)
     }
 }
+
+#if DEBUG
+/// Debug-only counter of `BotInboxRow` and `BotTile` body evaluations used by `MacDebugDriver`
+/// to prove per-Bot redraw isolation. Inert unless explicitly enabled.
+@MainActor
+enum BotRenderProbe {
+    static var isEnabled = false
+    static var rowCounts: [String: Int] = [:]
+    static var tileCounts: [String: Int] = [:]
+
+    static func reset() {
+        rowCounts = [:]
+        tileCounts = [:]
+    }
+
+    static func noteRow(_ name: String) {
+        guard isEnabled else { return }
+        rowCounts[name, default: 0] += 1
+    }
+
+    static func noteTile(_ name: String) {
+        guard isEnabled else { return }
+        tileCounts[name, default: 0] += 1
+    }
+}
+#endif

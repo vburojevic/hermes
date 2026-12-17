@@ -422,6 +422,13 @@ private struct SandboxedWebView {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    /// A closed artifact stops its page and lets go of its delegate, so the web view and its
+    /// content process go with the tab.
+    static func dismantle(_ view: WKWebView) {
+        view.navigationDelegate = nil
+        view.stopLoading()
+    }
+
     final class Coordinator: NSObject, WKNavigationDelegate {
         var loaded: String?
         /// The artifact's own load is next; nothing else replaces the page.
@@ -460,10 +467,12 @@ private struct SandboxedWebView {
 extension SandboxedWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView { makeWebView(context: context) }
     func updateNSView(_ view: WKWebView, context: Context) { load(view, context: context) }
+    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) { dismantle(view) }
 }
 #else
 extension SandboxedWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView { makeWebView(context: context) }
     func updateUIView(_ view: WKWebView, context: Context) { load(view, context: context) }
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) { dismantle(view) }
 }
 #endif
