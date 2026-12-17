@@ -36,6 +36,25 @@ def free_port():
         return probe.getsockname()[1]
 
 
+def read_status_line(sock, limit=1024):
+    """Reads a complete CRLF-terminated HTTP status line from a socket within `limit` bytes."""
+    if limit < 2:
+        raise ValueError("limit must be at least 2 bytes")
+    data = bytearray()
+    while True:
+        newline = data.find(b"\r\n")
+        if newline != -1:
+            if newline + 2 > limit:
+                raise ValueError(f"HTTP status line exceeded {limit} bytes")
+            return bytes(data[:newline])
+        if len(data) >= limit:
+            raise ValueError(f"HTTP status line exceeded {limit} bytes")
+        chunk = sock.recv(min(256, limit - len(data)))
+        if not chunk:
+            raise EOFError(f"socket closed before HTTP status line completed: {bytes(data)!r}")
+        data.extend(chunk)
+
+
 class Upstream(http.server.BaseHTTPRequestHandler):
     """Stands in for Hermes: echoes what reached it, streams events, takes uploads, serves files and
     upgrades sockets that echo."""
@@ -241,10 +260,10 @@ class AccessGatewayTests(GatewayTestCase):
         sock.close()
 
     def test_refuses_a_socket_without_the_token(self):
-        sock = socket.create_connection(("127.0.0.1", self.port), timeout=10)
-        sock.sendall(b"GET /socket HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
-        self.assertIn(b" 403 ", sock.recv(64))
-        sock.close()
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+            sock.sendall(b"GET /socket HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+            status_line = read_status_line(sock)
+        self.assertIn(b" 403 ", status_line)
 
     def test_a_token_pass_sets_a_cookie_that_lets_later_requests_in(self):
         response, _ = self.request("GET", "/v1/models", TOKEN)
@@ -293,8 +312,8 @@ class AccessGatewayTests(GatewayTestCase):
             before_malformed = self.log_text().count(f"malformed request :{self.port} -> 400")
             with socket.create_connection(("127.0.0.1", self.port), timeout=10) as raw:
                 raw.sendall(b"GET /?token=malformed-secret\r\n\r\n")
-                reply = raw.recv(1024)
-            self.assertIn(b" 400 ", reply)
+                status_line = read_status_line(raw)
+            self.assertIn(b" 400 ", status_line)
             malformed_log = self.log_text()
             self.assertEqual(malformed_log.count(f"malformed request :{self.port} -> 400"), before_malformed + 1)
             self.assertNotIn("malformed-secret", malformed_log)
@@ -506,6 +525,73 @@ class HeadersOnlyTests(GatewayTestCase):
             response, body = self.request("GET", "/v1/models", headers)
             self.assertEqual(response.status, 403, headers)
             self.assertIn("text/html", response.getheader("Content-Type"))
+
+
+class ReadStatusLineTests(unittest.TestCase):
+    """Bounded status-line reads handle short TCP chunks, EOF and oversized lines."""
+
+    class ChunkedSocket:
+        def __init__(self, chunks):
+            self.chunks = list(chunks)
+            self.bytes_read = 0
+
+        def recv(self, size):
+            assert size > 0
+            if not self.chunks:
+                return b""
+            head = self.chunks[0]
+            if len(head) <= size:
+                self.chunks.pop(0)
+                self.bytes_read += len(head)
+                return head
+            self.chunks[0] = head[size:]
+            self.bytes_read += size
+            return head[:size]
+
+    def test_reads_status_line_across_one_byte_and_split_chunks(self):
+        raw = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
+        one_byte = self.ChunkedSocket([bytes([b]) for b in raw])
+        self.assertEqual(read_status_line(one_byte), b"HTTP/1.1 403 Forbidden")
+        self.assertEqual(one_byte.bytes_read, len(b"HTTP/1.1 403 Forbidden\r\n"))
+
+        split = self.ChunkedSocket([b"HTTP/1.1 ", b"4", b"00", b" Bad Request\r", b"\nConnection: close\r\n\r\n"])
+        self.assertEqual(read_status_line(split), b"HTTP/1.1 400 Bad Request")
+
+    def test_raises_eof_when_socket_closes_before_crlf(self):
+        for chunks in ([], [b"HTTP/1.1 403"], [b"HTTP/1.1 403 Forbidden\r"], [b"HTTP/1.1 403\n"]):
+            with self.subTest(chunks=chunks):
+                with self.assertRaises(EOFError):
+                    read_status_line(self.ChunkedSocket(chunks))
+
+        left, right = socket.socketpair()
+        with left:
+            with right:
+                right.sendall(b"HTTP/1.1 400")
+            with self.assertRaises(EOFError):
+                read_status_line(left)
+
+    def test_enforces_size_limit_including_crlf(self):
+        exact = b"HTTP/1.1 200 OK\r\n"
+        self.assertEqual(read_status_line(self.ChunkedSocket([exact]), limit=len(exact)), b"HTTP/1.1 200 OK")
+
+        too_long = self.ChunkedSocket([exact])
+        with self.assertRaises(ValueError):
+            read_status_line(too_long, limit=len(exact) - 1)
+        self.assertEqual(too_long.bytes_read, len(exact) - 1)
+
+        unterminated = self.ChunkedSocket([b"A" * 512])
+        with self.assertRaises(ValueError):
+            read_status_line(unterminated, limit=32)
+        self.assertEqual(unterminated.bytes_read, 32)
+
+        with self.assertRaises(ValueError):
+            read_status_line(self.ChunkedSocket([exact]), limit=1)
+
+    def test_reads_status_line_from_real_socketpair(self):
+        left, right = socket.socketpair()
+        with left, right:
+            right.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+            self.assertEqual(read_status_line(left), b"HTTP/1.1 400 Bad Request")
 
 
 if __name__ == "__main__":
