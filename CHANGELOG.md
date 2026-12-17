@@ -31,6 +31,27 @@ The first public beta, for iPhone, iPad and Mac.
   notifications, pairing links only Hermes opens, and content that can't approve commands or reach
   your network.
 
+### Build 2612172036 (December 17, 2026)
+
+- **Share:** the Mac release puts Hermes in the Share menu
+- **Chat:** long replies with lists, quotes, tables and math stream without slowing down
+- **Chat:** a long reply and its thinking stream with fewer redraws, so the chat stays smooth while Hermes writes
+- **Onboarding:** What's New opens once after each update, with the changes in every build since the last one you saw
+- **Settings:** Version History lists every build, newest first, under About on iPhone and iPad and General on the Mac
+- **Mac:** Hermes → What's New… opens Version History at the current build
+- **Security:** update Sparkle to 2.11.0 for Mac updates
+- **Inbox:** sidebar updates, typing, and chat switching stay fast without redrawing unchanged rows
+- **Notifications:** Bot pushes, Live Activities, and reopening stay on Bots when a gateway has no key
+- **Performance:** faster cold launch, batched Keychain reads, and off-main networking
+- **Performance:** on iPad going back to the last chat is instant, and chats start less work
+- **Performance:** Mac replies with pictures, code files, widgets and the Bot's screen use less work
+- **Performance:** scrolling past math, diagrams, widget cards and inbox rows no longer redoes their work
+- **Performance:** cut idle CPU wakeups, background polling churn, and hidden animation drain
+- **Performance:** bound chat and cache memory, close WebKit and observer leaks, and isolate per-Bot sidebar updates
+- **Performance:** index away badge deduplication instead of pairwise scanning
+- **Markdown:** a link whose reference label wraps onto a second line shows as a link while the reply streams
+- **Bot Mode:** recover macOS loopback sign-in after Hermes 1.0+ restarts and stop pre-accept socket loops
+
 ### Build 2612141507 (December 14, 2026)
 
 - **Inbox:** chats you open in the app stay under This App
