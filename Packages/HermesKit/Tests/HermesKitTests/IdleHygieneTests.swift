@@ -503,7 +503,7 @@ struct IdleHygieneTests {
         #expect(HermesClient.healthSession.configuration.httpMaximumConnectionsPerHost == 2)
     }
 
-    @Test func livenessReusesPooledKeepAliveConnectionAndRetriesStaleClose() async throws {
+    @Test func livenessReusesPooledKeepAliveConnectionAndRecoversAfterSocketDrop() async throws {
         let server = try KeepAliveHealthServer()
         defer { server.stop() }
 
@@ -512,17 +512,128 @@ struct IdleHygieneTests {
             let status = try await client.liveness(timeout: 5)
             #expect(status == .answering)
         }
-        // Three sequential probes reused pooled keep-alive connection(s) without opening one per probe.
+        // Three sequential probes reused at least one pooled keep-alive connection rather than
+        // opening a fresh connection for every request.
         let beforeDrop = server.acceptedConnections
         #expect(beforeDrop >= 1 && beforeDrop < server.servedRequests)
         #expect(server.servedRequests == 3)
 
-        // Dropping the idle keep-alive socket forces a fresh checkingSession retry that still answers.
+        // Dropping the idle keep-alive socket recovers on a new connection (whether URLSession's
+        // pool notices EOF and reconnects itself or liveness runs its explicit checkingSession()
+        // retry).
         server.dropCurrentClientSocket()
         let recovered = try await client.liveness(timeout: 5)
         #expect(recovered == .answering)
         #expect(server.acceptedConnections >= beforeDrop + 1)
         #expect(server.servedRequests == 4)
+    }
+
+    @Test func livenessExplicitRetryUsesFreshSessionAfterStaleTransportFailure() async throws {
+        // 1. Reused primary socket fails with a transport error -> explicit fresh retry succeeds.
+        let recoverHost = "liveness-retry-ok-\(UUID().uuidString).test"
+        LivenessStubProtocol.register(host: recoverHost, slot: PrimaryLivenessStubProtocol.slot, outcome: .fail(.networkConnectionLost))
+        LivenessStubProtocol.register(host: recoverHost, slot: RetryLivenessStubProtocol.slot, outcome: .http(status: 200))
+        defer { LivenessStubProtocol.unregister(host: recoverHost) }
+
+        let primaryOK = PrimaryLivenessStubProtocol.makeSession()
+        defer { primaryOK.finishTasksAndInvalidate() }
+        let retryCreationsOK = Mutex(0)
+        let recoverClient = HermesClient(baseURL: URL(string: "http://\(recoverHost):8642")!, apiKey: "test-key")
+
+        let recovered = try await recoverClient.liveness(
+            timeout: 5,
+            primarySession: primaryOK,
+            makeRetrySession: {
+                retryCreationsOK.withLock { $0 += 1 }
+                return RetryLivenessStubProtocol.makeSession()
+            },
+            assumePrimaryConnectionReused: true
+        )
+        #expect(recovered == .answering)
+        #expect(retryCreationsOK.withLock { $0 } == 1)
+        let primaryOKRequests = LivenessStubProtocol.requests(host: recoverHost, slot: PrimaryLivenessStubProtocol.slot)
+        let retryOKRequests = LivenessStubProtocol.requests(host: recoverHost, slot: RetryLivenessStubProtocol.slot)
+        #expect(primaryOKRequests.count == 1)
+        #expect(retryOKRequests.count == 1)
+        #expect(primaryOKRequests.first?.url?.path() == "/health")
+        #expect(primaryOKRequests.first?.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(retryOKRequests.first?.url?.path() == "/health")
+        #expect(retryOKRequests.first?.value(forHTTPHeaderField: "Authorization") == nil)
+
+        // 2. Both primary and fresh retry fail -> reports unreachable cleanly without a second retry.
+        let bothFailHost = "liveness-retry-fail-\(UUID().uuidString).test"
+        LivenessStubProtocol.register(host: bothFailHost, slot: PrimaryLivenessStubProtocol.slot, outcome: .fail(.networkConnectionLost))
+        LivenessStubProtocol.register(host: bothFailHost, slot: RetryLivenessStubProtocol.slot, outcome: .fail(.cannotConnectToHost))
+        defer { LivenessStubProtocol.unregister(host: bothFailHost) }
+
+        let primaryFail = PrimaryLivenessStubProtocol.makeSession()
+        defer { primaryFail.finishTasksAndInvalidate() }
+        let retryCreationsFail = Mutex(0)
+        let failClient = HermesClient(baseURL: URL(string: "http://\(bothFailHost):8642")!, apiKey: "test-key")
+
+        let unreachable = try await failClient.liveness(
+            timeout: 5,
+            primarySession: primaryFail,
+            makeRetrySession: {
+                retryCreationsFail.withLock { $0 += 1 }
+                return RetryLivenessStubProtocol.makeSession()
+            },
+            assumePrimaryConnectionReused: true
+        )
+        #expect(unreachable == .unreachable(.unreachable(host: bothFailHost, reason: .cannotConnect)))
+        #expect(retryCreationsFail.withLock { $0 } == 1)
+        #expect(LivenessStubProtocol.requests(host: bothFailHost, slot: PrimaryLivenessStubProtocol.slot).count == 1)
+        #expect(LivenessStubProtocol.requests(host: bothFailHost, slot: RetryLivenessStubProtocol.slot).count == 1)
+
+        // 3. Transport failure on a non-reused connection does not spin up a retry session.
+        let freshFailHost = "liveness-no-retry-\(UUID().uuidString).test"
+        LivenessStubProtocol.register(host: freshFailHost, slot: PrimaryLivenessStubProtocol.slot, outcome: .fail(.networkConnectionLost))
+        LivenessStubProtocol.register(host: freshFailHost, slot: RetryLivenessStubProtocol.slot, outcome: .http(status: 200))
+        defer { LivenessStubProtocol.unregister(host: freshFailHost) }
+
+        let primaryFreshFail = PrimaryLivenessStubProtocol.makeSession()
+        defer { primaryFreshFail.finishTasksAndInvalidate() }
+        let retryCreationsNone = Mutex(0)
+        let noRetryClient = HermesClient(baseURL: URL(string: "http://\(freshFailHost):8642")!, apiKey: "test-key")
+
+        let noRetry = try await noRetryClient.liveness(
+            timeout: 5,
+            primarySession: primaryFreshFail,
+            makeRetrySession: {
+                retryCreationsNone.withLock { $0 += 1 }
+                return RetryLivenessStubProtocol.makeSession()
+            },
+            assumePrimaryConnectionReused: false
+        )
+        #expect(noRetry == .unreachable(.unreachable(host: freshFailHost, reason: .connectionLost)))
+        #expect(retryCreationsNone.withLock { $0 } == 0)
+        #expect(LivenessStubProtocol.requests(host: freshFailHost, slot: PrimaryLivenessStubProtocol.slot).count == 1)
+        #expect(LivenessStubProtocol.requests(host: freshFailHost, slot: RetryLivenessStubProtocol.slot).isEmpty)
+
+        // 4. Cancellation on the primary probe rethrows CancellationError without retrying.
+        let cancelHost = "liveness-cancel-\(UUID().uuidString).test"
+        LivenessStubProtocol.register(host: cancelHost, slot: PrimaryLivenessStubProtocol.slot, outcome: .fail(.cancelled))
+        LivenessStubProtocol.register(host: cancelHost, slot: RetryLivenessStubProtocol.slot, outcome: .http(status: 200))
+        defer { LivenessStubProtocol.unregister(host: cancelHost) }
+
+        let primaryCancel = PrimaryLivenessStubProtocol.makeSession()
+        defer { primaryCancel.finishTasksAndInvalidate() }
+        let retryCreationsCancel = Mutex(0)
+        let cancelClient = HermesClient(baseURL: URL(string: "http://\(cancelHost):8642")!, apiKey: "test-key")
+
+        await #expect(throws: CancellationError.self) {
+            _ = try await cancelClient.liveness(
+                timeout: 5,
+                primarySession: primaryCancel,
+                makeRetrySession: {
+                    retryCreationsCancel.withLock { $0 += 1 }
+                    return RetryLivenessStubProtocol.makeSession()
+                },
+                assumePrimaryConnectionReused: true
+            )
+        }
+        #expect(retryCreationsCancel.withLock { $0 } == 0)
+        #expect(LivenessStubProtocol.requests(host: cancelHost, slot: RetryLivenessStubProtocol.slot).isEmpty)
     }
 
     @Test func gatewaySocketHeartbeatLengthensInBackground() {
@@ -1158,7 +1269,7 @@ struct IdleHygieneTests {
 }
 
 /// Minimal loopback HTTP/1.1 keep-alive server for verifying `HermesClient.healthSession`
-/// connection reuse and fresh-session recovery after a dropped pooled socket.
+/// connection reuse and recovery on a new connection after a dropped idle socket.
 private final class KeepAliveHealthServer: @unchecked Sendable {
     let baseURL: URL
     private let listenFD: Int32
@@ -1290,4 +1401,89 @@ private final class KeepAliveHealthServer: @unchecked Sendable {
             Darwin.close(clientFD)
         }
     }
+}
+
+/// Deterministic `URLProtocol` stub for isolating `HermesClient.liveness`'s primary probe and
+/// explicit retry session without depending on loopback EOF timing.
+private class LivenessStubProtocol: URLProtocol, @unchecked Sendable {
+    enum Outcome: Sendable {
+        case http(status: Int, body: Data = Data(#"{"status":"ok"}"#.utf8))
+        case fail(URLError.Code)
+    }
+
+    struct RouteKey: Hashable, Sendable {
+        let host: String
+        let slot: String
+    }
+
+    struct RouteState: Sendable {
+        var outcome: Outcome
+        var requests: [URLRequest] = []
+    }
+
+    private static let routes = Mutex<[RouteKey: RouteState]>([:])
+
+    class var slot: String { "" }
+
+    static func makeSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [Self.self]
+        return URLSession(configuration: configuration)
+    }
+
+    static func register(host: String, slot: String, outcome: Outcome) {
+        routes.withLock { $0[RouteKey(host: host, slot: slot)] = RouteState(outcome: outcome) }
+    }
+
+    static func unregister(host: String) {
+        routes.withLock { state in
+            state.removeValue(forKey: RouteKey(host: host, slot: PrimaryLivenessStubProtocol.slot))
+            state.removeValue(forKey: RouteKey(host: host, slot: RetryLivenessStubProtocol.slot))
+        }
+    }
+
+    static func requests(host: String, slot: String) -> [URLRequest] {
+        routes.withLock { $0[RouteKey(host: host, slot: slot)]?.requests ?? [] }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let key = RouteKey(host: request.url?.host() ?? "", slot: type(of: self).slot)
+        let outcome: Outcome? = Self.routes.withLock { state in
+            guard var route = state[key] else { return nil }
+            route.requests.append(request)
+            state[key] = route
+            return route.outcome
+        }
+        guard let outcome else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+            return
+        }
+        switch outcome {
+        case .fail(let code):
+            client?.urlProtocol(self, didFailWithError: URLError(code))
+        case .http(let status, let body):
+            let http = HTTPURLResponse(
+                url: request.url!,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+private final class PrimaryLivenessStubProtocol: LivenessStubProtocol, @unchecked Sendable {
+    override class var slot: String { "primary" }
+}
+
+private final class RetryLivenessStubProtocol: LivenessStubProtocol, @unchecked Sendable {
+    override class var slot: String { "retry" }
 }
