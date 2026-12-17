@@ -103,6 +103,7 @@ class Log:
             if self.path:
                 with open(self.path, "a", encoding="utf-8") as log:
                     log.write(line + "\n")
+                    log.flush()
 
 
 def redact_target(target):
@@ -296,6 +297,7 @@ class ProxyHandler(socketserver.BaseRequestHandler):
         try:
             method, target, version = first.split(" ", 2)
         except ValueError:
+            server.log.write(f"malformed request :{server.server_address[1]} -> 400")
             answer(client, 400, "Bad Request", [])
             return
         token = token_state(headers, server.settings)
@@ -324,11 +326,11 @@ class ProxyHandler(socketserver.BaseRequestHandler):
             if wants_page:
                 location = (f"http://localhost:{server.settings.sign_in_port}{SIGN_IN_PATH}"
                             f"?redirect_url={urllib.parse.quote(origin + target, safe='')}")
-                answer(client, 302, "Found", [("Location", location), ("Content-Type", "text/html")])
                 server.log.write(f"{where} {kind} {note} {key} -> 302 sign-in")
+                answer(client, 302, "Found", [("Location", location), ("Content-Type", "text/html")])
             else:
-                answer(client, 403, "Forbidden", [("Content-Type", "text/html; charset=utf-8")], FORBIDDEN_PAGE)
                 server.log.write(f"{where} {kind} {note} {key} -> 403")
+                answer(client, 403, "Forbidden", [("Content-Type", "text/html; charset=utf-8")], FORBIDDEN_PAGE)
             return
 
         # The token passes for this origin only: a token pass gets a session cookie, as
@@ -337,8 +339,8 @@ class ProxyHandler(socketserver.BaseRequestHandler):
 
         if target.split("?", 1)[0] == LEAVE_PATH:
             location = f"http://localhost:{server.settings.sign_in_port}{LEFT_PATH}"
-            answer(client, 302, "Found", [("Location", location), ("Content-Type", "text/html")] + issued)
             server.log.write(f"{where} page {note} {key} -> 302 to the sign-in origin")
+            answer(client, 302, "Found", [("Location", location), ("Content-Type", "text/html")] + issued)
             return
 
         # The token's headers stop here; Hermes's key and everything else go through.
@@ -352,8 +354,8 @@ class ProxyHandler(socketserver.BaseRequestHandler):
         try:
             upstream = socket.create_connection(server.upstream, timeout=10)
         except OSError:
-            answer(client, 502, "Bad Gateway", [("Content-Type", "text/html; charset=utf-8")], b"<h1>Bad gateway</h1>")
             server.log.write(f"{where} {kind} {note} {key} -> 502 (the mock behind is down)")
+            answer(client, 502, "Bad Gateway", [("Content-Type", "text/html; charset=utf-8")], b"<h1>Bad gateway</h1>")
             return
         upstream.settimeout(None)
         # A connection a session let in ends with the session, as the access gateway stops
@@ -405,12 +407,12 @@ class ProxyHandler(socketserver.BaseRequestHandler):
         value = (query.get("token") or [None])[0]
         back = safe_path((query.get("redirect_url") or ["/"])[0])
         if server.sessions.state(value) != "ok":
-            answer(self.request, 403, "Forbidden", [("Content-Type", "text/html; charset=utf-8")], FORBIDDEN_PAGE)
             server.log.write(f"{where} page sign-in token wrong -> 403")
+            answer(self.request, 403, "Forbidden", [("Content-Type", "text/html; charset=utf-8")], FORBIDDEN_PAGE)
             return
+        server.log.write(f"{where} page sign-in -> 302 with cookie")
         answer(self.request, 302, "Found", [("Location", back), ("Content-Type", "text/html"),
                                             cookie_header(value, server.sessions.expires(value))])
-        server.log.write(f"{where} page sign-in -> 302 with cookie")
 
     def cut(self, client, upstream, where):
         self.server.log.write(f"{where} session expired -> connection cut")
@@ -474,8 +476,8 @@ class SignInHandler(socketserver.BaseRequestHandler):
             return
         query = urllib.parse.parse_qs(target.partition("?")[2])
         redirect = (query.get("redirect_url") or [""])[0]
-        self.page(200, "OK", redirect)
         self.server.log.write(f"{where} sign-in page {note} -> 200")
+        self.page(200, "OK", redirect)
 
     def page(self, status, reason, redirect, error=""):
         body = SIGN_IN_PAGE.format(
@@ -497,18 +499,18 @@ class SignInHandler(socketserver.BaseRequestHandler):
         redirect = (form.get("redirect_url") or [""])[0]
         destination = self.server.route_origin(redirect)
         if destination is None:
-            self.page(400, "Bad Request", "", "This sign-in link doesn't lead to an application here.")
             self.server.log.write(f"{where} sign-in refused: not a route -> 400")
+            self.page(400, "Bad Request", "", "This sign-in link doesn't lead to an application here.")
             return
         if not re.fullmatch(r"[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+", address) or len(address) > 254:
-            self.page(400, "Bad Request", redirect, "Enter an email address.")
             self.server.log.write(f"{where} sign-in refused: no email -> 400")
+            self.page(400, "Bad Request", redirect, "Enter an email address.")
             return
         origin, path = destination
         value, _ = self.server.sessions.issue(address, f"http://localhost:{self.server.server_address[1]}")
         location = f"{origin}{AUTHORIZED_PATH}?token={value}&redirect_url={urllib.parse.quote(path, safe='')}"
-        answer(self.request, 302, "Found", [("Location", location), ("Content-Type", "text/html")])
         self.server.log.write(f"{where} signed in -> 302 to {origin}{AUTHORIZED_PATH}")
+        answer(self.request, 302, "Found", [("Location", location), ("Content-Type", "text/html")])
 
 
 def parse_route(text):
