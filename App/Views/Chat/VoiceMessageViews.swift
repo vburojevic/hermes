@@ -163,35 +163,39 @@ final class ClipModel {
 /// on the waveform took the chat's vertical drags too, so the chat didn't scroll under a finger
 /// that started on a loaded clip.
 private struct Scrubbing: ViewModifier {
-    let clip: ClipModel
+    let clip: ClipModel?
+    let ensureClip: () -> ClipModel
     let backend: BackendClient?
     @State private var width: CGFloat = 1
 
     func body(content: Content) -> some View {
+        let isActive = clip.map { $0.player.clipID == $0.id } ?? false
         content
             .contentShape(Rectangle())
             .onTapGesture(coordinateSpace: .local) { point in
-                Task { await clip.seek(to: fraction(point.x), backend: backend) }
+                let target = ensureClip()
+                Task { await target.seek(to: fraction(point.x), backend: backend) }
             }
             #if os(iOS)
-            .gesture(SidewaysSwipePan(tracksLocation: true, isEnabled: clip.player.clipID == clip.id,
-                                      changed: { x in clip.scrubbing = fraction(x) },
+            .gesture(SidewaysSwipePan(tracksLocation: true, isEnabled: isActive,
+                                      changed: { x in clip?.scrubbing = fraction(x) },
                                       ended: { x, _ in seek(to: fraction(x)) },
-                                      cancelled: { clip.scrubbing = nil }))
+                                      cancelled: { clip?.scrubbing = nil }))
             #else
             .gesture(
                 DragGesture(minimumDistance: 4)
-                    .onChanged { value in clip.scrubbing = fraction(value.location.x) }
-                    .onEnded { _ in seek(to: clip.scrubbing ?? 0) },
-                isEnabled: clip.player.clipID == clip.id
+                    .onChanged { value in clip?.scrubbing = fraction(value.location.x) }
+                    .onEnded { _ in seek(to: clip?.scrubbing ?? 0) },
+                isEnabled: isActive
             )
             #endif
             .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
     }
 
     private func seek(to target: Double) {
-        clip.scrubbing = nil
-        Task { await clip.seek(to: target, backend: backend) }
+        let model = ensureClip()
+        model.scrubbing = nil
+        Task { await model.seek(to: target, backend: backend) }
     }
 
     private func fraction(_ x: CGFloat) -> Double {
@@ -207,31 +211,41 @@ struct VoiceMessageBubble: View {
     var fill = Theme.surface
 
     @Environment(\.clipBackend) private var backend
-    @State private var clip: ClipModel
+    @State private var clip: ClipModel?
     @State private var isExpanded = false
     @State private var fullHeight: CGFloat = 0
     @State private var shownHeight: CGFloat = 0
     @State private var exporting = false
 
-    init(entry: UserEntry, path: String, fill: Color = Theme.surface) {
-        self.entry = entry
-        self.path = path
-        self.fill = fill
-        _clip = State(initialValue: ClipModel(path: path))
+    private var activeClip: ClipModel? {
+        clip?.path == path ? clip : nil
+    }
+
+    private func ensureClip() -> ClipModel {
+        if let activeClip { return activeClip }
+        let model = ClipModel(path: path)
+        clip = model
+        return model
     }
 
     var body: some View {
+        let model = activeClip
+        let cached = model == nil ? ClipShapes.cached(path) : nil
+        let levels = model?.levels ?? cached?.levels ?? []
+        let duration = model?.duration ?? cached?.duration
+        let timeLabel = model?.timeLabel ?? duration.map(Waveform.time) ?? "–:––"
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Button {
-                    Task { await clip.toggle(backend: backend) }
+                    let target = ensureClip()
+                    Task { await target.toggle(backend: backend) }
                 } label: {
                     ZStack {
                         Circle().fill(Theme.ink)
-                        if clip.isLoading, !clip.isPlaying {
+                        if model?.isLoading == true, model?.isPlaying != true {
                             Spinner(size: .mini).tint(Theme.inkForeground)
                         } else {
-                            Image(systemName: clip.isPlaying ? "pause.fill" : "play.fill")
+                            Image(systemName: model?.isPlaying == true ? "pause.fill" : "play.fill")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(Theme.inkForeground)
                         }
@@ -240,12 +254,12 @@ struct VoiceMessageBubble: View {
                 }
                 .buttonStyle(PressableStyle())
                 .accessibilityHidden(true)
-                WaveformBars(levels: clip.levels, progress: clip.progress)
+                WaveformBars(levels: levels, progress: model?.progress)
                     .frame(height: 24)
                     .frame(maxWidth: .infinity)
-                    .modifier(Scrubbing(clip: clip, backend: backend))
+                    .modifier(Scrubbing(clip: model, ensureClip: ensureClip, backend: backend))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(clip.timeLabel)
+                    Text(timeLabel)
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(Theme.secondaryText)
                     // The column is as wide as the longest speed at every text size, so the
@@ -259,9 +273,10 @@ struct VoiceMessageBubble: View {
                     .fixedSize()
                 }
             }
-            if let failure = clip.failure {
+            if let failure = model?.failure {
                 ClipFailureLine(problem: failure, tint: Theme.danger) {
-                    Task { await clip.toggle(backend: backend) }
+                    let target = ensureClip()
+                    Task { await target.toggle(backend: backend) }
                 }
             }
             if !entry.text.isEmpty {
@@ -275,22 +290,29 @@ struct VoiceMessageBubble: View {
         }
         .padding(EdgeInsets(top: 10, leading: 10, bottom: 12, trailing: 12))
         .background(fill, in: RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous))
-        .task(id: path) { await clip.load(backend: backend) }
+        .task(id: path) {
+            let target = ensureClip()
+            await target.load(backend: backend)
+        }
         .contextMenu {
             Button("Copy Transcript", systemImage: "doc.on.doc") { Pasteboard.copy(entry.text) }
                 .disabled(entry.text.isEmpty)
-            if let url = clip.localURL {
+            if let url = model?.localURL {
                 Button("Save Audio…", systemImage: "square.and.arrow.down") { exporting = true }
                 ShareLink(item: url)
             }
         }
-        .fileExporter(isPresented: $exporting, item: clip.localURL.map(AudioFileItem.init), contentTypes: [.mpeg4Audio], defaultFilename: (path as NSString).lastPathComponent) { _ in }
+        .fileExporter(isPresented: $exporting, item: model?.localURL.map(AudioFileItem.init), contentTypes: [.mpeg4Audio], defaultFilename: (path as NSString).lastPathComponent) { _ in }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: VoiceTranscription.spokenLabel(duration: clip.duration.map(Waveform.time), text: entry.text, state: transcription)))
-        .accessibilityValue(ClipFailureLine.accessibilityValue(clip))
-        .accessibilityAction { Task { await clip.toggle(backend: backend) } }
+        .accessibilityLabel(Text(verbatim: VoiceTranscription.spokenLabel(duration: duration.map(Waveform.time), text: entry.text, state: transcription)))
+        .accessibilityValue(model.map(ClipFailureLine.accessibilityValue) ?? Text(verbatim: ""))
+        .accessibilityAction {
+            let target = ensureClip()
+            Task { await target.toggle(backend: backend) }
+        }
         .accessibilityAdjustableAction { direction in
-            Task { await clip.skip(by: direction == .increment ? 5 : -5, backend: backend) }
+            let target = ensureClip()
+            Task { await target.skip(by: direction == .increment ? 5 : -5, backend: backend) }
         }
         .accessibilityAction(named: "Speed \(ListenSpeed.label(ListenSpeedSetting.shared.rate))") {
             ListenSpeedSetting.shared.step()
@@ -334,14 +356,25 @@ struct ListenStrip: View {
     let audio: AgentAudio
 
     @Environment(\.clipBackend) private var backend
-    @State private var clip: ClipModel
+    @State private var clip: ClipModel?
 
-    init(audio: AgentAudio) {
-        self.audio = audio
-        _clip = State(initialValue: ClipModel(path: audio.path))
+    private var activeClip: ClipModel? {
+        clip?.path == audio.path ? clip : nil
+    }
+
+    private func ensureClip() -> ClipModel {
+        if let activeClip { return activeClip }
+        let model = ClipModel(path: audio.path)
+        clip = model
+        return model
     }
 
     var body: some View {
+        let model = activeClip
+        let cached = model == nil ? ClipShapes.cached(audio.path) : nil
+        let levels = model?.levels ?? cached?.levels ?? []
+        let duration = model?.duration ?? cached?.duration
+        let timeLabel = model?.timeLabel ?? duration.map(Waveform.time) ?? "–:––"
         VStack(alignment: .leading, spacing: 6) {
             if !audio.isVoice {
                 Label(audio.fileName, systemImage: "waveform")
@@ -352,27 +385,28 @@ struct ListenStrip: View {
             }
             HStack(spacing: 10) {
                 Button {
-                    Task { await clip.toggle(backend: backend) }
+                    let target = ensureClip()
+                    Task { await target.toggle(backend: backend) }
                 } label: {
                     ZStack {
-                        Circle().fill(clip.isPlaying ? Theme.ink : Theme.controlFill)
-                        if clip.isLoading, !clip.isPlaying {
+                        Circle().fill(model?.isPlaying == true ? Theme.ink : Theme.controlFill)
+                        if model?.isLoading == true, model?.isPlaying != true {
                             Spinner(size: .mini)
                         } else {
-                            Image(systemName: clip.isPlaying ? "pause.fill" : "play.fill")
+                            Image(systemName: model?.isPlaying == true ? "pause.fill" : "play.fill")
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(clip.isPlaying ? Theme.inkForeground : Theme.primaryText)
+                                .foregroundStyle(model?.isPlaying == true ? Theme.inkForeground : Theme.primaryText)
                         }
                     }
                     .frame(width: 30, height: 30)
                 }
                 .buttonStyle(PressableStyle())
                 .accessibilityHidden(true)
-                WaveformBars(levels: clip.levels, progress: clip.progress, barWidth: 2.5)
+                WaveformBars(levels: levels, progress: model?.progress, barWidth: 2.5)
                     .frame(height: 20)
                     .frame(maxWidth: .infinity)
-                    .modifier(Scrubbing(clip: clip, backend: backend))
-                Text(clip.timeLabel)
+                    .modifier(Scrubbing(clip: model, ensureClip: ensureClip, backend: backend))
+                Text(timeLabel)
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(Theme.secondaryText)
                 // At its own width, so every speed shows whole; the waveform gives way.
@@ -381,22 +415,28 @@ struct ListenStrip: View {
             }
             .padding(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 12))
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            if let failure = clip.failure {
+            if let failure = model?.failure {
                 ClipFailureLine(problem: failure, tint: Theme.secondaryText) {
-                    Task { await clip.toggle(backend: backend) }
+                    let target = ensureClip()
+                    Task { await target.toggle(backend: backend) }
                 }
             }
         }
         // Fetched when played: a tool's file can be long.
         .task(id: audio.path) {
-            if audio.isVoice { await clip.load(backend: backend) }
+            let target = ensureClip()
+            if audio.isVoice { await target.load(backend: backend) }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(audio.isVoice ? Text("Voice message, \(clip.duration.map(Waveform.time) ?? "")") : Text("Audio, \(audio.fileName)"))
-        .accessibilityValue(ClipFailureLine.accessibilityValue(clip))
-        .accessibilityAction { Task { await clip.toggle(backend: backend) } }
+        .accessibilityLabel(audio.isVoice ? Text("Voice message, \(duration.map(Waveform.time) ?? "")") : Text("Audio, \(audio.fileName)"))
+        .accessibilityValue(model.map(ClipFailureLine.accessibilityValue) ?? Text(verbatim: ""))
+        .accessibilityAction {
+            let target = ensureClip()
+            Task { await target.toggle(backend: backend) }
+        }
         .accessibilityAdjustableAction { direction in
-            Task { await clip.skip(by: direction == .increment ? 5 : -5, backend: backend) }
+            let target = ensureClip()
+            Task { await target.skip(by: direction == .increment ? 5 : -5, backend: backend) }
         }
     }
 }

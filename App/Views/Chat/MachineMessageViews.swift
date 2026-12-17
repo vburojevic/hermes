@@ -499,19 +499,29 @@ struct ExpandableText: View {
             }
             .frame(maxHeight: long && !isOpen ? CGFloat(lines) * lineHeight : nil, alignment: .top)
             .clipped()
-            .mask(alignment: .top) {
-                if long && !isOpen {
-                    LinearGradient(stops: [.init(color: .black, location: 0.7), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
-                } else {
-                    Rectangle()
-                }
-            }
+            .modifier(TailFadeMask(active: long && !isOpen))
             if long {
                 Button(isOpen ? String(localized: "Show Less") : String(localized: "Show More")) { isOpen.toggle() }
                     .font(Theme.Typography.caption.weight(.medium))
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.ink)
             }
+        }
+    }
+}
+
+/// Fades the clipped bottom edge only while collapsed: an always-on mask with a solid rectangle
+/// still allocates an offscreen render pass on every short or expanded row.
+private struct TailFadeMask: ViewModifier {
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        if active {
+            content.mask(alignment: .top) {
+                LinearGradient(stops: [.init(color: .black, location: 0.7), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
+            }
+        } else {
+            content
         }
     }
 }

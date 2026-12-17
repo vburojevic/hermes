@@ -427,6 +427,10 @@ rebinding) isn't caught.
   launch, never while a page uses it (`RetiredWebStores`, `docs/connecting-and-voice.md` §7): WebKit
   crashes when a store is deleted under a web view that still uses it.
 - Safari's Web Inspector can attach to Preview pages only in Debug builds.
+- A chat that leaves memory (`docs/chat.md` §3c) takes its Inspector with it: its Previews, the
+  browser, the Terminal's watch and the Bot Screen's connection close, and a closed tab lets go of
+  what it held, a Files tab's project tree included (`InspectorTreeRoots`). A web view that leaves
+  the screen for good stops its page and removes its script handlers.
 - Open in Browser (the URL bar's Safari button) is offered for http and https pages.
 
 ## 4. Artifacts

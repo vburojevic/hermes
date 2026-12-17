@@ -30,6 +30,155 @@ public enum ConversationCacheEviction {
         }
         return victims
     }
+
+    /// Everything that makes an opened chat unsafe to drop from the cache (`docs/chat.md` §3c):
+    /// on screen, in Talk, running or finishing a turn, holding an approval or waiting question,
+    /// carrying unsent composer state (text, command pill, quote, references, attachments, files,
+    /// skills, dictation, or a message edit), watching a running process, or holding detached or
+    /// unsaved Inspector state.
+    public struct Eligibility: Equatable, Sendable {
+        public var isOnScreen: Bool = false
+        public var isInTalkCall: Bool = false
+        public var isWorking: Bool = false
+        public var isFinishing: Bool = false
+        public var hasLiveTurn: Bool = false
+        public var hasPendingUser: Bool = false
+        public var hasPendingApproval: Bool = false
+        public var hasWaitingApprovals: Bool = false
+        public var hasOpenRequests: Bool = false
+        public var hasQueuedMessages: Bool = false
+        public var hasGatewayHeld: Bool = false
+        public var hasWaitingOnGateway: Bool = false
+        public var hasDraftText: Bool = false
+        public var hasDraftCommand: Bool = false
+        public var hasDraftQuotes: Bool = false
+        public var hasDraftReferences: Bool = false
+        public var isDictating: Bool = false
+        public var isEditingMessage: Bool = false
+        public var hasAttachments: Bool = false
+        public var hasFiles: Bool = false
+        public var hasSkills: Bool = false
+        public var hasRunningProcess: Bool = false
+        public var hasDetachedInspector: Bool = false
+        public var hasUnsavedInspectorEdits: Bool = false
+        public var hasPendingAttachment: Bool = false
+
+        public init(
+            isOnScreen: Bool = false,
+            isInTalkCall: Bool = false,
+            isWorking: Bool = false,
+            isFinishing: Bool = false,
+            hasLiveTurn: Bool = false,
+            hasPendingUser: Bool = false,
+            hasPendingApproval: Bool = false,
+            hasWaitingApprovals: Bool = false,
+            hasOpenRequests: Bool = false,
+            hasQueuedMessages: Bool = false,
+            hasGatewayHeld: Bool = false,
+            hasWaitingOnGateway: Bool = false,
+            hasDraftText: Bool = false,
+            hasDraftCommand: Bool = false,
+            hasDraftQuotes: Bool = false,
+            hasDraftReferences: Bool = false,
+            isDictating: Bool = false,
+            isEditingMessage: Bool = false,
+            hasAttachments: Bool = false,
+            hasFiles: Bool = false,
+            hasSkills: Bool = false,
+            hasRunningProcess: Bool = false,
+            hasDetachedInspector: Bool = false,
+            hasUnsavedInspectorEdits: Bool = false,
+            hasPendingAttachment: Bool = false
+        ) {
+            self.isOnScreen = isOnScreen
+            self.isInTalkCall = isInTalkCall
+            self.isWorking = isWorking
+            self.isFinishing = isFinishing
+            self.hasLiveTurn = hasLiveTurn
+            self.hasPendingUser = hasPendingUser
+            self.hasPendingApproval = hasPendingApproval
+            self.hasWaitingApprovals = hasWaitingApprovals
+            self.hasOpenRequests = hasOpenRequests
+            self.hasQueuedMessages = hasQueuedMessages
+            self.hasGatewayHeld = hasGatewayHeld
+            self.hasWaitingOnGateway = hasWaitingOnGateway
+            self.hasDraftText = hasDraftText
+            self.hasDraftCommand = hasDraftCommand
+            self.hasDraftQuotes = hasDraftQuotes
+            self.hasDraftReferences = hasDraftReferences
+            self.isDictating = isDictating
+            self.isEditingMessage = isEditingMessage
+            self.hasAttachments = hasAttachments
+            self.hasFiles = hasFiles
+            self.hasSkills = hasSkills
+            self.hasRunningProcess = hasRunningProcess
+            self.hasDetachedInspector = hasDetachedInspector
+            self.hasUnsavedInspectorEdits = hasUnsavedInspectorEdits
+            self.hasPendingAttachment = hasPendingAttachment
+        }
+
+        public var canEvict: Bool {
+            !isOnScreen && !isInTalkCall
+                && !isWorking && !isFinishing && !hasLiveTurn && !hasPendingUser
+                && !hasPendingApproval && !hasWaitingApprovals && !hasOpenRequests
+                && !hasQueuedMessages && !hasGatewayHeld && !hasWaitingOnGateway
+                && !hasDraftText && !hasDraftCommand && !hasDraftQuotes && !hasDraftReferences
+                && !isDictating && !isEditingMessage
+                && !hasAttachments && !hasFiles && !hasSkills
+                && !hasRunningProcess && !hasDetachedInspector && !hasUnsavedInspectorEdits
+                && !hasPendingAttachment
+        }
+    }
+
+    /// How an evicted Bot chat releases its gateway attachment without disturbing a rapid reopen.
+    public enum ReleaseAction: Equatable, Sendable {
+        /// Nothing to send (no runtime was created, or legacy Hermes already saw a reopen).
+        case none
+        /// Hermes 1.0 session authority: detach this device's own subscription id.
+        case detach(runtime: String, subscription: String)
+        /// Legacy Hermes: close the idle runtime only when the chat has not been reopened.
+        case close(runtime: String)
+    }
+
+    public static func releaseAction(
+        sessionAuthority: Bool, runtime: String?, subscription: String?, reopened: Bool, sessionBusy: Bool = false
+    ) -> ReleaseAction {
+        guard let runtime else { return .none }
+        if sessionAuthority {
+            guard let subscription else { return .none }
+            return .detach(runtime: runtime, subscription: subscription)
+        }
+        return (reopened || sessionBusy) ? .none : .close(runtime: runtime)
+    }
+
+    /// Whether a `session.resume` reply reports active work on the gateway (running turn, queued
+    /// prompt, pending connection, open requests, or open prompts), so legacy eviction never closes
+    /// a session another device is still driving.
+    public static func snapshotLooksBusy(_ snapshot: JSONValue) -> Bool {
+        if snapshot["running"]?.boolValue == true { return true }
+        if GatewayQueue.queuedPrompt(in: snapshot) != nil { return true }
+        if let pending = snapshot["pending_connection"], HermesRequest.connection(from: pending) != nil { return true }
+        if case .array(let requests)? = snapshot["open_requests"], !requests.isEmpty { return true }
+        if case .array(let prompts)? = snapshot["prompts"], !prompts.isEmpty { return true }
+        return false
+    }
+
+    /// How background sync (`keepCurrent`) reads a batch of chats without growing the cache past
+    /// capacity or moving foreground recency: cached chats reuse their live model; uncached chats
+    /// read through a transient model that writes to `TranscriptCache` and tears down afterward.
+    public enum SyncTarget: Equatable, Sendable {
+        case cached(String)
+        case transient(String)
+    }
+
+    public static func syncTargets(for keys: [String], cached: Set<String>) -> [SyncTarget] {
+        var seen: Set<String> = []
+        var targets: [SyncTarget] = []
+        for key in keys where seen.insert(key).inserted {
+            targets.append(cached.contains(key) ? .cached(key) : .transient(key))
+        }
+        return targets
+    }
 }
 
 /// Widths a layout reads only through its breakpoints: a value that moves with every frame of a

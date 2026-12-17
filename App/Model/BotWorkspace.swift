@@ -627,6 +627,9 @@ final class BotWorkspace: Identifiable {
     private(set) var preferredEffort: ReasoningEffort?
 
     @ObservationIgnored private var conversations: [String: ConversationModel] = [:]
+    #if DEBUG
+    var debugLoadedConversationsCount: Int { conversations.count }
+    #endif
     /// The chats opened through `conversation(forKey:)`, least recently used first: the ones that
     /// go when there are too many (`docs/chat.md` §3c).
     @ObservationIgnored private var recentChats: [String] = []
@@ -870,7 +873,18 @@ final class BotWorkspace: Identifiable {
     /// opened.
     private func keepRecent(_ key: String) {
         recentChats = ConversationCacheEviction.touching(key, in: recentChats.filter { conversations[$0] != nil })
-        var pinned: Set<String> = [key]
+        evictExcessChats(pinning: key)
+    }
+
+    /// Rechecks capacity after a pending `session.resume` finishes and applies its state.
+    func recheckChatCacheCapacity() {
+        evictExcessChats()
+    }
+
+    private func evictExcessChats(pinning extraPinned: String? = nil) {
+        recentChats = recentChats.filter { conversations[$0] != nil }
+        var pinned: Set<String> = []
+        if let extraPinned { pinned.insert(extraPinned) }
         if case .session(let shown)? = selection { pinned.insert(shown) }
         if let lastChatKey { pinned.insert(lastChatKey) }
         let victims = ConversationCacheEviction.victims(
@@ -920,10 +934,16 @@ final class BotWorkspace: Identifiable {
         }
         let listed = !allSessions.isEmpty
         if !listed { await refreshSessions() }
-        var seen: Set<ObjectIdentifier> = []
-        let models = chats.compactMap(conversationToKeepCurrent).filter { seen.insert(ObjectIdentifier($0)).inserted }
+        let targets = syncTargetsToKeepCurrent(chats)
+        // Transient background models write to `TranscriptCache` and tear down as soon as sync
+        // ends (or times out), so repeated background refreshes never grow `conversations` past
+        // its bound or disturb foreground recency (`docs/chat.md` §3c).
+        defer {
+            for target in targets where target.transient { target.model.cancelAll() }
+        }
         await withTaskGroup(of: Void.self) { group in
-            for model in models {
+            for target in targets {
+                let model = target.model
                 group.addTask { await model.readForSync() }
             }
             if listed { group.addTask { await self.refreshSessions() } }
@@ -932,12 +952,43 @@ final class BotWorkspace: Identifiable {
         }
     }
 
-    /// A Bot's own chat, a chat open here, or one in the list; never a new one for an id it can't place.
-    private func conversationToKeepCurrent(_ chat: String) -> ConversationModel? {
-        if let roster, let bot = roster.botChats[chat] { return roster.conversation(for: bot) }
-        if let open = conversations.values.first(where: { $0.sessionID == chat }) { return open }
-        guard let session = allSessions.first(where: { $0.id == chat || $0.stableID == chat }) else { return nil }
-        return conversation(forKey: session.stableID)
+    /// Resolves `chats` into existing Bot/cached models or transient background models without
+    /// inserting uncached sessions into `conversations` or mutating `recentChats`.
+    private func syncTargetsToKeepCurrent(_ chats: [String]) -> [(model: ConversationModel, transient: Bool)] {
+        var resolved: [(model: ConversationModel, transient: Bool)] = []
+        var seen: Set<ObjectIdentifier> = []
+        var sessionKeys: [String] = []
+        var sessionsByStableID: [String: HermesSession] = [:]
+        for chat in chats {
+            if let roster, let bot = roster.botChats[chat] {
+                let model = roster.conversation(for: bot)
+                if seen.insert(ObjectIdentifier(model)).inserted { resolved.append((model, false)) }
+                continue
+            }
+            if let open = conversations.values.first(where: { $0.sessionID == chat }) {
+                if seen.insert(ObjectIdentifier(open)).inserted { resolved.append((open, false)) }
+                continue
+            }
+            guard let session = allSessions.first(where: { $0.id == chat || $0.stableID == chat }) else { continue }
+            sessionKeys.append(session.stableID)
+            sessionsByStableID[session.stableID] = session
+        }
+        for target in ConversationCacheEviction.syncTargets(for: sessionKeys, cached: Set(conversations.keys)) {
+            switch target {
+            case .cached(let key):
+                if let existing = conversations[key], seen.insert(ObjectIdentifier(existing)).inserted {
+                    resolved.append((existing, false))
+                }
+            case .transient(let key):
+                if let session = sessionsByStableID[key] {
+                    let transient = ConversationModel(workspace: self, session: session)
+                    if seen.insert(ObjectIdentifier(transient)).inserted {
+                        resolved.append((transient, true))
+                    }
+                }
+            }
+        }
+        return resolved
     }
 
     func session(forKey key: String) -> HermesSession? {

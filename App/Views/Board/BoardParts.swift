@@ -98,8 +98,13 @@ struct BoardCardView: View {
                 .strokeBorder(outline.color, lineWidth: outline.width)
         }
         // Hover lifts the card with a stronger edge and a soft shadow; it never moves, so it
-        // holds under Reduce Motion too (`docs/board.md` §6).
-        .shadow(color: .black.opacity(isHovered && !isDimmed ? 0.08 : 0), radius: 6, y: 2)
+        // holds under Reduce Motion too (`docs/board.md` §6). Zero radius when idle avoids an
+        // offscreen shadow pass on every stationary card.
+        .shadow(
+            color: .black.opacity(isHovered && !isDimmed ? 0.08 : 0),
+            radius: isHovered && !isDimmed ? 6 : 0,
+            y: isHovered && !isDimmed ? 2 : 0
+        )
         .opacity(isDimmed ? 0.4 : 1)
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onHover { hovering in

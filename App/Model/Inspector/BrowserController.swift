@@ -683,8 +683,14 @@ final class BrowserController: NSObject {
     func tearDown() {
         detach()
         webViewStorage?.stopLoading()
-        webViewStorage?.configuration.userContentController.removeAllScriptMessageHandlers()
+        // The person-input handler lives in the browser's own script world: the handlers there
+        // go by name, or WebKit keeps the observer, this controller and the web view alive.
+        let controller = webViewStorage?.configuration.userContentController
+        controller?.removeAllScriptMessageHandlers(from: BrowserControllerScript.world)
+        controller?.removeAllScriptMessageHandlers()
+        controller?.removeAllUserScripts()
         webViewStorage = nil
+        personObserver = nil
         resumeWaiters(with: "The browser closed.")
     }
 

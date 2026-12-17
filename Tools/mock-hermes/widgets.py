@@ -871,6 +871,9 @@ def script(text, session="", producer=None):
         # A reply's own image that names a file on the gateway (docs/chat.md §3).
         reply = [] if private else ["The diagram itself:\n\n![The launch flow diagram](~/Code/hermes-site/diagrams/launch-flow.png)"]
         return steps + [("text", "\n\n".join([lead] + [directive(p) for p in payloads] + reply))]
+    if re.search(r"\bwidget private publish\b", lower):
+        payload = create({**publish_approval(), "sensitivity": "private"})
+        return steps + [("text", "Ready to publish this private changelog.\n\n" + directive(payload))]
     if "private" in lower:
         _, raw = examples("chart")[0]
         payload = create({**raw, "sensitivity": "private"})

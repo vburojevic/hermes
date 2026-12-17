@@ -881,16 +881,25 @@ private extension Int {
 nonisolated struct FlowLayout: Layout {
     var spacing: CGFloat = 6
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        lines(proposal.width, subviews).size
+    typealias Cache = LayoutMemo<CGFloat?, FlowLines>
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache.removeAll()
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        cache.keep(lines(proposal.width, subviews), for: proposal.width).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         // Lines break where `sizeThatFits` broke them, at the proposed width, not at the bounds:
         // the bounds are the reported width rounded to the screen's pixels, a hair narrower, so a
         // full line's last chip went onto a line the size never counted and drew over whatever
         // came next (the reply's actions under its sources).
-        for (subview, frame) in zip(subviews, lines(proposal.width, subviews).frames) {
+        let flow = cache.kept(for: proposal.width) ?? lines(proposal.width, subviews)
+        for (subview, frame) in zip(subviews, flow.frames) {
             subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
         }
     }
@@ -899,5 +908,36 @@ nonisolated struct FlowLayout: Layout {
         FlowLines(width: width, spacing: spacing, sizes: subviews.map { $0.sizeThatFits(.unspecified) }) { index, width in
             subviews[index].sizeThatFits(ProposedViewSize(width: width, height: nil))
         }
+    }
+}
+
+/// What a layout worked out in `sizeThatFits`, kept for the `placeSubviews` that follows at the
+/// same width, so a pass measures each subview once instead of twice. `sizeThatFits` always works
+/// it out afresh, since a subview may have changed since, and SwiftUI empties it when the layout or
+/// its subviews change (`updateCache`). It keeps a few widths: one pass can ask at several (a
+/// stack finding how far a row shrinks and grows, `ViewThatFits` trying its candidates).
+nonisolated struct LayoutMemo<Key: Equatable, Value> {
+    private var entries: [(key: Key, value: Value)] = []
+
+    /// Keeps `value` for `key`, in place of what was kept for it before, and answers it.
+    mutating func keep(_ value: Value, for key: Key) -> Value {
+        entries.removeAll { $0.key == key }
+        if entries.count >= 4 { entries.removeFirst() }
+        entries.append((key, value))
+        return value
+    }
+
+    /// What was kept for `key`.
+    func kept(for key: Key) -> Value? {
+        kept { entry, _ in entry == key }
+    }
+
+    /// The latest thing kept that `matches` accepts.
+    func kept(where matches: (Key, Value) -> Bool) -> Value? {
+        entries.last { matches($0.key, $0.value) }?.value
+    }
+
+    mutating func removeAll() {
+        if !entries.isEmpty { entries.removeAll() }
     }
 }

@@ -30,9 +30,20 @@ public enum MathRenderer {
     /// A drawing larger than this on either side is shown as text instead of a giant bitmap.
     public static let maxSide: CGFloat = 6_000
 
-    private static var cache: [Key: RenderedFormula] = [:]
+    private static var cache: [Key: Entry] = [:]
     private static var order: [Key] = []
     private static let cacheLimit = 64
+
+    /// How many times SwiftMath was asked to typeset, for tests: a formula it can't read is
+    /// remembered as such and not typeset again on every redraw.
+    package private(set) static var typesetCount = 0
+
+    /// A formula drawn, or one SwiftMath couldn't read or that came out too large: both are
+    /// remembered, so a view redrawing a broken formula doesn't typeset it again each time.
+    private enum Entry {
+        case drawn(RenderedFormula)
+        case failed
+    }
 
     private struct Key: Hashable {
         let latex: String
@@ -45,8 +56,18 @@ public enum MathRenderer {
         let source = latex.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !source.isEmpty, source.count <= maxSource, fontSize > 0 else { return nil }
         let key = Key(latex: source, fontSize: fontSize)
-        if let hit = cache[key] { return hit }
+        switch cache[key] {
+        case .drawn(let formula)?: return formula
+        case .failed?: return nil
+        case nil: break
+        }
+        let formula = typeset(source, fontSize: fontSize)
+        remember(formula.map(Entry.drawn) ?? .failed, for: key)
+        return formula
+    }
 
+    private static func typeset(_ source: String, fontSize: CGFloat) -> RenderedFormula? {
+        typesetCount += 1
         var math = MathImage(latex: source, fontSize: fontSize, textColor: .black,
                              labelMode: .display, textAlignment: .center)
         let (error, image, layout) = math.asImage()
@@ -55,10 +76,7 @@ public enum MathRenderer {
         guard size.width > 0, size.height > 0, size.width <= maxSide, size.height <= maxSide else {
             return nil
         }
-        let formula = RenderedFormula(image: image, size: size,
-                                      ascent: layout.ascent, descent: layout.descent)
-        remember(formula, for: key)
-        return formula
+        return RenderedFormula(image: image, size: size, ascent: layout.ascent, descent: layout.descent)
     }
 
     /// Whether SwiftMath reads `latex` at all, without drawing it.
@@ -68,8 +86,8 @@ public enum MathRenderer {
         return list != nil && error == nil
     }
 
-    private static func remember(_ formula: RenderedFormula, for key: Key) {
-        cache[key] = formula
+    private static func remember(_ entry: Entry, for key: Key) {
+        cache[key] = entry
         order.append(key)
         if order.count > cacheLimit {
             cache[order.removeFirst()] = nil

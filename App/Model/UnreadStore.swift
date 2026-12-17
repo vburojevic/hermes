@@ -17,7 +17,11 @@ final class UnreadStore {
     private(set) var badges: [String: UnreadBadge] = [:] {
         didSet { shownBadges = badges }
     }
-    private(set) var mutes: MuteList
+    private(set) var mutes: MuteList {
+        didSet { shownMutes = mutes }
+    }
+    /// `mutes` as last set, read without following it (a slot made in a row's body seeds from it).
+    @ObservationIgnored private var shownMutes: MuteList
     /// Each row's last message. Hermes' list rows carry the first message, never the last, so the
     /// app reads it itself (`book`). Rows and the order read it through their `RowSlot`, so a line
     /// that lands redraws its own row and the order, never every row.
@@ -94,10 +98,16 @@ final class UnreadStore {
         let cache = (UserDefaults.standard.data(forKey: Self.cacheKey(gatewayID))).flatMap { try? JSONDecoder().decode(Cache.self, from: $0) } ?? Cache()
         self.cache = cache
         var mutes = cache.mutes
-        mutes.prune()
+        let pruned = mutes.prune()
         self.mutes = mutes
+        self.shownMutes = mutes
+        if pruned {
+            self.cache.mutes = mutes
+            scheduleSave()
+        }
         hasGatewayMarks = !cache.marks.isEmpty
         restoreLastLines()
+        scheduleMuteEnd()
     }
 
     /// Everything kept on the device, per gateway. Never message text: ids, times and counts.
@@ -157,6 +167,7 @@ final class UnreadStore {
     /// The app came to the front or left it: every badge again, with the open chat read or not.
     func frontMoved() {
         frontMoves &+= 1
+        if pruneExpiredMutes() { scheduleMuteEnd() }
         update()
     }
 
@@ -166,8 +177,8 @@ final class UnreadStore {
         badges[key] ?? .none
     }
 
-    /// One row's badge, last line and focus, which only that row follows (`RowSlot`). The list's
-    /// order follows every row's last line through it as well.
+    /// One row's badge, last line, mute and focus, which only that row follows (`RowSlot`). The
+    /// list's order follows every row's last line through it as well.
     func slot(for key: String) -> RowSlot {
         slots.slot(for: key) {
             let slot = RowSlot()
@@ -175,6 +186,7 @@ final class UnreadStore {
             slot.lastLine = lastLines[key]
             slot.isOpen = key == slotFocus.open
             slot.isReading = key == slotFocus.reading
+            slot.isMuted = shownMutes.isMuted(key)
             return slot
         }
     }
@@ -184,8 +196,19 @@ final class UnreadStore {
         slot(for: key).lastLine
     }
 
+    /// Whether one row is muted, followed for that row alone (`RowSlot`). Totals and filters read
+    /// `mutes` directly. If a timed mute already passed its deadline before `muteTimer` fired,
+    /// returns `false` right away and queues a slot/store prune asynchronously.
     func isMuted(_ key: String) -> Bool {
-        mutes.isMuted(key)
+        let row = slot(for: key)
+        if row.isMuted && !shownMutes.isMuted(key) {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.pruneExpiredMutes() { self.scheduleMuteEnd() }
+            }
+            return false
+        }
+        return row.isMuted
     }
 
     /// Hermes' read mark for a chat as this device knows it, for the New Messages line. Without
@@ -229,6 +252,7 @@ final class UnreadStore {
     /// The chat list, Hermes' marks, the open chat or a count moved: every badge again.
     func update() {
         guard let workspace else { return }
+        if pruneExpiredMutes() { scheduleMuteEnd() }
         let open = readingKey
         var next: [String: UnreadBadge] = [:]
         awaiting = []
@@ -1095,6 +1119,7 @@ final class UnreadStore {
 
     func mute(_ key: String, for duration: MuteList.Duration) {
         mutes.mute(key, for: duration)
+        slots.update(\.isMuted, for: [key]) { self.shownMutes.isMuted($0) }
         cache.mutes = mutes
         scheduleSave()
         scheduleMuteEnd()
@@ -1103,10 +1128,26 @@ final class UnreadStore {
 
     func unmute(_ key: String) {
         mutes.unmute(key)
+        slots.update(\.isMuted, for: [key]) { self.shownMutes.isMuted($0) }
         cache.mutes = mutes
         scheduleSave()
+        scheduleMuteEnd()
         sharePushMutes()
     }
+
+    #if DEBUG
+    /// Debug-only helper to test timed-mute persistence and automatic expiry across relaunches.
+    func debugMute(_ key: String, forSeconds seconds: TimeInterval) {
+        var next = mutes.ends
+        next[key] = Date.now.addingTimeInterval(seconds)
+        mutes = MuteList(ends: next)
+        slots.update(\.isMuted, for: [key]) { self.shownMutes.isMuted($0) }
+        cache.mutes = mutes
+        save()
+        scheduleMuteEnd()
+        sharePushMutes()
+    }
+    #endif
 
     /// The Notification Service reads the mutes (it delivers muted chats quietly). A notice names
     /// a chat by its live session id, which compression moves on from the key kept here.
@@ -1123,20 +1164,30 @@ final class UnreadStore {
         #endif
     }
 
+    /// Drops timed mutes whose deadline has passed and refreshes every affected `RowSlot`.
+    @discardableResult
+    private func pruneExpiredMutes(now: Date = .now) -> Bool {
+        var next = mutes
+        guard next.prune(now: now) else { return false }
+        let expired = Set(mutes.ends.keys).subtracting(next.ends.keys)
+        mutes = next
+        let refresh = expired.union(slots.keys.filter { !shownMutes.isMuted($0, now: now) })
+        slots.update(\.isMuted, for: refresh) { self.shownMutes.isMuted($0, now: now) }
+        cache.mutes = next
+        scheduleSave()
+        sharePushMutes()
+        return true
+    }
+
     /// Redraws when the next mute ends.
     private func scheduleMuteEnd() {
         muteTimer?.cancel()
+        muteTimer = nil
         guard let end = mutes.nextEnd() else { return }
         muteTimer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(max(1, end.timeIntervalSinceNow + 0.5)))
+            try? await Task.sleep(for: .seconds(max(0.1, end.timeIntervalSinceNow + 0.1)))
             guard let self, !Task.isCancelled else { return }
-            var mutes = self.mutes
-            if mutes.prune() {
-                self.mutes = mutes
-                self.cache.mutes = mutes
-                self.scheduleSave()
-                self.sharePushMutes()
-            }
+            self.pruneExpiredMutes()
             self.scheduleMuteEnd()
         }
     }
@@ -1250,4 +1301,6 @@ final class RowSlot {
     fileprivate(set) var isOpen = false
     /// The chat is being read (`UnreadStore.readingKey`): its row shows no badge.
     fileprivate(set) var isReading = false
+    /// The chat or Bot is muted: muting another row never invalidates this one.
+    fileprivate(set) var isMuted = false
 }

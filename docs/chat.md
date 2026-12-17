@@ -974,8 +974,12 @@ what a chat shows: each point says what it does instead of the work it once did 
    it loads again from Hermes when it's opened. A chat never goes while it's open, shown, the last
    one shown, or has anything under way (`ConversationModel.canEvictFromCache`): a Talk call in
    it, a turn running or finishing, an approval or a question waiting, queued or held messages, a half-written draft
-   or attachments, a running process, or an Inspector window of its own. Bots' chats waiting for
-   their first message stay too.
+   or attachments, unsaved file edits in its Inspector, a running process, or an Inspector window of its own. Bots' chats waiting for
+   their first message stay too. A Bot's other chats (`BotRoster`) keep a dozen of their own by
+   the same rule, the open one always among them. A chat read in the background to keep it
+   current (`docs/notifications.md` §2) doesn't count as opened: a loaded chat keeps its place,
+   and one loaded for the read is the first to go. A chat that goes closes its Inspector's pages,
+   watches and connections with it ([inspector.md](inspector.md) §3.2).
 6. **Typing redraws the composer, not the chat.** Nothing outside the composer reads the draft
    while you type: the Bot's cards close on a keystroke through a watcher that exists only while
    they're open (`DraftWatcher`), and what the transcript's rows get from the chat (the Team's

@@ -823,7 +823,7 @@ struct ChatScreen: View {
                 if conversation.isOtherBotChat {
                     // Another chat's own actions first, then the Bot's (`docs/bots-groups-skills.md` §1.2b).
                     if let id = BotChats.parse(key: conversation.stableKey ?? "")?.chatID,
-                       let chat = roster.otherChats[name]?.first(where: { $0.id == id }) {
+                       let chat = roster.chats(of: name).first(where: { $0.id == id }) {
                         BotChatActions(roster: roster, botName: name, chat: chat, running: roster.chatState(name, chat).running)
                         Divider()
                     }

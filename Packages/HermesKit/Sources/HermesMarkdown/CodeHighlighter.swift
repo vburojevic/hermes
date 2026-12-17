@@ -20,7 +20,7 @@ public enum CodeHighlighter {
     }
 
     public static func tokenize(_ code: String, language: String?) -> [Token] {
-        guard let grammar = Grammar(language: language) else {
+        guard let grammar = Grammar.named(language) else {
             return code.isEmpty ? [] : [Token(.plain, code)]
         }
         if grammar.isDiff {
@@ -58,7 +58,7 @@ public enum CodeHighlighter {
         public mutating func advance(to code: String) -> (final: [Token], rest: [Token]) {
             let start = done.utf8.count
             let rest = code.utf8Slice(start, code.utf8.count)
-            guard let grammar = Grammar(language: language), !grammar.isDiff else {
+            guard let grammar = Grammar.named(language), !grammar.isDiff else {
                 // Plain and diff code are tinted line by line: every finished line is final.
                 guard let newline = rest.lastIndex(of: "\n") else { return ([], CodeHighlighter.tokenize(rest, language: language)) }
                 let finished = String(rest[...newline])
@@ -82,23 +82,25 @@ public enum CodeHighlighter {
     /// Normalised display name for a fence's info string, e.g. `"py"` → `"Python"`.
     public static func displayName(for language: String?) -> String? {
         guard let language = language?.lowercased(), !language.isEmpty else { return nil }
-        let names: [String: String] = [
-            "swift": "Swift", "py": "Python", "python": "Python", "python3": "Python",
-            "js": "JavaScript", "javascript": "JavaScript", "jsx": "JSX", "mjs": "JavaScript",
-            "ts": "TypeScript", "typescript": "TypeScript", "tsx": "TSX",
-            "sh": "Shell", "bash": "Bash", "zsh": "Zsh", "shell": "Shell", "console": "Console", "fish": "Fish",
-            "json": "JSON", "jsonc": "JSON", "yaml": "YAML", "yml": "YAML", "toml": "TOML",
-            "rs": "Rust", "rust": "Rust", "go": "Go", "golang": "Go", "rb": "Ruby", "ruby": "Ruby",
-            "java": "Java", "kt": "Kotlin", "kotlin": "Kotlin", "c": "C", "h": "C", "cpp": "C++", "c++": "C++",
-            "cs": "C#", "csharp": "C#", "objc": "Objective-C", "m": "Objective-C", "php": "PHP",
-            "sql": "SQL", "html": "HTML", "xml": "XML", "css": "CSS", "scss": "SCSS",
-            "md": "Markdown", "markdown": "Markdown", "diff": "Diff", "patch": "Diff",
-            "dockerfile": "Dockerfile", "docker": "Dockerfile", "makefile": "Makefile", "make": "Makefile",
-            "lua": "Lua", "dart": "Dart", "scala": "Scala", "r": "R", "text": "Text", "txt": "Text", "plaintext": "Text",
-            "svg": "SVG", "mermaid": "Mermaid", "math": "Math", "latex": "LaTeX", "tex": "TeX",
-        ]
-        return names[language] ?? language.capitalized
+        return displayNames[language] ?? language.capitalized
     }
+
+    /// Built once: every code block's header asks on each redraw.
+    private static let displayNames: [String: String] = [
+        "swift": "Swift", "py": "Python", "python": "Python", "python3": "Python",
+        "js": "JavaScript", "javascript": "JavaScript", "jsx": "JSX", "mjs": "JavaScript",
+        "ts": "TypeScript", "typescript": "TypeScript", "tsx": "TSX",
+        "sh": "Shell", "bash": "Bash", "zsh": "Zsh", "shell": "Shell", "console": "Console", "fish": "Fish",
+        "json": "JSON", "jsonc": "JSON", "yaml": "YAML", "yml": "YAML", "toml": "TOML",
+        "rs": "Rust", "rust": "Rust", "go": "Go", "golang": "Go", "rb": "Ruby", "ruby": "Ruby",
+        "java": "Java", "kt": "Kotlin", "kotlin": "Kotlin", "c": "C", "h": "C", "cpp": "C++", "c++": "C++",
+        "cs": "C#", "csharp": "C#", "objc": "Objective-C", "m": "Objective-C", "php": "PHP",
+        "sql": "SQL", "html": "HTML", "xml": "XML", "css": "CSS", "scss": "SCSS",
+        "md": "Markdown", "markdown": "Markdown", "diff": "Diff", "patch": "Diff",
+        "dockerfile": "Dockerfile", "docker": "Dockerfile", "makefile": "Makefile", "make": "Makefile",
+        "lua": "Lua", "dart": "Dart", "scala": "Scala", "r": "R", "text": "Text", "txt": "Text", "plaintext": "Text",
+        "svg": "SVG", "mermaid": "Mermaid", "math": "Math", "latex": "LaTeX", "tex": "TeX",
+    ]
 
     private static func tokenizeDiff(_ code: String) -> [Token] {
         var tokens: [Token] = []
@@ -136,65 +138,80 @@ private struct Grammar {
     var hashMeta = false // `#include`, `#if` …
     var atMeta = false // `@MainActor`, `@decorator`
 
-    init?(language: String?) {
-        guard let raw = language?.lowercased().split(separator: " ").first.map(String.init), !raw.isEmpty else { return nil }
-        switch raw {
-        case "swift":
-            keywords = Self.swift
-            lineComments = ["//"]; blockComment = ("/*", "*/"); stringDelimiters = ["\""]; tripleQuotedStrings = true; atMeta = true
-        case "js", "javascript", "jsx", "mjs", "cjs", "ts", "typescript", "tsx":
-            keywords = Self.javascript
-            lineComments = ["//"]; blockComment = ("/*", "*/"); stringDelimiters = ["\"", "'", "`"]; atMeta = true
-        case "py", "python", "python3":
-            keywords = Self.python
-            lineComments = ["#"]; tripleQuotedStrings = true; atMeta = true
-        case "rb", "ruby":
-            keywords = Self.ruby
-            lineComments = ["#"]
-        case "sh", "bash", "zsh", "shell", "console", "fish", "dockerfile", "docker", "makefile", "make":
-            keywords = Self.shell
-            lineComments = ["#"]; capitalizedAreTypes = false
-        case "go", "golang":
-            keywords = Self.go
-            lineComments = ["//"]; blockComment = ("/*", "*/"); stringDelimiters = ["\"", "'", "`"]
-        case "rs", "rust":
-            keywords = Self.rust
-            lineComments = ["//"]; blockComment = ("/*", "*/"); stringDelimiters = ["\""]; hashMeta = true
-        case "java", "kt", "kotlin", "scala", "dart", "cs", "csharp":
-            keywords = Self.jvm
-            lineComments = ["//"]; blockComment = ("/*", "*/"); atMeta = true; tripleQuotedStrings = true
-        case "c", "h", "cpp", "c++", "cc", "hpp", "objc", "m", "mm":
-            keywords = Self.cFamily
-            lineComments = ["//"]; blockComment = ("/*", "*/"); hashMeta = true; atMeta = true
-        case "php":
-            keywords = Self.php
-            lineComments = ["//", "#"]; blockComment = ("/*", "*/")
-        case "lua":
-            keywords = ["and", "break", "do", "else", "elseif", "end", "for", "function", "goto", "if", "in", "local", "not", "or", "repeat", "return", "then", "until", "while"]
-            lineComments = ["--"]; capitalizedAreTypes = false
-        case "sql", "psql", "mysql", "sqlite":
-            keywords = Self.sql
-            lineComments = ["--"]; blockComment = ("/*", "*/"); stringDelimiters = ["'"]; capitalizedAreTypes = false; caseInsensitiveKeywords = true
-        case "json", "jsonc", "json5":
-            keywords = []
-            lineComments = ["//"]; blockComment = ("/*", "*/"); stringDelimiters = ["\""]; capitalizedAreTypes = false; jsonKeys = true
-        case "yaml", "yml", "toml", "ini", "conf", "env", "dotenv", "r":
-            keywords = []
-            lineComments = ["#"]; capitalizedAreTypes = false
-        case "css", "scss", "less":
-            keywords = ["important", "media", "import", "from", "to"]
-            blockComment = ("/*", "*/"); capitalizedAreTypes = false
-        case "html", "xml", "svg", "plist":
-            keywords = []
-            blockComment = ("<!--", "-->"); capitalizedAreTypes = false
-        case "diff", "patch":
-            keywords = []
-            isDiff = true
-        default:
-            return nil
-        }
+    init(keywords: Set<String>, _ configure: (inout Grammar) -> Void = { _ in }) {
+        self.keywords = keywords
+        configure(&self)
     }
 
+    /// The grammar for a fence's info string (its first word, any case), or nil for a language
+    /// it doesn't tint. Looked up in a table built once: a streaming block asks on every redraw.
+    static func named(_ language: String?) -> Grammar? {
+        guard let language, !language.isEmpty else { return nil }
+        if let grammar = byName[language] { return grammar }
+        guard let raw = language.lowercased().split(separator: " ").first.map(String.init) else { return nil }
+        return byName[raw]
+    }
+
+    private static let byName: [String: Grammar] = {
+        var table: [String: Grammar] = [:]
+        func add(_ names: [String], _ grammar: Grammar) {
+            for name in names { table[name] = grammar }
+        }
+        add(["swift"], Grammar(keywords: swift) {
+            $0.lineComments = ["//"]; $0.blockComment = ("/*", "*/"); $0.stringDelimiters = ["\""]; $0.tripleQuotedStrings = true; $0.atMeta = true
+        })
+        add(["js", "javascript", "jsx", "mjs", "cjs", "ts", "typescript", "tsx"], Grammar(keywords: javascript) {
+            $0.lineComments = ["//"]; $0.blockComment = ("/*", "*/"); $0.stringDelimiters = ["\"", "'", "`"]; $0.atMeta = true
+        })
+        add(["py", "python", "python3"], Grammar(keywords: python) {
+            $0.lineComments = ["#"]; $0.tripleQuotedStrings = true; $0.atMeta = true
+        })
+        add(["rb", "ruby"], Grammar(keywords: ruby) {
+            $0.lineComments = ["#"]
+        })
+        add(["sh", "bash", "zsh", "shell", "console", "fish", "dockerfile", "docker", "makefile", "make"], Grammar(keywords: shell) {
+            $0.lineComments = ["#"]; $0.capitalizedAreTypes = false
+        })
+        add(["go", "golang"], Grammar(keywords: go) {
+            $0.lineComments = ["//"]; $0.blockComment = ("/*", "*/"); $0.stringDelimiters = ["\"", "'", "`"]
+        })
+        add(["rs", "rust"], Grammar(keywords: rust) {
+            $0.lineComments = ["//"]; $0.blockComment = ("/*", "*/"); $0.stringDelimiters = ["\""]; $0.hashMeta = true
+        })
+        add(["java", "kt", "kotlin", "scala", "dart", "cs", "csharp"], Grammar(keywords: jvm) {
+            $0.lineComments = ["//"]; $0.blockComment = ("/*", "*/"); $0.atMeta = true; $0.tripleQuotedStrings = true
+        })
+        add(["c", "h", "cpp", "c++", "cc", "hpp", "objc", "m", "mm"], Grammar(keywords: cFamily) {
+            $0.lineComments = ["//"]; $0.blockComment = ("/*", "*/"); $0.hashMeta = true; $0.atMeta = true
+        })
+        add(["php"], Grammar(keywords: php) {
+            $0.lineComments = ["//", "#"]; $0.blockComment = ("/*", "*/")
+        })
+        add(["lua"], Grammar(keywords: lua) {
+            $0.lineComments = ["--"]; $0.capitalizedAreTypes = false
+        })
+        add(["sql", "psql", "mysql", "sqlite"], Grammar(keywords: sql) {
+            $0.lineComments = ["--"]; $0.blockComment = ("/*", "*/"); $0.stringDelimiters = ["'"]; $0.capitalizedAreTypes = false; $0.caseInsensitiveKeywords = true
+        })
+        add(["json", "jsonc", "json5"], Grammar(keywords: []) {
+            $0.lineComments = ["//"]; $0.blockComment = ("/*", "*/"); $0.stringDelimiters = ["\""]; $0.capitalizedAreTypes = false; $0.jsonKeys = true
+        })
+        add(["yaml", "yml", "toml", "ini", "conf", "env", "dotenv", "r"], Grammar(keywords: []) {
+            $0.lineComments = ["#"]; $0.capitalizedAreTypes = false
+        })
+        add(["css", "scss", "less"], Grammar(keywords: ["important", "media", "import", "from", "to"]) {
+            $0.blockComment = ("/*", "*/"); $0.capitalizedAreTypes = false
+        })
+        add(["html", "xml", "svg", "plist"], Grammar(keywords: []) {
+            $0.blockComment = ("<!--", "-->"); $0.capitalizedAreTypes = false
+        })
+        add(["diff", "patch"], Grammar(keywords: []) {
+            $0.isDiff = true
+        })
+        return table
+    }()
+
+    static let lua: Set<String> = ["and", "break", "do", "else", "elseif", "end", "for", "function", "goto", "if", "in", "local", "not", "or", "repeat", "return", "then", "until", "while"]
     static let swift: Set<String> = ["actor", "any", "as", "associatedtype", "async", "await", "break", "case", "catch", "class", "continue", "default", "defer", "deinit", "do", "else", "enum", "extension", "fallthrough", "fileprivate", "final", "for", "func", "guard", "if", "import", "in", "init", "inout", "internal", "is", "let", "mutating", "nonisolated", "open", "operator", "override", "private", "protocol", "public", "repeat", "rethrows", "return", "some", "static", "struct", "subscript", "switch", "throw", "throws", "try", "typealias", "var", "where", "while", "consume", "borrowing", "consuming", "sending", "package", "macro", "weak", "unowned", "lazy", "get", "set", "willSet", "didSet"]
     static let javascript: Set<String> = ["as", "async", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "finally", "for", "from", "function", "get", "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "of", "private", "protected", "public", "readonly", "return", "set", "static", "switch", "throw", "try", "type", "typeof", "var", "void", "while", "with", "yield", "declare", "namespace", "keyof", "satisfies"]
     static let python: Set<String> = ["and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "match", "case", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield"]

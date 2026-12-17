@@ -2,8 +2,9 @@ import HermesKit
 import SwiftUI
 
 /// One board from Hermes Desktop as a reply shows it (`docs/chat.md` §3): its blocks, the version
-/// shown, what it keeps between visits, and the way a tap reaches the chat. One per board in this
-/// run of the app, so scrolling back keeps its tab, folds and ticks.
+/// shown, what it keeps between visits, and the way a tap reaches the chat. One per board, kept
+/// while shown and for the last boards shown (`BoardSessions`), so scrolling back keeps its tab,
+/// folds and ticks.
 @Observable
 final class GenuiBoardSession {
     let id: String
@@ -177,13 +178,31 @@ enum BoardOutcome {
 }
 
 /// Boards read this run of the app, so scrolling back to one shows it at once. A board changes
-/// in Desktop, so one read more than a minute ago is read again, shown as it was meanwhile.
+/// in Desktop, so one read more than a minute ago is read again, shown as it was meanwhile. The
+/// last 32 shown are kept; one let go of that a card still shows stays reachable until that card
+/// lets go of it too, so a board on screen never loses what the person entered.
 enum BoardSessions {
-    private static var kept: [BoardTexts.Key: (session: GenuiBoardSession, at: Date)] = [:]
+    private static var kept = RecentCache<BoardTexts.Key, (session: GenuiBoardSession, at: Date)>(capacity: 32)
+    /// Every session a card may still hold, weakly.
+    private static var shown: [BoardTexts.Key: Weak] = [:]
     private static let freshFor: TimeInterval = 60
 
+    private struct Weak {
+        weak var session: GenuiBoardSession?
+    }
+
     static func session(_ id: String, client: BackendClient, profile: String?) -> GenuiBoardSession? {
-        kept[BoardTexts.Key(id: id, client: ObjectIdentifier(client), profile: profile)]?.session
+        session(for: BoardTexts.Key(id: id, client: ObjectIdentifier(client), profile: profile))
+    }
+
+    private static func session(for key: BoardTexts.Key) -> GenuiBoardSession? {
+        kept.value(for: key)?.session ?? shown[key]?.session
+    }
+
+    private static func keep(_ session: GenuiBoardSession, for key: BoardTexts.Key) {
+        kept.insert((session, Date()), for: key)
+        shown = shown.filter { $0.value.session != nil }
+        shown[key] = Weak(session: session)
     }
 
     /// Reads the board to draw it; its text when it can't be drawn (an older plugin without the
@@ -191,29 +210,30 @@ enum BoardSessions {
     /// text can't be read.
     static func load(_ id: String, client: BackendClient, profile: String?) async -> BoardOutcome {
         let key = BoardTexts.Key(id: id, client: ObjectIdentifier(client), profile: profile)
-        if let entry = kept[key], Date().timeIntervalSince(entry.at) < freshFor { return .board(entry.session) }
+        if let entry = kept.value(for: key), Date().timeIntervalSince(entry.at) < freshFor { return .board(entry.session) }
         do {
             if let document = try await client.genuiBoard(id: id, profile: profile) {
                 async let versions = try? client.genuiBoardVersions(id: id, profile: profile)
                 async let state = try? client.genuiBoardState(id: id, profile: profile)
                 let markdown = await BoardTexts.load(id, client: client, profile: profile)
                 let (shownVersions, shownState) = await (versions ?? [], state)
-                if let session = kept[key]?.session {
+                if let session = session(for: key) {
                     session.refresh(document: document, versions: shownVersions, state: shownState, markdown: markdown)
-                    kept[key] = (session, Date())
+                    keep(session, for: key)
                     return .board(session)
                 }
                 let session = GenuiBoardSession(id: id, profile: profile, client: client, document: document,
                                                 versions: shownVersions, state: shownState, markdown: markdown)
-                kept[key] = (session, Date())
+                keep(session, for: key)
                 return .board(session)
             }
         } catch {
             if GenuiBoard.unavailable(error) == .gone {
-                kept[key] = nil
+                kept.removeValue(for: key)
+                shown[key] = nil
                 return .none
             }
-            if let session = kept[key]?.session { return .board(session) }
+            if let session = session(for: key) { return .board(session) }
         }
         if let markdown = await BoardTexts.load(id, client: client, profile: profile) { return .text(markdown) }
         return .none

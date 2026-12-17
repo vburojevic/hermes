@@ -150,10 +150,20 @@ struct ManagerApp {
             "onepassword": ("1Password", "com.1password.1password"),
             "bitwarden": ("Bitwarden", "com.bitwarden.desktop"),
         ]
-        guard let (name, bundleID) = ids[source],
-              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
+        guard let (name, bundleID) = ids[source], let url = Self.location(of: bundleID) else { return nil }
         self.name = name
         self.url = url
+    }
+
+    /// Where each manager is installed, or that it isn't, asked of Launch Services once per run:
+    /// the sheet is drawn again on every change and the lookup reads the system's app database.
+    private static var locations: [String: URL?] = [:]
+
+    private static func location(of bundleID: String) -> URL? {
+        if let known = locations[bundleID] { return known }
+        let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        locations[bundleID] = url
+        return url
     }
 
     func open() {

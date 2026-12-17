@@ -242,13 +242,32 @@ nonisolated struct InlineFlowLayout: Layout {
     var wordGap: CGFloat = 4
     var lineGap: CGFloat = 4
 
-    private struct Placement {
+    struct Placement {
         var index: Int
         var size: CGSize
         var origin: CGPoint
     }
 
-    private func arrange(width maxWidth: CGFloat, subviews: Subviews) -> (placements: [Placement], size: CGSize) {
+    /// One arrangement: where each item goes, the size it all takes, and whether an item too wide
+    /// for the line was measured again at the line's width.
+    struct Arrangement {
+        var placements: [Placement]
+        var size: CGSize
+        var refitted: Bool
+    }
+
+    /// The arrangements `sizeThatFits` made, by the width they were made for, so placing the items
+    /// doesn't measure each one again.
+    typealias Cache = LayoutMemo<CGFloat, Arrangement>
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache.removeAll()
+    }
+
+    private func arrange(width maxWidth: CGFloat, subviews: Subviews) -> Arrangement {
+        var refitted = false
         var placements: [Placement] = []
         var line: [(Int, CGSize)] = []
         var x: CGFloat = 0
@@ -277,6 +296,7 @@ nonisolated struct InlineFlowLayout: Layout {
             }
             var size = subview.sizeThatFits(.unspecified)
             if size.width > maxWidth {
+                refitted = true
                 size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
                 size.width = min(size.width, maxWidth)
             }
@@ -287,20 +307,33 @@ nonisolated struct InlineFlowLayout: Layout {
             x += size.width + wordGap
         }
         if !line.isEmpty { finishLine() }
-        return (placements, CGSize(width: max(0, widest), height: max(0, y - lineGap)))
+        return Arrangement(placements: placements, size: CGSize(width: max(0, widest), height: max(0, y - lineGap)),
+                           refitted: refitted)
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        arrange(width: proposal.width ?? .infinity, subviews: subviews).size
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let width = proposal.width ?? .infinity
+        return cache.keep(arrange(width: width, subviews: subviews), for: width).size
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let arranged = arrange(width: bounds.width, subviews: subviews)
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let arranged = cache.kept { width, arranged in Self.arranges(arranged, madeAt: width, alikeAt: bounds.width) }
+            ?? arrange(width: bounds.width, subviews: subviews)
         for placement in arranged.placements {
             subviews[placement.index].place(
                 at: CGPoint(x: bounds.minX + placement.origin.x, y: bounds.minY + placement.origin.y),
                 proposal: ProposedViewSize(placement.size)
             )
         }
+    }
+
+    /// Whether `arranged`, made at `width`, is what arranging at `bounds` makes. Items are placed at
+    /// the bounds, the size `sizeThatFits` answered rounded to the screen's pixels, so at least as
+    /// wide as its widest line and no wider than it was made for: every line still fits and every
+    /// break still falls where it did. An item measured again at the line's width would be
+    /// measured again at the new one, so only the same width counts then.
+    private static func arranges(_ arranged: Arrangement, madeAt width: CGFloat, alikeAt bounds: CGFloat) -> Bool {
+        if width == bounds { return true }
+        return !arranged.refitted && bounds >= arranged.size.width && bounds <= width
     }
 }

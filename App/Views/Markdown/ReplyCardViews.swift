@@ -24,7 +24,8 @@ struct ReplyCardView: View {
 // MARK: - Files
 
 /// What the gateway said about a file a reply sends, kept for the app's run so a card scrolled
-/// back into view doesn't ask again.
+/// back into view doesn't ask again. Only the most recent files are kept; a card that's on screen
+/// holds its own state, so one let go of here is only asked again when it comes back.
 private enum ReplyFileState: Equatable {
     case loading
     /// There, with its size when the server gave one.
@@ -34,7 +35,7 @@ private enum ReplyFileState: Equatable {
     /// No backend to read it through.
     case needsBotMode
 
-    static var known: [String: ReplyFileState] = [:]
+    static var known = RecentCache<String, ReplyFileState>(capacity: 256)
 }
 
 /// A file Hermes sent: a video card when it plays here, a file card otherwise. Its size is asked
@@ -61,7 +62,7 @@ private struct ReplyAttachment: View {
     }
 
     private func load() async {
-        if let known = ReplyFileState.known[path] {
+        if let known = ReplyFileState.known.value(for: path) {
             state = known
             return
         }
@@ -85,7 +86,7 @@ private struct ReplyAttachment: View {
             state = .ready(bytes: nil)
             return
         }
-        ReplyFileState.known[path] = next
+        ReplyFileState.known.insert(next, for: path)
         state = next
     }
 }
@@ -228,9 +229,10 @@ private struct ReplyFileCard: View {
 
 // MARK: - Videos
 
-/// The first frame and length of a video a reply sends, kept for the app's run.
+/// The first frame and length of a video a reply sends, kept for the app's run. A poster is up
+/// to 960 points a side, so only the most recent ones are kept; a card on screen holds its own.
 private enum ReplyVideoPosters {
-    static var known: [String: (poster: CGImage?, seconds: Double?)] = [:]
+    static var known = RecentCache<String, (poster: CGImage?, seconds: Double?)>(capacity: 16)
 }
 
 /// A video Hermes sent (Elyx `replyVideoCard`): its first frame with a play button that opens
@@ -295,7 +297,7 @@ private struct ReplyVideoCard: View {
     }
 
     private func loadPoster() async {
-        if let known = ReplyVideoPosters.known[path] {
+        if let known = ReplyVideoPosters.known.value(for: path) {
             poster = known.poster
             seconds = known.seconds
             return
@@ -311,7 +313,7 @@ private struct ReplyVideoCard: View {
         }
         loader.cancelAll()
         guard !Task.isCancelled else { return }
-        ReplyVideoPosters.known[path] = first
+        ReplyVideoPosters.known.insert(first, for: path)
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
             poster = first.poster
             seconds = first.seconds

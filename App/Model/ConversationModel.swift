@@ -101,6 +101,12 @@ final class ConversationModel: Identifiable {
     /// This connection's hold on the chat's session under Hermes 1.0 (`subscription_id` from
     /// `session.resume`), which `session.detach` names.
     @ObservationIgnored private var attachedSubscriptionID: String?
+    /// Set once cache eviction drops this model, so a late `session.resume` never reattaches it.
+    @ObservationIgnored private var isEvicted = false
+    /// An in-flight `session.resume` attach: protects this model from cache eviction until the
+    /// reply's running/queued/open-request state has been applied, coalesces rapid reopens onto
+    /// the same RPC, and lets `letGoOfSession()` wait before deciding whether the chat is idle.
+    @ObservationIgnored private var inFlightAttach: (id: UUID, task: Task<Bool?, Never>)?
     /// Why the last turn didn't finish, shown under the transcript.
     private(set) var turnError: TurnFailure? {
         didSet { if turnError != oldValue { workspace?.activity.conversationChanged() } }
@@ -918,9 +924,11 @@ final class ConversationModel: Identifiable {
     }
 
     /// Lets go of this chat's live session on the gateway, so Hermes can delete the chat (it
-    /// refuses while any session holds it). Only when idle.
+    /// refuses while any session holds it). Waits for any pending attach to apply its state first,
+    /// and closes/detaches only when idle.
     func letGoOfSession() async {
-        guard !isWorking, !isFinishing, let roster = gatewayRoster, let runtime = runtimeSessionID else { return }
+        if let attach = inFlightAttach?.task { _ = await attach.value }
+        guard !isWorking, !isFinishing, !isEvicted, let roster = gatewayRoster, let runtime = runtimeSessionID else { return }
         if (try? await roster.sessionAuthority()) == true {
             if let subscription = attachedSubscriptionID {
                 _ = try? await roster.request("session.detach", SessionMutation.detachParams(
@@ -931,6 +939,18 @@ final class ConversationModel: Identifiable {
         }
         runtimeSessionID = nil
         attachedSubscriptionID = nil
+    }
+
+    /// Evicts this idle chat from cache: stops its local work and hands back its gateway attachment
+    /// so `BotRoster` can release it without race. Models with a pending `session.resume` are
+    /// protected by `cacheEligibility.hasPendingAttachment` until their reply is applied.
+    func markEvictedForCache() -> (runtime: String?, subscription: String?, profile: String?) {
+        isEvicted = true
+        let handoff = (runtimeSessionID, attachedSubscriptionID, gatewayProfile)
+        runtimeSessionID = nil
+        attachedSubscriptionID = nil
+        cancelAll()
+        return handoff
     }
 
     // MARK: - Transport
@@ -3131,17 +3151,43 @@ final class ConversationModel: Identifiable {
         watchProcesses(lookingNow: true)
     }
 
-    /// Nothing would be lost if the workspace let this chat go to keep its memory bounded
+    /// Nothing would be lost if the workspace or roster let this chat go to keep its memory bounded
     /// (`docs/chat.md` §3c): it isn't on screen, in an Inspector window or in a Talk call, no turn
-    /// runs or waits on an answer, nothing is queued or half-written, and no process of its own is
-    /// watched. It loads again from Hermes when it's opened.
+    /// runs or waits on an answer, no approval or request is open, nothing is queued or half-written
+    /// (including quotes, command pills, references, dictation or an active edit), and no process
+    /// or unsaved Inspector file edit is held. It loads again from Hermes when it's opened.
+    var cacheEligibility: ConversationCacheEviction.Eligibility {
+        ConversationCacheEviction.Eligibility(
+            isOnScreen: isOnScreen,
+            isInTalkCall: TalkCenter.shared.session?.conversation === self,
+            isWorking: isWorking,
+            isFinishing: isFinishing,
+            hasLiveTurn: liveStorage != nil,
+            hasPendingUser: pendingUser != nil,
+            hasPendingApproval: pendingApproval != nil,
+            hasWaitingApprovals: !waitingApprovals.isEmpty,
+            hasOpenRequests: !requests.isEmpty,
+            hasQueuedMessages: !queue.isEmpty,
+            hasGatewayHeld: !gatewayHeld.isEmpty,
+            hasWaitingOnGateway: waitingOnGateway > 0,
+            hasDraftText: hasDraftText,
+            hasDraftCommand: draftCommand != nil,
+            hasDraftQuotes: !replyingTo.isEmpty,
+            hasDraftReferences: !draftReferences.isEmpty,
+            isDictating: isDictating,
+            isEditingMessage: editing != nil || editingQueued != nil || stashedDraft != nil,
+            hasAttachments: !attachments.isEmpty,
+            hasFiles: !files.isEmpty,
+            hasSkills: !skills.isEmpty,
+            hasRunningProcess: processTracker.processes.contains(where: \.isRunning),
+            hasDetachedInspector: inspectorStore?.detachedTabs.isEmpty == false,
+            hasUnsavedInspectorEdits: inspectorStore?.hasUnsavedEdits == true,
+            hasPendingAttachment: inFlightAttach != nil
+        )
+    }
+
     var canEvictFromCache: Bool {
-        !isOnScreen && TalkCenter.shared.session?.conversation !== self
-            && !isWorking && !isFinishing && liveStorage == nil && pendingUser == nil
-            && pendingApproval == nil && queue.isEmpty && gatewayHeld.isEmpty && waitingOnGateway == 0
-            && !hasDraftText && attachments.isEmpty && files.isEmpty && skills.isEmpty
-            && !processTracker.processes.contains(where: \.isRunning)
-            && inspectorStore?.detachedTabs.isEmpty != false
+        cacheEligibility.canEvict
     }
 
     private func watchProcesses(lookingNow: Bool = false) {
@@ -5782,6 +5828,8 @@ final class ConversationModel: Identifiable {
     }
 
     func cancelAll() {
+        inFlightAttach?.task.cancel()
+        inFlightAttach = nil
         deliveryWatch?.cancel()
         turnTask?.cancel()
         loadTask?.cancel()
@@ -5819,8 +5867,9 @@ final class ConversationModel: Identifiable {
         outputFlush?.cancel()
         botTurnDone?.resume()
         botTurnDone = nil
-        // The chat is going: its browser is given back and closed (`docs/web.md` §6.5).
-        inspectorStore?.browserIfLoaded?.tearDown()
+        // The chat is going: its browser is given back and closed (`docs/web.md` §6.5), and its
+        // Previews, Terminal watch and Bot Screen connection go too (`docs/inspector.md` §3.2).
+        inspectorStore?.tearDown()
         // Nor does its turn excuse a slow Mac any longer (`docs/connecting-and-voice.md` §3).
         (workspace ?? roster?.workspace)?.ownTurnCutOff(self)
     }
@@ -5955,94 +6004,123 @@ extension ConversationModel {
     /// - Parameter patient: for a send, waits as long as an open socket does for a frozen backend
     ///   (`BotRoster.patientTimeout`): the person's message goes when Hermes wakes, not into an error.
     fileprivate func attachGatewayChat(patient: Bool = false) async -> Bool? {
-        guard let roster = gatewayRoster, let stored = sessionID else { return nil }
-        var params: [String: JSONValue] = ["session_id": .string(stored), "omit_messages": .bool(true)]
-        if let profile = gatewayProfile { params["profile"] = .string(profile) }
+        if let existing = inFlightAttach?.task { return await existing.value }
+        guard !isEvicted, let roster = gatewayRoster, let stored = sessionID else { return nil }
+        let isOther = isOtherBotChat
+        let key = stableKey
+        let profile = gatewayProfile
         let isBotChat = isBotChat
-        do {
-            let snapshot = try await roster.request(timeout: patient ? BotRoster.patientTimeout : .seconds(45)) { authority in
-                var params = params
-                // As the app's own platform (`desktop`, or `gui` under Hermes 1.0's authority), so
-                // Hermes can open and use the Inspector. The stored row keeps its own source; Bot
-                // chats keep theirs.
-                if !isBotChat { params["source"] = .string(SessionWire.chatSource(sessionAuthority: authority)) }
-                return SessionCall(method: "session.resume", params: params)
-            }
-            guard let runtime = snapshot["session_id"]?.stringValue else { return nil }
-            // What `session.detach` names when this chat lets go of its session (Hermes 1.0).
-            attachedSubscriptionID = snapshot["subscription_id"]?.stringValue
-            if runtime != runtimeSessionID {
-                replayCursor = ReplayCursor()
-                // The session runs on the model Hermes reports: it's set again only if the chat's differs.
-                appliedRunSettings = Self.reportedModel(snapshot["info"]).map { RunSettings(model: $0, effort: nil) }
-            }
-            runtimeSessionID = runtime
-            if !isBotChat { roster.attach(self) }
-            // A model picked for this chat on another device is the one its next message uses.
-            sessionReported(snapshot["info"])
-            // Attached on this socket now: the app's browser registers on it too (`docs/web.md` §6.2).
-            inspectorIfLoaded?.browserIfLoaded?.chatReattached(runtime: runtime)
-            if let info = LiveWorkspace(info: snapshot["info"]) { liveWorkspace = info }
-            // Helpers that ran on while nobody watched (`subagent.list`).
-            if !isBotChat { Task { await helpers.reconcile() } }
-            let running = snapshot["running"]?.boolValue ?? false
-            // Only the time Hermes reports: without one, a lost send counts as taken (`LostPrompt`).
-            attachedTurnStartedAt = running ? HermesDate.fromEpoch(snapshot["turn_started_at"]?.doubleValue) : nil
-            let inflight = running ? InflightTurn(snapshot: snapshot) : nil
-            if running, live == nil {
-                // Stored partway (Hermes stores as it goes): the stored part is this turn's when
-                // its message is, and carries on live.
-                let startedAt = LiveTurn.joinedStart(reported: inflight?.startedAt ?? attachedTurnStartedAt, items: items)
-                beginRemoteTurn(startedAt: startedAt, continuingStored: inflight?.isStored(in: items) ?? true)
-            } else if !running, live == nil {
-                recoverStoredMidTurn()
-            }
-            if let inflight { adopt(inflight) }
-            if running {
-                executionFence.resumed(snapshot["execution_generation"]?.truncatedIntValue, turn: live?.turn.id)
-            }
-            // What Hermes holds for the next turn: the tray keeps this device's whole messages.
-            let head = GatewayQueue.queuedPrompt(in: snapshot).map { $0.isEmpty ? String(localized: "Photo") : $0 }
-            let heldNone = gatewayHeld.isEmpty
-            let dropped = gatewayHeld.attached(head: head)
-            if let head, heldNone {
-                captionsByText[head] = .fromQueue
-                expectedFromGateway.append((head, .fromQueue))
-            } else if head == nil, !heldNone {
-                expectedFromGateway.removeAll { $0.caption == .fromQueue }
-            }
-            if let dropped { giveBackDropped(dropped) }
-            if let pending = snapshot["pending_connection"], let connection = HermesRequest.connection(from: pending) {
-                receive(connection)
-            }
-            // Cards answered on another device, or past their deadline, while this one was away.
-            if let open = RequestSync.openIDs(snapshot["open_requests"]) { takeDownEndedRequests(open: open) }
-            // Hermes Agent 0.23 lists its session prompts apart (`prompts`), never in `open_requests`.
-            if snapshot["prompts"] != nil {
-                let listed = sessionPrompts.list(snapshot["prompts"])
-                for id in listed.ended { takeDownSessionPrompt(id, ending: .answeredElsewhere) }
-                for card in listed.cards { raise(card) }
-            }
-            if case .array(let requests)? = snapshot["open_requests"] {
-                settleAnswers(open: requests.compactMap { $0["id"]?.stringValue }, roster: roster)
-                for request in requests {
-                    guard let id = request["id"]?.stringValue, let method = request["method"]?.stringValue else { continue }
-                    // Answered here already (it goes again above): no card to answer twice.
-                    guard !answers.holds(id) else { continue }
-                    let serverRequest = GatewayServerRequest(id: id, method: method, params: request["params"] ?? .object([:]))
-                    if let approval = GatewayTurnDecoder.approval(from: serverRequest) {
-                        receive(approval)
-                    } else if let other = HermesRequest.parse(serverRequest) {
-                        receive(other)
+        let token = UUID()
+        let task = Task<Bool?, Never> { [weak self] in
+            guard let self else { return nil }
+            defer {
+                if self.inFlightAttach?.id == token { self.inFlightAttach = nil }
+                if !self.isEvicted {
+                    if isOther {
+                        roster.recheckChatCacheCapacity()
+                    } else if !isBotChat {
+                        self.workspace?.recheckChatCacheCapacity()
                     }
                 }
             }
-            // The stored chat started processes: how they are now (an old chat's say "Ended").
-            if needsProcessList { Task { await refreshProcesses() } }
-            return running
-        } catch {
-            return nil
+            if isOther, let key {
+                await roster.waitForEvictionRelease(for: key)
+                guard !self.isEvicted, !Task.isCancelled else { return nil }
+            }
+            var params: [String: JSONValue] = ["session_id": .string(stored), "omit_messages": .bool(true)]
+            if let profile { params["profile"] = .string(profile) }
+            let timeout: Duration = patient ? BotRoster.patientTimeout : .seconds(45)
+            // One return (`Result.awaiting`), avoiding the Swift -O miscompile (`swiftlang/swift#92698`).
+            let resume = await Result.awaiting {
+                try await roster.request(timeout: timeout) { authority in
+                    var params = params
+                    // As the app's own platform (`desktop`, or `gui` under Hermes 1.0's authority), so
+                    // Hermes can open and use the Inspector. The stored row keeps its own source; Bot
+                    // chats keep theirs.
+                    if !isBotChat { params["source"] = .string(SessionWire.chatSource(sessionAuthority: authority)) }
+                    return SessionCall(method: "session.resume", params: params)
+                }
+            }
+            if case .success(let snapshot) = resume {
+                guard !self.isEvicted, !Task.isCancelled else { return nil }
+                guard let runtime = snapshot["session_id"]?.stringValue else { return nil }
+                // What `session.detach` names when this chat lets go of its session (Hermes 1.0).
+                self.attachedSubscriptionID = snapshot["subscription_id"]?.stringValue
+                if runtime != self.runtimeSessionID {
+                    self.replayCursor = ReplayCursor()
+                    // The session runs on the model Hermes reports: it's set again only if the chat's differs.
+                    self.appliedRunSettings = Self.reportedModel(snapshot["info"]).map { RunSettings(model: $0, effort: nil) }
+                }
+                self.runtimeSessionID = runtime
+                if !isBotChat { roster.attach(self) }
+                // A model picked for this chat on another device is the one its next message uses.
+                self.sessionReported(snapshot["info"])
+                // Attached on this socket now: the app's browser registers on it too (`docs/web.md` §6.2).
+                self.inspectorIfLoaded?.browserIfLoaded?.chatReattached(runtime: runtime)
+                if let info = LiveWorkspace(info: snapshot["info"]) { self.liveWorkspace = info }
+                // Helpers that ran on while nobody watched (`subagent.list`).
+                if !isBotChat { Task { await self.helpers.reconcile() } }
+                let running = snapshot["running"]?.boolValue ?? false
+                // Only the time Hermes reports: without one, a lost send counts as taken (`LostPrompt`).
+                self.attachedTurnStartedAt = running ? HermesDate.fromEpoch(snapshot["turn_started_at"]?.doubleValue) : nil
+                let inflight = running ? InflightTurn(snapshot: snapshot) : nil
+                if running, self.live == nil {
+                    // Stored partway (Hermes stores as it goes): the stored part is this turn's when
+                    // its message is, and carries on live.
+                    let startedAt = LiveTurn.joinedStart(reported: inflight?.startedAt ?? self.attachedTurnStartedAt, items: self.items)
+                    self.beginRemoteTurn(startedAt: startedAt, continuingStored: inflight?.isStored(in: self.items) ?? true)
+                } else if !running, self.live == nil {
+                    self.recoverStoredMidTurn()
+                }
+                if let inflight { self.adopt(inflight) }
+                if running {
+                    self.executionFence.resumed(snapshot["execution_generation"]?.truncatedIntValue, turn: self.live?.turn.id)
+                }
+                // What Hermes holds for the next turn: the tray keeps this device's whole messages.
+                let head = GatewayQueue.queuedPrompt(in: snapshot).map { $0.isEmpty ? String(localized: "Photo") : $0 }
+                let heldNone = self.gatewayHeld.isEmpty
+                let dropped = self.gatewayHeld.attached(head: head)
+                if let head, heldNone {
+                    self.captionsByText[head] = .fromQueue
+                    self.expectedFromGateway.append((head, .fromQueue))
+                } else if head == nil, !heldNone {
+                    self.expectedFromGateway.removeAll { $0.caption == .fromQueue }
+                }
+                if let dropped { self.giveBackDropped(dropped) }
+                if let pending = snapshot["pending_connection"], let connection = HermesRequest.connection(from: pending) {
+                    self.receive(connection)
+                }
+                // Cards answered on another device, or past their deadline, while this one was away.
+                if let open = RequestSync.openIDs(snapshot["open_requests"]) { self.takeDownEndedRequests(open: open) }
+                // Hermes Agent 0.23 lists its session prompts apart (`prompts`), never in `open_requests`.
+                if snapshot["prompts"] != nil {
+                    let listed = self.sessionPrompts.list(snapshot["prompts"])
+                    for id in listed.ended { self.takeDownSessionPrompt(id, ending: .answeredElsewhere) }
+                    for card in listed.cards { self.raise(card) }
+                }
+                if case .array(let requests)? = snapshot["open_requests"] {
+                    self.settleAnswers(open: requests.compactMap { $0["id"]?.stringValue }, roster: roster)
+                    for request in requests {
+                        guard let id = request["id"]?.stringValue, let method = request["method"]?.stringValue else { continue }
+                        // Answered here already (it goes again above): no card to answer twice.
+                        guard !self.answers.holds(id) else { continue }
+                        let serverRequest = GatewayServerRequest(id: id, method: method, params: request["params"] ?? .object([:]))
+                        if let approval = GatewayTurnDecoder.approval(from: serverRequest) {
+                            self.receive(approval)
+                        } else if let other = HermesRequest.parse(serverRequest) {
+                            self.receive(other)
+                        }
+                    }
+                }
+                // The stored chat started processes: how they are now (an old chat's say "Ended").
+                if self.needsProcessList { Task { await self.refreshProcesses() } }
+                return running
+            } else {
+                return nil
+            }
         }
+        inFlightAttach = (token, task)
+        return await task.value
     }
 
     /// The chat's runtime id, resuming the Bot Chat or creating it on first use.

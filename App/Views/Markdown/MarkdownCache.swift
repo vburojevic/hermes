@@ -62,10 +62,10 @@ nonisolated enum MarkdownCache {
         var stream: CodeHighlighter.Stream
         /// The tokens handed out for good, tinted.
         var text = AttributedString()
-        /// The code last asked for and what it drew, for a block that has finished arriving
-        /// but is drawn again while the rest of its reply streams.
+        /// The code last asked for and its unfinished tail, for a block that has finished arriving
+        /// or grows mid-line without copying the finished prefix.
         var code = ""
-        var drawn = AttributedString()
+        var tail = AttributedString()
     }
 
     private struct Streams: Sendable {
@@ -99,9 +99,11 @@ nonisolated enum MarkdownCache {
         return blocks
     }
 
-    /// Code still streaming, tinted with `build`: the lines tinted before are kept, only the new
-    /// ones are tokenized.
-    static func streamingHighlight(_ code: String, language: String?, build: ([CodeHighlighter.Token]) -> AttributedString) -> AttributedString {
+    /// Code still streaming, tinted with `build`: the finished prefix stays append-only and is
+    /// handed back beside the unfinished tail so mid-line tokens never copy the whole prefix.
+    static func streamingHighlightParts(
+        _ code: String, language: String?, build: ([CodeHighlighter.Token]) -> AttributedString
+    ) -> (final: AttributedString, rest: AttributedString) {
         // A block already drawn as it is now is answered as it was; otherwise the stream that has
         // the most of it finished goes on from there.
         let found: (kept: CodeStream, same: Bool) = streams.withLock { streams in
@@ -115,20 +117,19 @@ nonisolated enum MarkdownCache {
                 .max { streams.code[$0].stream.finishedLength < streams.code[$1].stream.finishedLength }
             return (best.map { streams.code.remove(at: $0) } ?? CodeStream(stream: CodeHighlighter.Stream(language: language)), false)
         }
-        guard !found.same else { return found.kept.drawn }
+        guard !found.same else { return (found.kept.text, found.kept.tail) }
         var kept = found.kept
         let (final, rest) = kept.stream.advance(to: code)
         if !final.isEmpty { kept.text.append(build(final)) }
-        var result = kept.text
-        result.append(build(rest))
+        let tail = rest.isEmpty ? AttributedString() : build(rest)
         kept.code = code
-        kept.drawn = result
+        kept.tail = tail
         let done = kept
         streams.withLock { streams in
             streams.code.insert(done, at: 0)
             streams.code = Array(streams.code.prefix(codeKept))
         }
-        return result
+        return (done.text, done.tail)
     }
 
     // MARK: Finished text

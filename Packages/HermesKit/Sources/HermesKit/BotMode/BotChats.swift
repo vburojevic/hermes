@@ -80,6 +80,27 @@ public enum BotChats {
         return (bot, id)
     }
 
+    /// One Bot's share of a value kept by chat key (its chats' read marks), for that Bot's own box:
+    /// its row follows its chats and no other Bot's (`docs/inbox.md` §2).
+    public static func share<Value>(of bot: String, in values: [String: Value]) -> [String: Value] {
+        values.filter { parse(key: $0.key)?.bot == bot }
+    }
+
+    /// The Bots with a chat whose value differs between `old` and `new`: only their boxes are told.
+    public static func bots<Value: Equatable>(movedBetween old: [String: Value], and new: [String: Value]) -> Set<String> {
+        var bots: Set<String> = []
+        for key in Set(old.keys).union(new.keys) where old[key] != new[key] {
+            if let bot = parse(key: key)?.bot { bots.insert(bot) }
+        }
+        return bots
+    }
+
+    /// `key`, the chat on screen, when it is one of `bot`'s stored chats; otherwise nil.
+    public static func openKey(_ key: String?, of bot: String) -> String? {
+        guard let key, parse(key: key)?.bot == bot else { return nil }
+        return key
+    }
+
     /// How many chat rows an open Bot shows before Show N More.
     public static let openLimit = 5
     /// How many other chats the title menu lists before All Chats.

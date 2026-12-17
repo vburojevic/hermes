@@ -39,23 +39,23 @@ struct InlineWidgetSlot: View {
     let json: JSONValue
 
     @Environment(\.widgetHost) private var host
-    @State private var initial: WidgetReader.Result
-
-    init(json: JSONValue) {
-        self.json = json
-        _initial = State(initialValue: WidgetReader.read(json))
-    }
+    @State private var fallback: WidgetReader.Result?
 
     var body: some View {
         let id = json["id"]?.stringValue
-        let current = id.flatMap { host?.store.result($0) }.flatMap { $0.rev >= initial.rev ? $0 : nil } ?? initial
+        let jsonRev = json["rev"]?.intValue ?? 1
+        let stored = id.flatMap { host?.store.result($0) }.flatMap { $0.rev >= jsonRev ? $0 : nil }
+        let current = stored ?? fallback ?? WidgetReader.read(json)
         Group {
             switch current {
             case .ready(let payload): WidgetCard(payload: payload)
             case .fallback(let fallback): WidgetFallbackView(fallback: fallback)
             }
         }
-        .task(id: id) { host?.store.ingest(json, fromText: true) }
+        .task(id: id) {
+            if host?.store == nil, fallback == nil { fallback = WidgetReader.read(json) }
+            host?.store.ingest(json, fromText: true)
+        }
     }
 }
 
@@ -1132,16 +1132,33 @@ private struct WidgetAuthAlert: ViewModifier {
 }
 
 /// A private widget is blurred while the app isn't in front, so the app switcher's picture of it
-/// shows nothing (contract §9).
+/// shows nothing (contract §9). Non-private widgets skip `.blur` and `scenePhase` observation;
+/// private widgets keep a single stable branch across phase changes so in-progress edits survive.
 struct PrivateWidgetCover: ViewModifier {
     let isPrivate: Bool
+    let radius: CGFloat
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if isPrivate {
+            content.modifier(ActivePrivateWidgetCover(radius: radius))
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+#if os(iOS)
+private struct ActivePrivateWidgetCover: ViewModifier {
     let radius: CGFloat
 
     @Environment(\.scenePhase) private var phase
 
     func body(content: Content) -> some View {
-        #if os(iOS)
-        let covered = isPrivate && phase != .active
+        let covered = phase != .active
         content
             .blur(radius: covered ? 24 : 0, opaque: false)
             .overlay {
@@ -1155,8 +1172,6 @@ struct PrivateWidgetCover: ViewModifier {
                         }
                 }
             }
-        #else
-        content
-        #endif
     }
 }
+#endif

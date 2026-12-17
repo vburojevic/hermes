@@ -32,7 +32,7 @@ struct BotRosterSections: View {
             ForEach(groups, id: \.section.foldKey) { group in
                 section(group, filter: filter)
             }
-            if filter != .all, visible.isEmpty, rooms.isEmpty, roster.state.isOnline {
+            if filter != .all, visible.isEmpty, rooms.isEmpty, roster.isOnline {
                 filteredEmpty(filter)
             }
             if filter == .all {
@@ -104,91 +104,12 @@ struct BotRosterSections: View {
     }
 
     private func botRow(_ bot: BotProfile) -> some View {
-        let item = SidebarItem.bot(bot.name)
-        let key = UnreadStore.botKey(bot.name)
-        let isSelected = workspace.selected.isSelected(item)
-        let isUnread = workspace.unread.badge(for: key).isUnread
-        let muted = workspace.unread.isMuted(key)
-        return Group {
-            if workspace.botInboxFilter == .needsYou {
-                // Under Needs You a row opens what the Bot is asking (`docs/inbox.md` §5a).
-                InboxRequestRow(key: key, conversation: roster.botConversations[bot.name], workspace: workspace,
-                                asker: bot.title, isSelected: isSelected, openChat: { workspace.pick(item) }) {
-                    BotInboxRow(roster: roster, bot: bot, workspace: workspace)
-                }
-            } else {
-                SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight) {
-                    workspace.pick(item)
-                } label: {
-                    BotInboxRow(roster: roster, bot: bot, workspace: workspace)
-                }
-            }
-        }
-        .contextMenu { BotActions(roster: roster, bot: bot, onError: { actionError = $0 }) }
-        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            Button(isUnread ? "Read" : "Unread", systemImage: isUnread ? "envelope.open" : "envelope.badge") { toggleRead(key, isUnread: isUnread) }
-                .tint(Theme.swipeAction)
-            Button(bot.meta.isPinned ? "Unpin" : "Pin", systemImage: bot.meta.isPinned ? "pin.slash" : "pin") { togglePin(bot) }
-                .tint(Theme.swipeActionQuiet)
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button(muted ? "Unmute" : "Mute", systemImage: muted ? "bell" : "bell.slash") { toggleMute(key, muted: muted) }
-                .tint(Theme.swipeActionQuiet)
-        }
-        .accessibilityAction(named: isUnread ? Text("Mark as Read") : Text("Mark as Unread")) { toggleRead(key, isUnread: isUnread) }
-        .accessibilityAction(named: bot.meta.isPinned ? Text("Unpin") : Text("Pin")) { togglePin(bot) }
-        .accessibilityAction(named: muted ? Text("Unmute") : Text("Mute")) { toggleMute(key, muted: muted) }
-        #if os(macOS)
-        // Right Arrow opens a Bot's other chats under it, Left Arrow folds them (§1.2b).
-        .onKeyPress(.rightArrow) { foldChats(of: bot.name, open: true) }
-        .onKeyPress(.leftArrow) { foldChats(of: bot.name, open: false) }
-        #endif
-    }
-
-    #if os(macOS)
-    private func foldChats(of name: String, open: Bool) -> KeyPress.Result {
-        guard !(roster.otherChats[name] ?? []).isEmpty, roster.chatFolds.isOpen(name, narrowed: false) != open else { return .ignored }
-        withAnimation(Theme.spring) { roster.chatFolds.setOpen(name, open) }
-        return .handled
-    }
-    #endif
-
-    private func toggleRead(_ key: String, isUnread: Bool) {
-        if isUnread { workspace.unread.markRead(key) } else { workspace.unread.markUnread(key) }
-    }
-
-    private func togglePin(_ bot: BotProfile) {
-        Task {
-            do {
-                try await roster.setPinned(bot.name, !bot.meta.isPinned)
-            } catch {
-                actionError = HermesError.botMode(error)
-            }
-        }
-    }
-
-    private func toggleMute(_ key: String, muted: Bool) {
-        if muted { workspace.unread.unmute(key) } else { workspace.unread.mute(key, for: .untilTurnedOff) }
+        BotRowItem(roster: roster, bot: bot, workspace: workspace, actionError: $actionError)
     }
 
     /// A group chat (`groupInboxRow`).
     private func groupRow(_ room: GroupRoom) -> some View {
-        let item = SidebarItem.group(room.id)
-        let key = UnreadStore.groupKey(room.id)
-        let isSelected = workspace.selected.isSelected(item)
-        let muted = workspace.unread.isMuted(key)
-        return SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight) {
-            workspace.pick(item)
-        } label: {
-            GroupInboxRow(room: room, roster: roster, workspace: workspace)
-        }
-        .contextMenu {
-            if workspace.unread.badge(for: key).isUnread {
-                Button("Mark as Read", systemImage: "envelope.open") { workspace.unread.markRead(key) }
-            }
-            MuteMenu(unread: workspace.unread, key: key)
-        }
-        .accessibilityAction(named: muted ? Text("Unmute") : Text("Mute")) { toggleMute(key, muted: muted) }
+        GroupRowItem(room: room, roster: roster, workspace: workspace)
     }
 
     /// A filter that matches nothing: what it looks for, or the search that missed, and a way
@@ -236,6 +157,114 @@ struct BotRosterSections: View {
 
     private var errorBinding: Binding<Bool> {
         Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })
+    }
+}
+
+/// One Bot's sidebar row wrapper: observes only this Bot's selection, `RowSlot` (badge and mute),
+/// and `BotSlot`, so changing another Bot never invalidates this row or `BotRosterSections`.
+private struct BotRowItem: View {
+    let roster: BotRoster
+    let bot: BotProfile
+    let workspace: BotWorkspace
+    @Binding var actionError: HermesError?
+
+    var body: some View {
+        let bot = roster.botSlot(bot.name).profile ?? bot
+        let item = SidebarItem.bot(bot.name)
+        let key = UnreadStore.botKey(bot.name)
+        let row = workspace.unread.slot(for: key)
+        let isSelected = workspace.selected.isSelected(item)
+        let isUnread = row.badge.isUnread
+        let muted = row.isMuted
+        Group {
+            if workspace.botInboxFilter == .needsYou {
+                // Under Needs You a row opens what the Bot is asking (`docs/inbox.md` §5a).
+                InboxRequestRow(key: key, conversation: roster.botConversations[bot.name], workspace: workspace,
+                                asker: bot.title, isSelected: isSelected, openChat: { workspace.pick(item) }) {
+                    BotInboxRow(roster: roster, bot: bot, workspace: workspace)
+                }
+            } else {
+                SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight) {
+                    workspace.pick(item)
+                } label: {
+                    BotInboxRow(roster: roster, bot: bot, workspace: workspace)
+                }
+            }
+        }
+        .contextMenu { BotActions(roster: roster, bot: bot, onError: { actionError = $0 }) }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button(isUnread ? "Read" : "Unread", systemImage: isUnread ? "envelope.open" : "envelope.badge") { toggleRead(key, isUnread: isUnread) }
+                .tint(Theme.swipeAction)
+            Button(bot.meta.isPinned ? "Unpin" : "Pin", systemImage: bot.meta.isPinned ? "pin.slash" : "pin") { togglePin(bot) }
+                .tint(Theme.swipeActionQuiet)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(muted ? "Unmute" : "Mute", systemImage: muted ? "bell" : "bell.slash") { toggleMute(key, muted: muted) }
+                .tint(Theme.swipeActionQuiet)
+        }
+        .accessibilityAction(named: isUnread ? Text("Mark as Read") : Text("Mark as Unread")) { toggleRead(key, isUnread: isUnread) }
+        .accessibilityAction(named: bot.meta.isPinned ? Text("Unpin") : Text("Pin")) { togglePin(bot) }
+        .accessibilityAction(named: muted ? Text("Unmute") : Text("Mute")) { toggleMute(key, muted: muted) }
+        #if os(macOS)
+        // Right Arrow opens a Bot's other chats under it, Left Arrow folds them (§1.2b).
+        .onKeyPress(.rightArrow) { foldChats(of: bot.name, open: true) }
+        .onKeyPress(.leftArrow) { foldChats(of: bot.name, open: false) }
+        #endif
+    }
+
+    #if os(macOS)
+    private func foldChats(of name: String, open: Bool) -> KeyPress.Result {
+        guard !roster.chats(of: name).isEmpty, roster.chatFolds.isOpen(name, narrowed: false) != open else { return .ignored }
+        withAnimation(Theme.spring) { roster.chatFolds.setOpen(name, open) }
+        return .handled
+    }
+    #endif
+
+    private func toggleRead(_ key: String, isUnread: Bool) {
+        if isUnread { workspace.unread.markRead(key) } else { workspace.unread.markUnread(key) }
+    }
+
+    private func togglePin(_ bot: BotProfile) {
+        Task {
+            do {
+                try await roster.setPinned(bot.name, !bot.meta.isPinned)
+            } catch {
+                actionError = HermesError.botMode(error)
+            }
+        }
+    }
+
+    private func toggleMute(_ key: String, muted: Bool) {
+        if muted { workspace.unread.unmute(key) } else { workspace.unread.mute(key, for: .untilTurnedOff) }
+    }
+}
+
+/// One group chat's sidebar row wrapper: observes only its own selection and `RowSlot`.
+private struct GroupRowItem: View {
+    let room: GroupRoom
+    let roster: BotRoster
+    let workspace: BotWorkspace
+
+    var body: some View {
+        let item = SidebarItem.group(room.id)
+        let key = UnreadStore.groupKey(room.id)
+        let row = workspace.unread.slot(for: key)
+        let isSelected = workspace.selected.isSelected(item)
+        let muted = row.isMuted
+        SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight) {
+            workspace.pick(item)
+        } label: {
+            GroupInboxRow(room: room, roster: roster, workspace: workspace)
+        }
+        .contextMenu {
+            if workspace.unread.slot(for: key).badge.isUnread {
+                Button("Mark as Read", systemImage: "envelope.open") { workspace.unread.markRead(key) }
+            }
+            MuteMenu(unread: workspace.unread, key: key)
+        }
+        .accessibilityAction(named: muted ? Text("Unmute") : Text("Mute")) {
+            if muted { workspace.unread.unmute(key) } else { workspace.unread.mute(key, for: .untilTurnedOff) }
+        }
     }
 }
 
@@ -521,7 +550,7 @@ struct BotOtherChatRows: View {
     var body: some View {
         let filter = workspace.botInboxFilter
         let narrowed = filter != .all || !query.isEmpty
-        let chats = narrowed ? workspace.matchingChats(of: bot.name, filter: filter, query: query) : (roster.otherChats[bot.name] ?? [])
+        let chats = narrowed ? workspace.matchingChats(of: bot.name, filter: filter, query: query) : roster.chats(of: bot.name)
         let isOpen = roster.chatFolds.isOpen(bot.name, narrowed: narrowed && !chats.isEmpty)
         if !chats.isEmpty {
             if !narrowed {

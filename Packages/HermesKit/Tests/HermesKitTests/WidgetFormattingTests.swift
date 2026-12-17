@@ -14,6 +14,30 @@ struct WidgetFormattingTests {
         #expect(formatter.duration(12 * 86_400) == "12d")
     }
 
+    @Test func sharedFormattersCarryNothingBetweenCalls() async {
+        // The formatters are shared; one call's units, unit count or style must not leak into the next.
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let formatter = WidgetFormatter(locale: Locale(identifier: "en_US"), now: now)
+        let ago = now.addingTimeInterval(-3 * 3600)
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    for _ in 0..<50 {
+                        #expect(formatter.duration(5400) == "1h 30m")
+                        #expect(formatter.age(since: ago) == "3h old")
+                        #expect(formatter.duration(130) == "2m 10s")
+                    }
+                }
+            }
+        }
+        // Today in the reader's calendar, so the named style reads "today" in any time zone.
+        let day = Calendar.current.dateComponents([.year, .month, .day], from: now)
+        let today = String(format: "%04d-%02d-%02d", day.year ?? 0, day.month ?? 0, day.day ?? 0)
+        #expect(formatter.daysFromNow(today) == "today")
+        #expect(formatter.relative(ISO8601DateFormatter().string(from: now.addingTimeInterval(7200))) == "in 2 hours")
+        #expect(formatter.daysFromNow(today) == "today")
+    }
+
     @Test func aChangeReadsAsOneStruckRunThenOneAddedRun() {
         let segments = WordDiff.diff("It retries every 5 minutes and stops after an hour.",
                                      "It reconnects as soon as the network is back.")
@@ -61,5 +85,22 @@ struct WidgetFormattingTests {
         #expect(old.unitOne == nil && !old.fromNow)
         let source = try JSONDecoder().decode(WidgetSource.self, from: Data(#"{"name": "Apple Health", "symbol": "heart.fill"}"#.utf8))
         #expect(source.symbol == "heart.fill")
+    }
+
+    @Test func mapKeysDistinguishSubTenMeterCoordinatesAndDimensions() {
+        let routeA: [(Double, Double)] = [(45.8150, 15.9819), (45.815041, 15.981941), (45.8160, 15.9820)]
+        let routeB: [(Double, Double)] = [(45.8150, 15.9819), (45.814959, 15.981859), (45.8160, 15.9820)]
+        let keyA = WidgetMapKey.key(points: routeA, width: 320, height: 180, dark: false)
+        let keyB = WidgetMapKey.key(points: routeB, width: 320, height: 180, dark: false)
+        #expect(keyA != keyB)
+
+        // Exact negative-zero vs positive-zero normalize to the same key.
+        let posZero = WidgetMapKey.key(points: [(0.0, 0.0)], width: 320, height: 180, dark: false)
+        let negZero = WidgetMapKey.key(points: [(-0.0, -0.0)], width: 320, height: 180, dark: false)
+        #expect(posZero == negZero)
+
+        // Matching dimensions and color scheme are part of key identity.
+        #expect(keyA != WidgetMapKey.key(points: routeA, width: 320, height: 200, dark: false))
+        #expect(keyA != WidgetMapKey.key(points: routeA, width: 320, height: 180, dark: true))
     }
 }

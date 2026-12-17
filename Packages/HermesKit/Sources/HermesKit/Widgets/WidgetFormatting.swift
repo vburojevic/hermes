@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Values are data, not formatted strings (contract §3): the client formats them for the reader's
 /// locale (`docs/widgets.md` §9). Unknown is shown as unknown ("—"), never as 0.
@@ -12,6 +13,12 @@ public struct WidgetFormatter: Sendable {
     }
 
     public static let unknown = "—"
+
+    /// Foundation's formatters cost far more to make than to use, and widgets format on every
+    /// draw, so each kind is made once and shared under a lock. Every call sets each property it
+    /// relies on, so one call's settings never carry into another's.
+    private static let componentsFormatter = Mutex(DateComponentsFormatter())
+    private static let relativeFormatter = Mutex(RelativeDateTimeFormatter())
 
     // MARK: - Quantities
 
@@ -102,14 +109,16 @@ public struct WidgetFormatter: Sendable {
 
     /// Seconds as the design writes them, short: "1h 20m", "12d", "45s".
     public func duration(_ seconds: Double) -> String {
-        let formatter = DateComponentsFormatter()
-        formatter.unitsStyle = .abbreviated
-        formatter.allowedUnits = seconds >= 86_400 ? [.day, .hour] : seconds >= 3600 ? [.hour, .minute] : seconds >= 60 ? [.minute, .second] : [.second]
-        formatter.maximumUnitCount = 2
         var calendar = Calendar.current
         calendar.locale = locale
-        formatter.calendar = calendar
-        return formatter.string(from: seconds) ?? Int(checking: seconds).map { "\($0) s" } ?? Self.unknown
+        let text = Self.componentsFormatter.withLock { formatter in
+            formatter.unitsStyle = .abbreviated
+            formatter.allowedUnits = seconds >= 86_400 ? [.day, .hour] : seconds >= 3600 ? [.hour, .minute] : seconds >= 60 ? [.minute, .second] : [.second]
+            formatter.maximumUnitCount = 2
+            formatter.calendar = calendar
+            return formatter.string(from: seconds)
+        }
+        return text ?? Int(checking: seconds).map { "\($0) s" } ?? Self.unknown
     }
 
     // MARK: - Times
@@ -134,11 +143,12 @@ public struct WidgetFormatter: Sendable {
         guard let target = utc.date(from: DateComponents(year: components.year, month: components.month, day: components.day)),
               let start = utc.date(from: DateComponents(year: today.year, month: today.month, day: today.day)),
               let days = utc.dateComponents([.day], from: start, to: target).day else { return nil }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = locale
-        formatter.unitsStyle = .full
-        formatter.dateTimeStyle = .named
-        return formatter.localizedString(from: DateComponents(day: days))
+        return Self.relativeFormatter.withLock { formatter in
+            formatter.locale = locale
+            formatter.unitsStyle = .full
+            formatter.dateTimeStyle = .named
+            return formatter.localizedString(from: DateComponents(day: days))
+        }
     }
 
     /// An RFC 3339 time in its own offset's zone: a flight at 10:55 in Lisbon reads 10:55
@@ -179,20 +189,25 @@ public struct WidgetFormatter: Sendable {
         } else {
             return nil
         }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = locale
-        formatter.unitsStyle = .full
-        return formatter.localizedString(for: target, relativeTo: now)
+        return Self.relativeFormatter.withLock { formatter in
+            formatter.locale = locale
+            formatter.unitsStyle = .full
+            formatter.dateTimeStyle = .numeric
+            return formatter.localizedString(for: target, relativeTo: now)
+        }
     }
 
     /// The data's age, for the stale badge: "3 h old".
     public func age(since asOf: Date) -> String {
         let seconds = max(0, now.timeIntervalSince(asOf))
-        let formatter = DateComponentsFormatter()
-        formatter.unitsStyle = .abbreviated
-        formatter.allowedUnits = seconds >= 86_400 ? [.day] : seconds >= 3600 ? [.hour] : [.minute]
-        formatter.maximumUnitCount = 1
-        let amount = formatter.string(from: max(seconds, 60)) ?? ""
+        let amount = Self.componentsFormatter.withLock { formatter in
+            formatter.unitsStyle = .abbreviated
+            formatter.allowedUnits = seconds >= 86_400 ? [.day] : seconds >= 3600 ? [.hour] : [.minute]
+            formatter.maximumUnitCount = 1
+            // The calendar duration sets, put back to the one a new formatter has.
+            formatter.calendar = nil
+            return formatter.string(from: max(seconds, 60))
+        } ?? ""
         return String(localized: "\(amount) old")
     }
 
@@ -395,5 +410,24 @@ extension ControlWidget.Control {
     /// A step that moves: positive, else the given default.
     public func step(default fallback: Double) -> Double {
         step.flatMap { $0 > 0 && $0.isFinite ? $0 : nil } ?? fallback
+    }
+}
+
+/// Exact cache and task key for a rendered map route (`WidgetMapSnapshot`): uses IEEE 754 bit
+/// patterns for both coordinates and render dimensions so close intermediate coordinates never
+/// collide in the cache and a changed route refreshes at the same width.
+public enum WidgetMapKey {
+    public static func key(
+        points: [(latitude: Double, longitude: Double)], width: Double, height: Double, dark: Bool
+    ) -> String {
+        let w = normalizedBits(width)
+        let h = normalizedBits(height)
+        let coords = points.map { "\(normalizedBits($0.latitude)),\(normalizedBits($0.longitude))" }.joined(separator: ";")
+        return "\(w)x\(h)-\(dark ? "d" : "l")-\(coords)"
+    }
+
+    private static func normalizedBits(_ value: Double) -> String {
+        let canonical = value == 0 ? 0.0 : value
+        return String(canonical.bitPattern, radix: 16)
     }
 }

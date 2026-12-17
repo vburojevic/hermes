@@ -1,34 +1,113 @@
 import Foundation
 import HermesPush
 
-/// A Hermes session (`Session` object of the Sessions API).
+/// A Hermes session (`Session` object of the Sessions API). Cold metadata lives in an immutable
+/// copy-on-write box so copying rows across sidebar diffs retains one pointer instead of a dozen
+/// strings.
 public struct HermesSession: Codable, Sendable, Hashable, Identifiable {
+    private struct MetadataValues: Hashable, Sendable {
+        var source: String?
+        var model: String?
+        var startedAt: Date?
+        var endedAt: Date?
+        var endReason: String?
+        var messageCount: Int?
+        var toolCallCount: Int?
+        var inputTokens: Int?
+        var outputTokens: Int?
+        var estimatedCostUSD: Double?
+        var parentSessionID: String?
+        var preview: String?
+        var lineageRootID: String?
+    }
+
+    private final class MetadataBox: Sendable, Hashable {
+        let values: MetadataValues
+
+        init(_ values: MetadataValues) { self.values = values }
+
+        static func == (lhs: MetadataBox, rhs: MetadataBox) -> Bool {
+            lhs === rhs || lhs.values == rhs.values
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(values)
+        }
+    }
+
     public var id: String
-    /// Where the conversation started: `api_server`, `cli`, `telegram`, `discord`, … (open set).
-    public var source: String?
-    public var model: String?
     public var title: String?
-    public var startedAt: Date?
-    public var endedAt: Date?
-    public var endReason: String?
-    public var messageCount: Int?
-    public var toolCallCount: Int?
-    public var inputTokens: Int?
-    public var outputTokens: Int?
-    public var estimatedCostUSD: Double?
-    public var parentSessionID: String?
     /// Only on list rows.
     public var lastActive: Date?
-    /// First user message, ≤ 60 characters. Only on list rows.
-    public var preview: String?
-    /// Original id of a compressed lineage; stable across compression rotations.
-    public var lineageRootID: String?
     public var pinned: Bool
     public var archived: Bool
     public var isInternalChild: Bool
     /// Hermes' read mark (`last_read_at`), shared by every device; nil when this gateway's rows
     /// don't carry one (`docs/inbox.md` §1).
     public var readMark: ReadMark?
+    private var metadata: MetadataBox
+
+    private mutating func setMetadata(_ edit: (inout MetadataValues) -> Void) {
+        var next = metadata.values
+        edit(&next)
+        if next != metadata.values { metadata = MetadataBox(next) }
+    }
+
+    /// Where the conversation started: `api_server`, `cli`, `telegram`, `discord`, … (open set).
+    public var source: String? {
+        get { metadata.values.source }
+        set { setMetadata { $0.source = newValue } }
+    }
+    public var model: String? {
+        get { metadata.values.model }
+        set { setMetadata { $0.model = newValue } }
+    }
+    public var startedAt: Date? {
+        get { metadata.values.startedAt }
+        set { setMetadata { $0.startedAt = newValue } }
+    }
+    public var endedAt: Date? {
+        get { metadata.values.endedAt }
+        set { setMetadata { $0.endedAt = newValue } }
+    }
+    public var endReason: String? {
+        get { metadata.values.endReason }
+        set { setMetadata { $0.endReason = newValue } }
+    }
+    public var messageCount: Int? {
+        get { metadata.values.messageCount }
+        set { setMetadata { $0.messageCount = newValue } }
+    }
+    public var toolCallCount: Int? {
+        get { metadata.values.toolCallCount }
+        set { setMetadata { $0.toolCallCount = newValue } }
+    }
+    public var inputTokens: Int? {
+        get { metadata.values.inputTokens }
+        set { setMetadata { $0.inputTokens = newValue } }
+    }
+    public var outputTokens: Int? {
+        get { metadata.values.outputTokens }
+        set { setMetadata { $0.outputTokens = newValue } }
+    }
+    public var estimatedCostUSD: Double? {
+        get { metadata.values.estimatedCostUSD }
+        set { setMetadata { $0.estimatedCostUSD = newValue } }
+    }
+    public var parentSessionID: String? {
+        get { metadata.values.parentSessionID }
+        set { setMetadata { $0.parentSessionID = newValue } }
+    }
+    /// First user message, ≤ 60 characters. Only on list rows.
+    public var preview: String? {
+        get { metadata.values.preview }
+        set { setMetadata { $0.preview = newValue } }
+    }
+    /// Original id of a compressed lineage; stable across compression rotations.
+    public var lineageRootID: String? {
+        get { metadata.values.lineageRootID }
+        set { setMetadata { $0.lineageRootID = newValue } }
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, source, model, title, preview, pinned, archived
@@ -52,39 +131,39 @@ public struct HermesSession: Codable, Sendable, Hashable, Identifiable {
         startedAt: Date? = .now, lastActive: Date? = .now, preview: String? = nil, messageCount: Int? = 0
     ) {
         self.id = id
-        self.source = source
-        self.model = model
         self.title = title
-        self.startedAt = startedAt
         self.lastActive = lastActive
-        self.preview = preview
-        self.messageCount = messageCount
         self.pinned = false
         self.archived = false
         self.isInternalChild = false
+        self.metadata = MetadataBox(MetadataValues(
+            source: source, model: model, startedAt: startedAt, messageCount: messageCount, preview: preview
+        ))
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
-        source = try? c.decodeIfPresent(String.self, forKey: .source)
-        model = try? c.decodeIfPresent(String.self, forKey: .model)
         title = try? c.decodeIfPresent(String.self, forKey: .title)
-        startedAt = HermesDate.fromEpoch(try? c.decodeIfPresent(Double.self, forKey: .startedAt))
-        endedAt = HermesDate.fromEpoch(try? c.decodeIfPresent(Double.self, forKey: .endedAt))
-        endReason = try? c.decodeIfPresent(String.self, forKey: .endReason)
-        messageCount = try? c.decodeIfPresent(Int.self, forKey: .messageCount)
-        toolCallCount = try? c.decodeIfPresent(Int.self, forKey: .toolCallCount)
-        inputTokens = try? c.decodeIfPresent(Int.self, forKey: .inputTokens)
-        outputTokens = try? c.decodeIfPresent(Int.self, forKey: .outputTokens)
-        estimatedCostUSD = try? c.decodeIfPresent(Double.self, forKey: .estimatedCostUSD)
-        parentSessionID = try? c.decodeIfPresent(String.self, forKey: .parentSessionID)
         lastActive = HermesDate.fromEpoch(try? c.decodeIfPresent(Double.self, forKey: .lastActive))
-        preview = try? c.decodeIfPresent(String.self, forKey: .preview)
-        lineageRootID = try? c.decodeIfPresent(String.self, forKey: .lineageRootID)
         pinned = (try? c.decodeIfPresent(Bool.self, forKey: .pinned)) ?? false
         archived = (try? c.decodeIfPresent(Bool.self, forKey: .archived)) ?? false
         isInternalChild = (try? c.decodeIfPresent(Bool.self, forKey: .isInternalChild)) ?? false
+        metadata = MetadataBox(MetadataValues(
+            source: try? c.decodeIfPresent(String.self, forKey: .source),
+            model: try? c.decodeIfPresent(String.self, forKey: .model),
+            startedAt: HermesDate.fromEpoch(try? c.decodeIfPresent(Double.self, forKey: .startedAt)),
+            endedAt: HermesDate.fromEpoch(try? c.decodeIfPresent(Double.self, forKey: .endedAt)),
+            endReason: try? c.decodeIfPresent(String.self, forKey: .endReason),
+            messageCount: try? c.decodeIfPresent(Int.self, forKey: .messageCount),
+            toolCallCount: try? c.decodeIfPresent(Int.self, forKey: .toolCallCount),
+            inputTokens: try? c.decodeIfPresent(Int.self, forKey: .inputTokens),
+            outputTokens: try? c.decodeIfPresent(Int.self, forKey: .outputTokens),
+            estimatedCostUSD: try? c.decodeIfPresent(Double.self, forKey: .estimatedCostUSD),
+            parentSessionID: try? c.decodeIfPresent(String.self, forKey: .parentSessionID),
+            preview: try? c.decodeIfPresent(String.self, forKey: .preview),
+            lineageRootID: try? c.decodeIfPresent(String.self, forKey: .lineageRootID)
+        ))
         // Present and null means never tracked (read); absent means not served at all.
         if c.contains(.lastReadAt) {
             readMark = ReadMark(lastReadAt: try? c.decodeIfPresent(Double.self, forKey: .lastReadAt))

@@ -2648,24 +2648,35 @@ struct VoiceOverLandingTarget: ViewModifier {
 private nonisolated struct RowEdges: Layout {
     var spacing: CGFloat
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    /// Several views' sizes as `sizeThatFits` measured them, by the width they were given, so
+    /// placing them doesn't measure the reply again. One view is measured only for its size.
+    typealias Cache = LayoutMemo<CGFloat?, [CGSize]>
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache.removeAll()
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         guard let first = subviews.first else { return CGSize(width: 0, height: -spacing) }
         guard subviews.count > 1 else { return first.sizeThatFits(proposal) }
-        let sizes = subviews.map { $0.sizeThatFits(Self.stacked(proposal)) }
+        let sizes = cache.keep(subviews.map { $0.sizeThatFits(Self.stacked(proposal)) }, for: proposal.width)
         let height = sizes.reduce(0) { $0 + $1.height } + spacing * CGFloat(sizes.count - 1)
         return CGSize(width: sizes.map(\.width).max() ?? 0, height: height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard subviews.count > 1 else {
             subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: proposal)
             return
         }
         let stacked = Self.stacked(proposal)
+        let measured = cache.kept(for: proposal.width).flatMap { $0.count == subviews.count ? $0 : nil }
         var top = bounds.minY
-        for subview in subviews {
+        for (index, subview) in subviews.enumerated() {
             subview.place(at: CGPoint(x: bounds.minX, y: top), anchor: .topLeading, proposal: stacked)
-            top += subview.sizeThatFits(stacked).height + spacing
+            top += (measured?[index] ?? subview.sizeThatFits(stacked)).height + spacing
         }
     }
 
@@ -2674,11 +2685,11 @@ private nonisolated struct RowEdges: Layout {
         ProposedViewSize(width: proposal.width, height: nil)
     }
 
-    func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? {
+    func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGFloat? {
         nil
     }
 
-    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? {
+    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGFloat? {
         nil
     }
 }

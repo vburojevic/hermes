@@ -1156,6 +1156,13 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
         }
     }
 
+    /// A reply that scrolled away for good stops its pending layout and its click watch, which
+    /// AppKit keeps until it is removed.
+    isolated deinit {
+        settle?.cancel()
+        if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil { setSelectedRange(NSRange(location: 0, length: 0)) }
@@ -2004,6 +2011,11 @@ final class SelectedReplyWords {
         }
         if lines != found.lines { lines = found.lines }
         if visible != found.visible { visible = found.visible }
+    }
+
+    /// The scroll watch is the notification center's until it is removed.
+    isolated deinit {
+        if let scrollWatch { NotificationCenter.default.removeObserver(scrollWatch) }
     }
 
     /// The chat moving under the selection (the end of a scroll, a reply settling at the bottom).

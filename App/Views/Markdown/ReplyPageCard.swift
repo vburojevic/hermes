@@ -384,7 +384,7 @@ struct InlinePage {
         configuration.setURLSchemeHandler(scheme, forURLScheme: GatewayFileScheme.scheme)
         let controller = WKUserContentController()
         if onDraft != nil {
-            let world = WKContentWorld.world(name: "hermes.replyPage")
+            let world = Self.world
             controller.addUserScript(WKUserScript(source: Self.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: world))
             controller.add(context.coordinator.drafts, contentWorld: world, name: "hermesDraft")
         }
@@ -416,8 +416,16 @@ struct InlinePage {
     static func dismantle(_ view: WKWebView, coordinator: Coordinator) {
         coordinator.stop()
         view.stopLoading()
-        view.configuration.userContentController.removeAllScriptMessageHandlers()
+        // The draft handler sits in the page's own script world: removed there, or WebKit keeps
+        // the coordinator and the web view alive.
+        let controller = view.configuration.userContentController
+        controller.removeAllScriptMessageHandlers(from: world)
+        controller.removeAllScriptMessageHandlers()
+        controller.removeAllUserScripts()
     }
+
+    /// The script world the draft bridge runs in, apart from the page's own scripts.
+    static let world = WKContentWorld.world(name: "hermes.replyPage")
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 

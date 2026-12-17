@@ -365,14 +365,33 @@ nonisolated struct FoldGridLayout: Layout {
     /// The grid as last measured; used only while the width still matches.
     var grid: FoldLayout.Grid
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = self.width(proposal, subviews)
-        return CGSize(width: width, height: slots(width, subviews).height)
+    /// The cells `sizeThatFits` measured, with the grid they were measured against, by width, so
+    /// placing them doesn't measure every cell again.
+    struct Slots {
+        var frames: [CGRect]
+        var height: CGFloat
+        var grid: FoldLayout.Grid
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    typealias Cache = LayoutMemo<CGFloat, Slots>
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache.removeAll()
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let width = self.width(proposal, subviews)
+        return CGSize(width: width, height: cache.keep(slots(width, subviews), for: width).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? bounds.width
-        for (subview, frame) in zip(subviews, slots(width, subviews).frames) {
+        let measured = cache.kept { kept, slots in
+            kept == width && slots.grid == grid && slots.frames.count == subviews.count
+        }
+        for (subview, frame) in zip(subviews, (measured ?? slots(width, subviews)).frames) {
             subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
         }
     }
@@ -384,7 +403,7 @@ nonisolated struct FoldGridLayout: Layout {
         return widest * count + spacing * (count - 1)
     }
 
-    private func slots(_ width: CGFloat, _ subviews: Subviews) -> (frames: [CGRect], height: CGFloat) {
+    private func slots(_ width: CGFloat, _ subviews: Subviews) -> Slots {
         let grid = grid.width == width ? grid : FoldLayout.Grid(width: width, divisions: [])
         let count = max(1, grid.columnCount(preferring: columns))
         let spans = grid.columns(count: count, spacing: spacing)
@@ -409,7 +428,7 @@ nonisolated struct FoldGridLayout: Layout {
             }
             y += height + rowSpacing
         }
-        return (frames, max(0, y - rowSpacing))
+        return Slots(frames: frames, height: max(0, y - rowSpacing), grid: self.grid)
     }
 }
 

@@ -47,6 +47,20 @@ struct RecentCacheTests {
         #expect(cache.value(for: "a") == 2)
     }
 
+    @Test func removingAValueFreesItsPlace() {
+        var cache = RecentCache<String, Int>(capacity: 2)
+        cache.insert(1, for: "a")
+        cache.insert(2, for: "b")
+        cache.removeValue(for: "a")
+        cache.removeValue(for: "missing")
+        #expect(cache.count == 1)
+        #expect(cache.value(for: "a") == nil)
+        cache.insert(3, for: "c")
+        // "b" stays: removing "a" made room, so nothing was pushed out.
+        #expect(cache.value(for: "b") == 2)
+        #expect(cache.value(for: "c") == 3)
+    }
+
     @Test func optionalValuesAreKeptToo() {
         // A source that doesn't draw (bad LaTeX, an unknown diagram) is remembered as nil, so it
         // isn't parsed again on every redraw.

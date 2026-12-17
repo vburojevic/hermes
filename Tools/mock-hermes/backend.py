@@ -545,7 +545,7 @@ def seed():
     if CONFIG.get("roster_sections"):
         file_into_sections()
     if CONFIG.get("bot_chats"):
-        seed_bot_chats()
+        seed_bot_chats(extra=CONFIG.get("bot_chats_extra", 0))
 
 
 # Roster sections as Hermes Desktop files them (`apps/desktop/src/plugins/hermes-bots/user-sections.ts`):
@@ -2969,9 +2969,10 @@ def method_session_delete(params):
         return {"deleted": stored}
 
 
-def seed_bot_chats():
+def seed_bot_chats(extra=0):
     """`--bot-chats`: Research Buddy keeps six chats beside its Bot Chat, one of them working now,
-    and Ada one (docs/development.md)."""
+    and Ada one (docs/development.md). With `--bot-chats-extra N`, N additional idle chats are
+    added to Research Buddy for cache-eviction stress runs."""
     topics = [
         ("KV cache papers", "Compare the three KV cache papers from this week", "All three keep quality at 32k; the 4-bit one halves memory.", 20 * 60),
         ("MLX vs llama.cpp", "Benchmark MLX against llama.cpp on an M4", "MLX is 1.4× faster on prompt processing, even on generation.", 3 * HOUR),
@@ -2980,6 +2981,8 @@ def seed_bot_chats():
         ("Agent memory survey", "Summarize the agent memory survey", "Episodic memory wins on long tasks; retrieval wins on cost.", 4 * DAY),
         ("Citation check", "Check the citations in my draft", "Two citations point at preprints that were since withdrawn.", 6 * DAY),
     ]
+    for i in range(max(0, extra)):
+        topics.append((f"Bench topic {i + 1}", f"Summarize topic {i + 1}", f"Summary for topic {i + 1}.", (7 + i) * DAY))
     for title, asked, answered, ago in topics:
         chat = add_session("researcher", title, source="tui", started=NOW - ago - 60)
         add_message(chat, "user", asked, NOW - ago - 60)
@@ -4655,6 +4658,8 @@ def main():
                              "Research Buddy in Research, Scout shown with none")
     parser.add_argument("--bot-chats", action="store_true",
                         help="give Research Buddy six chats beside its Bot Chat, one working now, and Ada one")
+    parser.add_argument("--bot-chats-extra", type=int, default=0,
+                        help="with --bot-chats: add N extra idle other chats to Research Buddy")
     parser.add_argument("--older-hermes-chats", action="store_true",
                         help="a Hermes without the cross-profile session list: a Bot's other chats can't be listed")
     parser.add_argument("--seed-bot-chat", metavar="JSON", help="load Ops's Bot Chat from a local export of message rows")
@@ -4802,6 +4807,7 @@ def main():
     CONFIG["long_bot_chats"] = args.long_bot_chats
     CONFIG["roster_sections"] = args.roster_sections
     CONFIG["bot_chats"] = args.bot_chats
+    CONFIG["bot_chats_extra"] = max(0, args.bot_chats_extra)
     # An older Hermes answers its `/api/*` catch-all instead (hermes_cli/web_server.py).
     HTTP_ROUTES[("GET", "/api/profiles/sessions")] = (
         (lambda query, body: (404, {"detail": "No such API endpoint: /api/profiles/sessions"}))

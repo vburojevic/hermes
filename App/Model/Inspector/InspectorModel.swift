@@ -224,10 +224,34 @@ final class InspectorModel {
         browserStore?.tearDown()
     }
 
+    /// The chat left memory (`docs/chat.md` §3c): every page, watch and connection behind its
+    /// tabs goes with it. The tabs themselves are saved and open again with the chat.
+    func tearDown() {
+        releaseTask?.cancel()
+        releaseTask = nil
+        terminalQuiet?.cancel()
+        terminalQuiet = nil
+        previewControllers.values.forEach { $0.tearDown() }
+        previewControllers = [:]
+        browserStore?.tearDown()
+        browserStore = nil
+        screen?.disconnect()
+        screen = nil
+        editors = [:]
+        trees = [:]
+        reviews = [:]
+    }
+
     @ObservationIgnored private var editors: [String: FileEditorModel] = [:]
     @ObservationIgnored private var trees: [String: FileTreeModel] = [:]
     @ObservationIgnored private var reviews: [String: ChangesModel] = [:]
     @ObservationIgnored private var screen: ScreenController?
+
+    /// Any open file editor has edits the person hasn't saved yet: the chat stays in memory so
+    /// switching away doesn't lose them (`ConversationModel.canEvictFromCache`).
+    var hasUnsavedEdits: Bool {
+        editors.values.contains(where: \.isEdited)
+    }
 
     init(conversation: ConversationModel, pins: InspectorPins) {
         self.conversation = conversation
@@ -310,8 +334,10 @@ final class InspectorModel {
         detachedTabs.remove(id)
         previewControllers.removeValue(forKey: id)?.tearDown()
         editors[id] = nil
-        trees[id] = nil
         reviews[id] = nil
+        // Trees go by folder, not tab id: the ones no open tab can show any more go.
+        let keptTrees = InspectorTreeRoots.kept(openTabIDs: (pins.tabs + ownTabs).map(\.id), workingFolder: workingFolder)
+        trees = trees.filter { keptTrees.contains($0.key) }
         // The controller stays: its status is what the Bot's ··· menu reads for Open Screen.
         if id.hasPrefix("screen:") { screen?.disconnect() }
         if id.hasPrefix("team:") { conversation?.helpers.shownTeam = nil; conversation?.helpers.shownHelper = nil }
