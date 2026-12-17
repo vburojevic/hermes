@@ -13,6 +13,7 @@ struct FollowUpModeChip: View {
     @Bindable var conversation: ConversationModel
     var focused: Binding<Bool>
 
+    @Environment(\.composerChipSizing) private var composerSizing
     @State private var refocus = false
     /// Picks from the menu, for the tick (not the reset after each send).
     @State private var picks = 0
@@ -25,16 +26,45 @@ struct FollowUpModeChip: View {
     }
     private var isLocked: Bool { modes.count < 2 }
 
+    private var pillHeight: CGFloat {
+        max(36, composerSizing?.chipMinHeight ?? 36)
+    }
+
+    private var verticalHitMargin: CGFloat {
+        max(ComposerSizing.minimumHitTarget - pillHeight, 0) / 2
+    }
+
     var body: some View {
         Button {
             refocus = focused.wrappedValue
             focused.wrappedValue = false
             conversation.showsFollowUpMenu = true
         } label: {
-            ChipLabel(title: mode.title, symbol: mode.symbol, isActive: true, showsChevron: !isLocked)
+            HStack(spacing: composerSizing?.isAccessibilitySize == true ? 6 : 5) {
+                Image(systemName: mode.symbol)
+                    .font(.system(size: composerSizing?.chipGlyph(13) ?? 13, weight: .semibold))
+                    .foregroundStyle(Theme.inkForeground)
+                Text(mode.title)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.inkForeground)
+                    .lineLimit(1)
+                if !isLocked {
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: composerSizing?.chipChevronSize ?? 10, weight: .semibold))
+                        .foregroundStyle(Theme.inkForegroundSecondary)
+                }
+            }
+            .padding(.leading, composerSizing?.isAccessibilitySize == true ? 14 : 11)
+            .padding(.trailing, composerSizing?.isAccessibilitySize == true ? 14 : 10)
+            .frame(height: pillHeight)
+            .background(Capsule().fill(Theme.ink))
+            .padding(.vertical, verticalHitMargin)
+            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableStyle())
+        .padding(.vertical, -verticalHitMargin)
         .allowsHitTesting(!isLocked)
+        .accessibilityIdentifier("composer.busyIntentAnchor")
         .accessibilityLabel("Send mode")
         .accessibilityValue(mode.title)
         .accessibilityShowsLargeContentViewer {

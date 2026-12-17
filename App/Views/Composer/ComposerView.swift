@@ -14,6 +14,12 @@ struct ComposerView: View {
     var focused: Binding<Bool>
     /// Starts Talk (`docs/voice.md` §4); `nil` where it isn't available.
     var onVoiceMode: (() -> Void)?
+    /// Shared binding with `ChatScreen` so tapping or scrolling the transcript dismisses the
+    /// scoped Model & Effort popover (`docs/polish-wave1.md` §1A).
+    var showsModelPopover: Binding<Bool>? = nil
+    /// Reports the composer panel's own height (excluding popovers/menus above it) so centering on
+    /// wide empty chats keeps the bottom anchor pinned when the popover opens or resizes.
+    var onPanelHeightChange: ((CGFloat) -> Void)? = nil
     #if DEBUG
     /// `-HERMES_ATTACH` attaches once per launch: removing a launch argument from UserDefaults
     /// doesn't clear it, so a later draft's composer would attach the files again.
@@ -24,6 +30,9 @@ struct ComposerView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(WindowRouter.self) private var router: WindowRouter?
+    #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+    #endif
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -51,13 +60,36 @@ struct ComposerView: View {
     @State private var slashSelection: SlashChoice.ID?
     /// Escape turned the query starting here back into plain text.
     @State private var dismissedQueryStart: Int?
+    private enum AttachedMenuMode: Equatable {
+        case skills
+        case commands
+    }
+
     @State private var showsAllSkills = false
+    /// Opened from `+ → Skills…` / `+ → Commands…` without overwriting the draft, references, or IME text.
+    @State private var attachedMenuMode: AttachedMenuMode?
     /// The panel's top, for the room the menu above it has (`ComposerMenuRoom`).
     @State private var composerTop = ComposerTop()
     @State private var pathItems: [PathCompletion] = []
     @State private var field = PillTextController()
     @State private var peek: PillPeek?
     @State private var skillPeek: String?
+    /// Wave 1A: scoped Model & Effort popover/sheet state and local default/override tracking.
+    @State private var localShowsModelPopover = false
+    @State private var showsAllModelsPicker = false
+    @State private var addingKeyForProvider: ModelProvider?
+    @State private var hasExplicitEffortOverride = false
+    @State private var showsReduceMotionAnchorOutline = false
+    @State private var botDefaultsRevision = 0
+    @State private var modelAnchorPicks = 0
+    /// Wave 1B: caret-to-chip arrival cue, newly landed chip highlight, AX5 banner, and edge notices.
+    @State private var arrivedSkillName: String?
+    @State private var skillArrivalBadge: SkillArrivalBadgeState?
+    @State private var skillArrivalLifted = false
+    @State private var ax5SkillBanner: String?
+    @State private var skillNotice: SkillTrayNotice?
+    @State private var skillArrivalTask: Task<Void, Never>?
+    @State private var skillNoticeTask: Task<Void, Never>?
     #if DEBUG
     /// Bumped by the `-HERMES_IME` drive to redraw the composer while a word is composed.
     @State private var imeRedraws = 0
@@ -137,205 +169,308 @@ struct ComposerView: View {
     var body: some View {
         // Matched once per update: it walks every skill and command.
         let sections = slashSections
-        VStack(spacing: 8) {
+        let resolvedAnchor = resolveModelAnchor()
+        composerWithObservers(sections: sections, resolvedAnchor: resolvedAnchor)
+    }
+
+    private func composerWithTasks(
+        sections: [SlashMenu.Section],
+        resolvedAnchor: ComposerModelAnchorResolver.Resolved
+    ) -> some View {
+        composerWithMedia(sections: sections, resolvedAnchor: resolvedAnchor)
+            // The composer changes height in one step and what comes into it fades in (an eased
+            // height would slide the field under a row still fading in); the chat above eases to
+            // its new end.
+            // Until the catalog is in: asked again when the chat's connection comes up, and when the
+            // menu opens (a first ask before the socket was there would otherwise be the only one).
+            .task(id: CatalogTrigger(usesGateway: conversation.usesGateway, connected: (roster ?? workspace.roster)?.isConnected == true)) {
+                conversation.loadSlashCatalog()
+            }
+            .onChange(of: sections.isEmpty) { _, closed in
+                if !closed { conversation.loadSlashCatalog() }
+            }
+            // The voice-message transcriber, ready before the first hold if its model is here.
+            .task { await VoiceRecorder.prewarm() }
+            .task(id: pathToken) {
+                guard let token = pathToken else {
+                    pathItems = []
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+                pathItems = await conversation.completePath(token)
+            }
+            #if DEBUG
+            // `-HERMES_TYPE <text>`, `-HERMES_OPEN_MODEL_POPOVER`, `-HERMES_IME`, `-HERMES_ATTACH`:
+            // launch-flag drivers for screenshot and IME verification (`docs/development.md`).
+            .task(id: conversation.id) { await runLaunchType() }
+            .task(id: conversation.id) { await runLaunchModelPopover() }
+            .task { await runLaunchIME() }
+            .task(id: conversation.id) { await runLaunchAttach() }
+            #endif
+    }
+
+    private func composerWithObservers(
+        sections: [SlashMenu.Section],
+        resolvedAnchor: ComposerModelAnchorResolver.Resolved
+    ) -> some View {
+        composerWithTasks(sections: sections, resolvedAnchor: resolvedAnchor)
+            .onChange(of: conversation.editing?.id) { _, id in
+                if id != nil { focused.wrappedValue = true }
+            }
+            .onChange(of: conversation.editingQueued?.original.id) { _, id in
+                if id != nil { focused.wrappedValue = true }
+            }
+            .onChange(of: conversation.replyingTo.passages.last?.id) { _, id in
+                if id != nil { focused.wrappedValue = true }
+            }
+            #if os(macOS)
+            // Reply to Selection puts the cursor here every time, the same words quoted again too.
+            .onChange(of: conversation.selectedWords.replies) { focused.wrappedValue = true }
+            #endif
+            .onChange(of: conversation.draft) {
+                peek = nil
+                attachedMenuMode = nil
+            }
+            .onChange(of: conversation.id) { resetForChatSwitch() }
+            .onChange(of: field.query) { _, query in
+                slashSelection = nil
+                if query?.range.location != dismissedQueryStart { dismissedQueryStart = nil }
+                if query?.trigger != "/" { showsAllSkills = false }
+                if query != nil { attachedMenuMode = nil }
+            }
+            .onChange(of: conversation.skillsForceSendNext) { _, forced in
+                if forced { conversation.showsFollowUpMenu = false }
+            }
+            .onChange(of: showsModeChip) { _, isBusy in
+                if isBusy, isModelPopoverOpen { setModelPopoverOpen(false) }
+            }
+            .onChange(of: dictation.isActive) { _, active in
+                if active, isModelPopoverOpen { setModelPopoverOpen(false) }
+            }
+            .onChange(of: sections.isEmpty, initial: true) { _, isEmpty in
+                field.showsCapsule = !isEmpty && activeQuery != nil
+                if !isEmpty, isModelPopoverOpen { setModelPopoverOpen(false) }
+            }
+            .onChange(of: activeQuery) { _, query in
+                field.showsCapsule = !sections.isEmpty && query != nil
+            }
+            .onDisappear {
+                skillArrivalTask?.cancel()
+                skillNoticeTask?.cancel()
+            }
+    }
+
+    private func resetForChatSwitch() {
+        // Another chat in the same composer: the last one's menus, previews and dictation go.
+        if dictation.isActive { dictation.cancel() }
+        if recorder.isActive { recorder.cancel() }
+        slashSelection = nil
+        dismissedQueryStart = nil
+        showsAllSkills = false
+        attachedMenuMode = nil
+        pathItems = []
+        peek = nil
+        skillPeek = nil
+        photoSelection = []
+        setModelPopoverOpen(false)
+        hasExplicitEffortOverride = false
+        showsReduceMotionAnchorOutline = false
+        clearSkillFeedback()
+    }
+
+    #if DEBUG
+    private func runLaunchIME() async {
+        guard UserDefaults.standard.string(forKey: "HERMES_IME")?.isEmpty == false else { return }
+        let delay = UserDefaults.standard.string(forKey: "HERMES_IME_AFTER").flatMap(Double.init) ?? 8
+        try? await Task.sleep(for: .seconds(delay))
+        guard !Task.isCancelled, let script = LaunchFlags.take("HERMES_IME") else { return }
+        focused.wrappedValue = true
+        try? await Task.sleep(for: .milliseconds(300))
+        let log = await field.composeForTesting(script) {
+            imeRedraws += 1
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        log.forEach { print($0) }
+        if let path = UserDefaults.standard.string(forKey: "HERMES_IME_LOG") {
+            try? (log.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        }
+    }
+
+    private func runLaunchAttach() async {
+        guard !Self.attachedFromLaunch, conversation === workspace.draft,
+              let paths = UserDefaults.standard.string(forKey: "HERMES_ATTACH"), !paths.isEmpty else { return }
+        // Connected first, as a person would be: until then a chat can only take text files.
+        for _ in 0..<40 where workspace.roster?.isConnected == false {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        guard !Task.isCancelled, !Self.attachedFromLaunch else { return }
+        Self.attachedFromLaunch = true
+        await conversation.attachFiles(paths.split(separator: "|").map { URL(filePath: String($0)) })
+    }
+    #endif
+
+    private func composerStack(
+        sections: [SlashMenu.Section],
+        resolvedAnchor: ComposerModelAnchorResolver.Resolved
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             if !sections.isEmpty {
                 SlashMenu(
                     sections: sections,
                     selection: slashSelection ?? sections.first?.choices.first?.id,
                     showsKeyHints: showsKeyHints,
                     hiddenSkillCount: hiddenSkillCount,
+                    returnAddsSkill: slashReturnAddsSkill(in: sections),
                     composerTop: composerTop,
                     onChoose: choose,
-                    onShowAllSkills: { showsAllSkills = true }
+                    onShowAllSkills: { showsAllSkills = true },
+                    onDismiss: attachedMenuMode != nil ? {
+                        attachedMenuMode = nil
+                        showsAllSkills = false
+                    } : nil
                 )
                 .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .bottom)).animation(Theme.snappy))
+            } else if isModelPopoverOpen, !usesAX5ModelSheet, let popover = resolvedAnchor.state.popover {
+                ModelEffortPopoverView(
+                    popover: popover,
+                    botAppearance: resolvedAnchor.botAppearance,
+                    width: modelPopoverWidth,
+                    composerTop: composerTop,
+                    onSelectModel: { selectModelInPopover($0, resolved: resolvedAnchor) },
+                    onSelectEffort: { selectEffortInPopover($0, resolved: resolvedAnchor) },
+                    onSetAsDefault: { setAsDefaultInPopover(resolved: resolvedAnchor) },
+                    onResetToDefault: { resetToDefaultInPopover(resolved: resolvedAnchor) },
+                    onAllModels: openAllModelsPicker,
+                    onProviderSetup: openProviderSetup
+                )
+                .padding(.leading, modelPopoverLeadingOffset)
+                .frame(maxWidth: .infinity, alignment: modelPopoverAlignment)
+                .transition(modelPopoverTransition)
+                .animation(reduceMotion ? nil : Theme.cardMotion, value: popover.scope.showsActions)
             }
-            panel
+            panel(resolvedAnchor: resolvedAnchor)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { composerTop.update($0) }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { onPanelHeightChange?($0) }
         }
-        .photosPicker(isPresented: $showsPhotoPicker, selection: $photoSelection, maxSelectionCount: 4, matching: .images)
-        .onChange(of: photoSelection) { _, items in
-            guard !items.isEmpty else { return }
-            photoSelection = []
-            Task {
-                for item in items {
-                    // A photo that didn't load is said, never dropped (`docs/errors.md` §10.1).
-                    await conversation.attachPicture(try? await item.loadTransferable(type: Data.self))
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : Theme.cardMotion, value: isModelPopoverOpen)
+        .sheet(isPresented: ax5ModelSheetBinding) {
+            if let popover = resolvedAnchor.state.popover {
+                ModelEffortAX5SheetView(
+                    popover: popover,
+                    botAppearance: resolvedAnchor.botAppearance,
+                    onSelectModel: { selectModelInPopover($0, resolved: resolvedAnchor) },
+                    onSelectEffort: { selectEffortInPopover($0, resolved: resolvedAnchor) },
+                    onSetAsDefault: { setAsDefaultInPopover(resolved: resolvedAnchor) },
+                    onResetToDefault: { resetToDefaultInPopover(resolved: resolvedAnchor) },
+                    onAllModels: openAllModelsPicker,
+                    onProviderSetup: openProviderSetup,
+                    onDismiss: { setModelPopoverOpen(false) }
+                )
+            }
+        }
+        .sheet(isPresented: $showsAllModelsPicker) {
+            ModelPickerView(conversation: conversation, workspace: workspace) {
+                showsAllModelsPicker = false
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(item: $addingKeyForProvider) { provider in
+            ProviderKeySheet(
+                problem: ProviderProblem(kind: .key(envVar: nil), provider: provider.slug, providerLabel: provider.name),
+                gatewayName: workspace.bot.name
+            ) { key in
+                try await workspace.saveProviderKey(key, slug: provider.slug)
+            }
+        }
+        .sensoryFeedback(.selection, trigger: modelAnchorPicks)
+        .task {
+            if workspace.modelOptions == nil {
+                await workspace.loadModelOptions()
+            }
+        }
+    }
+
+    private func composerWithMedia(
+        sections: [SlashMenu.Section],
+        resolvedAnchor: ComposerModelAnchorResolver.Resolved
+    ) -> some View {
+        composerStack(sections: sections, resolvedAnchor: resolvedAnchor)
+            .photosPicker(isPresented: $showsPhotoPicker, selection: $photoSelection, maxSelectionCount: 4, matching: .images)
+            .onChange(of: photoSelection) { _, items in
+                guard !items.isEmpty else { return }
+                photoSelection = []
+                Task {
+                    for item in items {
+                        // A photo that didn't load is said, never dropped (`docs/errors.md` §10.1).
+                        await conversation.attachPicture(try? await item.loadTransferable(type: Data.self))
+                    }
                 }
             }
-        }
-        .fileImporter(isPresented: $showsFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            switch result {
-            case .success(let urls):
-                Task { await conversation.attachFiles(urls) }
-            case .failure(let error):
-                // The picker couldn't hand the file over: said, never dropped (`docs/composer.md` §2).
-                if (error as? CocoaError)?.code != .userCancelled {
-                    conversation.attachProblems.append(.attachPickFailed(error))
+            .fileImporter(isPresented: $showsFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                switch result {
+                case .success(let urls):
+                    Task { await conversation.attachFiles(urls) }
+                case .failure(let error):
+                    // The picker couldn't hand the file over: said, never dropped (`docs/composer.md` §2).
+                    if (error as? CocoaError)?.code != .userCancelled {
+                        conversation.attachProblems.append(.attachPickFailed(error))
+                    }
                 }
             }
-        }
-        #if os(iOS)
-        .fullScreenCover(isPresented: $showsCamera) {
-            CameraPicker { data in
-                Task { await conversation.attachPicture(data) }
+            #if os(iOS)
+            .fullScreenCover(isPresented: $showsCamera) {
+                CameraPicker { data in
+                    Task { await conversation.attachPicture(data) }
+                }
+                .ignoresSafeArea()
             }
-            .ignoresSafeArea()
-        }
-        #endif
-        // The words land at the caret as they're heard, the newest lighter (`docs/voice.md` §5).
-        .onChange(of: dictation.transcript) {
-            guard dictation.isActive else { return }
-            field.updateDictation(settled: dictation.finalized, volatile: dictation.volatile)
-        }
-        .onChange(of: dictation.state) { _, state in
-            if state == .denied { showsMicrophoneDenied = true }
-        }
-        // The Bot's face listens while the person dictates (`docs/bot-faces.md` §5.1).
-        .onChange(of: dictation.isActive) { _, active in conversation.isDictating = active }
-        // `docs/errors.md` §10.1: one line per file that couldn't be attached, and Set Up Bot Mode
-        // when Bot Mode is what would take it.
-        .alert(
-            Problem.attachTitle,
-            isPresented: Binding(get: { !conversation.attachProblems.isEmpty }, set: { if !$0 { conversation.attachProblems = [] } })
-        ) {
-            if conversation.attachProblems.contains(where: { $0.actions.contains(.setUpBotMode) }) {
-                Button(Problem.Action.setUpBotMode.title) { _ = conversation.perform(.setUpBotMode, router: router) }
+            #endif
+            // The words land at the caret as they're heard, the newest lighter (`docs/voice.md` §5).
+            .onChange(of: dictation.transcript) {
+                guard dictation.isActive else { return }
+                field.updateDictation(settled: dictation.finalized, volatile: dictation.volatile)
             }
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(Problem.attachMessage(conversation.attachProblems))
-        }
-        // `docs/errors.md` §9.3: what went wrong with the voice message, why, and Try Again.
-        .modifier(VoiceMessageAlert(failure: $recordingFailure, onRetry: retryRecording, onDismiss: { unkeptRecording = nil }))
-        .sensoryFeedback(.success, trigger: sentVoiceMessages)
-        .onChange(of: recorder.phase) { _, phase in
-            // Locked, in Review or gone: the finger no longer drives the recording.
-            if phase != .preparing, phase != .holding { hold.reset() }
-        }
-        .onChange(of: recorder.failure) { _, failure in
-            if let failure { recordingFailure = failure }
-        }
-        // `docs/setup.md` §4.15: the way to the setting on every platform.
-        .modifier(PermissionOffAlert(
-            pane: .microphone, isPresented: $showsMicrophoneDenied,
-            fallback: String(localized: "Until then you can't dictate or send voice messages; you can keep typing.")))
-        #if os(iOS)
-        // Blocked by Screen Time or a profile says who can allow it, with no Open Settings
-        // (`docs/errors.md` §12 `perm.camera`).
-        .modifier(PermissionOffAlert(
-            pane: .camera, restricted: cameraRestricted, isPresented: $showsCameraDenied,
-            fallback: String(localized: "You can still pick photos from your library.")))
-        #endif
-        // The composer changes height in one step and what comes into it fades in (an eased
-        // height would slide the field under a row still fading in); the chat above eases to
-        // its new end.
-        // Until the catalog is in: asked again when the chat's connection comes up, and when the
-        // menu opens (a first ask before the socket was there would otherwise be the only one).
-        .task(id: CatalogTrigger(usesGateway: conversation.usesGateway, connected: (roster ?? workspace.roster)?.isConnected == true)) {
-            conversation.loadSlashCatalog()
-        }
-        .onChange(of: sections.isEmpty) { _, closed in
-            if !closed { conversation.loadSlashCatalog() }
-        }
-        // The voice-message transcriber, ready before the first hold if its model is here.
-        .task { await VoiceRecorder.prewarm() }
-        #if DEBUG
-        // `-HERMES_TYPE <text>` types into the composer as a person would, `-HERMES_TYPE_AFTER
-        // <seconds>` after it appears (8): the "/" and "@" menus with the keyboard up, no taps.
-        // Once per launch (`LaunchFlags`): a composer rebuilt (another chat, rotating to the split
-        // layout) doesn't type it again. It's taken after the wait, by a composer still showing.
-        .task {
-            guard UserDefaults.standard.string(forKey: "HERMES_TYPE")?.isEmpty == false else { return }
-            let delay = UserDefaults.standard.string(forKey: "HERMES_TYPE_AFTER").flatMap(Double.init) ?? 8
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let text = LaunchFlags.take("HERMES_TYPE") else { return }
-            // Focused as a tap focuses it: the field's own focus alone was undone by the next
-            // update, which put the keyboard straight back down.
-            focused.wrappedValue = true
-            try? await Task.sleep(for: .milliseconds(300))
-            field.typeForTesting(text)
-        }
-        // `-HERMES_IME <script>` composes words as an input method does, `-HERMES_IME_AFTER
-        // <seconds>` after the composer appears (8), redrawing it after every letter, and writes
-        // the field after each step to `-HERMES_IME_LOG <path>` (docs/development.md). Once per
-        // launch, as `-HERMES_TYPE`.
-        .task {
-            guard UserDefaults.standard.string(forKey: "HERMES_IME")?.isEmpty == false else { return }
-            let delay = UserDefaults.standard.string(forKey: "HERMES_IME_AFTER").flatMap(Double.init) ?? 8
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let script = LaunchFlags.take("HERMES_IME") else { return }
-            focused.wrappedValue = true
-            try? await Task.sleep(for: .milliseconds(300))
-            let log = await field.composeForTesting(script) {
-                imeRedraws += 1
-                try? await Task.sleep(for: .milliseconds(250))
+            .onChange(of: dictation.state) { _, state in
+                if state == .denied { showsMicrophoneDenied = true }
             }
-            log.forEach { print($0) }
-            if let path = UserDefaults.standard.string(forKey: "HERMES_IME_LOG") {
-                try? (log.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+            // The Bot's face listens while the person dictates (`docs/bot-faces.md` §5.1).
+            .onChange(of: dictation.isActive) { _, active in conversation.isDictating = active }
+            // `docs/errors.md` §10.1: one line per file that couldn't be attached, and Set Up Bot Mode
+            // when Bot Mode is what would take it.
+            .alert(
+                Problem.attachTitle,
+                isPresented: Binding(get: { !conversation.attachProblems.isEmpty }, set: { if !$0 { conversation.attachProblems = [] } })
+            ) {
+                if conversation.attachProblems.contains(where: { $0.actions.contains(.setUpBotMode) }) {
+                    Button(Problem.Action.setUpBotMode.title) { _ = conversation.perform(.setUpBotMode, router: router) }
+                }
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(Problem.attachMessage(conversation.attachProblems))
             }
-        }
-        // `-HERMES_ATTACH <path>|<path>` attaches those files to the new chat once it's connected,
-        // through the picker's own path, never the clipboard (docs/development.md).
-        .task(id: conversation.id) {
-            guard !Self.attachedFromLaunch, conversation === workspace.draft,
-                  let paths = UserDefaults.standard.string(forKey: "HERMES_ATTACH"), !paths.isEmpty else { return }
-            // Connected first, as a person would be: until then a chat can only take text files.
-            for _ in 0..<40 where workspace.roster?.isConnected == false {
-                try? await Task.sleep(for: .milliseconds(250))
+            // `docs/errors.md` §9.3: what went wrong with the voice message, why, and Try Again.
+            .modifier(VoiceMessageAlert(failure: $recordingFailure, onRetry: retryRecording, onDismiss: { unkeptRecording = nil }))
+            .sensoryFeedback(.success, trigger: sentVoiceMessages)
+            .onChange(of: recorder.phase) { _, phase in
+                // Locked, in Review or gone: the finger no longer drives the recording.
+                if phase != .preparing, phase != .holding { hold.reset() }
             }
-            guard !Task.isCancelled, !Self.attachedFromLaunch else { return }
-            Self.attachedFromLaunch = true
-            await conversation.attachFiles(paths.split(separator: "|").map { URL(filePath: String($0)) })
-        }
-        #endif
-        .task(id: pathToken) {
-            guard let token = pathToken else {
-                pathItems = []
-                return
+            .onChange(of: recorder.failure) { _, failure in
+                if let failure { recordingFailure = failure }
             }
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else { return }
-            pathItems = await conversation.completePath(token)
-        }
-        .onChange(of: conversation.editing?.id) { _, id in
-            if id != nil { focused.wrappedValue = true }
-        }
-        .onChange(of: conversation.editingQueued?.original.id) { _, id in
-            if id != nil { focused.wrappedValue = true }
-        }
-        .onChange(of: conversation.replyingTo.passages.last?.id) { _, id in
-            if id != nil { focused.wrappedValue = true }
-        }
-        #if os(macOS)
-        // Reply to Selection puts the cursor here every time, the same words quoted again too.
-        .onChange(of: conversation.selectedWords.replies) { focused.wrappedValue = true }
-        #endif
-        .onChange(of: conversation.draft) { peek = nil }
-        .onChange(of: conversation.id) {
-            // Another chat in the same composer: the last one's menus, previews and dictation go.
-            if dictation.isActive { dictation.cancel() }
-            if recorder.isActive { recorder.cancel() }
-            slashSelection = nil
-            dismissedQueryStart = nil
-            showsAllSkills = false
-            pathItems = []
-            peek = nil
-            skillPeek = nil
-            photoSelection = []
-        }
-        .onChange(of: field.query) { _, query in
-            slashSelection = nil
-            if query?.range.location != dismissedQueryStart { dismissedQueryStart = nil }
-            if query?.trigger != "/" { showsAllSkills = false }
-        }
-        .onChange(of: sections.isEmpty, initial: true) { _, isEmpty in
-            field.showsCapsule = !isEmpty && activeQuery != nil
-        }
-        .onChange(of: activeQuery) { _, query in
-            field.showsCapsule = !sections.isEmpty && query != nil
-        }
+            // `docs/setup.md` §4.15: the way to the setting on every platform.
+            .modifier(PermissionOffAlert(
+                pane: .microphone, isPresented: $showsMicrophoneDenied,
+                fallback: String(localized: "Until then you can't dictate or send voice messages; you can keep typing.")))
+            #if os(iOS)
+            // Blocked by Screen Time or a profile says who can allow it, with no Open Settings
+            // (`docs/errors.md` §12 `perm.camera`).
+            .modifier(PermissionOffAlert(
+                pane: .camera, restricted: cameraRestricted, isPresented: $showsCameraDenied,
+                fallback: String(localized: "You can still pick photos from your library.")))
+            #endif
     }
 
     /// The pills' Bots, skills and files.
@@ -344,10 +479,11 @@ struct ComposerView: View {
     }
 
 
-    private var panel: some View {
+    private func panel(resolvedAnchor: ComposerModelAnchorResolver.Resolved) -> some View {
         #if DEBUG
         let _ = imeRedraws
         #endif
+        let activeNotice = currentSkillNotice
         return VStack(alignment: .leading, spacing: 0) {
             if !conversation.queue.isEmpty || !conversation.gatewayQueued.isEmpty || conversation.removedQueued != nil {
                 QueueTray(conversation: conversation)
@@ -427,15 +563,50 @@ struct ComposerView: View {
                     .transition(Self.rowAppears)
             }
             if !conversation.skills.isEmpty {
-                // The tray (`composerSkills`): skills apply to the whole message, up to five.
-                FlowLayout(spacing: 6) {
-                    ForEach(conversation.skills, id: \.self) { skill in
-                        skillChip(skill)
+                // Whole-message skill tray (`composerSkills`, `docs/polish-wave1.md` §1B):
+                // horizontal scroll at AX5 so 3 lines of text stay visible; FlowLayout at Large.
+                Group {
+                    if usesAX5SkillTray {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(conversation.skills, id: \.self) { skill in
+                                    skillChip(skill)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                        }
+                        .scrollClipDisabled()
+                    } else {
+                        FlowLayout(spacing: 6) {
+                            ForEach(conversation.skills, id: \.self) { skill in
+                                skillChip(skill)
+                            }
+                        }
+                        .padding(.horizontal, 14)
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
+                .padding(.top, usesAX5SkillTray ? 12 : 4)
                 .transition(Self.rowAppears)
+            }
+            if let ax5Banner = ax5SkillBanner, usesAX5SkillTray {
+                Text(ax5Banner)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("composer.skillArrivalBannerAx5")
+                    .transition(.opacity)
+            }
+            if let activeNotice {
+                SkillTrayNoticeRow(notice: activeNotice)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+                    .transition(.opacity.animation(reduceMotion ? nil : .easeOut(duration: 0.2)))
             }
             if !conversation.files.isEmpty {
                 FileChips(files: $conversation.files)
@@ -478,6 +649,16 @@ struct ComposerView: View {
                     .padding(.horizontal, 18)
                     .padding(.top, 15)
                     .padding(.bottom, conversation.draftCommand == nil ? 8 : 4)
+                    .overlay(alignment: .topLeading) {
+                        if let badge = skillArrivalBadge {
+                            SkillArrivalCueBadge(label: badge.cue.caretCueLabel)
+                                .offset(x: arrivalCueX(for: badge.rect), y: arrivalCueY(for: badge.rect))
+                                .opacity(skillArrivalLifted ? 0.96 : 1)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                                .transition(.opacity)
+                        }
+                    }
                     .popover(item: $peek, attachmentAnchor: .rect(.rect(peek?.rect ?? .zero))) { peek in
                         ReferencePreviewCard(item: peek.item, onRemove: {
                             if case .reference(let reference) = peek.item { field.remove(reference) }
@@ -497,11 +678,11 @@ struct ComposerView: View {
                     }
                 }
                 if showsChipRow {
-                    // From AX1 in a compact width (`chipRow` in `composerTypeAX1`): the chips on
-                    // their own row, scrolling sideways, so they never truncate (docs/composer.md §1).
+                    // From AX1 in a compact width (`chipRow` in `composerTypeAX1`, `iphoneAnchorComposerAx5`):
+                    // the chips on their own row, scrolling sideways, so they never truncate (docs/composer.md §1).
                     ScrollView(.horizontal) {
                         HStack(spacing: ComposerSizing.chipRowSpacing) {
-                            chips(inRow: true)
+                            chips(inRow: true, resolvedAnchor: resolvedAnchor)
                         }
                         .padding(.horizontal, 10)
                     }
@@ -522,7 +703,7 @@ struct ComposerView: View {
                         DictationFailureRow(problem: failure, onRetry: startDictation, onDismiss: dictation.dismissFailure)
                             .transition(.opacity.animation(reduceMotion ? nil : Theme.snappy))
                     } else {
-                        controls
+                        controls(resolvedAnchor: resolvedAnchor)
                             .transition(.opacity.animation(reduceMotion ? nil : Theme.snappy))
                     }
                 }
@@ -586,70 +767,81 @@ struct ComposerView: View {
         hold.isHolding && (recorder.phase == .preparing || recorder.phase == .holding)
     }
 
-    /// A Bot Chat has no Think, and neither has the answer composer (`composerAnswer`): Send
-    /// answers the question, so there's no turn to think about.
-    private var collapsesChipSlot: Bool { (conversation.isBotChat || answersQuestion) && !showsModeChip }
+    /// The answer composer (`composerAnswer`) has no model/effort or send-mode anchor: Send
+    /// answers the question on show directly.
+    private var collapsesChipSlot: Bool { answersQuestion && !showsModeChip }
 
     /// Send answers the question on show, not a new message.
     private var answersQuestion: Bool {
         conversation.composerRoute.answers
     }
 
-    /// While a turn runs and there's something to send, the send mode takes Think's place: Think
-    /// applies to the next turn anyway. Not while Send answers a question: there's no mode to pick.
-    /// A turn that can't take a note shows Send Next alone: what's typed waits in Up Next.
+    /// While a turn runs (or while editing a queued item), the exact same bottom anchor slot
+    /// switches cleanly to explicit busy send intent (`Steer` / `Redirect` / `Send Next` / `Ask
+    /// Aside`), pairing with Stop (empty field) or Send (typed field).
     private var showsModeChip: Bool {
-        (conversation.canSendFollowUp || conversation.canQueue || conversation.editingQueued != nil) && !dictation.isActive
-            && !answersQuestion && conversation.composerRoute != .command
+        (conversation.isWorking || conversation.canSendFollowUp || conversation.canQueue || conversation.editingQueued != nil)
+            && !dictation.isActive
+            && !answersQuestion
+            && conversation.composerRoute != .command
     }
 
     /// A row coming into the composer or the bar (the queue, a strip, attachments, a card): it
     /// fades in as its room opens.
     static let rowAppears = AnyTransition.opacity.animation(.easeOut(duration: 0.22))
 
-
-    /// Think (or the send mode), the process chip and the project chip: in the controls row, or
-    /// from AX1 in a compact width on their own row (`inRow`), where none truncates and the project
-    /// chip stays beside the send mode (`composerTypeAX5Busy`).
-    @ViewBuilder private func chips(inRow: Bool) -> some View {
+    /// Unified bottom anchor (idle Model & Effort pill or busy send-intent pill), the process chip
+    /// and the project chip: in the controls row, or from AX1 in a compact width on their own row
+    /// (`inRow`), where none truncates (`composerTypeAX5Busy`, `iphoneAnchorComposerAx5`).
+    @ViewBuilder private func chips(inRow: Bool, resolvedAnchor: ComposerModelAnchorResolver.Resolved) -> some View {
         let spacing = inRow ? ComposerSizing.chipRowSpacing : ComposerSizing.controlSpacing
-        // Think and the send mode share one place and cross-fade. Neither comes or goes, so
-        // no leaving copy can linger where the chip was while the composer changes height.
+        // Idle Model & Effort anchor and busy Send Mode share one stable slot and cross-fade in place.
         ZStack(alignment: .leading) {
-            if !conversation.isBotChat {
-                EffortMenu(conversation: conversation, workspace: workspace)
-                    .modifier(ChipSlot(isShown: !showsModeChip && !answersQuestion))
+            if case .idle(let idleAnchor) = resolvedAnchor.state.mode {
+                ModelEffortAnchorPill(
+                    anchor: idleAnchor,
+                    botAppearance: resolvedAnchor.botAppearance,
+                    isOpen: isModelPopoverOpen,
+                    showsReduceMotionOutline: showsReduceMotionAnchorOutline
+                ) {
+                    toggleModelPopover()
+                }
+                .modifier(ChipSlot(isShown: !showsModeChip && !answersQuestion))
             }
             FollowUpModeChip(conversation: conversation, focused: focused)
                 .modifier(ChipSlot(isShown: showsModeChip))
                 // The first time the person types while Hermes works (`SteerTip.typedWhileWorking`).
                 .hermesTip(SteerTip(), arrowEdge: .bottom)
         }
-        // A Bot Chat and the answer composer have no Think: the slot takes no room until the
-        // send mode shows in it, so what follows (the process chip) sits next to +.
         .frame(width: collapsesChipSlot ? 0 : nil, alignment: .leading)
         .padding(.trailing, collapsesChipSlot ? -spacing : 0)
-        .animation(.smooth(duration: 0.2), value: collapsesChipSlot)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: collapsesChipSlot)
         .composerChip()
-        // What runs in the background (`processChip`): the first to shrink, so it never
-        // pushes the buttons at the end.
-        ProcessChipView(conversation: conversation)
-            .composerChip()
-            .accessibilityShowsLargeContentViewer()
-            .layoutPriority(-1)
-            .fixedSize(horizontal: inRow, vertical: false)
+        .fixedSize(horizontal: inRow, vertical: false)
+        .layoutPriority(1)
+        // What runs in the background (`processChip`): omitted when hidden so it takes no HStack
+        // spacing, and the first to shrink when shown so it never pushes the buttons at the end.
+        if conversation.processChip != .hidden {
+            ProcessChipView(conversation: conversation)
+                .composerChip()
+                .accessibilityShowsLargeContentViewer()
+                .fixedSize(horizontal: inRow, vertical: false)
+                .layoutPriority(-1)
+        }
         // Where the chat runs (projects). In the controls row it stays in place under the send
-        // mode, faded, and gives way (truncates) after the process chip, before Think.
-        ProjectChip(conversation: conversation, workspace: workspace)
-            .composerChip()
-            .opacity(showsModeChip && !inRow ? 0 : 1)
-            .allowsHitTesting(!showsModeChip || inRow)
-            .animation(.easeOut(duration: 0.18), value: showsModeChip)
-            .layoutPriority(-0.5)
-            .fixedSize(horizontal: inRow, vertical: false)
+        // mode, faded, and gives way (truncates) after the process chip, before the anchor.
+        if ProjectChip.isShown(conversation: conversation, workspace: workspace) {
+            ProjectChip(conversation: conversation, workspace: workspace)
+                .composerChip()
+                .opacity(showsModeChip && !inRow ? 0 : 1)
+                .allowsHitTesting(!showsModeChip || inRow)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: showsModeChip)
+                .fixedSize(horizontal: inRow, vertical: false)
+                .layoutPriority(-0.5)
+        }
     }
 
-    private var controls: some View {
+    private func controls(resolvedAnchor: ComposerModelAnchorResolver.Resolved) -> some View {
         HStack(spacing: ComposerSizing.controlSpacing) {
             if isHoldingToRecord {
                 RecorderHoldBar(recorder: recorder, hold: hold)
@@ -657,9 +849,9 @@ struct ComposerView: View {
             } else {
                 attachMenu
                 if !showsChipRow {
-                    chips(inRow: false)
+                    chips(inRow: false, resolvedAnchor: resolvedAnchor)
                 }
-                Spacer(minLength: 4)
+                Spacer(minLength: 0)
                 if let status = hint {
                     Text(status)
                         .font(.caption)
@@ -719,12 +911,27 @@ struct ComposerView: View {
     /// Commands only start an otherwise empty message: none with skills, pills or other text.
     private var offersCommands: Bool {
         guard let query = field.query else { return false }
-        return conversation.skills.isEmpty && conversation.draftReferences.isEmpty && conversation.attachments.isEmpty && conversation.files.isEmpty
+        return query.range.location == 0
+            && conversation.skills.isEmpty
+            && conversation.draftReferences.isEmpty
+            && conversation.attachments.isEmpty
+            && conversation.files.isEmpty
             && conversation.draft.utf16.count == query.range.length
     }
 
+    private var isSkillGatewayConnected: Bool {
+        conversation.usesGateway && ((roster ?? workspace.roster)?.isConnected == true)
+    }
+
+    private var liveProfileSkills: [Skill] {
+        conversation.isBotChat ? [] : workspace.skillCatalog.skills
+    }
+
     private var hiddenSkillCount: Int {
-        guard case .names("")? = slashQuery, !showsAllSkills, let catalog = conversation.slashCatalog else { return 0 }
+        guard attachedMenuMode == nil,
+              case .names("")? = slashQuery,
+              !showsAllSkills,
+              let catalog = conversation.slashCatalog else { return 0 }
         return max(0, catalog.skills.count - 3)
     }
 
@@ -757,7 +964,32 @@ struct ComposerView: View {
             }
             return sections
         }
-        guard let query = slashQuery, let catalog = conversation.slashCatalog else { return [] }
+        guard let catalog = conversation.slashCatalog else { return [] }
+        if let attachedMode = attachedMenuMode, slashQuery == nil {
+            switch attachedMode {
+            case .skills:
+                let resolved = catalog.resolvedSkills(
+                    catalog.skills,
+                    isGatewayConnected: isSkillGatewayConnected,
+                    profileSkills: liveProfileSkills
+                )
+                guard !resolved.isEmpty else { return [] }
+                let header = conversation.skills.isEmpty
+                    ? String(localized: "Skills · applies to whole message")
+                    : String(localized: "Skills · whole-message tray (\(conversation.skills.count) of \(MessageParts.maxSkills))")
+                return [.init(title: header, choices: resolved.map { .entry($0) })]
+            case .commands:
+                var sections: [SlashMenu.Section] = []
+                for group in SlashCommandInfo.Group.allCases {
+                    let commands = catalog.commands.filter { $0.group == group }
+                    if !commands.isEmpty {
+                        sections.append(.init(title: String(localized: String.LocalizationValue(group.title)), choices: commands.map { .entry($0) }))
+                    }
+                }
+                return sections
+            }
+        }
+        guard let query = slashQuery else { return [] }
         switch query {
         case .values(let command, let text):
             let values = catalog.values(for: command, workspace: workspace, conversation: conversation, query: text)
@@ -765,13 +997,24 @@ struct ComposerView: View {
             let title = command == "model" ? String(localized: "/model · choose a model") : String(localized: "/\(command) · choose a level")
             return [SlashMenu.Section(title: title, choices: values.map { .value(command: command, $0) })]
         case .names(let text):
-            var found = catalog.matches(text, includeSkills: conversation.usesGateway && conversation.skills.count < MessageParts.maxSkills)
+            var found = catalog.matches(text, includeSkills: conversation.usesGateway || !catalog.skills.isEmpty)
+            found.skills = catalog.resolvedSkills(
+                found.skills,
+                isGatewayConnected: isSkillGatewayConnected,
+                profileSkills: liveProfileSkills
+            )
             if !offersCommands { found.commands = [] }
+            let isMidSentenceSkill = !offersCommands
             if text.isEmpty {
                 var sections: [SlashMenu.Section] = []
                 if !found.skills.isEmpty {
                     let shown = showsAllSkills ? found.skills : Array(found.skills.prefix(3))
-                    sections.append(.init(title: String(localized: "Skills · \(found.skills.count)"), choices: shown.map { .entry($0) }))
+                    let skillHeader = isMidSentenceSkill
+                        ? (conversation.skills.isEmpty
+                            ? String(localized: "Skills · applies to whole message")
+                            : String(localized: "Skills · whole-message tray (\(conversation.skills.count) of \(MessageParts.maxSkills))"))
+                        : String(localized: "Skills · \(found.skills.count)")
+                    sections.append(.init(title: skillHeader, choices: shown.map { .entry($0) }))
                 }
                 for group in SlashCommandInfo.Group.allCases {
                     let commands = found.commands.filter { $0.group == group }
@@ -782,7 +1025,18 @@ struct ComposerView: View {
                 return sections
             }
             let all = (found.skills + found.commands).prefix(12).map { SlashChoice.entry($0) }
-            return all.isEmpty ? [] : [.init(title: String(localized: "Matches for “/\(text)”"), choices: Array(all))]
+            guard !all.isEmpty else { return [] }
+            let matchTitle: String
+            if isMidSentenceSkill {
+                if conversation.skills.isEmpty {
+                    matchTitle = String(localized: "Skills matching /\(text) · applies to whole message")
+                } else {
+                    matchTitle = String(localized: "Skills matching /\(text) · whole-message tray (\(conversation.skills.count) of \(MessageParts.maxSkills))")
+                }
+            } else {
+                matchTitle = String(localized: "Matches for “/\(text)”")
+            }
+            return [.init(title: matchTitle, choices: Array(all))]
         }
     }
 
@@ -826,12 +1080,7 @@ struct ComposerView: View {
     private func choose(_ choice: SlashChoice) {
         switch choice {
         case .entry(let entry) where entry.kind == .skill:
-            // The skill goes to the tray; its "/name" leaves the field.
-            if !conversation.skills.contains(entry.name), conversation.skills.count < MessageParts.maxSkills {
-                conversation.skills.append(entry.name)
-            }
-            field.replaceQuery(with: "")
-            focused.wrappedValue = true
+            chooseSkill(entry)
         case .entry(let entry) where entry.unavailable != nil:
             // It says why on its row; nothing to run.
             return
@@ -860,21 +1109,453 @@ struct ComposerView: View {
             field.insert(MessageReference(kind: .bot, value: bot.mentionTag))
             focused.wrappedValue = true
         }
+        attachedMenuMode = nil
         slashSelection = nil
     }
 
-    /// A skill in the tray: long-press (hover on the Mac) previews it with Remove and Show Skill.
-    private func skillChip(_ skill: String) -> some View {
-        SkillChip(name: skill) { conversation.skills.removeAll { $0 == skill } }
-            .onLongPressGesture(minimumDuration: 0.35) { skillPeek = skill }
-            #if os(macOS)
-            .onHover { inside in if inside { skillPeek = skill } }
-            #endif
-            .popover(isPresented: Binding(get: { skillPeek == skill }, set: { if !$0 { skillPeek = nil } })) {
-                ReferencePreviewCard(item: .skill(skill), onRemove: { conversation.skills.removeAll { $0 == skill } }, onDismiss: { skillPeek = nil })
-                    .environment(\.references, referenceContext)
-                    .presentationCompactAdaptation(.popover)
+    /// Whole-message skill insertion with caret-to-chip arrival cue and duplicate/limit/unavailable
+    /// handling (`docs/polish-wave1.md` §1B, `SkillTrayInsertion`).
+    private func chooseSkill(_ entry: SlashCatalog.Entry) {
+        let parts = MessageParts(
+            body: conversation.draft,
+            references: conversation.draftReferences,
+            skills: conversation.skills,
+            command: conversation.draftCommand.map { MessageParts.Command(name: $0) }
+        )
+        let liveUnavailable = conversation.slashCatalog?.availabilityReason(
+            for: entry.name,
+            entryUnavailable: entry.unavailable,
+            isGatewayConnected: isSkillGatewayConnected,
+            profileSkills: liveProfileSkills
+        ) ?? (isSkillGatewayConnected ? entry.unavailable : String(localized: "Unavailable · gateway is offline."))
+        let candidate = SkillTrayCandidate(name: entry.name, unavailableReason: liveUnavailable)
+        let outcome = SkillTrayInsertion.insert(
+            candidate,
+            into: parts,
+            acceptedQuery: activeQuery?.skillQuery,
+            caretUTF16: field.caretUTF16,
+            markedRangeUTF16: field.markedRangeUTF16,
+            offsetSpace: .editorStorageUTF16,
+            markedOffsetSpace: .editorStorageUTF16,
+            isTurnRunning: conversation.isWorking || conversation.canQueue,
+            activeBusyIntent: conversation.followUpMode.busySendIntent
+        )
+        switch outcome {
+        case .added(let added):
+            let cueRect = added.arrivalCue.caretUTF16Location.flatMap { field.caretRectInField(at: $0) }
+            conversation.skills = added.skills
+            if let removal = added.editorRemovalRangeUTF16 {
+                field.removeEditorRange(removal, caretAfter: added.editorCaretUTF16Location)
             }
+            skillNotice = nil
+            presentSkillArrival(added.arrivalCue, rect: cueRect)
+            focused.wrappedValue = true
+        case .duplicate(_, _, let notice),
+             .limitReached(_, _, _, let notice),
+             .unavailable(_, _, _, let notice):
+            if let query = activeQuery {
+                dismissedQueryStart = query.range.location
+                field.showsCapsule = false
+            }
+            presentSkillNotice(notice)
+            focused.wrappedValue = true
+        }
+    }
+
+    private func removeSkill(_ skill: String) {
+        let parts = MessageParts(
+            body: conversation.draft,
+            references: conversation.draftReferences,
+            skills: conversation.skills,
+            command: conversation.draftCommand.map { MessageParts.Command(name: $0) }
+        )
+        let removal = SkillTrayInsertion.remove(
+            skill: skill,
+            from: parts,
+            isTurnRunning: conversation.isWorking || conversation.canQueue,
+            activeBusyIntent: conversation.followUpMode.busySendIntent
+        )
+        conversation.skills = removal.skills
+        if skillNotice?.kind == .limitReached || skillNotice?.kind == .duplicate {
+            skillNotice = nil
+        }
+        if arrivedSkillName == skill { arrivedSkillName = nil }
+    }
+
+    /// A skill in the tray: 44 pt hit target on remove, 1.5 pt ink arrival highlight for 400 ms,
+    /// long-press (hover on the Mac) previews it with Remove and Show Skill.
+    private func skillChip(_ skill: String) -> some View {
+        ComposerSkillChip(
+            name: skill,
+            isArrived: arrivedSkillName == skill,
+            isAccessibilitySize: usesAX5SkillTray
+        ) {
+            removeSkill(skill)
+        }
+        .onLongPressGesture(minimumDuration: 0.35) { skillPeek = skill }
+        #if os(macOS)
+        .onHover { inside in if inside { skillPeek = skill } }
+        #endif
+        .popover(isPresented: Binding(get: { skillPeek == skill }, set: { if !$0 { skillPeek = nil } })) {
+            ReferencePreviewCard(item: .skill(skill), onRemove: { removeSkill(skill) }, onDismiss: { skillPeek = nil })
+                .environment(\.references, referenceContext)
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    #if DEBUG
+    /// True once `-HERMES_OPEN chat:<id>` has actually opened that chat, so launch automation
+    /// doesn't fire on the transient initial draft composer and get wiped by `onChange(of: id)`.
+    private var matchesLaunchOpenTarget: Bool {
+        guard let open = UserDefaults.standard.string(forKey: "HERMES_OPEN"),
+              open.hasPrefix("chat:") else { return true }
+        let wanted = String(open.dropFirst("chat:".count))
+        return conversation.sessionID == wanted || conversation.stableKey == wanted
+    }
+
+    private func runLaunchType() async {
+        guard matchesLaunchOpenTarget,
+              UserDefaults.standard.string(forKey: "HERMES_TYPE")?.isEmpty == false else { return }
+        let delay = UserDefaults.standard.string(forKey: "HERMES_TYPE_AFTER").flatMap(Double.init) ?? 1.2
+        try? await Task.sleep(for: .seconds(delay))
+        guard !Task.isCancelled, matchesLaunchOpenTarget, let text = LaunchFlags.take("HERMES_TYPE") else { return }
+        if conversation.slashCatalog?.isLoaded != true {
+            conversation.loadSlashCatalog()
+            for _ in 0..<25 where conversation.slashCatalog?.isLoaded != true {
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+        guard !Task.isCancelled else { return }
+        focused.wrappedValue = true
+        try? await Task.sleep(for: .milliseconds(300))
+        field.typeForTesting(text)
+        if let skillName = LaunchFlags.take("HERMES_PICK_SKILL"), !skillName.isEmpty {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            if let choice = slashChoices.first(where: { choice in
+                if case .entry(let entry) = choice, entry.kind == .skill {
+                    return entry.name == skillName
+                }
+                return false
+            }) {
+                choose(choice)
+            }
+        }
+    }
+
+    private func runLaunchModelPopover() async {
+        guard matchesLaunchOpenTarget,
+              UserDefaults.standard.bool(forKey: "HERMES_OPEN_MODEL_POPOVER") else { return }
+        let delay = UserDefaults.standard.string(forKey: "HERMES_TYPE_AFTER").flatMap(Double.init) ?? 1.2
+        try? await Task.sleep(for: .seconds(delay))
+        guard !Task.isCancelled, matchesLaunchOpenTarget, LaunchFlags.takeSwitch("HERMES_OPEN_MODEL_POPOVER") else { return }
+        if workspace.modelOptions == nil { await workspace.loadModelOptions() }
+        guard !Task.isCancelled else { return }
+        setModelPopoverOpen(true)
+        if let pickModel = LaunchFlags.take("HERMES_SWITCH_MODEL"), !pickModel.isEmpty {
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            let provider = workspace.modelOptions?.providers.first(where: { $0.models.contains(pickModel) })?.slug
+                ?? workspace.modelOptions?.provider ?? "openrouter"
+            let resolved = resolveModelAnchor()
+            selectModelInPopover(ModelSelection(provider: provider, model: pickModel), resolved: resolved)
+            if let effortRaw = LaunchFlags.take("HERMES_SWITCH_EFFORT") {
+                let effort: ReasoningEffort? = effortRaw == "auto" ? nil : ReasoningEffort(rawValue: effortRaw)
+                if effortRaw == "auto" || effort != nil {
+                    selectEffortInPopover(effort, resolved: resolveModelAnchor())
+                }
+            }
+        }
+    }
+    #endif
+
+    // MARK: Wave 1A Model & Effort Anchor helpers
+
+    private var isModelPopoverOpen: Bool {
+        showsModelPopover?.wrappedValue ?? localShowsModelPopover
+    }
+
+    private func setModelPopoverOpen(_ open: Bool) {
+        if let binding = showsModelPopover {
+            binding.wrappedValue = open
+        } else {
+            localShowsModelPopover = open
+        }
+    }
+
+    private var usesAX5ModelSheet: Bool {
+        #if os(iOS)
+        dynamicTypeSize.isAccessibilitySize
+        #else
+        false
+        #endif
+    }
+
+    private var usesAX5SkillTray: Bool {
+        #if os(iOS)
+        dynamicTypeSize.isAccessibilitySize
+        #else
+        false
+        #endif
+    }
+
+    private var ax5ModelSheetBinding: Binding<Bool> {
+        Binding(
+            get: { isModelPopoverOpen && usesAX5ModelSheet },
+            set: { if !$0 { setModelPopoverOpen(false) } }
+        )
+    }
+
+    private var modelPopoverWidth: CGFloat {
+        #if os(macOS)
+        356
+        #else
+        horizontalSizeClass == .regular ? 372 : min(370, max(280, panelWidth - 12))
+        #endif
+    }
+
+    private var modelPopoverLeadingOffset: CGFloat {
+        #if os(macOS)
+        44
+        #else
+        horizontalSizeClass == .regular ? 44 : 0
+        #endif
+    }
+
+    private var modelPopoverAlignment: Alignment {
+        #if os(macOS)
+        .leading
+        #else
+        horizontalSizeClass == .regular ? .leading : .center
+        #endif
+    }
+
+    private var modelPopoverTransition: AnyTransition {
+        if reduceMotion {
+            return .opacity.animation(.easeOut(duration: 0.15))
+        }
+        return .opacity
+            .combined(with: .scale(scale: 0.96, anchor: .bottomLeading))
+            .animation(Theme.cardMotion)
+    }
+
+    private func toggleModelPopover() {
+        let next = !isModelPopoverOpen
+        if next, usesAX5ModelSheet { focused.wrappedValue = false }
+        setModelPopoverOpen(next)
+    }
+
+    private func resolveModelAnchor() -> ComposerModelAnchorResolver.Resolved {
+        let _ = botDefaultsRevision
+        var debugUnavailableReason: String?
+        var debugUnavailableProvider: String?
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "HERMES_MODEL_UNAVAILABLE") {
+            debugUnavailableReason = String(localized: "OpenRouter key is missing or expired. Pick another provider below or check Setup.")
+            debugUnavailableProvider = conversation.model?.provider ?? workspace.modelOptions?.provider ?? "openrouter"
+        }
+        #endif
+        return ComposerModelAnchorResolver.resolve(
+            conversation: conversation,
+            workspace: workspace,
+            hasExplicitEffortOverride: hasExplicitEffortOverride,
+            isTurnRunning: showsModeChip,
+            providerUnavailableReason: debugUnavailableReason,
+            providerUnavailableProvider: debugUnavailableProvider
+        )
+    }
+
+    private func selectModelInPopover(_ selection: ModelSelection, resolved: ComposerModelAnchorResolver.Resolved) {
+        let updated = resolved.input.selectingModel(selection)
+        if let override = updated.chatModelOverride {
+            conversation.pickModel(override)
+        } else if conversation.isBotChat {
+            conversation.pickModel(nil)
+        } else {
+            conversation.pickModel(workspace.preferredModel)
+        }
+        if reduceMotion { showsReduceMotionAnchorOutline = true }
+        modelAnchorPicks += 1
+    }
+
+    private func selectEffortInPopover(_ effort: ReasoningEffort?, resolved: ComposerModelAnchorResolver.Resolved) {
+        let updated = resolved.input.selectingEffort(effort)
+        conversation.reasoningEffort = updated.requestedEffort
+        hasExplicitEffortOverride = updated.hasExplicitEffortOverride
+        if reduceMotion { showsReduceMotionAnchorOutline = true }
+        modelAnchorPicks += 1
+    }
+
+    private func setAsDefaultInPopover(resolved: ComposerModelAnchorResolver.Resolved) {
+        let promoted = resolved.input.settingAsDefault()
+        if conversation.isBotChat {
+            conversation.saveBotDefault(model: promoted.savedModel, effort: promoted.savedEffort) {
+                botDefaultsRevision += 1
+                hasExplicitEffortOverride = false
+                modelAnchorPicks += 1
+            }
+        } else {
+            workspace.rememberModelChoice(promoted.savedModel, effort: promoted.savedEffort)
+            conversation.pickModel(promoted.savedModel)
+            conversation.reasoningEffort = promoted.savedEffort
+            hasExplicitEffortOverride = false
+            modelAnchorPicks += 1
+        }
+    }
+
+    private func resetToDefaultInPopover(resolved: ComposerModelAnchorResolver.Resolved) {
+        if conversation.isBotChat {
+            conversation.pickModel(nil)
+            conversation.reasoningEffort = resolved.input.scope.defaultEffort
+        } else {
+            conversation.pickModel(workspace.preferredModel)
+            conversation.reasoningEffort = workspace.preferredEffort
+        }
+        hasExplicitEffortOverride = false
+        modelAnchorPicks += 1
+    }
+
+    private func openAllModelsPicker() {
+        setModelPopoverOpen(false)
+        showsAllModelsPicker = true
+    }
+
+    private func openProviderSetup(slug: String) {
+        setModelPopoverOpen(false)
+        if workspace.roster?.isConnected == true,
+           let provider = workspace.modelOptions?.providers.first(where: { $0.matches(provider: slug) }) {
+            addingKeyForProvider = provider
+            return
+        }
+        #if os(macOS)
+        UserDefaults.standard.set("setup", forKey: MacSettingsView.paneKey)
+        openSettings()
+        #else
+        router?.sheet = .settings
+        #endif
+    }
+
+    // MARK: Wave 1B Skill Arrival & Notice helpers
+
+    private var currentSkillNotice: SkillTrayNotice? {
+        if let skillNotice { return skillNotice }
+        return SkillTrayInsertion.followUpAcknowledgment(
+            skills: conversation.skills,
+            isTurnRunning: conversation.isWorking || conversation.canQueue,
+            activeBusyIntent: conversation.followUpMode.busySendIntent
+        )?.notice
+    }
+
+    private func slashReturnAddsSkill(in sections: [SlashMenu.Section]) -> Bool {
+        if let selected = selectedSlashChoice, case .entry(let entry) = selected {
+            return entry.kind == .skill
+        }
+        let choices = sections.flatMap(\.choices)
+        guard !choices.isEmpty else { return false }
+        return choices.allSatisfy {
+            if case .entry(let entry) = $0 { return entry.kind == .skill }
+            return false
+        }
+    }
+
+    private func presentSkillArrival(_ cue: SkillArrivalCue, rect: CGRect?) {
+        skillArrivalTask?.cancel()
+        if reduceMotion {
+            skillArrivalBadge = nil
+            arrivedSkillName = nil
+            if usesAX5SkillTray {
+                ax5SkillBanner = cue.ax5BannerText
+            }
+            AccessibilityNotification.Announcement(cue.voiceOverAnnouncement).post()
+            skillArrivalTask = Task {
+                try? await Task.sleep(for: .seconds(2.4))
+                guard !Task.isCancelled else { return }
+                ax5SkillBanner = nil
+            }
+            return
+        }
+
+        arrivedSkillName = cue.skillName
+        if usesAX5SkillTray {
+            // Accessibility text sizes use the static AX banner alone, never the moving 24 pt badge.
+            skillArrivalBadge = nil
+            ax5SkillBanner = cue.ax5BannerText
+        } else if cue.showsCaretFlight(reduceMotion: false) {
+            skillArrivalLifted = false
+            skillArrivalBadge = SkillArrivalBadgeState(cue: cue, rect: rect)
+            withAnimation(.easeOut(duration: 0.14)) {
+                skillArrivalLifted = true
+            }
+        } else {
+            skillArrivalBadge = nil
+        }
+
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "HERMES_HOLD_SKILL_CUE") {
+            return
+        }
+        #endif
+
+        skillArrivalTask = Task {
+            // Caret badge: 140 ms lift + 100 ms fade finishes within the 240 ms interval.
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.10)) {
+                skillArrivalBadge = nil
+            }
+            // Chip 1.5 pt ink arrival highlight: 280 ms solid + 120 ms fade finishes at 400 ms.
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.12)) {
+                arrivedSkillName = nil
+            }
+            if ax5SkillBanner != nil {
+                try? await Task.sleep(for: .seconds(2.0))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.2)) {
+                    ax5SkillBanner = nil
+                }
+            }
+        }
+    }
+
+    private func presentSkillNotice(_ notice: SkillTrayNotice) {
+        skillNoticeTask?.cancel()
+        skillNotice = notice
+        AccessibilityNotification.Announcement(notice.message).post()
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "HERMES_HOLD_SKILL_CUE") {
+            return
+        }
+        #endif
+        skillNoticeTask = Task {
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                if skillNotice == notice { skillNotice = nil }
+            }
+        }
+    }
+
+    private func clearSkillFeedback() {
+        skillArrivalTask?.cancel()
+        skillNoticeTask?.cancel()
+        arrivedSkillName = nil
+        skillArrivalBadge = nil
+        skillArrivalLifted = false
+        ax5SkillBanner = nil
+        skillNotice = nil
+    }
+
+    private func arrivalCueX(for rect: CGRect?) -> CGFloat {
+        let baseX = (rect?.minX ?? 24) + 18
+        let maxX = max(16, panelWidth - 168)
+        return min(max(16, baseX - 24), maxX)
+    }
+
+    private func arrivalCueY(for rect: CGRect?) -> CGFloat {
+        let baseY = (rect?.minY ?? 15) - 18
+        return baseY - (skillArrivalLifted ? 6 : 0)
     }
 
     private func pasteImages(_ images: [PlatformImage]) {
@@ -1045,6 +1726,15 @@ struct ComposerView: View {
         case .tab:
             return completeSlashSelection() == .handled
         case .escape:
+            if isModelPopoverOpen {
+                setModelPopoverOpen(false)
+                return true
+            }
+            if attachedMenuMode != nil {
+                attachedMenuMode = nil
+                showsAllSkills = false
+                return true
+            }
             if !slashSections.isEmpty, let query = field.query {
                 dismissedQueryStart = query.range.location
                 field.showsCapsule = false
@@ -1094,15 +1784,19 @@ struct ComposerView: View {
                     focused.wrappedValue = true
                 }
             }
-            if conversation.usesGateway, conversation.slashCatalog?.skills.isEmpty == false {
+            if conversation.usesGateway || conversation.slashCatalog?.skills.isEmpty == false {
                 Divider()
-                Button("Skills…", systemImage: "book.closed") {
-                    showsAllSkills = true
-                    conversation.draft = "/"
-                    focused.wrappedValue = true
+                if conversation.slashCatalog?.skills.isEmpty == false {
+                    Button("Skills…", systemImage: "book.closed") {
+                        showsAllSkills = true
+                        attachedMenuMode = .skills
+                        conversation.loadSlashCatalog()
+                        focused.wrappedValue = true
+                    }
                 }
                 Button("Commands…", systemImage: "slash.circle") {
-                    conversation.draft = "/"
+                    attachedMenuMode = .commands
+                    conversation.loadSlashCatalog()
                     focused.wrappedValue = true
                 }
                 Divider()
@@ -1551,58 +2245,148 @@ private struct FileChips: View {
     }
 }
 
-// MARK: - Reasoning effort
+// MARK: - Wave 1B · Skill tray chips, caret arrival cue, and inline notices
 
-private struct EffortMenu: View {
-    @Bindable var conversation: ConversationModel
-    let workspace: BotWorkspace
+private struct SkillArrivalBadgeState: Equatable {
+    var cue: SkillArrivalCue
+    var rect: CGRect?
+}
+
+/// Brief 240 ms caret confirmation badge (`blocks/polish-composer.elyx` `skillArrivalCue`):
+/// shows the picked `/skill` moved cleanly to the whole-message tray above.
+private struct SkillArrivalCueBadge: View {
+    let label: String
 
     var body: some View {
-        Menu {
-            Picker("Reasoning", selection: selection) {
-                Text("Auto").tag(nil as ReasoningEffort?)
-                Divider()
-                ForEach(conversation.offeredEfforts) { level in
-                    Text(Self.title(for: level)).tag(Optional(level))
-                }
+        HStack(spacing: 4) {
+            Image(systemName: "book.closed")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.inkForeground)
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Theme.inkForeground)
+                .lineLimit(1)
+            Image(systemName: "arrow.up")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Theme.inkForegroundSecondary)
+        }
+        .padding(.leading, 7)
+        .padding(.trailing, 8)
+        .frame(height: 24)
+        .background(Theme.ink, in: Capsule())
+        .accessibilityIdentifier("composer.skillArrivalCue")
+    }
+}
+
+/// One chip in the composer's whole-message skill tray (`blocks/polish-composer.elyx`
+/// `skillChipArrived`, `screens/iphone/polish-skills-caret-ax5.elyx`): reserves a non-overlapping
+/// 44 × 44 pt remove target on all platforms, caps at 44 pt at AX5, and flashes a 1.5 pt ink
+/// arrival border for 400 ms on landing.
+private struct ComposerSkillChip: View {
+    let name: String
+    var isArrived: Bool
+    var isAccessibilitySize: Bool
+    let onRemove: () -> Void
+
+    @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+
+    private var effectiveScale: CGFloat {
+        isAccessibilitySize ? 1 : min(scale, 1.3)
+    }
+
+    private var chipHeight: CGFloat {
+        isAccessibilitySize ? 44 : 28 * effectiveScale
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: isAccessibilitySize ? 6 : 4) {
+                Image(systemName: "book.closed")
+                    .font(.system(size: isAccessibilitySize ? 18 : 11 * effectiveScale, weight: .medium))
+                    .frame(width: isAccessibilitySize ? 18 : 12 * effectiveScale, height: isAccessibilitySize ? 18 : 12 * effectiveScale)
+                Text(verbatim: name)
+                    .font(isAccessibilitySize ? .system(size: 20, weight: .semibold) : .caption.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
-            .pickerStyle(.inline)
-        } label: {
-            ChipLabel(title: title, symbol: symbol, isActive: conversation.reasoningEffort != nil)
+            .padding(.leading, isAccessibilitySize ? 12 : 10 * effectiveScale)
+            .padding(.trailing, 2)
+            Button(action: onRemove) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: isAccessibilitySize ? 22 : 14 * effectiveScale))
+                    .foregroundStyle(isAccessibilitySize ? Theme.secondaryText : Theme.placeholderText)
+                    .frame(width: ComposerSizing.minimumHitTarget, height: ComposerSizing.minimumHitTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove \(name)")
+            .accessibilityIdentifier("composer.skillChip.remove.\(name)")
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .help("Reasoning effort")
-        .accessibilityLabel("Reasoning effort")
-        .accessibilityValue(conversation.effectiveEffort.map(Self.title(for:)) ?? String(localized: "Auto"))
-        .accessibilityShowsLargeContentViewer {
-            Label(title, systemImage: symbol)
+        .foregroundStyle(Theme.primaryText)
+        .background {
+            Capsule()
+                .fill(Theme.surfaceRaised)
+                .frame(height: chipHeight)
+        }
+        .overlay {
+            if isArrived {
+                Capsule()
+                    .strokeBorder(Theme.ink, lineWidth: 1.5)
+                    .frame(height: chipHeight)
+            }
+        }
+        .frame(minHeight: ComposerSizing.minimumHitTarget)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("composer.skillChip.\(name)")
+    }
+}
+
+/// Quiet one-line feedback notice between the whole-message skill tray and the input
+/// (`blocks/polish-composer.elyx` `skillTrayNotice`, `skillTrayNoticeLimit`, `skillTrayNoticeFollowUp`).
+private struct SkillTrayNoticeRow: View {
+    let notice: SkillTrayNotice
+
+    private var fillColor: Color {
+        notice.tone == .caution ? Theme.cautionTint : Theme.surface
+    }
+
+    private var symbolColor: Color {
+        switch notice.kind {
+        case .limitReached, .unavailable: Theme.caution
+        case .followUpSendNext: Theme.ink
+        case .duplicate: Theme.secondaryText
         }
     }
 
-    /// The menu checks the level Hermes runs, which is the one asked for unless the model
-    /// doesn't declare it.
-    private var selection: Binding<ReasoningEffort?> {
-        Binding(get: { conversation.effectiveEffort }, set: { conversation.reasoningEffort = $0 })
-    }
-
-    private var title: String {
-        conversation.effectiveEffort.map { String(localized: "Think: \(Self.title(for: $0))") } ?? String(localized: "Think")
-    }
-
-    private var symbol: String { conversation.reasoningEffort == nil ? "lightbulb" : "lightbulb.fill" }
-
-    static func title(for level: ReasoningEffort) -> String {
-        switch level {
-        case .off: String(localized: "Off")
-        case .minimal: String(localized: "Minimal")
-        case .low: String(localized: "Low")
-        case .medium: String(localized: "Medium")
-        case .high: String(localized: "High")
-        case .xhigh: String(localized: "Extra High")
-        case .max: String(localized: "Max")
+    private var textColor: Color {
+        switch notice.kind {
+        case .limitReached, .unavailable, .followUpSendNext: Theme.primaryText
+        case .duplicate: Theme.secondaryText
         }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: notice.symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(symbolColor)
+            Text(notice.message)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(textColor)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(fillColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            if notice.tone == .caution {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Theme.caution, lineWidth: 0.5)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("composer.skillTrayNotice")
     }
 }
 

@@ -17,7 +17,7 @@ design's component names, used in code comments.
 
 | Mode (chip label) | What it does | Hermes call | In the chat |
 |---|---|---|---|
-| **Steer** | Hermes reads it after the current step and keeps going | Gateway protocol: `session.steer {session_id, text}`; `queued` means accepted, not read yet. API server: `POST /v1/runs/{id}/steer {input}` | A dashed bubble with a spinner, then the read bubble and a "Read your note" step in the timeline (§2) |
+| **Steer** | Hermes reads it after the current step and keeps going | Gateway protocol: `session.steer {session_id, text}`; `queued` means accepted, not read yet. API server: `POST /v1/runs/{id}/steer {input}` | A dashed bubble (no spinner), then the read bubble and a "Read your note" step in the timeline (§2) |
 | **Redirect** | Stops the current step and changes course | `session.redirect {session_id, text}` (gateway protocol only). On Hermes 1.0 both corrections also name the running turn's `execution_generation` (from its events; the app waits up to 5 s for them), and Hermes takes them only into that turn. Without one they wait in Up Next for the next turn, "Hermes was still starting the reply, so it sends next" | `redirectMark`, the message captioned "Redirect", then a new running turn (§3) |
 | **Send Next** | Waits until this reply is done, then sends it as the next turn | Held by the app in the queue tray; sent with `prompt.submit {session_id, text, queued: true}` over the gateway protocol (plus the message's `submission_id` on the session authority, §4), or as a new `/v1/runs` turn | Nothing until it sends; then the bubble captioned "Sent from the queue" (§4) |
 | **Ask Aside** | A quick answer on the side; the turn keeps going | `prompt.btw {session_id, text}` → `{task_id}`, answered by `btw.complete {task_id, question, text}` | The side answer after the chat (`asideCard`): "Aside", the question, "Answering…" then the answer, and Dismiss |
@@ -33,13 +33,18 @@ design's component names, used in code comments.
   (`steer`, `interrupt` for Redirect, `queue` for Send Next), so other clients behave the same.
   While the app has no choice of its own, opening Settings adopts a gateway's value from
   `config.get {key: "busy"}`, unless it is Hermes' default, `interrupt`.
-- **Per message.** The mode chip (`modeChip`) takes Think's place while a turn runs and the field
-  has text or an attachment (not while dictating, in command mode, or while steering a helper). It
-  shows the mode Send will use. Tapping it puts the keyboard away and opens the mode menu
-  (`modeMenu`): each mode with its one-line detail, and a footer naming the default and where to
-  change it. The pick applies to this message only; the chip goes back to the default after
-  sending. While a turn runs, the Send button reads "Send, Steer" (or the picked mode) to
-  VoiceOver.
+- **Per message.** The busy send-intent anchor (`composerModelAnchorBusy` / `modeChip`) takes the
+  bottom Model & Effort anchor's exact slot while a turn runs (not while dictating, answering a
+  question, or in command mode), pairing with Stop when the field is empty or Send when typed. It
+  shows the mode Send will use in active `ink` style. Tapping it puts the keyboard away and opens
+  the mode menu (`modeMenu`): each mode with its one-line detail, and a footer naming the default
+  and where to change it. The pick applies to this message only; the anchor goes back to the
+  default after sending. While a turn runs, the Send button reads "Send, Steer" (or the picked
+  mode) to VoiceOver. When whole-message skills are attached while a turn runs, the busy anchor
+  locks to **Send Next** (across the pill, VoiceOver label, keyboard shortcuts, and dispatch for all
+  five picks including Ask Aside and Run in Background) and an inline notice
+  (`skillTrayNoticeFollowUp`) explains: `"Skills send as Send Next when this reply finishes."`
+  Removing the last skill restores the prior send-mode pick immediately.
 - **Mac keys.** Return sends with the default mode, ⌥Return sends next, ⌘Return redirects. The
   Settings picker's caption on the Mac says so: "Return uses this; ⌥Return sends next, ⌘Return
   redirects." With no turn running, ⌥Return is a new line and ⌘Return sends. ⌘Return redirects
