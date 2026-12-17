@@ -63,6 +63,12 @@ public enum ReplyPlainText {
         /// The empty fences between it and the paragraph before it, at the top of the reply. Each
         /// draws nothing but keeps its place among the blocks, so a block's space more above it.
         public var blanks = 0
+        /// Copyable quote blocks and list items that contain this unit, outermost first
+        /// (`docs/chat.md` §3). Empty for plain paragraphs, headings, tables and code outside them.
+        public var copyAncestors: [MarkdownBlockPath] = []
+
+        /// The innermost copyable quote block or list item containing this unit, if any.
+        public var copyTarget: MarkdownBlockPath? { copyAncestors.last }
 
         /// Copied whole, never in part.
         public var isWhole: Bool {
@@ -81,6 +87,7 @@ public enum ReplyPlainText {
                 continue
             }
             walk.top = index
+            let blockPath = MarkdownBlockPath([.block(index)])
             let first = walk.units.count
             if containsBlank(block) {
                 // An empty fence inside a quote or a list keeps a gap only that block's own view
@@ -88,13 +95,14 @@ public enum ReplyPlainText {
                 var inner = Walk()
                 inner.top = index
                 inner.quotes = walk.quotes
-                inner.add(block, levels: [], markers: [], gap: .none, separator: "")
+                inner.add(block, path: blockPath, copyAncestors: [], levels: [], markers: [], gap: .none, separator: "")
                 walk.quotes = inner.quotes
+                let ancestors: [MarkdownBlockPath] = if case .blockQuote = block { [blockPath] } else { [] }
                 walk.units.append(Unit(
                     content: .block(block), block: index, levels: [], markers: [], gap: first == 0 ? .none : .block,
-                    separator: first == 0 ? "" : "\n\n", prefix: "", text: text(inner.units)))
+                    separator: first == 0 ? "" : "\n\n", prefix: "", text: text(inner.units), copyAncestors: ancestors))
             } else {
-                walk.add(block, levels: [], markers: [], gap: first == 0 ? .none : .block, separator: first == 0 ? "" : "\n\n")
+                walk.add(block, path: blockPath, copyAncestors: [], levels: [], markers: [], gap: first == 0 ? .none : .block, separator: first == 0 ? "" : "\n\n")
             }
             if walk.units.count > first {
                 walk.units[first].blanks = blanks
@@ -208,6 +216,43 @@ public enum ReplyPlainText {
         }
     }
 
+    /// The copyable quote block or list item path for a hosted paragraph (`ReplyPlainText.hosted`),
+    /// or `nil` when the hosted block is non-copyable (code blocks, tables, cards, rules, empty
+    /// items, or prose outside any quote or list item).
+    public static func hostedBlockCopyTarget(for unit: Unit, hosted: MarkdownBlock) -> MarkdownBlockPath? {
+        guard let target = unit.copyTarget else { return nil }
+        switch unit.content {
+        case .empty:
+            return nil
+        case .block(let block):
+            guard !containsNonCopyableHostedBlock(block) else { return nil }
+        case .paragraph, .heading, .html:
+            break
+        }
+        guard !containsNonCopyableHostedBlock(hosted) else { return nil }
+        return target
+    }
+
+    /// Whether a hosted block contains non-prose content that must keep its own interactions
+    /// instead of opening block-scoped quote/list copy (non-blank code blocks, tables, thematic
+    /// breaks, or standalone picture/file/service cards).
+    private static func containsNonCopyableHostedBlock(_ block: MarkdownBlock) -> Bool {
+        switch block {
+        case .codeBlock:
+            return !isBlank(block)
+        case .table, .thematicBreak:
+            return true
+        case .paragraph(let inlines):
+            return ReplyCard(paragraph: inlines) != nil
+        case .blockQuote(let children):
+            return children.contains(where: containsNonCopyableHostedBlock)
+        case .list(let list):
+            return list.items.contains { $0.blocks.contains(where: containsNonCopyableHostedBlock) }
+        case .heading, .html:
+            return false
+        }
+    }
+
     /// A selection in the drawn text as plain text: whole paragraphs as `text(_:)` writes them, a
     /// paragraph in part as its selected words (without the `hidden` characters, which are drawn
     /// and never copied), with its markers only when the selection starts at its start.
@@ -240,16 +285,86 @@ public enum ReplyPlainText {
             .joined(separator: "\n")
     }
 
+    /// Resolves a character selection in drawn paragraphs to either a full block-scoped copy slice
+    /// (when the selection covers an entire quote block or list item cleanly) or a partial-block
+    /// fallback slice (`Copy Text` only, `markdown == nil`) when it covers part of a quote/list
+    /// item or spans multiple blocks (`docs/chat.md` §3).
+    public static func blockCopySlice(
+        for selection: NSRange,
+        in placed: [Placed],
+        drawn: NSString,
+        hidden: IndexSet,
+        document: MarkdownDocument,
+        isStreaming: Bool = false
+    ) -> BlockCopySlice? {
+        guard selection.length > 0 else { return nil }
+        let overlapping = placed.enumerated().compactMap { index, paragraph -> (index: Int, placed: Placed, overlap: NSRange)? in
+            let overlap = NSIntersectionRange(selection, paragraph.range)
+            return overlap.length > 0 ? (index, paragraph, overlap) : nil
+        }
+        guard !overlapping.isEmpty else { return nil }
+        let selectedText = text(placed, drawn: drawn, hidden: hidden, selection: selection)
+            .trimmingCharacters(in: .newlines)
+        guard !selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+
+        // Check whether the selection matches an entire quote block or list item cleanly (innermost
+        // shared copy ancestor first).
+        let firstAncestors = overlapping[0].placed.unit.copyAncestors
+        let sharedAncestors = firstAncestors.filter { candidate in
+            overlapping.allSatisfy { $0.placed.unit.copyAncestors.contains(candidate) }
+        }
+        for candidate in sharedAncestors.reversed() {
+            let memberIndices = placed.indices.filter { placed[$0].unit.copyAncestors.contains(candidate) }
+            guard memberIndices == overlapping.map(\.index) else { continue }
+            let coversEveryParagraph = overlapping.allSatisfy { entry in
+                if entry.placed.isWhole {
+                    return entry.overlap == entry.placed.range
+                }
+                let contentEnd = NSMaxRange(entry.placed.range)
+                guard entry.placed.content < contentEnd else { return true }
+                // Compare visible character endpoints so hidden inline-code padding (U+202F) at
+                // the start or end of a quote/list item never downgrades a full visible selection
+                // to a partial-block fallback.
+                let visible = IndexSet(integersIn: entry.placed.content..<contentEnd).subtracting(hidden)
+                guard let firstVisible = visible.first, let lastVisible = visible.last else { return true }
+                let coversStart = entry.overlap.location <= firstVisible
+                let coversEnd = NSMaxRange(entry.overlap) > lastVisible
+                return coversStart && coversEnd
+            }
+            if coversEveryParagraph {
+                return document.blockCopySlice(at: candidate, isStreaming: isStreaming)
+            }
+        }
+
+        // Otherwise, if the selection touches at least one quote or list item, return an explicit
+        // partial-block fallback so callers offer Copy Text only and never fabricate Markdown.
+        guard let fallbackAnchor = overlapping.compactMap({ $0.placed.unit.copyTarget }).first,
+              let target = document.blockCopySlice(at: fallbackAnchor, isStreaming: true) else {
+            return nil
+        }
+        return BlockCopySlice.partialFallback(
+            path: fallbackAnchor,
+            kind: target.kind,
+            block: .paragraph([.text(selectedText)]),
+            plainText: selectedText,
+            reason: .partialSelection
+        )
+    }
+
     private struct Walk {
         var units: [Unit] = []
         var top = 0
         var quotes = 0
 
-        mutating func add(_ block: MarkdownBlock, levels: [Unit.Level], markers: [Int], gap: Unit.Gap, separator: String) {
+        mutating func add(
+            _ block: MarkdownBlock, path: MarkdownBlockPath, copyAncestors: [MarkdownBlockPath],
+            levels: [Unit.Level], markers: [Int], gap: Unit.Gap, separator: String
+        ) {
             func unit(_ content: Unit.Content, _ text: String) {
                 units.append(Unit(
                     content: content, block: top, levels: levels, markers: markers, gap: gap,
-                    separator: separator, prefix: ReplyPlainText.prefix(levels: levels, markers: markers), text: text))
+                    separator: separator, prefix: ReplyPlainText.prefix(levels: levels, markers: markers), text: text,
+                    copyAncestors: copyAncestors))
             }
             switch block {
             case .paragraph(let inlines):
@@ -271,10 +386,14 @@ public enum ReplyPlainText {
             case .blockQuote(let children):
                 quotes += 1
                 let inner = levels + [.quote(quotes)]
+                let quoteAncestors = copyAncestors + [path]
                 let between = levels.contains { if case .item = $0 { true } else { false } } ? "\n" : "\n\n"
-                for (index, child) in children.filter({ !isBlank($0) }).enumerated() {
-                    add(child, levels: inner, markers: index == 0 ? markers : [], gap: index == 0 ? gap : .block,
-                        separator: index == 0 ? separator : between)
+                var emitted = 0
+                for (childIndex, child) in children.enumerated() where !isBlank(child) {
+                    add(child, path: path.appending(.block(childIndex)), copyAncestors: quoteAncestors,
+                        levels: inner, markers: emitted == 0 ? markers : [], gap: emitted == 0 ? gap : .block,
+                        separator: emitted == 0 ? separator : between)
+                    emitted += 1
                 }
             case .list(let list):
                 for (index, item) in list.items.enumerated() {
@@ -285,35 +404,41 @@ public enum ReplyPlainText {
                     } else {
                         .bullet
                     }
+                    let itemPath = path.appending(.listItem(index))
+                    let itemAncestors = copyAncestors + [itemPath]
                     let inner = levels + [.item(marker)]
                     let outer = index == 0 ? markers : []
                     let opens = outer + [levels.count]
                     let itemGap: Unit.Gap = index == 0 ? gap : .item
                     let itemSeparator = index == 0 ? separator : "\n"
-                    let blocks = item.blocks.filter { !isBlank($0) }
-                    if blocks.isEmpty {
+                    let nonBlankChildren = item.blocks.enumerated().filter { !isBlank($0.element) }
+                    if nonBlankChildren.isEmpty {
                         units.append(Unit(
                             content: .empty, block: top, levels: inner, markers: opens, gap: itemGap, separator: itemSeparator,
-                            prefix: ReplyPlainText.prefix(levels: inner, markers: opens), text: ""))
-                    } else if case .blockQuote = blocks[0] {
+                            prefix: ReplyPlainText.prefix(levels: inner, markers: opens), text: "",
+                            copyAncestors: itemAncestors))
+                    } else if case .blockQuote = nonBlankChildren[0].element {
                         // A quote beside a marker is drawn whole: the item is one list of its own.
                         var walk = Walk()
                         walk.top = top
                         walk.quotes = quotes
-                        for (offset, child) in blocks.enumerated() {
-                            walk.add(child, levels: inner, markers: offset == 0 ? opens : [], gap: offset == 0 ? .none : .block,
+                        for (offset, entry) in nonBlankChildren.enumerated() {
+                            walk.add(entry.element, path: itemPath.appending(.block(entry.offset)), copyAncestors: itemAncestors,
+                                     levels: inner, markers: offset == 0 ? opens : [], gap: offset == 0 ? .none : .block,
                                      separator: offset == 0 ? "" : "\n")
                         }
                         quotes = walk.quotes
                         let single = MarkdownList(
                             isOrdered: list.isOrdered, startIndex: list.startIndex + index,
-                            items: [MarkdownListItem(isChecked: item.isChecked, blocks: blocks)])
+                            items: [MarkdownListItem(isChecked: item.isChecked, blocks: nonBlankChildren.map(\.element))])
                         units.append(Unit(
                             content: .block(.list(single)), block: top, levels: levels, markers: outer, gap: itemGap,
-                            separator: itemSeparator, prefix: "", text: ReplyPlainText.text(walk.units)))
+                            separator: itemSeparator, prefix: "", text: ReplyPlainText.text(walk.units),
+                            copyAncestors: itemAncestors))
                     } else {
-                        for (offset, child) in blocks.enumerated() {
-                            add(child, levels: inner, markers: offset == 0 ? opens : [], gap: offset == 0 ? itemGap : .block,
+                        for (offset, entry) in nonBlankChildren.enumerated() {
+                            add(entry.element, path: itemPath.appending(.block(entry.offset)), copyAncestors: itemAncestors,
+                                levels: inner, markers: offset == 0 ? opens : [], gap: offset == 0 ? itemGap : .block,
                                 separator: offset == 0 ? itemSeparator : "\n")
                         }
                     }

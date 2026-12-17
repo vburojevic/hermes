@@ -7,46 +7,125 @@ import Markdown
 /// SwiftUI can diff it cheaply while a reply is still streaming in.
 public struct MarkdownDocument: Hashable, Sendable {
     public var blocks: [MarkdownBlock]
+    /// The original Markdown text this document was parsed from, when available.
+    /// Kept so block-scoped copy can extract exact raw Markdown slices on demand (`docs/chat.md` §3).
+    public var source: String?
+    /// Pre-indexed `swift-markdown` source spans for quote blocks and list items, built once during
+    /// `init(parsing:)` so resolving slices for N list items never reparses the document per item.
+    private let copyIndex: BlockCopyIndex?
 
-    public init(blocks: [MarkdownBlock]) {
+    public init(blocks: [MarkdownBlock], source: String? = nil) {
         self.blocks = blocks
+        self.source = source
+        self.copyIndex = nil
     }
 
     public init(parsing source: String) {
-        let document = Document(parsing: DisplayMath.fencing(Self.boundedNesting(source)))
-        self.blocks = Array(document.children).compactMap(MarkdownBlock.init(markup:))
+        let preprocessed = Self.preprocess(source)
+        let document = Document(parsing: preprocessed.text)
+        let built = Self.buildBlocksAndCopyIndex(
+            document: document, preprocessed: preprocessed.text, transformedLines: preprocessed.transformedLines
+        )
+        self.blocks = built.blocks
+        self.source = source
+        self.copyIndex = built.copyIndex
+    }
+
+    private static func preprocess(_ source: String) -> (text: String, transformedLines: IndexSet) {
+        let bounded = Self.boundedNestingTrackingLines(source)
+        return DisplayMath.fencingTrackingLines(bounded.text, transformed: bounded.transformedLines)
+    }
+
+    public static func == (lhs: MarkdownDocument, rhs: MarkdownDocument) -> Bool {
+        lhs.blocks == rhs.blocks && lhs.source == rhs.source
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(blocks)
+        hasher.combine(source)
     }
 
     /// Deepest block-quote nesting and longest run of emphasis or link marks kept as Markdown.
     static let maxQuoteDepth = 32
     static let maxMarkRun = 128
 
+    /// One line of Markdown source split on cmark-gfm's line boundaries (`\r\n`, `\n`, `\r`),
+    /// preserving the original line ending for multiline block copy slices.
+    struct SourceLine: Sendable {
+        let content: Substring
+        let separator: Substring
+    }
+
+    static func splitSourceLines(_ source: String) -> [SourceLine] {
+        var result: [SourceLine] = []
+        let utf8 = source.utf8
+        var lineStart = utf8.startIndex
+        var index = utf8.startIndex
+        while index < utf8.endIndex {
+            let byte = utf8[index]
+            if byte == Byte.carriageReturn {
+                let next = utf8.index(after: index)
+                if next < utf8.endIndex, utf8[next] == Byte.newline {
+                    let after = utf8.index(after: next)
+                    result.append(SourceLine(content: source[lineStart..<index], separator: source[index..<after]))
+                    lineStart = after
+                    index = after
+                } else {
+                    result.append(SourceLine(content: source[lineStart..<index], separator: source[index..<next]))
+                    lineStart = next
+                    index = next
+                }
+            } else if byte == Byte.newline {
+                let next = utf8.index(after: index)
+                result.append(SourceLine(content: source[lineStart..<index], separator: source[index..<next]))
+                lineStart = next
+                index = next
+            } else {
+                index = utf8.index(after: index)
+            }
+        }
+        result.append(SourceLine(content: source[lineStart..<utf8.endIndex], separator: source[utf8.endIndex..<utf8.endIndex]))
+        return result
+    }
+
     /// The source with nesting no reply needs taken out, outside code fences: quote markers past
     /// `maxQuoteDepth` dropped, emphasis and bracket marks past `maxMarkRun` in a row escaped.
     /// Parsing and converting recurse once per level, so thousands of `>` or `*_` from an
     /// injected reply would otherwise run out of stack and stop the app (security scan F31).
     static func boundedNesting(_ source: String) -> String {
-        guard source.utf8.count > maxQuoteDepth, mayNeedBounding(source) else { return source }
-        return boundedNestingByLine(source)
+        boundedNestingTrackingLines(source).text
+    }
+
+    static func boundedNestingTrackingLines(_ source: String) -> (text: String, transformedLines: IndexSet) {
+        guard source.utf8.count > maxQuoteDepth, mayNeedBounding(source) else { return (source, IndexSet()) }
+        return boundedNestingByLineTrackingLines(source)
     }
 
     /// `boundedNesting` without its quick look, line by line.
     static func boundedNestingByLine(_ source: String) -> String {
-        var lines: [Substring] = []
-        var changed = false
+        boundedNestingByLineTrackingLines(source).text
+    }
+
+    static func boundedNestingByLineTrackingLines(_ source: String) -> (text: String, transformedLines: IndexSet) {
+        let sourceLines = splitSourceLines(source)
+        var output: [(content: Substring, separator: Substring)] = []
+        output.reserveCapacity(sourceLines.count)
+        var transformed = IndexSet()
         var fence: Character?
-        for line in source.split(separator: "\n", omittingEmptySubsequences: false) {
+        for (lineIndex, entry) in sourceLines.enumerated() {
+            let line = entry.content
             let trimmed = line.drop { $0 == " " }
             if let marker = trimmed.first, marker == "`" || marker == "~", trimmed.prefix(3).allSatisfy({ $0 == marker }), trimmed.count >= 3 {
                 fence = fence == nil ? marker : (fence == marker ? nil : fence)
-                lines.append(line)
+                output.append((line, entry.separator))
                 continue
             }
             guard fence == nil else {
-                lines.append(line)
+                output.append((line, entry.separator))
                 continue
             }
             var bounded = line
+            var lineChanged = false
             let prefix = line.prefix { $0 == ">" || $0 == " " || $0 == "\t" }
             if prefix.count(where: { $0 == ">" }) > maxQuoteDepth {
                 var markers = ""
@@ -56,15 +135,25 @@ public struct MarkdownDocument: Hashable, Sendable {
                     if character != ">" || depth <= maxQuoteDepth { markers.append(character) }
                 }
                 bounded = Substring(markers) + line[prefix.endIndex...]
-                changed = true
+                lineChanged = true
             }
             if let escaped = escapingLongMarkRuns(bounded) {
                 bounded = escaped
-                changed = true
+                lineChanged = true
             }
-            lines.append(bounded)
+            if lineChanged {
+                transformed.insert(lineIndex)
+            }
+            output.append((bounded, entry.separator))
         }
-        return changed ? lines.joined(separator: "\n") : source
+        guard !transformed.isEmpty else { return (source, IndexSet()) }
+        var joined = ""
+        joined.reserveCapacity(source.utf8.count)
+        for part in output {
+            joined += part.content
+            joined += part.separator
+        }
+        return (joined, transformed)
     }
 
     /// Whether any line has more than `maxQuoteDepth` `>` before its text or more than
@@ -78,7 +167,7 @@ public struct MarkdownDocument: Hashable, Sendable {
             var run = 0
             for byte in bytes {
                 switch byte {
-                case Byte.newline:
+                case Byte.newline, Byte.carriageReturn:
                     depth = 0
                     inPrefix = true
                     run = 0
@@ -697,5 +786,505 @@ extension MarkdownInline {
             guard !text.isEmpty else { return nil }
             self = .text(text)
         }
+    }
+}
+
+// MARK: - Block-scoped quote and list copy
+
+/// Locates a block or list item inside a `MarkdownDocument` (`docs/chat.md` §3).
+public struct MarkdownBlockPath: Hashable, Sendable {
+    public enum Step: Hashable, Sendable {
+        /// A block at `index` inside the document, a block quote or a list item.
+        case block(Int)
+        /// A list item at `index` inside a `MarkdownList`.
+        case listItem(Int)
+    }
+
+    public var steps: [Step]
+
+    public init(_ steps: [Step] = []) {
+        self.steps = steps
+    }
+
+    public func appending(_ step: Step) -> MarkdownBlockPath {
+        MarkdownBlockPath(steps + [step])
+    }
+}
+
+/// A single quote block or list item resolved for block-scoped copy (`docs/chat.md` §3).
+public struct BlockCopySlice: Hashable, Sendable {
+    public enum Kind: Hashable, Sendable {
+        case blockQuote
+        case listItem(marker: ReplyPlainText.Unit.Marker)
+    }
+
+    /// Why an exact authorized Markdown source slice is unavailable and Copy Markdown is withheld.
+    public enum FallbackReason: Hashable, Sendable {
+        /// The selection covers only part of a block or spans multiple blocks.
+        case partialSelection
+        /// The document has no raw Markdown source (for example, built directly from blocks).
+        case missingSource
+        /// The reply is still streaming, so the block's Markdown may be incomplete.
+        case streaming
+        /// The block's raw Markdown could not be isolated faithfully (for example, it depends on an
+        /// external link reference definition or preprocessed math/nesting transform).
+        case sourceUnavailable
+        /// The targeted block is not a copyable quote block or list item.
+        case unsupportedBlock
+    }
+
+    /// Explicit fallback metadata shown when `markdown` is `nil` (`blockCopyMenuPartialFallback`).
+    public struct Fallback: Hashable, Sendable {
+        public static let defaultNote = "Markdown unavailable for partial block."
+
+        public var reason: FallbackReason
+        public var note: String
+
+        public init(reason: FallbackReason, note: String = Self.defaultNote) {
+            self.reason = reason
+            self.note = note
+        }
+    }
+
+    public var path: MarkdownBlockPath
+    public var kind: Kind
+    /// The isolated block drawn in the lifted preview card (`.blockQuote` or single-item `.list`).
+    public var block: MarkdownBlock
+    /// Clean, readable plain text for Copy Text.
+    public var plainText: String
+    /// Exact authorized raw Markdown slice for Copy Markdown, or `nil` when unavailable.
+    public var markdown: String?
+    /// Present whenever `markdown == nil`, explaining why Copy Markdown is omitted.
+    public var fallback: Fallback?
+
+    public init(
+        path: MarkdownBlockPath,
+        kind: Kind,
+        block: MarkdownBlock,
+        plainText: String,
+        markdown: String?,
+        fallback: Fallback? = nil
+    ) {
+        self.path = path
+        self.kind = kind
+        self.block = block
+        self.plainText = plainText
+        self.markdown = markdown
+        self.fallback = markdown == nil ? (fallback ?? Fallback(reason: .sourceUnavailable)) : nil
+    }
+
+    public var hasMarkdown: Bool { markdown != nil }
+
+    /// Named assistive actions offered for this validated block slice (`docs/chat.md` §3).
+    public enum AssistiveAction: Hashable, Sendable {
+        case copyText
+        case copyMarkdown
+
+        public var title: String {
+            switch self {
+            case .copyText: "Copy Text"
+            case .copyMarkdown: "Copy Markdown"
+            }
+        }
+    }
+
+    /// Assistive actions backed by this slice's validated availability: `"Copy Markdown"` is
+    /// included strictly when `hasMarkdown` is true.
+    public var assistiveActions: [AssistiveAction] {
+        hasMarkdown ? [.copyText, .copyMarkdown] : [.copyText]
+    }
+
+    /// Copy payload and receipt label for an assistive action, or `nil` when the action cannot
+    /// write to the pasteboard (preventing false success receipts on unsupported Markdown slices).
+    public func copyPayload(for action: AssistiveAction) -> (text: String, receipt: String)? {
+        switch action {
+        case .copyText:
+            (plainText, "Copied text")
+        case .copyMarkdown:
+            markdown.map { ($0, "Copied Markdown") }
+        }
+    }
+
+    /// A partial-block fallback slice that offers clean plain text and withholds Copy Markdown.
+    public static func partialFallback(
+        path: MarkdownBlockPath,
+        kind: Kind,
+        block: MarkdownBlock,
+        plainText: String,
+        reason: FallbackReason = .partialSelection,
+        note: String = Fallback.defaultNote
+    ) -> BlockCopySlice {
+        BlockCopySlice(
+            path: path,
+            kind: kind,
+            block: block,
+            plainText: plainText,
+            markdown: nil,
+            fallback: Fallback(reason: reason, note: note)
+        )
+    }
+}
+
+/// The outcome of resolving a path for block-scoped copy.
+public enum BlockCopyLookup: Hashable, Sendable {
+    case supported(BlockCopySlice)
+    case unsupported(BlockCopySlice.Fallback)
+
+    public var slice: BlockCopySlice? {
+        if case .supported(let slice) = self { slice } else { nil }
+    }
+
+    public var fallback: BlockCopySlice.Fallback? {
+        switch self {
+        case .supported(let slice): slice.fallback
+        case .unsupported(let fallback): fallback
+        }
+    }
+}
+
+public extension MarkdownDocument {
+    /// Returns the block-scoped copy slice for the quote block or list item at `path`, or `nil`
+    /// when `path` does not address a non-empty quote block or list item.
+    func blockCopySlice(at path: MarkdownBlockPath, isStreaming: Bool = false) -> BlockCopySlice? {
+        blockCopyLookup(at: path, isStreaming: isStreaming).slice
+    }
+
+    /// Resolves `path` to either a copyable quote/list-item slice or an explicit unsupported
+    /// fallback descriptor (`docs/chat.md` §3).
+    func blockCopyLookup(at path: MarkdownBlockPath, isStreaming: Bool = false) -> BlockCopyLookup {
+        guard let target = resolveCopyTarget(at: path) else {
+            return .unsupported(BlockCopySlice.Fallback(reason: .unsupportedBlock))
+        }
+        let plain = target.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !plain.isEmpty else {
+            return .unsupported(BlockCopySlice.Fallback(reason: .unsupportedBlock))
+        }
+        if isStreaming {
+            return .supported(BlockCopySlice(
+                path: path, kind: target.kind, block: target.block, plainText: target.plainText,
+                markdown: nil, fallback: BlockCopySlice.Fallback(reason: .streaming)
+            ))
+        }
+        guard let source else {
+            return .supported(BlockCopySlice(
+                path: path, kind: target.kind, block: target.block, plainText: target.plainText,
+                markdown: nil, fallback: BlockCopySlice.Fallback(reason: .missingSource)
+            ))
+        }
+        if let raw = extractAuthorizedMarkdown(at: path, expectedBlock: target.block, source: source) {
+            return .supported(BlockCopySlice(
+                path: path, kind: target.kind, block: target.block, plainText: target.plainText,
+                markdown: raw, fallback: nil
+            ))
+        }
+        return .supported(BlockCopySlice(
+            path: path, kind: target.kind, block: target.block, plainText: target.plainText,
+            markdown: nil, fallback: BlockCopySlice.Fallback(reason: .sourceUnavailable)
+        ))
+    }
+
+    /// Lightweight O(1) check used by view helpers to know whether `path` addresses a copyable
+    /// quote or list item without parsing or slicing every block on initial render.
+    func hasCopyableBlock(at path: MarkdownBlockPath) -> Bool {
+        resolveCopyTarget(at: path).map { !$0.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+    }
+
+    /// Exposed internally for tests that assert N block extractions use the prebuilt index.
+    internal var hasPrebuiltBlockCopyIndex: Bool { copyIndex != nil }
+
+    private struct ResolvedCopyTarget {
+        let kind: BlockCopySlice.Kind
+        let block: MarkdownBlock
+        let plainText: String
+    }
+
+    private func resolveCopyTarget(at path: MarkdownBlockPath) -> ResolvedCopyTarget? {
+        let steps = path.steps
+        guard !steps.isEmpty else { return nil }
+        var currentBlocks = blocks
+        var stepIndex = 0
+        while stepIndex < steps.count {
+            guard case .block(let blockIndex) = steps[stepIndex],
+                  currentBlocks.indices.contains(blockIndex) else { return nil }
+            let block = currentBlocks[blockIndex]
+            let isLast = stepIndex == steps.count - 1
+            switch block {
+            case .blockQuote(let children):
+                if isLast {
+                    return ResolvedCopyTarget(
+                        kind: .blockQuote,
+                        block: .blockQuote(children),
+                        plainText: ReplyPlainText.text(children)
+                    )
+                }
+                currentBlocks = children
+                stepIndex += 1
+            case .list(let list):
+                guard !isLast,
+                      case .listItem(let itemIndex) = steps[stepIndex + 1],
+                      list.items.indices.contains(itemIndex) else { return nil }
+                let item = list.items[itemIndex]
+                let itemIsLast = stepIndex + 1 == steps.count - 1
+                if itemIsLast {
+                    let marker: ReplyPlainText.Unit.Marker = if let checked = item.isChecked {
+                        .checkbox(checked)
+                    } else if list.isOrdered {
+                        .number(list.startIndex + itemIndex)
+                    } else {
+                        .bullet
+                    }
+                    let singleList = MarkdownList(
+                        isOrdered: list.isOrdered,
+                        startIndex: list.isOrdered ? list.startIndex + itemIndex : 1,
+                        items: [item]
+                    )
+                    return ResolvedCopyTarget(
+                        kind: .listItem(marker: marker),
+                        block: .list(singleList),
+                        plainText: ReplyPlainText.text(item.blocks)
+                    )
+                }
+                currentBlocks = item.blocks
+                stepIndex += 2
+            default:
+                return nil
+            }
+        }
+        return nil
+    }
+
+    /// Extracts the raw Markdown slice for `path` from `source` using the pre-indexed spans built
+    /// during `init(parsing:)` and authorizes it only if none of its indexed lines were modified
+    /// by preprocessing and it round-trips to the matching `MarkdownBlock` AST (keeping original
+    /// source markers on ordered lists even when display ordinals differ, such as repeated `1.` or
+    /// skipped `5.` markers).
+    private func extractAuthorizedMarkdown(
+        at path: MarkdownBlockPath, expectedBlock: MarkdownBlock, source: String
+    ) -> String? {
+        let index: BlockCopyIndex
+        if let prebuilt = copyIndex {
+            index = prebuilt
+        } else {
+            let preprocessed = Self.preprocess(source)
+            let parsed = Document(parsing: preprocessed.text)
+            guard let built = Self.buildBlocksAndCopyIndex(
+                document: parsed, preprocessed: preprocessed.text, transformedLines: preprocessed.transformedLines
+            ).copyIndex else { return nil }
+            index = built
+        }
+        guard let span = index.spans[path] else { return nil }
+        guard let extracted = Self.sliceLines(in: index.lines, span: span), !extracted.dedented.isEmpty else {
+            return nil
+        }
+        // Reject any slice whose own indexed lines were altered or synthesized by preprocessing
+        // (for example, quote depth clamping at 32, long mark escaping, or display math fencing).
+        if !index.transformedLines.isEmpty,
+           extracted.lineNumbers.contains(where: { index.transformedLines.contains($0 - 1) }) {
+            return nil
+        }
+        // Round-trip AST verification prevents emitting broken Markdown when a slice depends on
+        // external reference link definitions or ambiguous nested container syntax.
+        let reparsed = MarkdownDocument(parsing: extracted.dedented)
+        guard Self.matchesIsolatedBlock(reparsed.blocks, expected: expectedBlock) else { return nil }
+        return extracted.dedented
+    }
+
+    /// Validates that the isolated raw Markdown reparses to the expected block. Ordered list items
+    /// keep their original source marker (for example `1.` or `5.`) even when the document's
+    /// display ordinal differs, so equality checks orderedness and item content rather than display
+    /// `startIndex`.
+    private static func matchesIsolatedBlock(_ reparsed: [MarkdownBlock], expected: MarkdownBlock) -> Bool {
+        guard reparsed.count == 1 else { return false }
+        switch (reparsed[0], expected) {
+        case (.list(let actualList), .list(let expectedList)) where actualList.isOrdered && expectedList.isOrdered:
+            return actualList.items == expectedList.items
+        default:
+            return reparsed[0] == expected
+        }
+    }
+
+    private struct SourceSpan: Hashable, Sendable {
+        let startLine: Int
+        let startColumn: Int
+        let endLine: Int
+        let endColumn: Int
+
+        init(_ range: SourceRange) {
+            self.startLine = range.lowerBound.line
+            self.startColumn = range.lowerBound.column
+            self.endLine = range.upperBound.line
+            self.endColumn = range.upperBound.column
+        }
+    }
+
+    private struct IndexedLine: Sendable {
+        let content: String
+        let separator: String
+    }
+
+    private struct BlockCopyIndex: Sendable {
+        let lines: [IndexedLine]
+        let spans: [MarkdownBlockPath: SourceSpan]
+        /// 0-based line indices in `lines` altered or synthesized by preprocessing.
+        let transformedLines: IndexSet
+    }
+
+    /// Converts a parsed `swift-markdown` `Document` into `MarkdownBlock`s and indexes every
+    /// quote block and list item `SourceRange` in a single pass. Documents without any quotes or
+    /// lists skip splitting lines and keep `copyIndex == nil`.
+    private static func buildBlocksAndCopyIndex(
+        document: Document, preprocessed: String, transformedLines: IndexSet
+    ) -> (blocks: [MarkdownBlock], copyIndex: BlockCopyIndex?) {
+        var spans: [MarkdownBlockPath: SourceSpan] = [:]
+        func convertChildren(of markup: any Markup, parentPath: MarkdownBlockPath) -> [MarkdownBlock] {
+            var blocks: [MarkdownBlock] = []
+            for child in markup.children {
+                guard let block = MarkdownBlock(markup: child) else { continue }
+                let blockPath = parentPath.appending(.block(blocks.count))
+                blocks.append(block)
+                if let quote = child as? BlockQuote {
+                    if let range = quote.range { spans[blockPath] = SourceSpan(range) }
+                    _ = convertChildren(of: quote, parentPath: blockPath)
+                } else if let list = child as? OrderedList {
+                    for (itemIndex, item) in list.listItems.enumerated() {
+                        let itemPath = blockPath.appending(.listItem(itemIndex))
+                        if let range = item.range { spans[itemPath] = SourceSpan(range) }
+                        _ = convertChildren(of: item, parentPath: itemPath)
+                    }
+                } else if let list = child as? UnorderedList {
+                    for (itemIndex, item) in list.listItems.enumerated() {
+                        let itemPath = blockPath.appending(.listItem(itemIndex))
+                        if let range = item.range { spans[itemPath] = SourceSpan(range) }
+                        _ = convertChildren(of: item, parentPath: itemPath)
+                    }
+                }
+            }
+            return blocks
+        }
+        let blocks = convertChildren(of: document, parentPath: MarkdownBlockPath([]))
+        guard !spans.isEmpty else { return (blocks, nil) }
+        let indexedLines = splitSourceLines(preprocessed).map {
+            IndexedLine(content: String($0.content), separator: String($0.separator))
+        }
+        let index = BlockCopyIndex(
+            lines: indexedLines,
+            spans: spans,
+            transformedLines: transformedLines
+        )
+        return (blocks, index)
+    }
+
+    /// Slices pre-split `lines` by `span` (1-based line and UTF-8 byte column), strips any
+    /// enclosing container prefix (`> `, indentation) from continuation lines so nested blocks
+    /// stand alone, and preserves each line's original separator (`\r\n`, `\n`, `\r`).
+    private static func sliceLines(
+        in lines: [IndexedLine], span: SourceSpan
+    ) -> (dedented: String, lineNumbers: [Int])? {
+        let startLine = span.startLine
+        let endLine = span.endLine
+        guard startLine >= 1, startLine <= lines.count, endLine >= startLine, endLine <= lines.count else {
+            return nil
+        }
+
+        let startColumn = max(1, span.startColumn)
+        let firstEntry = lines[startLine - 1]
+        let firstLine = firstEntry.content
+        guard let prefix = utf8Prefix(of: firstLine, byteCount: startColumn - 1),
+              let firstTail = utf8Suffix(of: firstLine, droppingBytes: startColumn - 1) else {
+            return nil
+        }
+
+        var slicedLines: [(lineNumber: Int, text: String, separator: String)] = []
+        for lineNumber in startLine...endLine {
+            let entry = lines[lineNumber - 1]
+            let line = entry.content
+            if lineNumber == startLine {
+                if startLine == endLine {
+                    guard let piece = utf8Slice(of: firstLine, startColumn: startColumn, endColumn: span.endColumn) else {
+                        return nil
+                    }
+                    slicedLines.append((lineNumber, piece, entry.separator))
+                } else {
+                    slicedLines.append((lineNumber, firstTail, entry.separator))
+                }
+            } else if lineNumber == endLine {
+                // cmark may place a block's upperBound at column 0 or 1 of a following blank line.
+                if span.endColumn <= 1, line.allSatisfy(\.isWhitespace) {
+                    continue
+                }
+                let capped = utf8Prefix(of: line, byteCount: span.endColumn) ?? line
+                slicedLines.append((lineNumber, stripContainerPrefix(prefix, from: capped), entry.separator))
+            } else {
+                slicedLines.append((lineNumber, stripContainerPrefix(prefix, from: line), entry.separator))
+            }
+        }
+
+        // Trim trailing empty lines that cmark includes at the end of loose list items.
+        while slicedLines.count > 1, let last = slicedLines.last, last.text.trimmingCharacters(in: .whitespaces).isEmpty {
+            slicedLines.removeLast()
+        }
+        guard !slicedLines.isEmpty else { return nil }
+        var dedented = ""
+        for (idx, part) in slicedLines.enumerated() {
+            dedented += part.text
+            if idx + 1 < slicedLines.count {
+                dedented += part.separator.isEmpty ? "\n" : part.separator
+            }
+        }
+        return (dedented, slicedLines.map(\.lineNumber))
+    }
+
+    private static func utf8Prefix(of line: String, byteCount: Int) -> String? {
+        guard byteCount >= 0 else { return nil }
+        let utf8 = line.utf8
+        let clamped = min(byteCount, utf8.count)
+        let end = utf8.index(utf8.startIndex, offsetBy: clamped)
+        return String(utf8[utf8.startIndex..<end])
+    }
+
+    private static func utf8Suffix(of line: String, droppingBytes: Int) -> String? {
+        guard droppingBytes >= 0 else { return nil }
+        let utf8 = line.utf8
+        guard droppingBytes <= utf8.count else { return "" }
+        let start = utf8.index(utf8.startIndex, offsetBy: droppingBytes)
+        return String(utf8[start..<utf8.endIndex])
+    }
+
+    private static func utf8Slice(of line: String, startColumn: Int, endColumn: Int) -> String? {
+        let utf8 = line.utf8
+        let startOffset = max(0, min(startColumn - 1, utf8.count))
+        // cmark's end_column is 1-based inclusive on the ending line; include up to `endColumn` bytes.
+        let endOffset = max(startOffset, min(endColumn, utf8.count))
+        let start = utf8.index(utf8.startIndex, offsetBy: startOffset)
+        let end = utf8.index(utf8.startIndex, offsetBy: endOffset)
+        return String(utf8[start..<end])
+    }
+
+    /// Removes the outer quote/list prefix (`prefix`, from before the nested block's start on its
+    /// first line) from a continuation line.
+    private static func stripContainerPrefix(_ prefix: String, from line: String) -> String {
+        guard !prefix.isEmpty else { return line }
+        if line.hasPrefix(prefix) {
+            return String(line.dropFirst(prefix.count))
+        }
+        // Walk quote markers and indentation spaces in `prefix` against `line`, allowing a blank
+        // quote line (`>`) without trailing space after `>`.
+        var pIndex = prefix.startIndex
+        var lIndex = line.startIndex
+        while pIndex < prefix.endIndex, lIndex < line.endIndex {
+            let pChar = prefix[pIndex]
+            let lChar = line[lIndex]
+            if pChar == lChar {
+                pIndex = prefix.index(after: pIndex)
+                lIndex = line.index(after: lIndex)
+            } else if pChar == " " || pChar == "\t" {
+                pIndex = prefix.index(after: pIndex)
+            } else if lChar == " " || lChar == "\t" {
+                lIndex = line.index(after: lIndex)
+            } else {
+                break
+            }
+        }
+        return String(line[lIndex...])
     }
 }

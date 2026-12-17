@@ -13,14 +13,24 @@ enum DisplayMath {
     /// ends where its closing mark ends a line; one that never closes stays as text, so a reply
     /// still arriving shows its words until the formula is whole.
     static func fencing(_ source: String) -> String {
-        guard source.containsBytes("$$") || source.containsBytes("\\[") else { return source }
-        let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
-        var output: [Substring] = []
+        fencingTrackingLines(source, transformed: IndexSet()).text
+    }
+
+    /// Runs `fencing(_:)` while preserving untouched line endings and remapping/marking the 0-based
+    /// line indices of lines modified or synthesized by preprocessing.
+    static func fencingTrackingLines(_ source: String, transformed: IndexSet) -> (text: String, transformedLines: IndexSet) {
+        guard source.containsBytes("$$") || source.containsBytes("\\[") else { return (source, transformed) }
+        let sourceLines = MarkdownDocument.splitSourceLines(source)
+        let contents = sourceLines.map(\.content)
+        var output: [(content: Substring, separator: Substring)] = []
+        output.reserveCapacity(sourceLines.count)
+        var nextTransformed = IndexSet()
         var changed = false
         var fence: (marker: Character, length: Int)?
         var index = 0
-        while index < lines.count {
-            let line = lines[index]
+        while index < sourceLines.count {
+            let entry = sourceLines[index]
+            let line = entry.content
             let indent = line.prefix { $0 == " " }
             let trimmed = line.dropFirst(indent.count)
             if let open = Self.fenceOpening(trimmed) {
@@ -32,23 +42,38 @@ enum DisplayMath {
                 } else if indent.count <= 3 {
                     fence = open
                 }
-                output.append(line)
+                if transformed.contains(index) { nextTransformed.insert(output.count) }
+                output.append((line, entry.separator))
                 index += 1
                 continue
             }
-            guard fence == nil, indent.count <= 3, let formula = Self.formula(startingAt: index, in: lines) else {
-                output.append(line)
+            guard fence == nil, indent.count <= 3, let formula = Self.formula(startingAt: index, in: contents) else {
+                if transformed.contains(index) { nextTransformed.insert(output.count) }
+                output.append((line, entry.separator))
                 index += 1
                 continue
             }
             let ticks = String(repeating: "`", count: max(3, Self.longestTickRun(formula.text) + 1))
-            output.append(Substring(ticks + "math"))
-            output.append(contentsOf: formula.text.split(separator: "\n", omittingEmptySubsequences: false))
-            output.append(Substring(ticks))
+            let closingSeparator = sourceLines[formula.next - 1].separator
+            nextTransformed.insert(output.count)
+            output.append((Substring(ticks + "math"), "\n"))
+            for formulaLine in MarkdownDocument.splitSourceLines(formula.text) {
+                nextTransformed.insert(output.count)
+                output.append((formulaLine.content, "\n"))
+            }
+            nextTransformed.insert(output.count)
+            output.append((Substring(ticks), closingSeparator))
             changed = true
             index = formula.next
         }
-        return changed ? output.joined(separator: "\n") : source
+        guard changed else { return (source, transformed) }
+        var joined = ""
+        joined.reserveCapacity(source.utf8.count)
+        for part in output {
+            joined += part.content
+            joined += part.separator
+        }
+        return (joined, nextTransformed)
     }
 
     /// The formula that opens on `lines[start]`, and the line after it; nil when there is none.

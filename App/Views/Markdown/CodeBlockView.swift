@@ -9,7 +9,9 @@ struct CodeBlockView: View {
     let code: String
 
     @State private var copied = false
+    @State private var resetTask: Task<Void, Never>?
     @Environment(\.markdownCaches) private var caches
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -20,15 +22,26 @@ struct CodeBlockView: View {
                 Spacer()
                 Button {
                     Pasteboard.copy(code)
-                    withAnimation(Theme.snappy) { copied = true }
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.6))
-                        withAnimation(Theme.snappy) { copied = false }
+                    resetTask?.cancel()
+                    if reduceMotion {
+                        copied = true
+                    } else {
+                        withAnimation(Theme.gentle) { copied = true }
+                    }
+                    AccessibilityNotification.Announcement(String(localized: "Copied code")).post()
+                    resetTask = Task {
+                        try? await Task.sleep(for: .seconds(BlockCopyCoordinator.receiptHoldDuration))
+                        guard !Task.isCancelled else { return }
+                        if reduceMotion {
+                            copied = false
+                        } else {
+                            withAnimation(Theme.gentle) { copied = false }
+                        }
                     }
                 } label: {
                     Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "square.on.square")
                         .font(Theme.Typography.caption.weight(.medium))
-                        .contentTransition(.symbolEffect(.replace))
+                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.secondaryText)
@@ -37,6 +50,7 @@ struct CodeBlockView: View {
             .padding(.horizontal, 14)
             .padding(.top, 10)
             .padding(.bottom, 6)
+            .onDisappear { resetTask?.cancel() }
 
             let shown = CodeBlockLayout.shown(code)
             if CodeBlockLayout.wraps(shown.text) {
