@@ -164,14 +164,32 @@ final class PushCenter {
         failedChecks[id] = failures
         let wait = min(3600, 30 * pow(2, Double(failures - 1)))
         registeredAt[id] = .now.addingTimeInterval(-3600 + wait)
+        reschedulePeriodicWake()
     }
     @ObservationIgnored private var registering: Set<UUID> = []
     @ObservationIgnored private var wasOnline: [UUID: Bool] = [:]
     @ObservationIgnored private var facesRenderedAt: [UUID: Date] = [:]
-    /// What `shareBotChats` last wrote, per gateway.
+    /// Faces written as a drawn fallback while their photo was evicted from `FaceImageCache`:
+    /// not treated as fresh for 24 h, so they re-render once the photo lands.
+    @ObservationIgnored private var facePhotoFallbacks: Set<String> = []
+    /// What `shareBotChats` / `shareBotNames` last wrote, per gateway.
     @ObservationIgnored private var sharedBotChats: [UUID: [String: String]] = [:]
     @ObservationIgnored private var sharedBotOtherChats: [UUID: [String: String]] = [:]
-    @ObservationIgnored private var loop: Task<Void, Never>?
+    @ObservationIgnored private var sharedBotNames: [UUID: [String: String]] = [:]
+    @ObservationIgnored private var cachedInstallationIDs: [UUID: String] = [:]
+    @ObservationIgnored private var syncCoalescer = PushSyncCoalescer(debounceInterval: 2.0)
+    @ObservationIgnored private var debounceTask: Task<Void, Never>?
+    @ObservationIgnored private var activeSyncTask: Task<Void, Never>?
+    @ObservationIgnored private var syncWorker = PushSyncWorkerCoordinator()
+    @ObservationIgnored private var observeTask: Task<Void, Never>?
+    @ObservationIgnored private var periodicTask: Task<Void, Never>?
+    @ObservationIgnored private var presenceGate = PushPresenceGate()
+    @ObservationIgnored var badgeTracker = BadgeApplyTracker()
+    @ObservationIgnored var unreadBuffer = UnreadSyncBuffer()
+    @ObservationIgnored private var lastKeptGateways: Set<UUID>?
+    #if os(iOS)
+    @ObservationIgnored private var cachedWidgetDirectory: BotWidgetDirectory?
+    #endif
     @ObservationIgnored private var preferenceSync: Task<Void, Never>?
     /// Per gateway, the chat its last `presence foreground` named and when.
     @ObservationIgnored private var lastPresence: [UUID: (chat: String?, at: Date)] = [:]
@@ -238,7 +256,12 @@ final class PushCenter {
     }
 
     func sceneDidBecomeActive() {
+        _ = presenceGate.didBecomeActive()
         isActive = true
+        badgeTracker.invalidate()
+        unreadBuffer.invalidateAll()
+        lastKeptGateways = nil
+        refreshCachedInstallationIDs()
         Task {
             await refreshAuthorization()
             await refreshBadge()
@@ -246,13 +269,18 @@ final class PushCenter {
         }
         // Chats read elsewhere while the app was away leave nothing on the Lock Screen.
         catchUpOnReads()
-        startLoop()
+        startObserving()
+        markDirty(.all, immediate: true)
+        reschedulePeriodicWake()
         #if os(iOS)
         (activities as? TurnActivityController)?.appDidBecomeActive()
         #endif
     }
 
     func sceneWillResignActive() {
+        // Flush pending synchronous extension/widget/unread state before the app goes inactive
+        // without discarding async-only flags such as `.faces` if the app stays in front.
+        flushPendingSync(extra: .syncFlushMask)
         #if os(iOS)
         (activities as? TurnActivityController)?.appWillResignActive()
         #endif
@@ -260,10 +288,23 @@ final class PushCenter {
 
     func sceneDidEnterBackground() {
         isActive = false
+        _ = presenceGate.didEnterBackground()
         // Leaving while Hermes works is the moment a notification helps: ask on the way back.
         if !workingChats.isEmpty { considerAsking(.longTurn) }
-        loop?.cancel()
-        loop = nil
+        // Flush extension catalogs, names, chat maps, widget directory and unread lists immediately
+        // before background suspension and `reportAway()`.
+        flushPendingSync(extra: .syncFlushMask)
+        _ = syncCoalescer.flushNow()
+        syncWorker.cancelAll(clearPending: true)
+        observeTask?.cancel()
+        observeTask = nil
+        periodicTask?.cancel()
+        periodicTask = nil
+        debounceTask?.cancel()
+        debounceTask = nil
+        activeSyncTask?.cancel()
+        activeSyncTask = nil
+        badgeTracker.invalidate()
         cancelChecksAgain()
         #if os(iOS)
         (activities as? TurnActivityController)?.appDidEnterBackground()
@@ -271,66 +312,361 @@ final class PushCenter {
         #endif
     }
 
-    /// Every few seconds while the app is in front: register with gateways as they come online and
-    /// keep each one's idea of what's on screen fresh (the plugin forgets it after 75 s). A Mac app
-    /// behind other apps stays "active" here, so it ticks every 30 s then.
-    private func startLoop() {
-        guard loop == nil else { return }
-        loop = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.tick()
-                let interval: Double = AppPresence.isInBack ? 30 : 3
-                try? await Task.sleep(for: .seconds(interval), tolerance: .seconds(interval * 0.2))
+    /// Watches model mutations that affect push registrations, presence, Bot maps/names, Share
+    /// catalog, and widgets, coalescing them through `syncCoalescer` instead of polling every 3 s.
+    private func startObserving() {
+        guard observeTask == nil, model != nil else { return }
+        observeTask = Task { [weak self] in
+            let snapshots = Observations { [weak self] () -> PushWatchInputs? in
+                guard let self, let model = self.model else { return nil }
+                return self.captureWatchInputs(from: model)
+            }
+            var previous: PushWatchInputs?
+            for await current in snapshots {
+                guard let self, !Task.isCancelled else { return }
+                guard let current else { continue }
+                defer { previous = current }
+                guard let previous else { continue }
+                let dirty = current.dirtyAreas(from: previous)
+                let onlineChanged = Set(current.gateways.keys) != Set(previous.gateways.keys)
+                    || current.gateways.contains { id, gw in previous.gateways[id]?.isOnline != gw.isOnline }
+                if onlineChanged {
+                    self.reschedulePeriodicWake()
+                }
+                for (id, gw) in current.gateways where previous.gateways[id]?.faceSignatures != gw.faceSignatures {
+                    self.facesRenderedAt[id] = nil
+                }
+                if !dirty.isEmpty {
+                    let immediate = dirty.contains(.presence) || onlineChanged
+                    self.markDirty(dirty, immediate: immediate)
+                }
             }
         }
     }
 
-    private func tick() async {
-        guard let model else { return }
+    private func refreshCachedInstallationIDs() {
+        cachedInstallationIDs = Dictionary(
+            shared.gateways.map { ($0.value.appID, $0.key) },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+
+    private func captureWatchInputs(from model: AppModel) -> PushWatchInputs {
+        let installationsByAppID = cachedInstallationIDs
+        #if os(iOS)
+        let visible = visibleChats
+        #endif
+        var gateways: [UUID: PushWatchInputs.GatewaySnapshot] = [:]
         for workspace in model.workspaces.values {
-            // A gateway that just came back (restarted, or the network returned) hears from us again.
-            let online = workspace.roster?.state.isOnline ?? false
-            if online, wasOnline[workspace.id] == false {
-                registeredAt[workspace.id] = nil
-                failedChecks[workspace.id] = nil
-                #if os(iOS)
-                // Its open requests now, not at the next presence 50 s on: a quick look shouldn't leave a
-                // count from hours ago on the icon.
-                lastPresence[workspace.id] = nil
+            let id = workspace.id
+            let roster = workspace.roster
+            let isOnline = roster?.state.isOnline ?? false
+            var visibleBots: [PushWatchInputs.BotEntry] = []
+            var botNames: [String: String] = [:]
+            var faceSignatures: [String: Int] = [:]
+            if let roster {
+                for profile in roster.profiles {
+                    botNames[profile.name] = profile.title
+                    let appearance = roster.appearance(for: profile)
+                    var faceHasher = Hasher()
+                    faceHasher.combine(appearance.look)
+                    faceHasher.combine(appearance.imageURL)
+                    faceSignatures[profile.name] = faceHasher.finalize()
+                }
+                for bot in roster.visibleBots {
+                    let faceMood = roster.faceMood(for: bot.name)
+                    let appearance = roster.appearance(for: bot)
+                    var widgetHasher = Hasher()
+                    widgetHasher.combine(faceMood)
+                    widgetHasher.combine(appearance.look)
+                    widgetHasher.combine(appearance.imageURL != nil)
+                    visibleBots.append(PushWatchInputs.BotEntry(
+                        name: bot.name,
+                        title: bot.title,
+                        canonicalSessionID: bot.canonicalSession?.resolvedID ?? bot.canonicalSession?.id,
+                        chatActivity: bot.chatActivity,
+                        isDefault: bot.isDefault,
+                        widgetSignature: widgetHasher.finalize()
+                    ))
+                }
+            }
+            let recentSessions = workspace.sessions.lazy.filter { !$0.archived }.prefix(25).map { session in
+                PushWatchInputs.SessionEntry(
+                    stableID: session.stableID,
+                    title: session.title,
+                    preview: session.preview,
+                    updatedAt: session.lastActive ?? session.startedAt
+                )
+            }
+            let visibleChat: String?
+            #if os(iOS)
+            visibleChat = gatewayStates[id]?.isOn == true ? visible.ids(on: id).first : nil
+            #else
+            visibleChat = nil
+            #endif
+            gateways[id] = PushWatchInputs.GatewaySnapshot(
+                id: id,
+                name: workspace.bot.name,
+                isOnline: isOnline,
+                isConnected: roster?.isConnected ?? false,
+                hasBackend: workspace.bot.backend != nil,
+                sessionChatStreaming: workspace.capabilities?.features.sessionChatStreaming ?? false,
+                installationID: installationsByAppID[id],
+                visibleBots: visibleBots,
+                botNames: botNames,
+                botChats: roster?.botChats ?? [:],
+                botOtherChats: roster?.botOtherChats ?? [:],
+                faceSignatures: faceSignatures,
+                recentSessions: Array(recentSessions),
+                visibleChat: visibleChat
+            )
+        }
+        return PushWatchInputs(
+            selectedBotID: model.selectedBotID,
+            gatewayOrder: model.bots.map(\.id),
+            gateways: gateways
+        )
+    }
+
+    /// Marks areas dirty and schedules a coalesced sync (2 s debounce, or immediate when requested).
+    func markDirty(_ areas: PushSyncCoalescer.Dirty, immediate: Bool = false) {
+        guard !areas.isEmpty else { return }
+        if !presenceGate.isActive {
+            if areas.contains(.unread), flushUnreadSync() {
+                Task { [weak self] in await self?.applyBadge() }
+            }
+            return
+        }
+        let generation = presenceGate.generation
+        if immediate {
+            let due = syncCoalescer.flushNow().union(areas)
+            debounceTask?.cancel()
+            debounceTask = nil
+            enqueueSync(due, generation: generation)
+            return
+        }
+        _ = syncCoalescer.markDirty(areas, now: .now)
+        debounceTask?.cancel()
+        debounceTask = Task { [weak self] in
+            guard let self else { return }
+            let delay = self.syncCoalescer.debounceInterval
+            try? await Task.sleep(for: .seconds(delay), tolerance: .seconds(delay * 0.2))
+            guard !Task.isCancelled, self.presenceGate.canSendForeground(for: generation) else { return }
+            self.debounceTask = nil
+            let due = self.syncCoalescer.takeDue(now: .now)
+            if !due.isEmpty { self.enqueueSync(due, generation: generation) }
+        }
+    }
+
+    private func enqueueSync(_ due: PushSyncCoalescer.Dirty, generation: Int) {
+        guard !due.isEmpty, presenceGate.canSendForeground(for: generation) else { return }
+        switch syncWorker.enqueue(due, generation: generation) {
+        case .coalescedIntoActive:
+            return
+        case .start(let workerID, let cancellingPrevious):
+            if cancellingPrevious {
+                activeSyncTask?.cancel()
+            }
+            activeSyncTask = Task { [weak self] in
+                defer {
+                    if let self {
+                        self.syncWorker.finish(workerID: workerID)
+                        if !self.syncWorker.isRunning {
+                            self.activeSyncTask = nil
+                        }
+                    }
+                }
+                while let self, !Task.isCancelled, self.presenceGate.canSendForeground(for: generation) {
+                    guard let batch = self.syncWorker.takeBatch(for: workerID) else { break }
+                    await self.runSync(batch, generation: generation)
+                }
+            }
+        }
+    }
+
+    /// Synchronous immediate flush used right before background suspension or resignation so
+    /// extensions see the latest Bot names, chat maps, unread lists, catalog, and widget directory.
+    private func flushPendingSync(extra: PushSyncCoalescer.Dirty = []) {
+        let dirty = syncCoalescer.flushSync(.syncFlushMask).union(extra.intersection(.syncFlushMask))
+        if syncCoalescer.pending.isEmpty {
+            debounceTask?.cancel()
+            debounceTask = nil
+        }
+        guard let model, !dirty.isEmpty || unreadBuffer.hasPending else { return }
+        if dirty.contains(.botNames) {
+            for workspace in model.workspaces.values where workspace.roster?.state.isOnline == true {
+                shareBotNames(of: workspace)
+            }
+        }
+        if dirty.contains(.botChats) {
+            for workspace in model.workspaces.values where workspace.roster?.state.isOnline == true {
+                shareBotChats(of: workspace)
+            }
+        }
+        if dirty.contains(.unread) || unreadBuffer.hasPending {
+            if flushUnreadSync() {
+                #if os(macOS)
+                let badge = shared.badge
+                let label = badge > 0 ? "\(badge)" : nil
+                if badgeTracker.shouldApply(badge) || NSApp.dockTile.badgeLabel != label {
+                    let gen = badgeTracker.beginApply()
+                    NSApp.dockTile.badgeLabel = label
+                    badgeTracker.didApply(badge, generation: gen)
+                }
+                #else
+                Task { [weak self] in await self?.applyBadge() }
                 #endif
             }
-            wasOnline[workspace.id] = online
-            // Every online gateway, push on or off: the share sheet shows the same faces (docs/composer.md §8.2).
-            if online, facesRenderedAt[workspace.id].map({ Date.now.timeIntervalSince($0) > 600 }) ?? true {
-                renderFaces(for: workspace)
-            }
-            if online { shareBotChats(of: workspace) }
-            let stale = registeredAt[workspace.id].map { Date.now.timeIntervalSince($0) > 3600 } ?? true
-            if stale, !registering.contains(workspace.id) {
-                await check(workspace)
-            }
         }
-        ShareInbox.shared.syncCatalog(from: model)
+        if dirty.contains(.catalog) { syncCatalogIfChanged(from: model) }
         #if os(iOS)
-        syncWidgetDirectory(from: model)
-        // Each gateway hears the chat open on it in a visible scene, or none: two scenes on two
-        // gateways each have theirs on screen.
-        let visible = visibleChats
-        var due: [UUID: String?] = [:]
-        for id in model.workspaces.keys where gatewayStates[id]?.isOn == true {
-            let chat = visible.ids(on: id).first
-            if let last = lastPresence[id], last.chat == chat, Date.now.timeIntervalSince(last.at) <= 50 { continue }
-            due[id] = .some(chat)
+        if dirty.contains(.widgetDirectory) { syncWidgetDirectoryIfChanged(from: model) }
+        #endif
+    }
+
+    @discardableResult
+    private func flushUnreadSync() -> Bool {
+        unreadBuffer.flush(into: shared)
+    }
+
+    /// Arms or cancels the periodic maintenance sleep to match the nearest eligible deadline
+    /// (`PushPeriodicSchedule`). Called on activation and whenever gateway connectivity, check
+    /// results/retries, token availability, face fallbacks, or presence state changes.
+    private func reschedulePeriodicWake() {
+        periodicTask?.cancel()
+        periodicTask = nil
+        guard presenceGate.isActive, model != nil else { return }
+        guard nextPeriodicInterval() != nil else { return }
+        let generation = presenceGate.generation
+        periodicTask = Task { [weak self] in
+            while let self, !Task.isCancelled, self.presenceGate.canSendForeground(for: generation) {
+                guard let wait = self.nextPeriodicInterval() else {
+                    self.periodicTask = nil
+                    return
+                }
+                try? await Task.sleep(for: .seconds(wait), tolerance: .seconds(min(5, wait * 0.15)))
+                guard !Task.isCancelled, self.presenceGate.canSendForeground(for: generation) else { return }
+                await self.runPeriodicMaintenance(generation: generation)
+            }
         }
-        if !due.isEmpty { await reportPresence(due) }
+    }
+
+    private func nextPeriodicInterval(now: Date = .now) -> Double? {
+        guard let model else { return nil }
+        let gateways: [PushPeriodicSchedule.Gateway] = model.workspaces.values.map { workspace in
+            let id = workspace.id
+            let prefix = "\(id.uuidString):"
+            let hasFallbacks = facePhotoFallbacks.contains { $0.hasPrefix(prefix) }
+            let roster = workspace.roster
+            let isOnline = roster?.state.isOnline == true && roster?.stop != .refused && roster?.stop != .tokenWithheld
+            return PushPeriodicSchedule.Gateway(
+                id: id,
+                isOnline: isOnline,
+                isOn: gatewayStates[id]?.isOn == true,
+                isRegistering: registering.contains(id),
+                registeredAt: registeredAt[id],
+                facesRenderedAt: facesRenderedAt[id],
+                hasFacePhotoFallbacks: hasFallbacks,
+                lastPresenceAt: lastPresence[id]?.at
+            )
+        }
+        #if os(iOS)
+        let platform: PushPeriodicSchedule.Platform = .iOS(hasDeviceToken: deviceToken != nil)
         #else
-        // The Mac reports no presence, so it asks for the open requests itself: the Dock badge counts
-        // them, and a request answered on the iPhone comes off it within the minute.
-        if Date.now.timeIntervalSince(openAskedAt) > 30 {
-            openAskedAt = .now
+        let platform: PushPeriodicSchedule.Platform = .macOS(openAskedAt: openAskedAt)
+        #endif
+        return PushPeriodicSchedule.nextDelay(gateways: gateways, platform: platform, now: now)
+    }
+
+    private func runPeriodicMaintenance(generation: Int) async {
+        guard presenceGate.canSendForeground(for: generation) else { return }
+        var dirty: PushSyncCoalescer.Dirty = [.gateways]
+        if !facePhotoFallbacks.isEmpty { dirty.insert(.faces) }
+        #if os(iOS)
+        dirty.insert(.presence)
+        #endif
+        await runSync(dirty, generation: generation)
+        guard presenceGate.canSendForeground(for: generation), !Task.isCancelled else { return }
+        #if os(macOS)
+        let hasOnlineEnabled = model?.workspaces.values.contains {
+            gatewayStates[$0.id]?.isOn == true && $0.roster?.state.isOnline == true
+        } ?? false
+        if hasOnlineEnabled, Date.now.timeIntervalSince(openAskedAt) >= PushPeriodicSchedule.macBadgeRefreshInterval {
             await refreshBadge()
         }
         #endif
+    }
+
+    private func runSync(_ dirty: PushSyncCoalescer.Dirty, generation: Int) async {
+        guard let model, presenceGate.canSendForeground(for: generation), !Task.isCancelled else { return }
+        if dirty.contains(.gateways) || dirty.contains(.faces) || dirty.contains(.botChats) || dirty.contains(.botNames) {
+            for workspace in model.workspaces.values {
+                guard presenceGate.canSendForeground(for: generation), !Task.isCancelled else { return }
+                // A gateway that just came back (restarted, or the network returned) hears from us again.
+                let online = workspace.roster?.state.isOnline ?? false
+                if online, wasOnline[workspace.id] == false {
+                    registeredAt[workspace.id] = nil
+                    failedChecks[workspace.id] = nil
+                    #if os(iOS)
+                    // Its open requests now, not at the next presence 50 s on: a quick look shouldn't leave a
+                    // count from hours ago on the icon.
+                    lastPresence[workspace.id] = nil
+                    #endif
+                }
+                wasOnline[workspace.id] = online
+                if (dirty.contains(.botNames) || dirty.contains(.botChats) || dirty.contains(.faces)), online {
+                    shareBotNames(of: workspace)
+                }
+                if dirty.contains(.botChats), online { shareBotChats(of: workspace) }
+                // Every online gateway, push on or off: the share sheet shows the same faces (docs/composer.md §8.2).
+                let prefix = "\(workspace.id.uuidString):"
+                let hasFallbacks = facePhotoFallbacks.contains { $0.hasPrefix(prefix) }
+                if dirty.contains(.faces), online,
+                   facesRenderedAt[workspace.id].map({ Date.now.timeIntervalSince($0) > 600 }) ?? true
+                    || hasFallbacks {
+                    renderFaces(for: workspace)
+                }
+                if dirty.contains(.gateways) {
+                    let stale = registeredAt[workspace.id].map { Date.now.timeIntervalSince($0) > 3600 } ?? true
+                    if stale, !registering.contains(workspace.id) {
+                        await check(workspace)
+                        guard presenceGate.canSendForeground(for: generation), !Task.isCancelled else { return }
+                    }
+                }
+            }
+        }
+        guard presenceGate.canSendForeground(for: generation), !Task.isCancelled else { return }
+        if dirty.contains(.unread) || unreadBuffer.hasPending {
+            if flushUnreadSync() {
+                await applyBadge()
+                guard presenceGate.canSendForeground(for: generation), !Task.isCancelled else { return }
+            }
+        }
+        if dirty.contains(.catalog) { syncCatalogIfChanged(from: model) }
+        #if os(iOS)
+        if dirty.contains(.widgetDirectory) { syncWidgetDirectoryIfChanged(from: model) }
+        if dirty.contains(.presence) {
+            guard presenceGate.canSendForeground(for: generation), !Task.isCancelled else { return }
+            // Each gateway hears the chat open on it in a visible scene, or none: two scenes on two
+            // gateways each have theirs on screen.
+            let visible = visibleChats
+            var due: [UUID: String?] = [:]
+            for workspace in model.workspaces.values where gatewayStates[workspace.id]?.isOn == true && workspace.roster?.state.isOnline == true {
+                let id = workspace.id
+                let chat = visible.ids(on: id).first
+                if let last = lastPresence[id], last.chat == chat, Date.now.timeIntervalSince(last.at) <= 50 { continue }
+                due[id] = .some(chat)
+            }
+            if !due.isEmpty { await reportPresence(due, generation: generation) }
+        }
+        #endif
+    }
+
+    private func syncCatalogIfChanged(from model: AppModel) {
+        let digest = captureWatchInputs(from: model).catalogDigest()
+        guard syncCoalescer.needsSync(digest: digest, for: "catalog") else { return }
+        ShareInbox.shared.syncCatalog(from: model)
+        syncCoalescer.recordSynced(digest: digest, for: "catalog")
     }
 
     // MARK: - Permission
@@ -350,6 +686,7 @@ final class PushCenter {
         applyDebugStates()
         #endif
         unreadable = shared.unreadableNotices
+        reschedulePeriodicWake()
     }
 
     #if DEBUG
@@ -488,7 +825,8 @@ final class PushCenter {
         guard token != deviceToken else { return }
         deviceToken = token
         registeredAt.removeAll()  // a new token: every gateway needs it
-        Task { await tick() }
+        markDirty([.gateways, .presence], immediate: true)
+        reschedulePeriodicWake()
     }
 
     func didFailToRegister(_ error: any Error) {
@@ -566,7 +904,10 @@ final class PushCenter {
             return
         }
         registering.insert(id)
-        defer { registering.remove(id) }
+        defer {
+            registering.remove(id)
+            reschedulePeriodicWake()
+        }
         if gatewayStates[id] != .on(relay: .ok) { gatewayStates[id] = .checking }
         let client = AppPushClient { method, params in try await roster.request(method, params, timeout: .seconds(20)) }
         do {
@@ -578,7 +919,10 @@ final class PushCenter {
                 if installation == nil { installation = try await client.status(deviceID: shared.deviceID).installationID }
                 let own = try installation.flatMap { $0.isEmpty ? nil : try shared.deviceKey(installation: $0, create: true) }
                 let key: PushDeviceKey
-                if let own { key = own } else if let legacy = try shared.legacyKey(create: true) { key = legacy } else { return }
+                if let own { key = own } else if let legacy = try shared.legacyKey(create: true) { key = legacy } else {
+                    retryLater(id)
+                    return
+                }
                 var registration = try await client.register(device(token: token, key: key), preferences: preferences)
                 if !registration.installationID.isEmpty, registration.installationID != installation,
                    let right = try shared.deviceKey(installation: registration.installationID, create: true) {
@@ -597,18 +941,33 @@ final class PushCenter {
                     }
                     return
                 }
+                let previousInstallation = cachedInstallationIDs[id] ?? installationID(for: id)
                 shared.remember(installationID: registration.installationID, appID: id, name: workspace.bot.name)
+                cachedInstallationIDs[id] = registration.installationID
+                if previousInstallation != registration.installationID {
+                    syncCoalescer.invalidate(surface: "catalog")
+                    if presenceGate.isActive { markDirty(.catalog) }
+                }
                 if !registration.installationID.isEmpty { shared.registeredOwnKey(installation: registration.installationID) }
                 notePluginVersion(registration.version, of: workspace)
                 registerCategories()
                 gatewayStates[id] = .on(relay: registration.relay)
                 (activities as? TurnActivityController)?.syncStartTokens(resending: id)
                 renderFaces(for: workspace)
+                if presenceGate.isActive, lastPresence[id] == nil {
+                    markDirty(.presence, immediate: true)
+                }
             } else {
                 let status = try await client.status(deviceID: shared.deviceID)
                 if stoppedMeanwhile(id) { return }
                 if let installation = status.installationID {
+                    let previousInstallation = cachedInstallationIDs[id] ?? installationID(for: id)
                     shared.remember(installationID: installation, appID: id, name: workspace.bot.name)
+                    cachedInstallationIDs[id] = installation
+                    if previousInstallation != installation {
+                        syncCoalescer.invalidate(surface: "catalog")
+                        if presenceGate.isActive { markDirty(.catalog) }
+                    }
                 }
                 notePluginVersion(status.version, of: workspace)
                 // The plugin is there, but without permission or a push address this iPhone can't
@@ -616,6 +975,9 @@ final class PushCenter {
                 if status.registered, canNotify {
                     gatewayStates[id] = .on(relay: status.relay)
                     (activities as? TurnActivityController)?.syncStartTokens()
+                    if presenceGate.isActive, deviceToken != nil, lastPresence[id] == nil {
+                        markDirty(.presence, immediate: true)
+                    }
                 } else {
                     gatewayStates[id] = .notRegistered(notRegisteredReason)
                 }
@@ -625,7 +987,13 @@ final class PushCenter {
             if stoppedMeanwhile(id) { return }
             // Its open requests count in the Dock badge, as on the iPhone: they're kept by installation.
             if let installation = status.installationID {
+                let previousInstallation = cachedInstallationIDs[id] ?? installationID(for: id)
                 shared.remember(installationID: installation, appID: id, name: workspace.bot.name)
+                cachedInstallationIDs[id] = installation
+                if previousInstallation != installation {
+                    syncCoalescer.invalidate(surface: "catalog")
+                    if presenceGate.isActive { markDirty(.catalog) }
+                }
                 shared.recordOpen(status.open, gateway: installation)
                 if let reads = status.reads { followReads(reads, in: workspace) }
                 await applyBadge()
@@ -788,6 +1156,7 @@ final class PushCenter {
     func resumeNotifications(_ id: UUID) {
         shared.resumePush(appID: id)
         registeredAt[id] = nil
+        reschedulePeriodicWake()
     }
 
     #if os(iOS)
@@ -863,33 +1232,47 @@ final class PushCenter {
             #if os(iOS)
             BotWidgetReplyStore(defaults: shared.defaults).forget(gateway: workspace.id)
             let store = BotWidgetDirectoryStore(defaults: shared.defaults)
-            var directory = store.read()
+            var directory = cachedWidgetDirectory ?? store.read()
             let removed = Set((directory.bots.map(\.target) + (directory.retiredBots ?? []).map(\.target))
                 .filter { $0.gatewayID == workspace.id })
             let oldDefault = directory.defaultBot(lastGateway: directory.lastGateway)?.target
             directory.forget(gateway: workspace.id)
+            cachedWidgetDirectory = directory
             store.write(directory)
+            syncCoalescer.invalidate(surface: "widgetDirectory")
             reloadBotWidgets(changed: removed, oldDefault: oldDefault,
                              newDefault: directory.defaultBot(lastGateway: directory.lastGateway)?.target)
             #endif
+            syncCoalescer.invalidate(surface: "catalog")
+            unreadBuffer.remove(gateway: workspace.id)
+            sharedBotNames[workspace.id] = nil
+            sharedBotChats[workspace.id] = nil
+            sharedBotOtherChats[workspace.id] = nil
             shared.forget(appID: workspace.id)
         } else {
             // The stop holds on every device until Set Up (`docs/notifications.md` §1.2).
             shared.stopPush(appID: workspace.id)
         }
+        lastKeptGateways = nil
+        cachedInstallationIDs[workspace.id] = nil
+        badgeTracker.invalidate()
         forgetReads(of: workspace.id)
         pluginVersions[workspace.id] = nil
         savePluginVersions()
         // A stopped gateway keeps its row, stopped, with Set Up to come back.
         gatewayStates[workspace.id] = removed ? nil : .stopped
         registerCategories()
+        reschedulePeriodicWake()
         #if os(macOS)
         // The Dock takes the new count in the same turn when a gateway is removed or stops
         // notifications: the task below runs only once the change and the redraw it starts are done,
         // more than a second later after a removal (docs/notifications.md §2).
-        NSApp.dockTile.badgeLabel = shared.badge > 0 ? "\(shared.badge)" : nil
+        let badge = shared.badge
+        let gen = badgeTracker.beginApply()
+        NSApp.dockTile.badgeLabel = badge > 0 ? "\(badge)" : nil
+        badgeTracker.didApply(badge, generation: gen)
         #if DEBUG
-        ConnectionLog.logger.notice("badge: set \(self.shared.badge, privacy: .public) (Dock, gateway left)")
+        ConnectionLog.logger.notice("badge: set \(badge, privacy: .public) (Dock, gateway left)")
         #endif
         #endif
         // Its count leaves the icon and the Dock now, not at the next activation, push or 30 s check.
@@ -963,10 +1346,11 @@ final class PushCenter {
 
     #if os(iOS)
     /// Tells each gateway the chat open on it (nil for none), and records what it was told.
-    private func reportPresence(_ chats: [UUID: String?]) async {
-        guard let model, deviceToken != nil else { return }
+    private func reportPresence(_ chats: [UUID: String?], generation: Int) async {
+        guard let model, deviceToken != nil, presenceGate.canSendForeground(for: generation) else { return }
         let deviceID = shared.deviceID
         for (id, chat) in chats {
+            guard presenceGate.canSendForeground(for: generation), !Task.isCancelled else { return }
             guard let workspace = model.workspaces[id], let roster = workspace.roster, roster.state.isOnline else { continue }
             lastPresence[id] = (chat, .now)
             let answer: AppPushClient.PresenceAnswer?
@@ -978,11 +1362,17 @@ final class PushCenter {
                 Self.logQuiet("presence", error)
                 answer = nil
             }
+            guard presenceGate.canSendForeground(for: generation), !Task.isCancelled else {
+                // Backgrounded while the request was in flight: don't overwrite away's cleared state.
+                if !presenceGate.isActive { lastPresence[id] = nil }
+                return
+            }
             if let answer, let installation = installationID(for: workspace.id) {
                 shared.recordOpen(answer.open, gateway: installation)
             }
             if let reads = answer?.reads { followReads(reads, in: workspace) }
         }
+        reschedulePeriodicWake()
         await applyBadge()
     }
 
@@ -1004,7 +1394,12 @@ final class PushCenter {
             // What the badge counts, so the plugin keeps it right while the app is away.
             var badge: AwayBadge?
             if countsUnread, !pinned.contains(installationID(for: workspace.id) ?? "") {
-                let lists = workspace.unread.badgeLists(onBadge: shared.unread(gateway: workspace.id))
+                let lists = workspace.unread.badgeLists(
+                    onBadge: shared.unread(gateway: workspace.id),
+                    retained: unreadBuffer.retainedOffscreen(gateway: workspace.id),
+                    reads: shared.reads(gateway: workspace.id),
+                    sharedMutes: shared.mutes(gateway: workspace.id)
+                )
                 badge = (lists.unread, lists.muted, workspace.unread.listedChats(), workspace.unread.unmarkedChats())
             }
             return (workspace.id, roster, workspace.chatsToKeepCurrent(showing: workspace.id == model.currentWorkspace?.id), badge,
@@ -1056,6 +1451,10 @@ final class PushCenter {
     /// §2 Badge).
     func refreshBadge() async {
         guard let model else { return }
+        #if os(macOS)
+        openAskedAt = .now
+        #endif
+        badgeTracker.invalidate()
         let deviceID = shared.deviceID
         for workspace in model.workspaces.values where gatewayStates[workspace.id]?.isOn == true {
             guard let roster = workspace.roster, roster.state.isOnline else { continue }
@@ -1076,22 +1475,39 @@ final class PushCenter {
 
     func applyBadge() async {
         // Lists for gateways the app no longer has would count for ever.
-        if let gateways = model?.workspaces.keys { shared.keepUnread(gateways: Set(gateways)) }
+        if let gateways = model?.workspaces.keys {
+            let current = Set(gateways)
+            if current != lastKeptGateways {
+                shared.keepUnread(gateways: current)
+                lastKeptGateways = current
+            }
+        }
         noteShownRequests()
+        let badge = shared.badge
+        #if os(iOS)
+        guard badgeTracker.shouldApply(badge) else { return }
+        let generation = badgeTracker.beginApply()
         #if DEBUG
         // The simulator's icon badge can't be read from outside, so checks read it here.
-        ConnectionLog.logger.notice("badge: set \(self.shared.badge, privacy: .public) (\(self.shared.badgeMode.rawValue, privacy: .public))")
+        ConnectionLog.logger.notice("badge: set \(badge, privacy: .public) (\(self.shared.badgeMode.rawValue, privacy: .public))")
         #endif
-        #if os(iOS)
         do {
-            try await UNUserNotificationCenter.current().setBadgeCount(shared.badge)
+            try await UNUserNotificationCenter.current().setBadgeCount(badge)
+            badgeTracker.didApply(badge, generation: generation)
         } catch {
-            // The next notice sets the badge itself; badges stay quiet (§15.5).
+            // Allow retry on the next reconciliation; badges stay quiet (§15.5).
+            badgeTracker.didFail()
             Self.logQuiet("badge", error)
         }
         #else
-        let badge = shared.badge
-        NSApp.dockTile.badgeLabel = badge > 0 ? "\(badge)" : nil
+        let label = badge > 0 ? "\(badge)" : nil
+        guard badgeTracker.shouldApply(badge) || NSApp.dockTile.badgeLabel != label else { return }
+        let generation = badgeTracker.beginApply()
+        #if DEBUG
+        ConnectionLog.logger.notice("badge: set \(badge, privacy: .public) (\(self.shared.badgeMode.rawValue, privacy: .public))")
+        #endif
+        NSApp.dockTile.badgeLabel = label
+        badgeTracker.didApply(badge, generation: generation)
         #endif
     }
 
@@ -1126,14 +1542,23 @@ final class PushCenter {
         return ShownRequests.count(cards: cards, waiting: waiting)
     }
 
+    /// A gateway's mute list changed (`UnreadStore.sharePushMutes`): invalidates `gateway`'s
+    /// unread memo so the following snapshot flush reconciles muted/unmuted offscreen notices
+    /// without disabling zero-I/O memoization on unchanged recomputations.
+    func mutesChanged(gateway: UUID) {
+        unreadBuffer.noteMutesChanged(gateway: gateway)
+        badgeTracker.invalidate()
+    }
+
     /// A gateway's unread, unmuted chats changed (`UnreadStore`): the badge follows when it
-    /// counts them.
+    /// counts them. Unchanged snapshots short-circuit before touching `PushShared` (`UserDefaults`),
+    /// and mutations coalesce while active (flushed synchronously before `reportAway`).
     func unreadChanged(_ chats: [UnreadChat], awaiting: [UnreadChat], countable: CountableChats?, gateway: UUID) {
         // Before its list has loaded, a gateway keeps what the badge knew.
         guard let countable else { return }
-        let listed = shared.recordCountable(countable, gateway: gateway)
-        guard shared.recordUnread(chats, awaiting: awaiting, gateway: gateway) || listed else { return }
-        Task { await applyBadge() }
+        let snapshot = UnreadSyncBuffer.Snapshot(chats: chats, awaiting: awaiting, countable: countable)
+        guard unreadBuffer.submit(snapshot, gateway: gateway) else { return }
+        markDirty(.unread)
     }
 
     // MARK: - Notices
@@ -1169,6 +1594,7 @@ final class PushCenter {
 
     /// A withdrawal (background push): the request was answered, timed out or was cancelled.
     func withdraw(_ notice: PushNotice) async {
+        badgeTracker.invalidate()
         let ids = Set(notice.ids)
         await removeDelivered(requests: ids)
         await followReads(in: notice)
@@ -1184,10 +1610,23 @@ final class PushCenter {
     func presentation(for notice: PushNotice?) -> UNNotificationPresentationOptions {
         guard let notice else { return [.banner, .list, .sound] }
         if notice.kind == .withdraw || notice.kind == .sync || notice.kind == .read { return [] }
+        // The Notification Service Extension runs `noteUnread` / `noteRead` before `willPresent`.
+        // Reconcile only the visible chat on screen (leaving unrelated offscreen chats untouched),
+        // or invalidate the gateway memo for offscreen notices so storage stays coherent.
+        let affectedGateway = gatewayID(of: notice)
+        badgeTracker.invalidate()
         // The window showing it is on the notice's own gateway: that's where the reply is fetched.
-        if let id = visibleChats.gateway(showing: notice, on: gatewayID(of: notice)) {
+        if let id = visibleChats.gateway(showing: notice, on: affectedGateway) {
+            if unreadBuffer.reconcileVisibleNotice(notice, gateway: id) {
+                markDirty(.unread, immediate: true)
+            }
             if let workspace = model?.workspaces[id] { catchUp(notice, in: workspace) }
             return notice.kind.needsYou ? [.list] : []
+        }
+        if let affectedGateway {
+            unreadBuffer.noteOffscreenNotice(notice, gateway: affectedGateway)
+        } else {
+            unreadBuffer.invalidateAll()
         }
         return notice.kind == .task || notice.kind == .background || notice.kind == .tidied ? [.list] : [.banner, .list, .sound]
     }
@@ -1430,6 +1869,16 @@ final class PushCenter {
         }
     }
 
+    /// Shares each Bot's display name by profile with the service extension synchronously whenever
+    /// it changes, independent of the 600 s face-render window (`NotificationService.swift`).
+    private func shareBotNames(of workspace: BotWorkspace) {
+        guard let roster = workspace.roster, !roster.profiles.isEmpty else { return }
+        let names = Dictionary(roster.profiles.map { ($0.name, $0.title) }, uniquingKeysWith: { first, _ in first })
+        guard names != sharedBotNames[workspace.id] else { return }
+        sharedBotNames[workspace.id] = names
+        shared.setBotNames(names, gateway: workspace.id)
+    }
+
     /// Shares each Bot's own chats and other chats with the service extension when they change,
     /// so their notices say who they're from and open the Bot (`PushNotice.nameBot`), and a tap
     /// before Bot Mode connects opens them on Bots.
@@ -1466,12 +1915,42 @@ final class PushCenter {
     // MARK: - Faces
 
     #if os(iOS)
-    private func syncWidgetDirectory(from model: AppModel) {
+    private func syncWidgetDirectoryIfChanged(from model: AppModel) {
+        let sources = model.botShortcutSources
+        let digest = widgetDirectoryDigest(from: model, sources: sources)
+        guard syncCoalescer.needsSync(digest: digest, for: "widgetDirectory") else { return }
+        syncWidgetDirectory(from: model, sources: sources)
+        syncCoalescer.recordSynced(digest: digest, for: "widgetDirectory")
+    }
+
+    private func widgetDirectoryDigest(from model: AppModel, sources: [BotMessageShortcut.Source]) -> Int {
+        var hasher = Hasher()
+        hasher.combine(model.selectedBotID)
+        for bot in model.bots { hasher.combine(bot.id) }
+        for source in sources {
+            hasher.combine(source.gatewayID)
+            hasher.combine(source.gatewayName)
+            guard let roster = model.workspaces[source.gatewayID]?.roster else { continue }
+            for item in source.bots {
+                guard let profile = roster.visibleBots.first(where: { $0.name == item.profile }) else { continue }
+                hasher.combine(item.profile)
+                hasher.combine(item.title)
+                let faceMood = roster.faceMood(for: item.profile)
+                let mood: BotWidget.Mood = faceMood == .sleeping ? .sleeping : faceMood == .idle ? .idle : .working
+                hasher.combine(mood)
+                let appearance = roster.appearance(for: profile)
+                hasher.combine(appearance.look)
+                hasher.combine(appearance.imageURL != nil)
+            }
+        }
+        return hasher.finalize()
+    }
+
+    private func syncWidgetDirectory(from model: AppModel, sources: [BotMessageShortcut.Source]) {
         let store = BotWidgetDirectoryStore(defaults: shared.defaults)
-        let old = store.read()
+        let old = cachedWidgetDirectory ?? store.read()
         var directory = old
         directory.lastGateway = model.selectedBotID
-        let sources = model.botShortcutSources
         let loaded = Set(sources.map(\.gatewayID))
         let oldByTarget = Dictionary(old.bots.map { ($0.target, $0) }, uniquingKeysWith: { first, _ in first })
         var bots: [BotWidget] = []
@@ -1508,6 +1987,7 @@ final class PushCenter {
             retired.append(.init(target: bot.target, name: bot.name, look: bot.look, isPhoto: bot.isPhoto))
         }
         directory.retiredBots = retired
+        cachedWidgetDirectory = directory
         let changed = Set(oldByTarget.keys).union(newByTarget.keys).filter { oldByTarget[$0] != newByTarget[$0] }
         let oldDefault = old.defaultBot(lastGateway: old.lastGateway)?.target
         let newDefault = directory.defaultBot(lastGateway: directory.lastGateway)?.target
@@ -1521,6 +2001,59 @@ final class PushCenter {
             await BotWidgetReload.matching(changed, oldDefault: oldDefault, newDefault: newDefault)
         }
     }
+
+    nonisolated private struct FaceRenderJob: Sendable {
+        let key: String
+        let url: URL
+        let look: FaceLook
+        let photo: CGImage?
+        let expectedPhoto: Bool
+    }
+
+    /// Saves each Bot's face off `@MainActor` via `FacePainter` `CGContext` where the extensions
+    /// find it: communication notifications and the share sheet.
+    @concurrent
+    private nonisolated static func writeFaces(_ jobs: [FaceRenderJob], restyle: Bool, fallbackKeys: Set<String>) async -> Set<String> {
+        var nextFallbacks = fallbackKeys
+        let fm = FileManager.default
+        for job in jobs {
+            let wasFallback = fallbackKeys.contains(job.key)
+            // A photo that was evicted from FaceImageCache shouldn't overwrite a valid file on disk
+            // with a drawn fallback, and a drawn fallback shouldn't be treated as fresh for 24 h.
+            if job.expectedPhoto, job.photo == nil {
+                if fm.fileExists(atPath: job.url.path) {
+                    nextFallbacks.insert(job.key)
+                    continue
+                }
+            }
+            if !restyle, !wasFallback,
+               let fresh = try? job.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+               Date.now.timeIntervalSince(fresh) < 86_400 {
+                continue
+            }
+            let data: Data?
+            if let photo = job.photo {
+                data = FacePainter.renderPhotoAvatarPNG(photo, size: 36, scale: 3)
+                nextFallbacks.remove(job.key)
+            } else {
+                data = FacePainter.renderAvatarPNG(job.look, size: 36, scale: 3)
+                if job.expectedPhoto {
+                    nextFallbacks.insert(job.key)
+                } else {
+                    nextFallbacks.remove(job.key)
+                }
+            }
+            guard let data else { continue }
+            do {
+                try fm.createDirectory(at: job.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: job.url, options: .atomic)
+            } catch {
+                // Without the file the notice shows the system's initials; drawn again next time.
+                await MainActor.run { PushCenter.logQuiet("a Bot's notification face", error) }
+            }
+        }
+        return nextFallbacks
+    }
     #endif
 
     /// Saves each Bot's face where the extensions find it: communication notifications and the share sheet.
@@ -1528,40 +2061,34 @@ final class PushCenter {
         #if os(iOS)
         guard let roster = workspace.roster, !roster.profiles.isEmpty else { return }
         facesRenderedAt[workspace.id] = .now
-        shared.setBotNames(Dictionary(roster.profiles.map { ($0.name, $0.title) }, uniquingKeysWith: { first, _ in first }),
-                           gateway: workspace.id)
+        shareBotNames(of: workspace)
         // Faces drawn before the current style (`docs/bot-faces.md`) are drawn again once.
         let styleKey = "faces.style", style = 3
         let restyle = shared.defaults.integer(forKey: styleKey) != style
-        for bot in roster.profiles {
-            guard let url = shared.faceURL(gateway: workspace.id, bot: bot.name) else { continue }
+        let gatewayID = workspace.id
+        let jobs: [FaceRenderJob] = roster.profiles.compactMap { bot in
+            guard let url = shared.faceURL(gateway: gatewayID, bot: bot.name) else { return nil }
             let appearance = roster.appearance(for: bot)
-            // A face that isn't on disk yet has no date, so it's drawn now.
-            if !restyle, let fresh = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-               Date.now.timeIntervalSince(fresh) < 86_400 { continue }
-            // The notification avatar (36 pt): the body's 40 × 40 box, at 3×.
-            let size: CGFloat = 36
-            let renderer = ImageRenderer(content: Group {
-                if let photo = appearance.imageURL.flatMap(FaceImageCache.image(for:)) {
-                    Image(platformImage: photo).resizable().scaledToFill()
-                        .frame(width: size, height: size)
-                        .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
-                } else {
-                    StillFace(look: appearance.look, size: size)
-                }
-            }
-            .frame(width: size, height: size, alignment: .top))
-            renderer.scale = 3
-            guard let data = renderer.uiImage?.pngData() else { continue }
-            do {
-                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try data.write(to: url, options: .atomic)
-            } catch {
-                // Without the file the notice shows the system's initials; drawn again next time.
-                Self.logQuiet("a Bot's notification face", error)
-            }
+            let photo = appearance.imageURL.flatMap(FaceImageCache.image(for:))?.cgImage
+            return FaceRenderJob(
+                key: "\(gatewayID.uuidString):\(bot.name)",
+                url: url,
+                look: appearance.look,
+                photo: photo,
+                expectedPhoto: appearance.imageURL != nil
+            )
         }
-        if restyle { shared.defaults.set(style, forKey: styleKey) }
+        let jobKeys = Set(jobs.map(\.key))
+        let currentFallbacks = facePhotoFallbacks.intersection(jobKeys)
+        Task { [weak self] in
+            let updatedFallbacks = await Self.writeFaces(jobs, restyle: restyle, fallbackKeys: currentFallbacks)
+            guard let self else { return }
+            let before = self.facePhotoFallbacks
+            self.facePhotoFallbacks.subtract(jobKeys)
+            self.facePhotoFallbacks.formUnion(updatedFallbacks)
+            if restyle { self.shared.defaults.set(style, forKey: styleKey) }
+            if self.facePhotoFallbacks != before { self.reschedulePeriodicWake() }
+        }
         #endif
     }
 }

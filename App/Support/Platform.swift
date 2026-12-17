@@ -1,3 +1,4 @@
+import HermesKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -231,12 +232,35 @@ final class BackgroundActivity {
 /// The Mac app is behind other apps. Its windows stay on screen and its scene never goes to the
 /// background, so polls that only stop in the background ran all day; they slow down while this is
 /// true. Always false on iPhone and iPad, where the background stops them.
+@MainActor
 enum AppPresence {
+    #if os(macOS)
+    private static var observers: [any NSObjectProtocol] = []
+    #endif
+
     static var isInBack: Bool {
         #if os(macOS)
-        !NSApp.isActive
+        !NSApp.isActive || ScreenLock.isLocked
         #else
         false
+        #endif
+    }
+
+    /// Mirrors macOS activation and screen lock state into `GatewaySocket` so backgrounded sockets
+    /// lengthen their heartbeat cadence without importing AppKit into `HermesKit`.
+    static func startObserving() {
+        #if os(macOS)
+        guard observers.isEmpty else { return }
+        ScreenLock.start()
+        GatewaySocket.setAppInBackground(isInBack)
+        let center = NotificationCenter.default
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification, ScreenLock.didChange] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    GatewaySocket.setAppInBackground(AppPresence.isInBack)
+                }
+            })
+        }
         #endif
     }
 }

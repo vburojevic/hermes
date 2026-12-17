@@ -20,9 +20,14 @@ public final class PushShared: @unchecked Sendable {
         }
     }
 
-    struct OpenCount: Codable {
+    struct OpenCount: Codable, Sendable {
         var count: Int
         var at: Date
+    }
+
+    private struct CachedEntry: Sendable {
+        var data: Data
+        var value: any Sendable
     }
 
     /// How long what the app in front counted as shown caps the open requests (`recordShown`): it counts
@@ -38,6 +43,9 @@ public final class PushShared: @unchecked Sendable {
     /// move for a moment (a turn finishing, a title refreshing) and count again; with no gateway
     /// left nothing would drop what they record.
     private let removed = Mutex<Set<UUID>>([])
+    /// Raw-data-keyed decode cache: skips `JSONDecoder` when `UserDefaults` bytes haven't changed,
+    /// while staying coherent with writes from extensions in other processes.
+    private let cache = Mutex<[String: CachedEntry]>([:])
 
     public init(bundle: Bundle = .main) {
         // The Mac has no App Group and its Info.plist says so with "". A suite named "" keeps
@@ -53,6 +61,13 @@ public final class PushShared: @unchecked Sendable {
         groupID = nil
         keychainGroup = nil
         defaults = UserDefaults(suiteName: suiteName) ?? .standard
+    }
+
+    /// Tests: an explicit `UserDefaults` instance (e.g. a counting subclass) and no Keychain group.
+    public init(defaults: UserDefaults) {
+        groupID = nil
+        keychainGroup = nil
+        self.defaults = defaults
     }
 
     public var container: URL? {
@@ -310,17 +325,16 @@ public final class PushShared: @unchecked Sendable {
     public func keepUnread(gateways appIDs: Set<UUID>) -> Bool {
         guard !appIDs.isEmpty else { return false }
         let keep = Set(appIDs.map(\.uuidString))
-        var unread = unreadLists, countable = countableLists
-        let before = unread.count
-        unread = unread.filter { keep.contains($0.key) }
-        countable = countable.filter { keep.contains($0.key) }
-        unreadLists = unread
-        countableLists = countable
+        let oldUnread = unreadLists, oldCountable = countableLists
+        let unread = oldUnread.filter { keep.contains($0.key) }
+        let countable = oldCountable.filter { keep.contains($0.key) }
+        if unread.count != oldUnread.count { unreadLists = unread }
+        if countable.count != oldCountable.count { countableLists = countable }
         let known = gateways
         let open = openCounts
         let kept = open.filter { known[$0.key].map { appIDs.contains($0.appID) } ?? false }
         if kept.count != open.count { openCounts = kept }
-        return (unread.count != before && badgeMode == .unreadChats) || kept.count != open.count
+        return (unread.count != oldUnread.count && badgeMode == .unreadChats) || kept.count != open.count
     }
 
     /// The app counted a gateway's unread chats (`UnreadStore`); returns whether the badge changed.
@@ -331,12 +345,13 @@ public final class PushShared: @unchecked Sendable {
     public func recordUnread(_ counted: [UnreadChat], awaiting: [UnreadChat] = [], gateway appID: UUID) -> Bool {
         guard !wasRemoved(appID) else { return false }
         let read = reads(gateway: appID)
-        let noted = (unreadLists[appID.uuidString] ?? []).filter { entry in
+        var lists = unreadLists
+        let existing = lists[appID.uuidString] ?? []
+        let noted = existing.filter { entry in
             awaiting.contains { $0.isSameChat(as: entry) } && !counted.contains { $0.isSameChat(as: entry) }
         }
         let chats = (counted + noted).filter { !$0.isRead(by: read) }
-        var lists = unreadLists
-        guard lists[appID.uuidString] ?? [] != chats else { return false }
+        guard existing != chats else { return false }
         lists[appID.uuidString] = chats
         unreadLists = lists
         return badgeMode == .unreadChats
@@ -367,6 +382,21 @@ public final class PushShared: @unchecked Sendable {
         return badgeMode == .unreadChats
     }
 
+    /// Clears a single chat's unread entry (e.g. a reply arriving for a chat already visible on
+    /// screen) without disturbing unread entries for other chats on the same gateway.
+    /// Returns whether the badge changed.
+    @discardableResult
+    public func clearUnread(_ chat: ReadNotices.Chat, gateway appID: UUID) -> Bool {
+        guard !wasRemoved(appID) else { return false }
+        var lists = unreadLists
+        guard let existing = lists[appID.uuidString], !existing.isEmpty else { return false }
+        let remaining = existing.filter { !$0.matches(chat) }
+        guard remaining.count != existing.count else { return false }
+        lists[appID.uuidString] = remaining
+        unreadLists = lists
+        return badgeMode == .unreadChats
+    }
+
     /// Chats read (on any device) come off the list. Returns whether the badge changed.
     @discardableResult
     public func noteRead(_ marks: ReadMarks, gateway appID: UUID, at date: Date = .now) -> Bool {
@@ -393,11 +423,18 @@ public final class PushShared: @unchecked Sendable {
     /// What the other gateways add to the badge: a gateway's plugin sets the whole badge while the
     /// app is away (`presence away` with `badge_others`).
     public func badge(besides appID: UUID, at date: Date = .now) -> Int {
-        let open = openShares(at: date).filter { $0.appID == appID }.reduce(0) { $0 + $1.count }
-        // Counted as the badge counts it: an entry the list doesn't show, or a second one for the same
-        // chat, never took anything off another gateway's share.
-        let unread = badgeMode == .unreadChats ? Self.counted(unread(gateway: appID), countable: countable(gateway: appID)) : 0
-        return max(0, badge(at: date) - open - unread)
+        let shares = openShares(at: date)
+        let totalOpen = shares.reduce(0) { $0 + $1.count }
+        let ownOpen = shares.filter { $0.appID == appID }.reduce(0) { $0 + $1.count }
+        guard badgeMode == .unreadChats else { return max(0, totalOpen - ownOpen) }
+        let countable = countableLists
+        let lists = unreadLists
+        let appKey = appID.uuidString
+        var otherUnread = 0
+        for (key, list) in lists where key != appKey {
+            otherUnread += Self.counted(list, countable: countable[key])
+        }
+        return max(0, totalOpen - ownOpen + otherUnread)
     }
 
     /// What the app in front shows waiting on the person, per gateway (`ShownRequests`), or nil as it
@@ -409,14 +446,23 @@ public final class PushShared: @unchecked Sendable {
     public func recordShown(_ counts: [UUID: Int]?, at date: Date = .now) -> Bool {
         let before = shownCounts
         guard let counts else {
+            guard !before.isEmpty else { return false }
             shownCounts = [:]
-            return !before.isEmpty
+            return true
         }
-        shownCounts = Dictionary(uniqueKeysWithValues: counts.map { ($0.key.uuidString, OpenCount(count: max(0, $0.value), at: date)) })
+        let nextCounts = Dictionary(uniqueKeysWithValues: counts.map { ($0.key.uuidString, max(0, $0.value)) })
+        let unchanged = before.mapValues(\.count) == nextCounts
+        let isFresh = unchanged && !before.isEmpty && before.values.allSatisfy {
+            let age = date.timeIntervalSince($0.at)
+            return age >= 0 && age < Self.shownLifetime / 3
+        }
+        if !isFresh {
+            shownCounts = nextCounts.mapValues { OpenCount(count: $0, at: date) }
+        }
         // Back in front: what the app shows caps the counts again.
-        staleOpen = [:]
-        leftShown = [:]
-        return before.mapValues(\.count) != shownCounts.mapValues(\.count)
+        if !staleOpen.isEmpty { staleOpen = [:] }
+        if !leftShown.isEmpty { leftShown = [:] }
+        return !unchanged
     }
 
     private var shownCounts: [String: OpenCount] {
@@ -772,15 +818,37 @@ public final class PushShared: @unchecked Sendable {
 
     public func clearUnreadable() {
         defaults.removeObject(forKey: Self.unreadableKey)
+        cache.withLock { $0[Self.unreadableKey] = nil }
     }
 
     // MARK: Storage
 
-    private func decode<Value: Decodable>(_ type: Value.Type, _ key: String) -> Value? {
-        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(type, from: $0) }
+    private func decode<Value: Decodable & Sendable>(_ type: Value.Type, _ key: String) -> Value? {
+        guard let data = defaults.data(forKey: key) else {
+            cache.withLock { $0[key] = nil }
+            return nil
+        }
+        if let hit = cache.withLock({ entries -> Value? in
+            guard let entry = entries[key], entry.data == data else { return nil }
+            return entry.value as? Value
+        }) {
+            return hit
+        }
+        guard let decoded = try? JSONDecoder().decode(type, from: data) else { return nil }
+        cache.withLock { $0[key] = CachedEntry(data: data, value: decoded) }
+        return decoded
     }
 
-    private func encode<Value: Encodable>(_ value: Value, _ key: String) {
-        defaults.set(try? JSONEncoder().encode(value), forKey: key)
+    private func encode<Value: Encodable & Sendable>(_ value: Value, _ key: String) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(value) else { return }
+        let unchanged = cache.withLock { entries -> Bool in
+            if let entry = entries[key], entry.data == data { return true }
+            entries[key] = CachedEntry(data: data, value: value)
+            return false
+        }
+        if unchanged, defaults.data(forKey: key) == data { return }
+        defaults.set(data, forKey: key)
     }
 }

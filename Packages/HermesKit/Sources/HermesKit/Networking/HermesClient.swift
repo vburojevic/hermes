@@ -19,10 +19,19 @@ public struct HermesClient: Sendable {
         return URLSession(configuration: configuration, delegate: SameOriginRedirects.shared, delegateQueue: nil)
     }()
 
+    /// A pooled session dedicated to `/health` probes: keeps TLS connections warm across 30 s
+    /// liveness checks without queuing behind slow chat requests on `defaultSession`, while still
+    /// enforcing `SameOriginRedirects`.
+    public static let healthSession: URLSession = {
+        let configuration = configured(.default)
+        configuration.httpMaximumConnectionsPerHost = 2
+        return URLSession(configuration: configuration, delegate: SameOriginRedirects.shared, delegateQueue: nil)
+    }()
+
     /// A session for one check, nothing pooled or cached, which the caller invalidates once it's
-    /// over: a health check, or settings tried before they're saved. On the live session's pooled
-    /// connection the handshake is long done, so a proxy would never ask for the certificate
-    /// being tried (`docs/connecting-and-voice.md` §11.9).
+    /// over: settings tried before they're saved, or a fresh liveness retry after a reused pooled
+    /// link died. On the live session's pooled connection the handshake is long done, so a proxy
+    /// would never ask for the certificate being tried (`docs/connecting-and-voice.md` §11.9).
     public static func checkingSession() -> URLSession {
         URLSession(configuration: configured(.ephemeral), delegate: SameOriginRedirects.shared, delegateQueue: nil)
     }
@@ -43,6 +52,7 @@ public struct HermesClient: Sendable {
     /// of failing on a dead socket ("The network connection was lost").
     public static func recycleConnections() async {
         await defaultSession.flush()
+        await healthSession.flush()
     }
 
     /// Loads a request. A read that lost its connection before the answer came (a pooled socket the
@@ -83,16 +93,29 @@ public struct HermesClient: Sendable {
     public static let healthTimeout: TimeInterval = 15
 
     /// The health check, told apart by how it failed (`GatewayLiveness`): a gateway that took the
-    /// connection and didn't answer in time is busy, not offline. Each check has a session, and so a
-    /// connection, of its own: a timeout never comes from a pooled link that died while nobody used
-    /// it (HTTP/2 would share one whatever the request said), nor waits behind another check for
-    /// one. Throws only when cancelled.
+    /// connection and didn't answer in time is busy, not offline. Reuses `healthSession` so steady
+    /// periodic probes skip cold TCP + TLS handshakes; if a reused idle connection fails, retries
+    /// once on a fresh `checkingSession()` so a dead pooled socket never misclassifies the gateway.
+    /// Throws only when cancelled.
     public func liveness(timeout: TimeInterval = HermesClient.healthTimeout) async throws(CancellationError) -> GatewayLiveness {
         var request = makeRequest("GET", ["health"], authenticated: false)
         request.timeoutInterval = timeout
+        if let result = try await probeLiveness(request, in: Self.healthSession, retryOnStaleReuse: true) {
+            return result
+        }
+        let fresh = Self.checkingSession()
+        defer { fresh.finishTasksAndInvalidate() }
+        return try await probeLiveness(request, in: fresh, retryOnStaleReuse: false) ?? .unreachable(.unreachable(host: host, reason: .timedOut))
+    }
+
+    /// Runs one `/health` probe on `session`. Returns `nil` only when `retryOnStaleReuse` is true
+    /// and a reused pooled connection failed with a transport error, signalling a fresh retry.
+    private func probeLiveness(
+        _ request: URLRequest,
+        in session: URLSession,
+        retryOnStaleReuse: Bool
+    ) async throws(CancellationError) -> GatewayLiveness? {
         let witness = ConnectionWitness()
-        let session = Self.checkingSession()
-        defer { session.finishTasksAndInvalidate() }
         do {
             let (data, response) = try await session.data(for: request, delegate: witness)
             guard let http = response as? HTTPURLResponse else { return .unreachable(.invalidResponse("not HTTP")) }
@@ -102,6 +125,7 @@ public struct HermesClient: Sendable {
             return .answering
         } catch let error as URLError {
             if error.code == .cancelled || Task.isCancelled { throw CancellationError() }
+            if retryOnStaleReuse, witness.reusedConnection { return nil }
             return GatewayLiveness.after(error, connection: witness.reached, host: host)
         } catch {
             if Task.isCancelled { throw CancellationError() }

@@ -27,6 +27,7 @@ final class TurnActivityController {
     /// Turns running now, by conversation.
     private var running: [ObjectIdentifier: Running] = [:]
     private var tokenTasks: [String: Task<Void, Never>] = [:]
+    private var stateTasks: [String: Task<Void, Never>] = [:]
     /// How the newest approval on each gateway's activity is answered (from the plugin's state).
     private var routes: [UUID: PushNotice.Answer] = [:]
     private var pendingStart: Task<Void, Never>?
@@ -197,7 +198,8 @@ final class TurnActivityController {
     private func observeToken(of activity: Activity<TurnActivityAttributes>, workspace: BotWorkspace, session: String) {
         let deviceID = center.shared.deviceID
         let activityID = activity.id
-        tokenTasks[activityID] = Task { [weak workspace] in
+        tokenTasks[activityID] = Task { [weak self, weak workspace] in
+            defer { self?.tokenTasks.removeValue(forKey: activityID) }
             for await data in activity.pushTokenUpdates {
                 let token = data.map { String(format: "%02x", $0) }.joined()
                 guard let workspace else { return }
@@ -280,15 +282,18 @@ final class TurnActivityController {
     }
 
     /// A push started this card's activity: its own token goes to the gateway, which updates and
-    /// ends it from there.
+    /// ends it from there. Watches the activity's lifecycle so `tokenTasks` never leaks once the
+    /// Board activity reaches `.ended` or `.dismissed`.
     private func observeCardToken(of activity: Activity<TurnActivityAttributes>) {
+        guard activity.activityState != .ended, activity.activityState != .dismissed else { return }
         guard tokenTasks[activity.id] == nil, let card = activity.attributes.cardID else { return }
         let deviceID = center.shared.deviceID
         let activityID = activity.id
         let gatewayID = activity.attributes.gatewayID
         tokenTasks[activityID] = Task { [weak self] in
+            defer { self?.finishCardActivity(activityID) }
             for await data in activity.pushTokenUpdates {
-                guard let workspace = self?.center.model?.workspaces[gatewayID] else { return }
+                guard !Task.isCancelled, let workspace = self?.center.model?.workspaces[gatewayID] else { return }
                 do {
                     let params = try AppPushClient.dispatch("activity", AppPushClient.activityArguments(
                         deviceID: deviceID, token: Self.hex(data), sessionID: nil, activityID: activityID, cardID: card))
@@ -302,6 +307,21 @@ final class TurnActivityController {
                 }
             }
         }
+        stateTasks[activityID] = Task { [weak self] in
+            for await state in activity.activityStateUpdates {
+                guard !Task.isCancelled else { return }
+                if state == .ended || state == .dismissed {
+                    self?.finishCardActivity(activityID)
+                    return
+                }
+            }
+            self?.finishCardActivity(activityID)
+        }
+    }
+
+    private func finishCardActivity(_ activityID: String) {
+        tokenTasks.removeValue(forKey: activityID)?.cancel()
+        stateTasks.removeValue(forKey: activityID)?.cancel()
     }
 
     nonisolated private static func hex(_ data: Data) -> String {
@@ -310,6 +330,7 @@ final class TurnActivityController {
 
     private func forget(_ activity: Activity<TurnActivityAttributes>) {
         tokenTasks.removeValue(forKey: activity.id)?.cancel()
+        stateTasks.removeValue(forKey: activity.id)?.cancel()
         guard let workspace = center.model?.workspaces[activity.attributes.gatewayID] else { return }
         let deviceID = center.shared.deviceID
         Task {

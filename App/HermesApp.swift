@@ -172,6 +172,7 @@ struct HermesApp: App {
         Window("Talk", id: TalkCenter.windowID) {
             TalkWindowContent()
                 .environment(model)
+                .pausesMotionWhenAway(pausesWhenInactive: false)
         }
         .windowLevel(.floating)
         .windowResizability(.contentSize)

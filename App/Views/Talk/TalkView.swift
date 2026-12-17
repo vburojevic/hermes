@@ -224,7 +224,7 @@ struct TalkFigure: View {
                 .frame(width: size * 2, height: size * 2)
                 .opacity(session.phase == .listening ? 0.6 : 1)
             if session.phase == .listening || session.phase == .connecting {
-                TalkRings(level: session.isMuted ? 0 : session.inputLevel, size: size, color: session.figureAppearance.color, moves: !reduceMotion)
+                TalkRings(session: session, size: size, color: session.figureAppearance.color, moves: !reduceMotion)
                     .transition(.opacity)
             }
             TalkFace(session: session, size: size, moves: !reduceMotion)
@@ -261,13 +261,17 @@ private struct TalkFace: View {
 }
 
 /// Three rings (`ring0`…`ring2`) that grow with the microphone's level.
+/// Isolated so only the rings observe `inputLevel` (30 Hz while listening), never `TalkFigure`.
 private struct TalkRings: View {
-    let level: Float
+    let session: any TalkDisplay
     let size: CGFloat
     let color: Color
     let moves: Bool
 
+    private var level: Float { session.isMuted ? 0 : session.inputLevel }
+
     var body: some View {
+        let level = level
         ZStack {
             ForEach(Array([(1.875, 2.0, 0.35), (1.475, 2.0, 0.5), (1.1, 3.0, 0.8)].enumerated()), id: \.offset) { index, ring in
                 Circle()

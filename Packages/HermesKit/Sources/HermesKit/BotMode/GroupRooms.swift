@@ -256,19 +256,54 @@ extension RoomTranscript {
     /// (`docs/inbox.md` §1). `read` asks for the page after a seq; Hermes refuses a seq ahead of
     /// its log, so the count never starts past `latest`. It runs on the caller's actor, so `read`
     /// can ask the caller's own client.
+    /// Reads unread count, first mention, and the newest message line from a single `groups.log`
+    /// walk so callers don't fetch the same room's log twice per refresh.
+    public struct UnreadWithLine: Sendable {
+        public var count: Int
+        public var mention: (memberID: String, seq: Int)?
+        public var lastLine: RoomRowLine?
+        public var scannedFrom: Int
+        public var readTo: Int
+
+        public init(count: Int, mention: (memberID: String, seq: Int)?, lastLine: RoomRowLine?, scannedFrom: Int, readTo: Int) {
+            self.count = count
+            self.mention = mention
+            self.lastLine = lastLine
+            self.scannedFrom = scannedFrom
+            self.readTo = readTo
+        }
+    }
+
     nonisolated(nonsending)
     public static func countUnread(after seen: Int, latest: Int, names: [String] = [],
                                    read: nonisolated(nonsending) (_ sinceSeq: Int, _ limit: Int) async throws -> RoomLogPage) async throws -> (count: Int, mention: (memberID: String, seq: Int)?) {
-        var since = min(max(0, seen - quoteLookback), latest)
+        let result = try await countUnreadWithLine(after: seen, latest: latest, names: names, read: read)
+        return (result.count, result.mention)
+    }
+
+    nonisolated(nonsending)
+    public static func countUnreadWithLine(after seen: Int, latest: Int, names: [String] = [],
+                                           read: nonisolated(nonsending) (_ sinceSeq: Int, _ limit: Int) async throws -> RoomLogPage) async throws -> UnreadWithLine {
+        let start = min(max(0, seen - quoteLookback), latest)
+        var since = start
         var events: [RoomEvent] = []
+        var reached = start
         for _ in 0..<maxCountPages where since < latest {
             let page = try await read(since, logPageLimit)
             events += page.events
+            reached = max(reached, page.cursor, page.events.last?.seq ?? 0)
             // A page that doesn't move on (a 2 MiB event, a log cut short) ends the count.
             guard page.cursor > since, page.hasMore else { break }
             since = page.cursor
         }
-        return unread(events, after: seen, names: names)
+        let found = unread(events, after: seen, names: names)
+        return UnreadWithLine(
+            count: found.count,
+            mention: found.mention,
+            lastLine: RoomRowLine.newest(in: events),
+            scannedFrom: start,
+            readTo: min(latest, max(reached, since))
+        )
     }
 
     /// How many events from the end a row's line is looked for first.

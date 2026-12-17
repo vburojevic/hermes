@@ -169,16 +169,44 @@ private struct TimelineSweep: View {
 struct Spinner: View {
     var size: ControlSize = .small
 
+    @Environment(\.isContentHidden) private var isHidden
     @State private var shows = false
 
+    private var placeholderSide: CGFloat {
+        #if os(macOS)
+        switch size {
+        case .mini: 12
+        case .small: 16
+        case .regular, .large, .extraLarge: 32
+        @unknown default: 16
+        }
+        #else
+        switch size {
+        case .mini: 16
+        case .small, .regular: 20
+        case .large, .extraLarge: 37
+        @unknown default: 20
+        }
+        #endif
+    }
+
     var body: some View {
-        ProgressView()
-            .controlSize(size)
-            .opacity(shows ? 1 : 0)
-            .task {
-                try? await Task.sleep(for: .milliseconds(500))
-                withAnimation(.easeOut(duration: 0.15)) { shows = true }
+        Group {
+            if shows && !isHidden {
+                ProgressView()
+                    .controlSize(size)
+                    .transition(.opacity)
+            } else {
+                Color.clear
+                    .frame(width: placeholderSide, height: placeholderSide)
+                    .accessibilityHidden(true)
             }
+        }
+        .task {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.15)) { shows = true }
+        }
     }
 }
 

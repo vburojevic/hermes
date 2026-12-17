@@ -46,6 +46,8 @@ final class LiveActivity {
     @ObservationIgnored private var failures: [String: String] = [:]
     @ObservationIgnored private var visibleLists = 0
     @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var pollBackoff = IdlePollBackoff()
+    @ObservationIgnored private var awaitingSoonPoll = false
     @ObservationIgnored private var tickTask: Task<Void, Never>?
     /// Which version of each attached chat's rows its last line was read from (`refresh`).
     @ObservationIgnored private var lastLineVersions: [String: Int] = [:]
@@ -113,24 +115,41 @@ final class LiveActivity {
     /// A chat list came on screen: poll while it's there.
     func listAppeared() {
         visibleLists += 1
-        guard pollTask == nil else { return }
+        let wasBackedOff = pollBackoff.idleStreak > 0
+        pollBackoff.reset()
+        guard pollTask == nil || wasBackedOff else { return }
         startPolling()
     }
 
     func listDisappeared() {
         visibleLists = max(0, visibleLists - 1)
         guard visibleLists == 0 else { return }
+        awaitingSoonPoll = false
         pollTask?.cancel()
         pollTask = nil
     }
 
-    /// Now, then every 5 s (30 s while the Mac app is in the back).
-    private func startPolling() {
+    /// Now (or after `initialDelay`), then 5 s while active, backing off exponentially when idle
+    /// (`5 s -> 15 s -> 30 s -> 60 s`; at least 30 s while the Mac app is in the back).
+    private func startPolling(initialDelay: Double = 0, resetBackoff: Bool = true) {
+        guard visibleLists > 0 else { return }
+        if resetBackoff { pollBackoff.reset() }
+        pollSoon?.cancel()
+        pollSoon = nil
         pollTask?.cancel()
+        awaitingSoonPoll = initialDelay > 0 && initialDelay <= 1
         pollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.poll()
-                let interval: Double = AppPresence.isInBack ? 30 : 5
+            if initialDelay > 0 {
+                let tolerance = initialDelay <= 1 ? 0 : initialDelay * 0.2
+                try? await Task.sleep(for: .seconds(initialDelay), tolerance: .seconds(tolerance))
+                guard !Task.isCancelled else { return }
+            }
+            self?.awaitingSoonPoll = false
+            while let self, !Task.isCancelled {
+                let active = await self.poll()
+                guard !Task.isCancelled else { return }
+                self.pollBackoff.record(active: active)
+                let interval = self.pollBackoff.interval(inBack: AppPresence.isInBack)
                 try? await Task.sleep(for: .seconds(interval), tolerance: .seconds(interval * 0.2))
             }
         }
@@ -138,16 +157,26 @@ final class LiveActivity {
 
     /// `sessions.changed`: a turn started or ended somewhere.
     func sessionsChanged() {
-        guard pollSoon == nil, !AppPresence.isInBack else { return }
+        guard let delay = pollBackoff.rearmDelayForEvent(inBack: AppPresence.isInBack) else { return }
+        if visibleLists > 0 {
+            // Wake any long idle sleep and fold the 0.5 s poll into the single poll loop so joined
+            // polls are never double-counted.
+            guard !awaitingSoonPoll else { return }
+            startPolling(initialDelay: delay, resetBackoff: false)
+            return
+        }
+        guard pollSoon == nil else { return }
         pollSoon = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(0.5))
+            try? await Task.sleep(for: .seconds(delay))
             guard let self, !Task.isCancelled else { return }
             self.pollSoon = nil
-            await self.poll()
+            let active = await self.poll()
+            self.pollBackoff.record(active: active)
         }
     }
 
     func tearDown() {
+        awaitingSoonPoll = false
         pollTask?.cancel()
         tickTask?.cancel()
         pollSoon?.cancel()
@@ -162,10 +191,11 @@ final class LiveActivity {
         #endif
     }
 
-    private func poll() async {
-        guard let workspace else { return }
+    @discardableResult
+    private func poll() async -> Bool {
+        guard let workspace else { return false }
         if workspace.projects?.client != nil, workspace.roster?.isConnected == true {
-            guard let active = await workspace.projects.activeSessions() else { return }
+            guard let active = await workspace.projects.activeSessions() else { return false }
             var seen: Set<String> = []
             var next: [String: ActivityLine] = [:]
             for row in active {
@@ -177,15 +207,25 @@ final class LiveActivity {
                 if let line = tracker.line { next[key] = line }
             }
             trackers = trackers.filter { seen.contains($0.key) }
-            if next != remote {
+            let changed = next != remote
+            if changed {
                 remote = next
                 refresh()
             }
+            let hasWorkingAttached = workspace.attachedConversations.contains { $0.1.isWorking }
+            return IdlePollBackoff.isPollActive(
+                sessions: active,
+                hasLiveLines: !next.isEmpty,
+                linesChanged: changed,
+                hasWorkingAttached: hasWorkingAttached
+            )
         } else if visibleLists > 0, Date.now.timeIntervalSince(lastListRefresh) >= 15 {
             // No change events without Bot Mode: the list itself, now and then.
             lastListRefresh = .now
             await workspace.refreshSessions()
+            return workspace.attachedConversations.contains { $0.1.isWorking }
         }
+        return false
     }
 
     // MARK: Attached chats
@@ -193,7 +233,14 @@ final class LiveActivity {
     /// An attached chat started, changed or finished a turn: follow it at most 4 times a second
     /// while it works (`docs/inbox.md` §3).
     func conversationChanged() {
-        refresh()
+        let busy = refresh()
+        if busy {
+            let wasBackedOff = pollBackoff.idleStreak > 0
+            pollBackoff.reset()
+            if wasBackedOff, visibleLists > 0, !AppPresence.isInBack, !awaitingSoonPoll {
+                startPolling(initialDelay: pollBackoff.interval(inBack: false), resetBackoff: false)
+            }
+        }
         guard tickTask == nil else { return }
         tickTask = Task { [weak self] in
             while !Task.isCancelled {

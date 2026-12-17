@@ -158,8 +158,9 @@ final class GroupRooms {
             }
             guard latest > seen, countedSeq[room.id] != latest else { continue }
             // Read from near where the person got to, page by page: a room whose log ran past one
-            // page counted none of its news. A read that fails is tried again at the next refresh.
-            guard let found = try? await RoomTranscript.countUnread(after: seen, latest: latest, names: PushShared.current.preferences.mentionNames, read: { since, limit in
+            // page counted none of its news. Also extracts the newest message line from the same
+            // `groups.log` pages so `readLines()` skips a duplicate fetch for this room.
+            guard let found = try? await RoomTranscript.countUnreadWithLine(after: seen, latest: latest, names: PushShared.current.preferences.mentionNames, read: { since, limit in
                 let page = try await roster.request("groups.log", ["room_id": .string(room.id), "since_seq": .number(Double(since)), "limit": .number(Double(limit))])
                 guard let page = RoomLogPage.parse(page) else { throw URLError(.cannotParseResponse) }
                 return page
@@ -167,6 +168,10 @@ final class GroupRooms {
             countedSeq[room.id] = latest
             unreadCounts[room.id] = found.count
             mentions[room.id] = found.mention
+            let knownLine = max(lineSeq[room.id] ?? 0, lines[room.id]?.seq ?? 0)
+            if found.lastLine != nil || found.scannedFrom <= knownLine {
+                noteLine(found.lastLine, room: room.id, readTo: found.readTo)
+            }
         }
         let ids = Set(rooms.map(\.id))
         unreadCounts = unreadCounts.filter { ids.contains($0.key) }

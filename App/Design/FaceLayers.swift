@@ -116,6 +116,14 @@ final class FaceLayerView: FacePlatformView {
     override var isFlipped: Bool { true }
     // Taps go to the SwiftUI face around it (a boop).
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            stopAnimations()
+        } else {
+            refresh()
+        }
+    }
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         refresh()
@@ -123,9 +131,26 @@ final class FaceLayerView: FacePlatformView {
     #else
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        refresh()
+        if window == nil {
+            stopAnimations()
+        } else {
+            refresh()
+        }
     }
     #endif
+
+    private func stopAnimations() {
+        shown = nil
+        breathe.removeAllAnimations()
+        lean.removeAllAnimations()
+        eyes.removeAllAnimations()
+        for eye in eyeLayers {
+            eye.open.removeAllAnimations()
+            eye.sparkle.removeAllAnimations()
+            eye.shut.removeAllAnimations()
+        }
+        for dot in dots { dot.removeAllAnimations() }
+    }
 
     func show(_ face: FaceLayers, outline: CGColor?) {
         self.face = face
@@ -134,7 +159,7 @@ final class FaceLayerView: FacePlatformView {
     }
 
     private func refresh() {
-        guard let face else { return }
+        guard window != nil, let face else { return }
         let rate = face.frameRate
         let next = Shown(look: face.look, loop: face.loop, size: face.size, outline: outline,
                          frameRate: [rate.minimum, rate.maximum, rate.preferred ?? rate.maximum], scale: displayScale, dots: face.dots)
@@ -289,12 +314,35 @@ final class PhotoFaceLayerView: FacePlatformView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    private var face: PhotoFaceLayers?
+
     #if os(macOS)
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            shown = nil
+            photo.removeAllAnimations()
+        } else if let face {
+            show(face)
+        }
+    }
+    #else
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            shown = nil
+            photo.removeAllAnimations()
+        } else if let face {
+            show(face)
+        }
+    }
     #endif
 
     func show(_ face: PhotoFaceLayers) {
+        self.face = face
+        guard window != nil else { return }
         if let shown, shown.image === face.image, shown.size == face.size { return }
         shown = (face.image, face.size)
         CATransaction.begin()
@@ -330,8 +378,11 @@ final class PhotoFaceLayerView: FacePlatformView {
 
 /// Each mood's loop, built once per Bot and shared by its faces. A loop takes a few milliseconds
 /// to sample, so it's built off the main actor; until it's ready the face is drawn as before.
+///
+/// Storage is non-observable with LRU eviction (no `@Observable` dictionary O(N^2) invalidation
+/// and no `removeAll()` thrash). Only faces waiting on a key currently being built observe that
+/// key's narrow `Slot`.
 @MainActor
-@Observable
 final class FaceLoops {
     static let shared = FaceLoops()
 
@@ -356,24 +407,58 @@ final class FaceLoops {
         }
     }
 
-    private var loops: [Key: FaceLoop] = [:]
-    @ObservationIgnored private var building: Set<Key> = []
+    @Observable
+    fileprivate final class PendingSlot {
+        var ready = false
+    }
+
+    private struct Entry {
+        var loop: FaceLoop
+        var tick: UInt64
+    }
+
+    private static let capacity = 160
+    private var entries: [Key: Entry] = [:]
+    private var accessTick: UInt64 = 0
+    private var pending: [Key: PendingSlot] = [:]
 
     private init() {}
 
-    /// The loop, or nil while it's being built (asking starts it).
+    /// The loop, or nil while it's being built (asking starts it). Cached lookups touch no
+    /// `@Observable` state; uncached lookups observe only their own key's pending slot.
     func loop(for key: Key, target: FaceTarget) -> FaceLoop? {
-        if let loop = loops[key] { return loop }
-        guard !building.contains(key) else { return nil }
-        building.insert(key)
-        Task {
+        if var entry = entries[key] {
+            accessTick &+= 1
+            entry.tick = accessTick
+            entries[key] = entry
+            return entry.loop
+        }
+        if let slot = pending[key] {
+            _ = slot.ready
+            return nil
+        }
+        let slot = PendingSlot()
+        pending[key] = slot
+        _ = slot.ready
+        Task { [weak self] in
             let loop = await Self.make(target, key: key)
-            building.remove(key)
-            // A long session meets few moods per Bot; a cap keeps a string of looks from piling up.
-            if loops.count > 160 { loops.removeAll() }
-            loops[key] = loop
+            guard let self else { return }
+            self.store(loop, for: key)
+            let completed = self.pending.removeValue(forKey: key)
+            completed?.ready = true
         }
         return nil
+    }
+
+    private func store(_ loop: FaceLoop, for key: Key) {
+        accessTick &+= 1
+        entries[key] = Entry(loop: loop, tick: accessTick)
+        if entries.count > Self.capacity {
+            // Evict the oldest 25% of entries rather than wiping the whole cache at once.
+            let dropCount = max(1, entries.count - (Self.capacity * 3 / 4))
+            let oldest = entries.sorted { $0.value.tick < $1.value.tick }.prefix(dropCount)
+            for (oldKey, _) in oldest { entries[oldKey] = nil }
+        }
     }
 
     @concurrent

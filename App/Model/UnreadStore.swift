@@ -693,22 +693,47 @@ final class UnreadStore {
 
     /// What the badge counts and what's muted, as the plugin names them (`presence away`), so it
     /// keeps the badge right while the app is away. `onBadge` is what the badge holds now: a chat
-    /// still being counted stays on the plugin's list when the extension noted it there.
-    func badgeLists(onBadge: [UnreadChat] = []) -> (unread: AppPushClient.ChatLists, muted: AppPushClient.ChatLists) {
+    /// still being counted (or a retained offscreen notice whose roster state hasn't caught up yet)
+    /// stays on the plugin's list when the extension noted it there.
+    func badgeLists(
+        onBadge: [UnreadChat] = [],
+        retained: [UnreadChat] = [],
+        reads: ReadMarks = ReadMarks(),
+        sharedMutes: [String: Date] = [:],
+        at date: Date = .now
+    ) -> (unread: AppPushClient.ChatLists, muted: AppPushClient.ChatLists) {
         // The plugin counts ids: one per chat, the one its notices carry (the newest session).
-        let counted = badgeChats() + awaitingChats().filter { chat in onBadge.contains { chat.isSameChat(as: $0) } }
-        let unread = AppPushClient.ChatLists(
-            chats: counted.compactMap { chat -> String? in
-                guard chat.room == nil else { return nil }
-                if chat.key.hasPrefix("bot:") {
-                    return workspace?.roster?.bot(named: String(chat.key.dropFirst(4)))?.canonicalSession?.resolvedID ?? chat.ids.first
-                }
-                return workspace?.session(forKey: chat.key)?.id ?? chat.key
-            },
-            rooms: counted.compactMap(\.room)
-        )
-        var muted = AppPushClient.ChatLists()
         let botChats = workspace?.roster?.botChats ?? [:]
+        let resolved = UnreadSyncBuffer.awayUnreadLists(
+            badgeChats: badgeChats(),
+            awaitingChats: awaitingChats(),
+            onBadge: onBadge,
+            retained: retained,
+            countable: countableChats(),
+            reads: reads,
+            isMuted: { keys in
+                for key in keys {
+                    if mutes.isMuted(key) || (sharedMutes[key] ?? .distantPast) > date { return true }
+                    if let stableID = workspace?.session(forKey: key)?.stableID,
+                       mutes.isMuted(stableID) || (sharedMutes[stableID] ?? .distantPast) > date {
+                        return true
+                    }
+                    if let bot = botChats[key] {
+                        let botKey = "bot:\(bot)"
+                        if mutes.isMuted(botKey) || (sharedMutes[botKey] ?? .distantPast) > date { return true }
+                    }
+                }
+                return false
+            },
+            resolveBotSession: { name in
+                workspace?.roster?.bot(named: name)?.canonicalSession?.resolvedID
+            },
+            resolveSession: { key in
+                workspace?.session(forKey: key)?.id
+            }
+        )
+        let unread = AppPushClient.ChatLists(chats: resolved.chats, rooms: resolved.rooms)
+        var muted = AppPushClient.ChatLists()
         for key in mutes.ends.keys.sorted() where mutes.isMuted(key) {
             if key.hasPrefix("bot:") {
                 let name = String(key.dropFirst(4))
@@ -1093,6 +1118,7 @@ final class UnreadStore {
         PushShared.current.setMutes(ends, gateway: gatewayID)
         #if HERMES_PUSH
         // A muted chat leaves the app icon badge, an unmuted unread one comes back.
+        PushCenter.shared.mutesChanged(gateway: gatewayID)
         PushCenter.shared.unreadChanged(badgeChats(), awaiting: awaitingChats(), countable: countableChats(), gateway: gatewayID)
         #endif
     }

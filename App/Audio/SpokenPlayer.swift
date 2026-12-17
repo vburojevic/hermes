@@ -102,6 +102,21 @@ final class SpokenPlayer {
         didSet { chain?.rate = rate }
     }
 
+    /// Only run the 30 Hz audio metering loop while a UI meter actually observes `level` (Talk),
+    /// never during `ListenPlayer` playback where nothing reads audio levels.
+    @ObservationIgnored var meteringEnabled: Bool {
+        didSet {
+            guard meteringEnabled != oldValue else { return }
+            if meteringEnabled {
+                if isSpeaking, !isPaused { startMetering() }
+            } else {
+                metering?.cancel()
+                metering = nil
+                if level != 0 { level = 0 }
+            }
+        }
+    }
+
     /// Called when everything queued has played.
     @ObservationIgnored var onFinished: (() -> Void)?
     /// Called when a sentence starts playing.
@@ -129,10 +144,11 @@ final class SpokenPlayer {
     static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
     static let logger = Logger(subsystem: "co.caffeinatedcode.hermes", category: "audio")
 
-    init(graph: AudioGraph, voice: any SentenceVoice, fallback: (any SentenceVoice)? = nil) {
+    init(graph: AudioGraph, voice: any SentenceVoice, fallback: (any SentenceVoice)? = nil, meteringEnabled: Bool = false) {
         self.graph = graph
         self.voice = voice
         self.fallback = fallback
+        self.meteringEnabled = meteringEnabled
     }
 
     /// Adds sentences to read after the ones queued.
@@ -154,12 +170,16 @@ final class SpokenPlayer {
         guard isSpeaking, !isPaused else { return }
         chain?.pause()
         isPaused = true
+        metering?.cancel()
+        metering = nil
+        if level != 0 { level = 0 }
     }
 
     func resume() {
         guard isPaused else { return }
         try? chain?.play()
         isPaused = false
+        startMetering()
     }
 
     /// Lowers the voice at once while Talk listens for words (`TalkEars`), or brings it back.
@@ -370,7 +390,7 @@ final class SpokenPlayer {
     }
 
     private func startMetering() {
-        guard metering == nil else { return }
+        guard meteringEnabled, metering == nil else { return }
         metering = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, let chain = self.chain else { return }

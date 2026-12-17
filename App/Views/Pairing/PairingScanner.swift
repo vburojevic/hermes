@@ -217,11 +217,12 @@ private struct Viewfinder: View {
             let breathes = !(isFound || reduceMotion || motionPaused)
             ZStack {
                 // One view throughout (no branch), so closing in on a code is a single motion.
+                // A single phase `[1.0]` stops cycling when found, paused, or under Reduce Motion.
                 CornerBrackets()
                     .stroke(isFound ? Theme.success : .white, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
                     .shadow(color: .black.opacity(0.35), radius: 6)
-                    .phaseAnimator([1.0, 1.035]) { content, scale in
-                        content.scaleEffect(breathes ? scale : 1)
+                    .phaseAnimator(breathes ? [1.0, 1.035] : [1.0]) { content, scale in
+                        content.scaleEffect(scale)
                     } animation: { _ in .easeInOut(duration: 1.4) }
                     .scaleEffect(isFound ? 0.78 : 1)
                 if isFound {
@@ -230,8 +231,8 @@ private struct Viewfinder: View {
                         .symbolRenderingMode(.palette)
                         .foregroundStyle(.white, Theme.success)
                         .transition(reduceMotion ? .opacity : .scale(scale: 0.4).combined(with: .opacity))
-                } else if !reduceMotion {
-                    SweepLine(paused: motionPaused)
+                } else if !reduceMotion && !motionPaused {
+                    SweepLine()
                         .padding(side * 0.1)
                 }
             }
@@ -263,10 +264,8 @@ nonisolated private struct CornerBrackets: Shape {
 
 /// A soft line gliding down and up inside the frame while the scanner looks.
 private struct SweepLine: View {
-    let paused: Bool
-
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: paused)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 30)) { context in
             let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.6) / 2.6
             let position = 0.5 - 0.5 * cos(t * 2 * .pi) // eases at both ends
             GeometryReader { proxy in

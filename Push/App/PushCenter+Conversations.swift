@@ -17,6 +17,9 @@ extension PushCenter {
         } else {
             workingChats.remove(ObjectIdentifier(conversation))
         }
+        #if os(iOS)
+        markDirty(.widgetDirectory)
+        #endif
         guard let workspace = workspace(of: conversation) else { return }
         if working {
             let started = conversation.liveTurn?.startedAt ?? .now

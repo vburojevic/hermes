@@ -115,18 +115,66 @@ enum SpeechShape {
 }
 
 #if os(iOS)
+/// Ref-counted proximity sensor ownership so `isProximityMonitoringEnabled` is always cleared when
+/// `isOn` flips off, the view disappears, the app backgrounds, or the holder deinits.
+@MainActor
+private enum ProximitySensor {
+    private static var leases: Set<UUID> = []
+
+    static func acquire(_ id: UUID) {
+        let wasEmpty = leases.isEmpty
+        leases.insert(id)
+        if wasEmpty { UIDevice.current.isProximityMonitoringEnabled = true }
+    }
+
+    static func release(_ id: UUID) {
+        guard leases.remove(id) != nil, leases.isEmpty else { return }
+        UIDevice.current.isProximityMonitoringEnabled = false
+    }
+}
+
+private final class ProximityLease: Sendable {
+    let id = UUID()
+
+    deinit {
+        let id = id
+        Task { @MainActor in ProximitySensor.release(id) }
+    }
+}
+
 /// Raise to Listen (`docs/voice.md` §2): with the phone at the ear, the reply plays to the
-/// receiver; taken away, it pauses. The sensor is on only while the newest such reply shows.
+/// receiver; taken away, it pauses. The sensor is on only while the newest such reply shows and
+/// the scene is active.
 private struct RaiseToListen: ViewModifier {
     let reading: ListenPlayer.Reading
     let isOn: Bool
 
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var lease: ProximityLease?
+
+    private var active: Bool { isOn && scenePhase == .active }
+
     func body(content: Content) -> some View {
         content
-            .onAppear { if isOn { UIDevice.current.isProximityMonitoringEnabled = true } }
-            .onDisappear { if isOn { UIDevice.current.isProximityMonitoringEnabled = false } }
+            .task(id: active) {
+                guard active else { return }
+                let activeLease = lease ?? {
+                    let created = ProximityLease()
+                    lease = created
+                    return created
+                }()
+                let id = activeLease.id
+                ProximitySensor.acquire(id)
+                defer { ProximitySensor.release(id) }
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(3600))
+                }
+            }
+            .onDisappear {
+                if let id = lease?.id { ProximitySensor.release(id) }
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIDevice.proximityStateDidChangeNotification)) { _ in
-                guard isOn else { return }
+                guard active else { return }
                 let player = ListenPlayer.shared
                 if UIDevice.current.proximityState {
                     if player.isReading(reading.id) {
