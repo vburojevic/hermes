@@ -69,6 +69,8 @@ struct WidgetCard: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.references) private var references
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.widgetFillsContainer) private var fillsContainer
     @State private var clock = Date.now
     @State private var pendingOpen: URL?
     @State private var copied = false
@@ -172,7 +174,7 @@ struct WidgetCard: View {
             StackBody(model: stack, context: context)
             WidgetActionRow(context: context)
         }
-        .frame(maxWidth: payload.isWide ? WidgetDensity.wideMaxWidth : WidgetDensity.maxWidth, alignment: .leading)
+        .frame(maxWidth: stack.hasAdjacentChartAgenda ? WidgetDensity.chartAgendaPairWidth : (payload.isWide ? WidgetDensity.wideMaxWidth : WidgetDensity.maxWidth), alignment: .leading)
         .environment(\.widgetContext, context)
         .environment(\.openURL, linkAction)
         .contextMenu { menu(interaction) }
@@ -201,6 +203,12 @@ struct WidgetCard: View {
         .padding(.bottom, density.pad)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(background, in: RoundedRectangle(cornerRadius: density.radius, style: .continuous))
+        .overlay {
+            if payload.type == .chart || payload.type == .agenda {
+                RoundedRectangle(cornerRadius: density.radius, style: .continuous)
+                    .strokeBorder(Theme.hairline, lineWidth: contrast == .increased ? 1 : 0.5)
+            }
+        }
         .overlay(alignment: .top) {
             if copied {
                 Text("Copied")
@@ -213,7 +221,7 @@ struct WidgetCard: View {
                     .transition(.opacity)
             }
         }
-        .frame(maxWidth: payload.isWide ? WidgetDensity.wideMaxWidth : WidgetDensity.maxWidth, alignment: .leading)
+        .frame(maxWidth: fillsContainer ? .infinity : (payload.isWide ? WidgetDensity.wideMaxWidth : WidgetDensity.maxWidth), alignment: .leading)
         .environment(\.widgetContext, context)
         .environment(\.openURL, linkAction)
         #if os(iOS)

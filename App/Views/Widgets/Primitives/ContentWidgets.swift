@@ -903,10 +903,12 @@ struct StackBody: View {
     private var list: some View {
         let sections = model.sections ?? []
         let sectioned = Set(sections.flatMap(\.children))
+        let unsectioned = model.children.filter { item in
+            guard let id = item.id else { return false }
+            return !sectioned.contains(id)
+        }
         return VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(model.children.enumerated()), id: \.offset) { _, item in
-                if let id = item.id, !sectioned.contains(id) { child(item) }
-            }
+            pairedChildren(unsectioned)
             ForEach(Array(sections.enumerated()), id: \.offset) { index, section in
                 let key = "section-\(index)"
                 let open = section.folded ? context.view.expanded.contains(key) : !context.view.expanded.contains(key)
@@ -931,12 +933,53 @@ struct StackBody: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityValue(open ? String(localized: "expanded") : String(localized: "collapsed"))
                 if open {
-                    ForEach(section.children, id: \.self) { id in
-                        if let item = model.children.first(where: { $0.id == id }) { child(item) }
-                    }
+                    let sectionItems = section.children.compactMap { id in model.children.first(where: { $0.id == id }) }
+                    pairedChildren(sectionItems)
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func pairedChildren(_ items: [WidgetStackChild]) -> some View {
+        let entries = Self.stableStackEntries(items)
+        let roles = ChartAgendaPairing.roles(for: items.map { resolvedType(of: $0) })
+        ChartAgendaStack(spacing: 10) { showsSideBySide in
+            ForEach(entries) { entry in
+                child(entry.child)
+                    .environment(\.widgetFillsContainer, showsSideBySide && roles[entry.index] != .none)
+                    .layoutValue(key: ChartAgendaPairRoleKey.self, value: roles[entry.index])
+            }
+        }
+    }
+
+    private struct StableStackEntry: Identifiable {
+        let id: String
+        let index: Int
+        let child: WidgetStackChild
+    }
+
+    /// Assigns each stack child a stable SwiftUI identity from its widget ID (with safe fallback
+    /// for unreadable or duplicate entries) so resolving or pairing earlier children never
+    /// recreates siblings below.
+    private static func stableStackEntries(_ items: [WidgetStackChild]) -> [StableStackEntry] {
+        var seen: [String: Int] = [:]
+        return items.enumerated().map { index, item in
+            let base = item.id.map { "id:\($0)" } ?? "pos:\(index)"
+            let count = seen[base, default: 0]
+            seen[base] = count + 1
+            let uniqueID = count == 0 ? base : "\(base)#\(count)"
+            return StableStackEntry(id: uniqueID, index: index, child: item)
+        }
+    }
+
+    private func resolvedType(of item: WidgetStackChild) -> WidgetType? {
+        guard case .payload(let payload) = item else { return nil }
+        if host?.store.hidden.contains(payload.id) == true { return nil }
+        if let newer = host?.store.payload(payload.id), newer.rev > payload.rev {
+            return newer.type
+        }
+        return payload.type
     }
 
     private var collapsed: some View {
@@ -987,8 +1030,46 @@ struct StackBody: View {
     }
 
     private var grid: some View {
-        WidgetGrid(columns: 2, spacing: 10, anchor: .topLeading) {
-            ForEach(Array(model.children.enumerated()), id: \.offset) { _, item in child(item) }
+        Group {
+            if model.children.count == 2,
+               resolvedType(of: model.children[0]) == .chart,
+               resolvedType(of: model.children[1]) == .agenda {
+                pairedChildren(model.children)
+            } else {
+                WidgetGrid(columns: 2, spacing: 10, anchor: .topLeading) {
+                    ForEach(Self.stableStackEntries(model.children)) { entry in child(entry.child) }
+                }
+            }
+        }
+    }
+}
+
+extension StackWidget {
+    /// True when the stack places a chart directly beside an agenda so wide iPad layouts can widen
+    /// to `760 pt` (`screens/ipad/polish-chart-scrub.elyx`).
+    var hasAdjacentChartAgenda: Bool {
+        func hasPair(_ items: [WidgetStackChild]) -> Bool {
+            guard items.count >= 2 else { return false }
+            for index in 0..<(items.count - 1) {
+                if items[index].payload?.type == .chart, items[index + 1].payload?.type == .agenda {
+                    return true
+                }
+            }
+            return false
+        }
+        let sections = sections ?? []
+        if sections.isEmpty {
+            return hasPair(children)
+        }
+        let sectioned = Set(sections.flatMap(\.children))
+        let unsectioned = children.filter { item in
+            guard let id = item.id else { return false }
+            return !sectioned.contains(id)
+        }
+        if hasPair(unsectioned) { return true }
+        return sections.contains { section in
+            let sectionItems = section.children.compactMap { id in children.first(where: { $0.id == id }) }
+            return hasPair(sectionItems)
         }
     }
 }

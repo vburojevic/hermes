@@ -557,12 +557,28 @@ struct ChartBody: View {
     let context: WidgetContext
 
     @Environment(\.widgetFormatter) private var formatter
-    @State private var selected: Int?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pinnedIndex: Int?
+    @State private var hoveredIndex: Int?
+    @State private var barPlotWidth: CGFloat = 0
+    @FocusState private var isChartFocused: Bool
 
     private var xValues: [String] { model.x?.values ?? [] }
     private var series: [ChartWidget.Series] { Array((model.series ?? []).prefix(3)) }
     private var hasData: Bool {
         model.kind == .share ? !(model.parts ?? []).isEmpty : series.contains { $0.values.contains { $0 != nil } }
+    }
+    private var isBar: Bool { model.kind == .bar || model.kind == .stacked }
+    private func usesDirectBarPlot(_ state: ChartScrubState) -> Bool {
+        model.kind == .bar && series.count <= 1 && !state.hasNegativeValues
+    }
+
+    private var scrubState: ChartScrubState {
+        var state = ChartScrubState(model: model, formatter: formatter)
+        state.select(hoveredIndex ?? pinnedIndex)
+        return state
     }
 
     /// What every mark reads, worked out once per redraw: each point used to count the gaps
@@ -586,26 +602,23 @@ struct ChartBody: View {
     }
 
     var body: some View {
+        let state = scrubState
         VStack(alignment: .leading, spacing: 10) {
-            if let headline = model.headline {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    MetricValue(quantity: headline.value, font: WidgetFont.value)
-                    if let label = headline.label { Text(label).font(WidgetFont.label).foregroundStyle(Theme.secondaryText) }
-                    if let delta = headline.delta { DeltaLabel(delta: delta) }
+            if model.kind == .share {
+                if model.headline != nil {
+                    ChartHeadlineSlot(headline: state.restHeadline, allowsScrub: false)
                 }
-                .accessibilityElement(children: .combine)
+            } else if hasData || model.headline != nil {
+                ChartHeadlineSlot(headline: state.headline, allowsScrub: hasData)
             }
             if !hasData {
                 WidgetEmpty(context: context, fallback: String(localized: "No data for this period."))
             } else if model.kind == .share {
                 share
+            } else if usesDirectBarPlot(state) {
+                barPlot(state)
             } else {
-                plot(Facts(model, series: series))
-                    .frame(height: context.density == .compact ? 120 : 140)
-                    .accessibilityLabel(context.payload.envelope.summary ?? context.payload.title)
-                    .accessibilityChartDescriptor(ChartAudioGraph(
-                        title: context.payload.title, labels: xValues.indices.map(label), isContinuous: !isBar,
-                        series: series.map { ($0.label, $0.values) }))
+                swiftChartPlot(Facts(model, series: series), state: state)
             }
             if let stats = model.stats, !stats.isEmpty {
                 // Up to four facts under the plot: a quote's Open, High, Low and Volume (`Numbers.chartMarket`).
@@ -622,12 +635,241 @@ struct ChartBody: View {
                 Text(widgetLinking: note).font(WidgetFont.label).foregroundStyle(Theme.secondaryText).fixedSize(horizontal: false, vertical: true)
             }
         }
+        .onChange(of: model) {
+            pinnedIndex = nil
+            hoveredIndex = nil
+        }
     }
 
-    private var isBar: Bool { model.kind == .bar || model.kind == .stacked }
+    // MARK: - Single-series scrubbable bar plot (`blocks/polish-chart-scrub.elyx`)
+
+    private var barPlotHeight: CGFloat {
+        if typeSize.isAccessibilitySize { return WidgetDensity.chartPlotAXHeight }
+        return context.density == .compact ? WidgetDensity.chartPlotCompactHeight : WidgetDensity.chartPlotHeight
+    }
+
+    private func barPlot(_ state: ChartScrubState) -> some View {
+        let dotSize: CGFloat = typeSize.isAccessibilitySize ? 8 : 6
+        let height = barPlotHeight
+        let maxBarHeight = max(20, height - 4 - dotSize - 4)
+        let upper = state.barUpperBound(target: model.target?.value, explicitMax: model.y?.max)
+        let barSpacing: CGFloat = state.samples.count > 12 ? 3 : 8
+        let seriesState = series.first?.state
+
+        return VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .bottom) {
+                if let target = model.target {
+                    let fraction = max(0, min(1, target.value / upper))
+                    let yOffset = maxBarHeight * CGFloat(fraction)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        if let label = target.label {
+                            Text(label)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.secondaryText)
+                        }
+                        HorizontalDashedLine()
+                            .stroke(Theme.secondaryText, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                            .frame(height: 1)
+                    }
+                    .padding(.bottom, yOffset)
+                    .allowsHitTesting(false)
+                }
+
+                HStack(alignment: .bottom, spacing: barSpacing) {
+                    ForEach(Array(state.samples.enumerated()), id: \.offset) { index, sample in
+                        let highlighted = state.isHighlighted(index)
+                        let muted = state.isMuted(index)
+                        let column = VStack(spacing: 4) {
+                            Spacer(minLength: 0)
+                            Circle()
+                                .fill(Theme.ink)
+                                .frame(width: dotSize, height: dotSize)
+                                .opacity(highlighted ? 1 : 0)
+                            if sample.isMissing {
+                                if highlighted {
+                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                        .strokeBorder(
+                                            Theme.secondaryText,
+                                            style: StrokeStyle(lineWidth: contrast == .increased ? 1.5 : 1, dash: [3, 2])
+                                        )
+                                        .frame(height: 6)
+                                } else {
+                                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                        .fill(Theme.controlFill)
+                                        .frame(height: 4)
+                                }
+                            } else {
+                                let barHeight = max(4, maxBarHeight * CGFloat(max(0, sample.value ?? 0) / upper))
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(scrubBarColor(muted: muted, state: seriesState))
+                                    .overlay {
+                                        if muted, contrast == .increased {
+                                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                .strokeBorder(Theme.hairline, lineWidth: 0.5)
+                                        }
+                                    }
+                                    .frame(height: barHeight)
+                            }
+                        }
+                        .padding(.top, 4)
+                        .padding(.horizontal, 2)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .background {
+                            if highlighted {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Theme.controlFill)
+                                    .overlay {
+                                        if contrast == .increased {
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .strokeBorder(Theme.hairline, lineWidth: 1)
+                                        }
+                                    }
+                            }
+                        }
+                        #if os(macOS)
+                        Button {
+                            isChartFocused = true
+                            toggleIndex(index)
+                        } label: {
+                            column
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                        .accessibilityIdentifier("widget.chart.bar.\(index)")
+                        #else
+                        column
+                            .accessibilityIdentifier("widget.chart.bar.\(index)")
+                        #endif
+                    }
+                }
+            }
+            .frame(height: height)
+
+            barAxis(state, barSpacing: barSpacing)
+        }
+        .environment(\.layoutDirection, .leftToRight)
+        .contentShape(Rectangle())
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barPlotWidth = $0 }
+        #if os(iOS)
+        .gesture(SpatialTapGesture().onEnded { value in
+            guard barPlotWidth > 0, let index = state.index(atBarFraction: value.location.x / barPlotWidth) else { return }
+            toggleIndex(index)
+        })
+        .gesture(ChartHorizontalScrubPan { x in
+            guard barPlotWidth > 0, let index = state.index(atBarFraction: x / barPlotWidth) else { return }
+            selectIndex(index)
+        })
+        .sensoryFeedback(trigger: state.selectedIndex) { old, new in
+            (!reduceMotion && new != nil && new != old) ? .selection : nil
+        }
+        #else
+        .onContinuousHover { phase in
+            switch phase {
+            case .active(let location):
+                guard barPlotWidth > 0, let index = state.index(atBarFraction: location.x / barPlotWidth) else { return }
+                hoverIndex(index)
+            case .ended:
+                clearHover()
+            }
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 6)
+                .onChanged { value in
+                    guard barPlotWidth > 0,
+                          let index = state.index(atBarFraction: value.location.x / barPlotWidth) else { return }
+                    isChartFocused = true
+                    selectIndex(index)
+                }
+        )
+        .background {
+            if state.selectedIndex != nil {
+                Button("") { clearSelection() }
+                    .keyboardShortcut(.cancelAction)
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
+        }
+        .focusable()
+        .focused($isChartFocused)
+        .focusEffectDisabled()
+        .overlay {
+            if isChartFocused {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Palette.focusRing, lineWidth: 2)
+                    .padding(-3)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onKeyPress(.leftArrow) { stepSelection(.previous); return .handled }
+        .onKeyPress(.rightArrow) { stepSelection(.next); return .handled }
+        .onKeyPress(.escape) {
+            guard state.selectedIndex != nil else { return .ignored }
+            clearSelection()
+            return .handled
+        }
+        #endif
+        .modifier(plotAccessibility(state: state, isContinuous: false, unitHint: "day"))
+    }
+
+    @ViewBuilder
+    private func barAxis(_ state: ChartScrubState, barSpacing: CGFloat) -> some View {
+        let inactiveColor = contrast == .increased ? Theme.secondaryText : Theme.tertiaryText
+        if typeSize.isAccessibilitySize {
+            // Compact 3-label axis at AX5 (`screens/iphone/polish-chart-scrub-ax5.elyx`).
+            let indices = state.compactAxisIndices()
+            HStack(alignment: .center, spacing: 4) {
+                ForEach(Array(indices.enumerated()), id: \.offset) { offset, index in
+                    if offset > 0 { Spacer(minLength: 4) }
+                    let emphasized = state.isHighlighted(index) || state.isCalledOutAtRest(index)
+                    Text(state.samples[index].axisLabel)
+                        .font(.system(size: 22, weight: emphasized ? .bold : .regular))
+                        .foregroundStyle(emphasized ? Theme.primaryText : inactiveColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+            }
+        } else if state.samples.count <= 10 {
+            HStack(alignment: .center, spacing: barSpacing) {
+                ForEach(Array(state.samples.enumerated()), id: \.offset) { index, sample in
+                    let emphasized = state.isHighlighted(index) || state.isCalledOutAtRest(index)
+                    Text(sample.axisLabel)
+                        .font(.caption2.weight(emphasized ? .bold : .regular))
+                        .foregroundStyle(emphasized ? Theme.primaryText : inactiveColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        } else {
+            let indices = tickIndices(state)
+            HStack(alignment: .center, spacing: 4) {
+                ForEach(Array(indices.enumerated()), id: \.offset) { offset, index in
+                    if offset > 0 { Spacer(minLength: 4) }
+                    let emphasized = state.isHighlighted(index) || state.isCalledOutAtRest(index)
+                    Text(state.samples[index].axisLabel)
+                        .font(.caption2.weight(emphasized ? .bold : .regular))
+                        .foregroundStyle(emphasized ? Theme.primaryText : inactiveColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+        }
+    }
+
+    private func scrubBarColor(muted: Bool, state: ChartWidget.Series.State?) -> Color {
+        if muted { return Theme.placeholderText }
+        if let state, state == .warning || state == .critical {
+            return state == .critical ? Theme.danger : Theme.warning
+        }
+        return Theme.ink
+    }
+
+    // MARK: - Line, area, and stacked plots (Swift Charts with fixed-headline scrub)
 
     @ChartContentBuilder
-    private func marks(_ facts: Facts) -> some ChartContent {
+    private func marks(_ facts: Facts, state: ChartScrubState) -> some ChartContent {
         if let baseline = model.baseline, !isBar {
             RectangleMark(yStart: .value("From", baseline.from), yEnd: .value("To", baseline.to))
                 .foregroundStyle(Theme.controlFill)
@@ -635,21 +877,19 @@ struct ChartBody: View {
                     if let label = baseline.label { Text(label).font(.system(size: 9)).foregroundStyle(Theme.secondaryText) }
                 }
         }
+        if isBar, state.hasNegativeValues {
+            RuleMark(y: .value("Zero", 0))
+                .foregroundStyle(Theme.hairline)
+                .lineStyle(StrokeStyle(lineWidth: 1))
+        }
         ForEach(Array(series.enumerated()), id: \.offset) { seriesIndex, series in
             ForEach(Array(series.values.enumerated()), id: \.offset) { index, value in
                 if let value {
                     if isBar {
-                        BarMark(x: .value("x", label(index)), y: .value(series.label, value))
-                            .foregroundStyle(barColor(index: index, series: seriesIndex, state: series.state, callout: facts.callout))
+                        // Positional Int x keeps empty gap slots in place and prevents repeated labels from collapsing.
+                        BarMark(x: .value("x", index), y: .value(series.label, value))
+                            .foregroundStyle(state.isMuted(index) ? Theme.placeholderText : lineColor(seriesIndex, state: series.state))
                             .cornerRadius(3)
-                            .annotation(position: .top, spacing: 3) {
-                                // Bars have no y axis: the called-out bar carries its value (`chart.md`, callout).
-                                if seriesIndex == 0, let callout = model.callout, facts.callout == index {
-                                    Text(callout.label ?? formatter.string(yQuantity(value)))
-                                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                        .foregroundStyle(Theme.primaryText)
-                                }
-                            }
                     } else {
                         let segment = facts.segments[seriesIndex][index]
                         if model.kind == .area {
@@ -675,63 +915,262 @@ struct ChartBody: View {
                     }
                 }
         }
-        if let callout = model.callout, let index = facts.callout, !isBar,
-           let value = (series.first { $0.id == callout.series } ?? series.first)?.values[safe: index] ?? nil {
-            PointMark(x: .value("x", index), y: .value("y", value))
-                .foregroundStyle(Theme.ink)
-                .symbolSize(30)
-                .annotation(position: .top, alignment: .trailing) {
-                    if let label = callout.label { pill(label) }
-                }
+        if let callout = model.callout, let index = facts.callout, !isBar, state.selectedIndex == nil {
+            let targetSeries = callout.series.map { id in series.first { $0.id == id } } ?? series.first
+            if let value = targetSeries?.values[safe: index] ?? nil {
+                PointMark(x: .value("x", index), y: .value("y", value))
+                    .foregroundStyle(Theme.ink)
+                    .symbolSize(30)
+                    .annotation(position: .top, alignment: .trailing) {
+                        if let label = callout.label { pill(label) }
+                    }
+            }
         }
-        if let selected, xValues.indices.contains(selected) {
-            if isBar {
-                RuleMark(x: .value("x", label(selected)))
-                    .foregroundStyle(Theme.tertiaryText)
-                    .annotation(position: .top, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
-                        pill(scrubText(selected))
-                    }
-            } else {
-                RuleMark(x: .value("x", selected))
-                    .foregroundStyle(Theme.tertiaryText)
-                    .annotation(position: .top, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
-                        pill(scrubText(selected))
-                    }
+        // Active scrub indicator: vertical rule + ink point, never a floating tooltip obscuring the plot.
+        if let selected = state.selectedIndex, state.samples.indices.contains(selected) {
+            RuleMark(x: .value("x", selected))
+                .foregroundStyle(contrast == .increased ? Theme.ink : Theme.secondaryText)
+                .lineStyle(StrokeStyle(lineWidth: 1.5))
+            if !isBar, let value = series.first?.values[safe: selected] ?? nil {
+                PointMark(x: .value("x", selected), y: .value("y", value))
+                    .foregroundStyle(Theme.ink)
+                    .symbolSize(typeSize.isAccessibilitySize ? 56 : 42)
             }
         }
     }
 
-    @ViewBuilder
-    private func plot(_ facts: Facts) -> some View {
-        if isBar {
-            Chart { marks(facts) }
-                .chartYAxis(.hidden)
-                .chartXAxis {
-                    AxisMarks { value in
-                        AxisValueLabel {
-                            let text = value.as(String.self) ?? ""
-                            Text(text).font(.system(size: 10, weight: text == facts.callout.map(label) ? .semibold : .regular))
+    private func swiftChartPlot(_ facts: Facts, state: ChartScrubState) -> some View {
+        let axisTicks = typeSize.isAccessibilitySize ? state.compactAxisIndices() : tickIndices(state)
+        let barAxisTicks = typeSize.isAccessibilitySize
+            ? state.compactAxisIndices()
+            : (state.samples.count <= 10 ? Array(state.samples.indices) : tickIndices(state))
+        let inactiveColor = contrast == .increased ? Theme.secondaryText : Theme.tertiaryText
+
+        return Group {
+            if isBar {
+                Chart { marks(facts, state: state) }
+                    .chartXScale(domain: state.positionalBarDomain)
+                    .chartYScale(
+                        domain: state.hasNegativeValues
+                            ? state.signedYDomain(target: model.target?.value, explicitMin: model.y?.min, explicitMax: model.y?.max)
+                            : 0...state.barUpperBound(target: model.target?.value, explicitMax: model.y?.max)
+                    )
+                    .chartYAxis(state.hasNegativeValues ? .visible : .hidden)
+                    .chartYAxis {
+                        AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { _ in
+                            AxisValueLabel().font(.system(size: 10))
                         }
                     }
-                }
-                .chartXSelection(value: Binding(get: { selected.map(label) }, set: { selected = $0.flatMap(index(ofLabel:)) }))
+                    .chartXAxis {
+                        AxisMarks(values: barAxisTicks) { value in
+                            AxisValueLabel {
+                                if let index = value.as(Int.self), let sample = state.samples[safe: index] {
+                                    let isActive = state.isHighlighted(index) || state.isCalledOutAtRest(index)
+                                    Text(sample.axisLabel)
+                                        .font(.system(size: typeSize.isAccessibilitySize ? 18 : 10, weight: isActive ? .bold : .regular))
+                                        .foregroundStyle(isActive ? Theme.primaryText : inactiveColor)
+                                }
+                            }
+                        }
+                    }
+            } else {
+                Chart { marks(facts, state: state) }
+                    .chartXScale(domain: 0...max(xValues.count - 1, 1))
+                    .chartYScale(domain: yDomain)
+                    .chartYAxis {
+                        AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { _ in
+                            AxisValueLabel().font(.system(size: 10))
+                        }
+                    }
+                    .chartXAxis {
+                        AxisMarks(values: axisTicks) { value in
+                            AxisValueLabel {
+                                if let index = value.as(Int.self), let sample = state.samples[safe: index] {
+                                    let isActive = state.isHighlighted(index)
+                                    Text(sample.axisLabel)
+                                        .font(.system(size: typeSize.isAccessibilitySize ? 18 : 10, weight: isActive ? .bold : .regular))
+                                        .foregroundStyle(isActive ? Theme.primaryText : inactiveColor)
+                                }
+                            }
+                        }
+                    }
+            }
+        }
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                let frame = proxy.plotFrame.map { geometry[$0] } ?? geometry.frame(in: .local)
+                Color.clear
+                    .contentShape(Rectangle())
+                    #if os(iOS)
+                    .gesture(SpatialTapGesture().onEnded { value in
+                        guard let index = indexInPlot(x: value.location.x, frame: frame, state: state) else { return }
+                        toggleIndex(index)
+                    })
+                    .gesture(ChartHorizontalScrubPan { x in
+                        guard let index = indexInPlot(x: x, frame: frame, state: state) else { return }
+                        selectIndex(index)
+                    })
+                    #else
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let location):
+                            guard let index = indexInPlot(x: location.x, frame: frame, state: state) else { return }
+                            hoverIndex(index)
+                        case .ended:
+                            clearHover()
+                        }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                guard hypot(value.translation.width, value.translation.height) >= 4,
+                                      let index = indexInPlot(x: value.location.x, frame: frame, state: state) else { return }
+                                isChartFocused = true
+                                selectIndex(index)
+                            }
+                            .onEnded { value in
+                                guard hypot(value.translation.width, value.translation.height) < 4,
+                                      let index = indexInPlot(x: value.location.x, frame: frame, state: state) else { return }
+                                isChartFocused = true
+                                toggleIndex(index)
+                            }
+                    )
+                    #endif
+            }
+        }
+        .frame(height: context.density == .compact ? 120 : 140)
+        #if os(iOS)
+        .sensoryFeedback(trigger: state.selectedIndex) { old, new in
+            (!reduceMotion && new != nil && new != old) ? .selection : nil
+        }
+        #else
+        .focusable()
+        .focused($isChartFocused)
+        .focusEffectDisabled()
+        .overlay {
+            if isChartFocused {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Palette.focusRing, lineWidth: 2)
+                    .padding(-3)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onKeyPress(.leftArrow) { stepSelection(.previous); return .handled }
+        .onKeyPress(.rightArrow) { stepSelection(.next); return .handled }
+        .onKeyPress(.escape) {
+            guard state.selectedIndex != nil else { return .ignored }
+            clearSelection()
+            return .handled
+        }
+        .background {
+            if state.selectedIndex != nil {
+                Button("") { clearSelection() }
+                    .keyboardShortcut(.cancelAction)
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
+        }
+        #endif
+        .modifier(plotAccessibility(state: state, isContinuous: !isBar, unitHint: "point"))
+    }
+
+    private func plotAccessibility(
+        state: ChartScrubState,
+        isContinuous: Bool,
+        unitHint: String
+    ) -> ChartPlotAccessibility {
+        let hint: String
+        if unitHint == "day" {
+            hint = state.selectedIndex == nil
+                ? String(localized: "Adjust to inspect each day")
+                : String(localized: "Adjust to inspect each day, or use actions to clear")
         } else {
-            Chart { marks(facts) }
-                .chartXScale(domain: 0...max(xValues.count - 1, 1))
-                .chartYScale(domain: yDomain)
-                .chartYAxis {
-                    AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { _ in
-                        AxisValueLabel().font(.system(size: 10))
-                    }
-                }
-                .chartXAxis {
-                    AxisMarks(values: tickIndices) { value in
-                        AxisValueLabel {
-                            if let index = value.as(Int.self) { Text(label(index)).font(.system(size: 10)) }
-                        }
-                    }
-                }
-                .chartXSelection(value: $selected)
+            hint = state.selectedIndex == nil
+                ? String(localized: "Adjust to inspect each point")
+                : String(localized: "Adjust to inspect each point, or use actions to clear")
+        }
+        return ChartPlotAccessibility(
+            label: context.payload.envelope.summary ?? context.payload.title,
+            value: state.headline.spokenLabel,
+            hint: hint,
+            hasSelection: state.selectedIndex != nil,
+            audioGraph: ChartAudioGraph(
+                title: context.payload.title,
+                labels: state.samples.map(\.axisLabel),
+                isContinuous: isContinuous,
+                series: series.map { ($0.label, $0.values) }
+            ),
+            onStep: { stepSelection($0) },
+            onClear: { clearSelection() }
+        )
+    }
+
+    private func indexInPlot(x: CGFloat, frame: CGRect, state: ChartScrubState) -> Int? {
+        guard frame.width > 0 else { return nil }
+        let fraction = Double((x - frame.minX) / frame.width)
+        return isBar ? state.index(atBarFraction: fraction) : state.index(atPointFraction: fraction)
+    }
+
+    // MARK: - Scrub state actions
+
+    private func applySelection(_ update: () -> Void) {
+        if reduceMotion {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction, update)
+        } else {
+            update()
+        }
+    }
+
+    private func selectIndex(_ index: Int) {
+        guard xValues.indices.contains(index) else { return }
+        if pinnedIndex != index || hoveredIndex != nil {
+            applySelection {
+                hoveredIndex = nil
+                pinnedIndex = index
+            }
+        }
+    }
+
+    private func toggleIndex(_ index: Int) {
+        var next = ChartScrubState(model: model, formatter: formatter)
+        next.select(pinnedIndex)
+        next.toggle(index)
+        applySelection {
+            hoveredIndex = nil
+            pinnedIndex = next.selectedIndex
+        }
+    }
+
+    private func hoverIndex(_ index: Int) {
+        guard xValues.indices.contains(index) else { return }
+        if hoveredIndex != index {
+            applySelection { hoveredIndex = index }
+        }
+    }
+
+    private func clearHover() {
+        if hoveredIndex != nil {
+            applySelection { hoveredIndex = nil }
+        }
+    }
+
+    private func stepSelection(_ direction: ChartScrubState.StepDirection) {
+        var next = ChartScrubState(model: model, formatter: formatter)
+        next.select(hoveredIndex ?? pinnedIndex)
+        next.step(direction)
+        applySelection {
+            hoveredIndex = nil
+            pinnedIndex = next.selectedIndex
+        }
+    }
+
+    private func clearSelection() {
+        applySelection {
+            hoveredIndex = nil
+            pinnedIndex = nil
         }
     }
 
@@ -780,13 +1219,6 @@ struct ChartBody: View {
             .background(Theme.ink, in: Capsule())
     }
 
-    private func barColor(index: Int, series: Int, state: ChartWidget.Series.State?, callout: Int?) -> Color {
-        if model.kind == .stacked { return lineColor(series, state: state) }
-        if let state, state == .warning || state == .critical { return state == .critical ? Theme.danger : Theme.warning }
-        let isCallout = model.callout.map { _ in callout == index } ?? (index == xValues.count - 1)
-        return isCallout ? Theme.ink : Theme.secondaryText.opacity(0.55)
-    }
-
     private func lineColor(_ index: Int, state: ChartWidget.Series.State?) -> Color {
         switch state {
         case .critical?: return Theme.danger
@@ -807,8 +1239,8 @@ struct ChartBody: View {
     }
 
     /// Three to five ticks: the first, the last and a few between.
-    private var tickIndices: [Int] {
-        let count = xValues.count
+    private func tickIndices(_ state: ChartScrubState) -> [Int] {
+        let count = state.samples.count
         guard count > 2 else { return Array(0..<count) }
         let step = max(1, (count - 1) / 3)
         var ticks = Array(stride(from: 0, to: count - 1, by: step))
@@ -832,28 +1264,244 @@ struct ChartBody: View {
             return formatter.time(raw) ?? raw
         }
     }
+}
 
-    private func index(ofLabel text: String) -> Int? {
-        xValues.indices.first { label($0) == text }
-    }
+/// Shared VoiceOver container, Audio Graphs descriptor, adjustable scrub action, and clear action
+/// for every scrubbable chart plot (`docs/widgets.md` §10).
+private struct ChartPlotAccessibility: ViewModifier {
+    let label: String
+    let value: String
+    let hint: String
+    let hasSelection: Bool
+    let audioGraph: ChartAudioGraph
+    let onStep: (ChartScrubState.StepDirection) -> Void
+    let onClear: () -> Void
 
-    /// A y value formatted as the axis, the callout and scrubbing read it.
-    private func yQuantity(_ value: Double) -> WidgetQuantity {
-        WidgetQuantity(
-            value: .number(value), format: WidgetQuantity.Format(rawValue: model.y?.format.rawValue ?? "number") ?? .number,
-            unit: model.y?.unit, currency: model.y?.currency, precision: model.y?.precision
-        )
-    }
-
-    private func scrubText(_ index: Int) -> String {
-        let values = series.map { series -> String in
-            guard let value = series.values[safe: index] ?? nil else { return String(localized: "No reading") }
-            let quantity = yQuantity(value)
-            return series.label.isEmpty || self.series.count == 1 ? formatter.string(quantity) : "\(series.label) \(formatter.string(quantity))"
-        }
-        return ([label(index)] + values).joined(separator: " · ")
+    func body(content: Content) -> some View {
+        content
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .accessibilityValue(value)
+            .accessibilityHint(hint)
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: onStep(.next)
+                case .decrement: onStep(.previous)
+                @unknown default: break
+                }
+            }
+            .accessibilityAction(named: String(localized: "Clear selection")) {
+                onClear()
+            }
+            .accessibilityAction(.escape) {
+                if hasSelection { onClear() }
+            }
+            .accessibilityChartDescriptor(audioGraph)
+            .accessibilityIdentifier("widget.chart.plot")
     }
 }
+
+/// Reserved fixed-height headline slot (`blocks/polish-chart-scrub.elyx`,
+/// `screens/iphone/polish-chart-scrub-ax5.elyx`): `52 pt` at Large, scaling smoothly and holding
+/// `160 pt` at accessibility text sizes so scrubbing between aggregate, selected, missing, and
+/// cleared states never shifts the plot or any adjacent card below.
+private struct ChartHeadlineSlot: View {
+    let headline: ChartScrubState.Headline
+    var allowsScrub = true
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.widgetFormatter) private var formatter
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .title) private var scaledHeight: CGFloat = WidgetDensity.chartHeadlineHeight
+
+    private var slotHeight: CGFloat {
+        if typeSize.isAccessibilitySize { return WidgetDensity.chartHeadlineAXHeight }
+        return max(WidgetDensity.chartHeadlineHeight, scaledHeight)
+    }
+
+    private var clearHint: String {
+        #if os(macOS)
+        String(localized: "Esc to clear")
+        #else
+        String(localized: "Tap again to clear")
+        #endif
+    }
+
+    private var axFooterText: String {
+        if headline.isSelected {
+            #if os(macOS)
+            let hint = String(localized: "esc to clear")
+            #else
+            let hint = String(localized: "tap again to clear")
+            #endif
+            let parts = [headline.unitText, headline.detailText, hint]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+            return parts.isEmpty ? "\u{00A0}" : parts.joined(separator: " · ")
+        }
+        let parts = [headline.unitText, headline.detailText, headline.calloutText]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? "\u{00A0}" : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        if !headline.isSelected, let target = headline.countdownTarget {
+            TimelineView(.periodic(from: .now, by: abs(target.timeIntervalSinceNow) < 90 ? 1 : 60)) { timeline in
+                let liveText = CountdownText.text(remaining: target.timeIntervalSince(timeline.date))
+                slotContent(
+                    valueText: liveText,
+                    spokenLabel: liveCountdownSpokenLabel(valueText: liveText),
+                    isLiveCountdown: true
+                )
+            }
+        } else {
+            slotContent(
+                valueText: headline.valueText,
+                spokenLabel: headline.spokenLabel,
+                isLiveCountdown: false
+            )
+        }
+    }
+
+    private func liveCountdownSpokenLabel(valueText: String) -> String {
+        let spokenDelta = headline.delta.map { formatter.delta($0).spoken }
+        return [headline.modeLabel, valueText, spokenDelta, headline.calloutText]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: ", ")
+    }
+
+    @ViewBuilder
+    private func slotContent(valueText: String, spokenLabel: String, isLiveCountdown: Bool) -> some View {
+        let valueTransition: ContentTransition = (isLiveCountdown && !reduceMotion)
+            ? .numericText(countsDown: true)
+            : .identity
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(headline.modeLabel.isEmpty ? "\u{00A0}" : headline.modeLabel)
+                        .font(WidgetFont.body.weight(.semibold))
+                        .foregroundStyle(headline.isSelected ? Theme.primaryText : Theme.secondaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Text(valueText)
+                        .font(WidgetFont.valueHero.monospacedDigit())
+                        .foregroundStyle(headline.isMissing ? Theme.secondaryText : Theme.primaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.55)
+                        .contentTransition(valueTransition)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(axFooterText)
+                            .font(WidgetFont.label.monospacedDigit())
+                            .foregroundStyle(Theme.secondaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                        if !headline.isSelected, let delta = headline.delta {
+                            DeltaLabel(delta: delta)
+                        }
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(headline.modeLabel.isEmpty ? "\u{00A0}" : headline.modeLabel)
+                            .font(WidgetFont.label.weight(.semibold))
+                            .foregroundStyle(headline.isSelected ? Theme.primaryText : Theme.secondaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 4)
+                        if allowsScrub, headline.isSelected {
+                            Text(clearHint)
+                                .font(WidgetFont.chartHint)
+                                .foregroundStyle(Theme.tertiaryText)
+                                .lineLimit(1)
+                        } else if let callout = headline.calloutText, !callout.isEmpty {
+                            Text(callout)
+                                .font(WidgetFont.chartHint.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(Theme.secondaryText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        } else if allowsScrub {
+                            Text(clearHint)
+                                .font(WidgetFont.chartHint)
+                                .lineLimit(1)
+                                .opacity(0)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(valueText)
+                            .font(WidgetFont.chartHeadline.monospacedDigit())
+                            .foregroundStyle(headline.isMissing ? Theme.secondaryText : Theme.primaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
+                            .contentTransition(valueTransition)
+                        if let unit = headline.unitText, !unit.isEmpty {
+                            Text(unit)
+                                .font(WidgetFont.body)
+                                .foregroundStyle(Theme.secondaryText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        if !headline.isSelected, let delta = headline.delta {
+                            DeltaLabel(delta: delta)
+                        } else if let detail = headline.detailText, !detail.isEmpty {
+                            Text(detail)
+                                .font(WidgetFont.caption.monospacedDigit())
+                                .foregroundStyle(Theme.secondaryText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spokenLabel)
+        .accessibilityAddTraits(.updatesFrequently)
+        .accessibilityIdentifier("widget.chart.headline")
+    }
+}
+
+/// A single-pixel horizontal dashed rule for bar chart target lines.
+private nonisolated struct HorizontalDashedLine: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        return path
+    }
+}
+
+#if os(iOS)
+/// Horizontal-only pan for chart scrubbing so vertical swipes remain owned by the transcript scroll view.
+private struct ChartHorizontalScrubPan: UIGestureRecognizerRepresentable {
+    let changed: (CGFloat) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        guard recognizer.state == .began || recognizer.state == .changed else { return }
+        changed(context.converter.localLocation.x)
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return true }
+            let velocity = pan.velocity(in: pan.view)
+            return abs(velocity.x) > abs(velocity.y)
+        }
+    }
+}
+#endif
 
 // MARK: - calendar
 
