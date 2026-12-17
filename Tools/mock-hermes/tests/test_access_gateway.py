@@ -171,7 +171,8 @@ class GatewayTestCase(unittest.TestCase):
         return response.getheader("Set-Cookie")
 
     def log_text(self):
-        time.sleep(0.2)
+        if not os.path.exists(self.log_path):
+            return ""
         with open(self.log_path, encoding="utf-8") as log:
             return log.read()
 
@@ -255,8 +256,7 @@ class AccessGatewayTests(GatewayTestCase):
         self.assertEqual(response.status, 200)
         response, _ = self.request("GET", "/picture.png", {"Cookie": "CF_Authorization=made-up"})
         self.assertEqual(response.status, 403)
-        with open(self.log_path, encoding="utf-8") as log:
-            text = log.read()
+        text = self.log_text()
         self.assertIn("cookie=[redacted] (ok)", text)
         self.assertIn("cookie=[redacted] (wrong)", text)
         self.assertNotIn(value.split("=", 1)[1], text)
@@ -272,9 +272,7 @@ class AccessGatewayTests(GatewayTestCase):
             page.request("GET", "/__mock/left", headers=headers)
             self.assertEqual(page.getresponse().status, 200)
             page.close()
-        time.sleep(0.2)
-        with open(self.log_path, encoding="utf-8") as log:
-            lines = [line for line in log if "/__mock/left" in line]
+        lines = [line for line in self.log_text().splitlines() if "/__mock/left" in line]
         self.assertIn("sign-in page token=none -> 200", lines[0])
         self.assertIn("sign-in page token=id:[redacted] secret:[redacted] (ok) -> 200", lines[1])
         self.assertNotIn(CLIENT_SECRET, "".join(lines))
@@ -282,15 +280,79 @@ class AccessGatewayTests(GatewayTestCase):
     def test_the_log_names_every_request_and_holds_no_secret(self):
         self.request("GET", "/v1/models?api_key=hidden-value", {**TOKEN, "Authorization": f"Bearer {KEY}"})
         self.request("GET", "/v1/models", {"Authorization": f"Bearer {KEY}"})
-        time.sleep(0.2)
-        with open(self.log_path, encoding="utf-8") as log:
-            text = log.read()
+        text = self.log_text()
         self.assertIn("token=id:[redacted] secret:[redacted] (ok)", text)
         self.assertIn("token=none key -> 403", text)
         self.assertIn("api_key=[redacted]", text)
         for secret in (CLIENT_ID, CLIENT_SECRET, KEY, "hidden-value"):
             self.assertNotIn(secret, text)
 
+    def test_log_lines_are_visible_immediately_after_responses(self):
+        # Every response branch flushes its log line before sending HTTP bytes, so readers never race the server.
+        for i in range(10):
+            before_malformed = self.log_text().count(f"malformed request :{self.port} -> 400")
+            with socket.create_connection(("127.0.0.1", self.port), timeout=10) as raw:
+                raw.sendall(b"GET /?token=malformed-secret\r\n\r\n")
+                reply = raw.recv(1024)
+            self.assertIn(b" 400 ", reply)
+            malformed_log = self.log_text()
+            self.assertEqual(malformed_log.count(f"malformed request :{self.port} -> 400"), before_malformed + 1)
+            self.assertNotIn("malformed-secret", malformed_log)
+
+            response, _ = self.request("GET", f"/immediate-403/{i}", {"Cookie": "CF_Authorization=made-up"})
+            self.assertEqual(response.status, 403)
+            self.assertIn(f"GET /immediate-403/{i} :{self.port} call token=none cookie=[redacted] (wrong) no key -> 403",
+                          self.log_text())
+
+            response, _ = self.request("GET", f"/immediate-302/{i}", {"Accept": "text/html"})
+            self.assertEqual(response.status, 302)
+            self.assertIn(f"GET /immediate-302/{i} :{self.port} page token=none no key -> 302 sign-in",
+                          self.log_text())
+
+            response, _ = self.request("GET", f"/__mock/leave?n={i}", {**TOKEN, "Accept": "text/html"})
+            self.assertEqual(response.status, 302)
+            self.assertIn(
+                f"GET /__mock/leave?n={i} :{self.port} page token=id:[redacted] secret:[redacted] (ok) no key -> 302 to the sign-in origin",
+                self.log_text(),
+            )
+
+            response, _ = self.request("GET", f"/cdn-cgi/access/authorized?token=made-up&n={i}")
+            self.assertEqual(response.status, 403)
+            self.assertIn(f"GET /cdn-cgi/access/authorized?token=[redacted]&n={i} :{self.port} page sign-in token wrong -> 403",
+                          self.log_text())
+
+            response, _ = self.sign_in_request("GET", f"/cdn-cgi/access/login?n={i}")
+            self.assertEqual(response.status, 200)
+            self.assertIn(f"GET /cdn-cgi/access/login?n={i} :{self.sign_in_port} sign-in page token=none -> 200",
+                          self.log_text())
+
+            form = urllib.parse.urlencode({"email": "person@example.com", "redirect_url": "http://evil.example.com/"})
+            response, _ = self.sign_in_request("POST", f"/cdn-cgi/access/login?route={i}", form)
+            self.assertEqual(response.status, 400)
+            self.assertIn(f"POST /cdn-cgi/access/login?route={i} :{self.sign_in_port} sign-in refused: not a route -> 400",
+                          self.log_text())
+
+            form = urllib.parse.urlencode({"email": "not-an-email", "redirect_url": f"http://127.0.0.1:{self.port}/"})
+            response, _ = self.sign_in_request("POST", f"/cdn-cgi/access/login?bad={i}", form)
+            self.assertEqual(response.status, 400)
+            self.assertIn(f"POST /cdn-cgi/access/login?bad={i} :{self.sign_in_port} sign-in refused: no email -> 400",
+                          self.log_text())
+
+            form = urllib.parse.urlencode({"email": "person@example.com",
+                                           "redirect_url": f"http://127.0.0.1:{self.port}/immediate-ok/{i}"})
+            response, _ = self.sign_in_request("POST", f"/cdn-cgi/access/login?ok={i}", form)
+            self.assertEqual(response.status, 302)
+            self.assertIn(
+                f"POST /cdn-cgi/access/login?ok={i} :{self.sign_in_port} signed in -> 302 to http://127.0.0.1:{self.port}/cdn-cgi/access/authorized",
+                self.log_text(),
+            )
+            authorized = response.getheader("Location").split(str(self.port), 1)[1]
+            response, _ = self.request("GET", authorized, {"Accept": "text/html"})
+            self.assertEqual(response.status, 302)
+            self.assertIn(
+                f"GET /cdn-cgi/access/authorized?token=[redacted]&redirect_url=%2Fimmediate-ok%2F{i} :{self.port} page sign-in -> 302 with cookie",
+                self.log_text(),
+            )
 
     def test_the_sign_in_page_is_a_form_that_carries_the_way_back(self):
         response, body = self.sign_in_request(
