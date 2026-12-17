@@ -280,21 +280,34 @@ struct BotFace: View, Equatable {
                 if old.look.color != new.look.color, !reduceMotion { recolor = (old.look.color, now) }
             }
             .task(id: OneOffs(blink: blinkSince, boop: boopSince, happy: happySince, morph: morph?.since, recolor: recolor?.since, retarget: retargetedAt)) {
-                // A finished blink, boop, hop, new look or mood change hands the face back to its usual
-                // motion (or to rest).
-                guard blinkSince != nil || boopSince != nil || happySince != nil || morph != nil || recolor != nil || retargetedAt != nil else { return }
-                try? await Task.sleep(for: .seconds(1.4))
-                guard !Task.isCancelled else { return }
-                let now = FaceClock.time()
-                if let since = blinkSince, now - since > 0.3 { blinkSince = nil }
-                if let since = boopSince, now - since > 1.3 { boopSince = nil }
-                if let since = happySince, now - since > 1.3, mood != .happy { happySince = nil }
-                if let since = morph?.since, now - since > Self.morphDuration { morph = nil }
-                if let since = recolor?.since, now - since > Self.morphDuration { recolor = nil }
-                if let since = retargetedAt, now - since > FaceTransition.duration { retargetedAt = nil }
+                // Hand back to zero-CPU Core Animation layers as soon as each one-off finishes
+                // (e.g. 0.32 s blink / 0.42 s retarget/morph) instead of waiting a flat 1.4 s.
+                while !Task.isCancelled {
+                    let now = FaceClock.time()
+                    if let since = blinkSince, now - since >= 0.32 { blinkSince = nil }
+                    if let since = boopSince, now - since >= 1.32 { boopSince = nil }
+                    if let since = happySince, now - since >= 1.32, mood != .happy { happySince = nil }
+                    if let since = morph?.since, now - since >= Self.morphDuration { morph = nil }
+                    if let since = recolor?.since, now - since >= Self.morphDuration { recolor = nil }
+                    if let since = retargetedAt, now - since >= FaceTransition.duration { retargetedAt = nil }
+                    var remaining: Double?
+                    func track(_ since: Double?, duration: Double) {
+                        guard let since else { return }
+                        let left = max(0.02, (since + duration) - now)
+                        remaining = remaining.map { min($0, left) } ?? left
+                    }
+                    track(blinkSince, duration: 0.32)
+                    track(boopSince, duration: 1.32)
+                    if mood != .happy { track(happySince, duration: 1.32) }
+                    track(morph?.since, duration: Self.morphDuration)
+                    track(recolor?.since, duration: Self.morphDuration)
+                    track(retargetedAt, duration: FaceTransition.duration)
+                    guard let wait = remaining else { return }
+                    try? await Task.sleep(for: .seconds(wait))
+                }
             }
-            .task(id: needsYou && moves) {
-                guard needsYou, moves else { return }
+            .task(id: needsYou && moves && isVisible && !motionPaused) {
+                guard needsYou, moves, isVisible, !motionPaused else { return }
                 while !Task.isCancelled {
                     wiggles += 1
                     try? await Task.sleep(for: .seconds(6))
@@ -344,8 +357,11 @@ struct BotFace: View, Equatable {
         // squash follows its level, which redraws the face as it changes.
         let step = !PowerState.shared.isLowPower && (isFocused(at: now) || mood != .idle) ? 1 : 2
         // Still faces need the clock only for a one-off: a blink, a boop, a hop or a new look.
-        let oneOff = [blinkSince, boopSince, happySince].compactMap { $0 }.contains { now - $0 < 1.3 }
-            || (morph.map { now - $0.since < Self.morphDuration } ?? false) || (recolor.map { now - $0.since < Self.morphDuration } ?? false)
+        let oneOff = (blinkSince.map { now - $0 < 0.32 } ?? false)
+            || (boopSince.map { now - $0 < 1.32 } ?? false)
+            || (happySince.map { now - $0 < 1.32 } ?? false)
+            || (morph.map { now - $0.since < Self.morphDuration } ?? false)
+            || (recolor.map { now - $0.since < Self.morphDuration } ?? false)
         let ticks = mood != .sleeping && (!holdsStill || oneOff)
         let paused = !isVisible || motionPaused || !ticks
         // Nothing but the mood's own motion: Core Animation plays it from a loop, and the app does
@@ -655,7 +671,7 @@ enum FaceImageCache {
 
     /// Called from view bodies, so the roster hears about it after the update, once per redraw.
     private static func reportMiss(_ key: String) {
-        guard missesReported.insert(key).inserted else { return }
+        guard !refetchers.isEmpty, missesReported.insert(key).inserted else { return }
         Task {
             missesReported.remove(key)
             for refetcher in refetchers.values { refetcher(key) }

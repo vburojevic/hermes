@@ -5,6 +5,12 @@ import MediaPlayer
 import NowPlaying
 import Observation
 import SwiftUI
+import Synchronization
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// Listen on the Lock Screen and in Control Center (`docs/voice.md` §3): the chat's title, the Bot,
 /// its face, Back and Ahead 15 s, Play/Pause and the speed. On 27 the NowPlaying framework
@@ -89,7 +95,13 @@ final class NowPlayingPublisher {
     }
 
     private static func legacyArtwork(_ appearance: BotAppearance?) -> MPMediaItemArtwork? {
-        guard let image = ListenArtwork.image(appearance, side: 600) else { return nil }
+        let resolved = appearance ?? BotAppearance(profile: "hermes")
+        guard let image = ListenArtwork.image(
+            botID: resolved.id,
+            look: resolved.look,
+            side: 600,
+            dark: ListenArtwork.currentIsDark
+        ) else { return nil }
         return artwork(image)
     }
 
@@ -120,14 +132,17 @@ final class ListenMediaModel: MediaSessionRepresentable {
     var content: (any MediaContentRepresentable)? {
         guard let player, let reading = player.reading else { return nil }
         let appearance = reading.context.appearance
+        let botID = appearance.id
+        let look = appearance.look
+        let isDark = ListenArtwork.currentIsDark
         return GenericContent(
             id: reading.id,
             title: reading.context.title,
             subtitle: reading.context.speaker,
             type: .audio,
             duration: .finite(player.estimatedDuration),
-            artwork: Artwork(id: "face-\(appearance.id)") { size in
-                let image = await MainActor.run { ListenArtwork.image(appearance, side: max(size.width, size.height)) }
+            artwork: Artwork(id: "face-\(botID)-\(isDark ? "d" : "l")") { size in
+                let image = ListenArtwork.image(botID: botID, look: look, side: max(size.width, size.height), dark: isDark)
                 guard let image else { throw CancellationError() }
                 return try ArtworkRepresentation(cgImage: image)
             }
@@ -157,19 +172,50 @@ final class ListenMediaModel: MediaSessionRepresentable {
     }
 }
 
-/// The Bot's face, still, as Now Playing artwork.
-@MainActor
-enum ListenArtwork {
-    static func image(_ appearance: BotAppearance?, side: CGFloat) -> CGImage? {
-        let side = min(max(side, 120), 1024)
-        let look = (appearance ?? BotAppearance(profile: "hermes")).look
-        let view = ZStack {
-            Theme.surface
-            StillFace(look: look, size: side * 0.62)
+/// The Bot's face, still, as Now Playing artwork, rendered off `@MainActor` via `FacePainter`
+/// and cached by `(botID, look, mood, side, dark)` so repeated queries never re-render.
+nonisolated enum ListenArtwork {
+    private struct Key: Hashable, Sendable {
+        let botID: String
+        let look: FaceLook
+        let mood: FaceMood
+        let side: Int
+        let dark: Bool
+    }
+
+    private static let cache = Mutex<[Key: CGImage]>([:])
+    private static let cacheLimit = 24
+
+    @MainActor
+    static var currentIsDark: Bool {
+        #if os(macOS)
+        NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        #else
+        UITraitCollection.current.userInterfaceStyle == .dark
+        #endif
+    }
+
+    static func image(botID: String, look: FaceLook, mood: FaceMood = .idle, side: CGFloat, dark: Bool = false) -> CGImage? {
+        let clamped = Int(min(max(side, 120), 1024).rounded())
+        let key = Key(botID: botID, look: look, mood: mood, side: clamped, dark: dark)
+        if let hit = cache.withLock({ $0[key] }) { return hit }
+        // Matches `Palette.surface` sRGB values.
+        let background = dark
+            ? CGColor(srgbRed: 0.1098, green: 0.1098, blue: 0.1098, alpha: 1)
+            : CGColor(srgbRed: 0.9451, green: 0.9451, blue: 0.9451, alpha: 1)
+        let cgSide = CGFloat(clamped)
+        guard let rendered = FacePainter.renderStillImage(
+            look,
+            mood: mood,
+            size: cgSide * 0.62,
+            scale: 1,
+            canvasSize: CGSize(width: cgSide, height: cgSide),
+            background: background
+        ) else { return nil }
+        cache.withLock { store in
+            if store.count >= cacheLimit { store.removeAll(keepingCapacity: true) }
+            store[key] = rendered
         }
-        .frame(width: side, height: side)
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 1
-        return renderer.cgImage
+        return rendered
     }
 }

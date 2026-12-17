@@ -40,7 +40,7 @@ parameters it doesn't know (error 4000), so `ProjectsClient` sends only document
 | Which project a folder is in | `projects.for_cwd {cwd}` | Also returns the branch. Without `cwd`, the gateway's default folder (used for "No Project" and to guess the gateway's home for `~/` paths) |
 | Start a chat in a project | `session.create {…, cwd}` | The placement's folder (§3). Without `cwd` the gateway uses its default folder |
 | Move a chat | `session.workspace.move {session_key, cwd}` | `session_key` is the stored session id. Returns cwd, branch, git_repo_root; a running agent follows, even mid-turn. Hermes 1.0 moves it with `session.mutate` (`operation: "workspace"`, `payload: {cwd}`, fenced as in [chat.md](chat.md) §4) and refuses mid-reply (§3) |
-| Which chats are running | `session.active_list` | Polled every 30 s, as the desktop does: turns on other clients don't otherwise show. Every 2 minutes while the Mac app is behind other apps |
+| Which chats are running | `session.active_list` | Shared with `LiveActivity` (`ProjectsModel.activeSessions`): one in-flight call or fresh answer serves both. Fallback poll runs every 30 s while a chat is running, every 60 s when idle, and every 2 minutes while the Mac app is behind other apps |
 | Browse folders on the gateway | `complete.path {word}` | Folder picker (§4) |
 | A repo's checkouts | `GET /api/git/worktrees?path=<repo>` (REST) | Branch picker in Run In. The protocol has no git calls; the dashboard's git routes do |
 | A new worktree | `POST /api/git/worktree/add {path}` (REST) | "Work in a new worktree": a new branch under `<repo>/.worktrees/` |

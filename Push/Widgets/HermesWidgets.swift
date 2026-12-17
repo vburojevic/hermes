@@ -23,9 +23,31 @@ struct BotWidgetEntry: TimelineEntry {
     /// The reply line hides on a locked device unless Show Message Text is Always.
     let replyHidesWhenLocked: Bool
     let isActive: Bool
+    /// Pre-rendered full-color face bitmap for `.systemSmall` (avoids `ImageRenderer` inside `body`).
+    let smallFaceImage: UIImage?
 }
 
 struct BotWidgetProvider: AppIntentTimelineProvider {
+    private static func faceMood(for bot: BotWidget?) -> FaceMood {
+        switch bot?.mood {
+        case .working: .working
+        case .sleeping, nil: .sleeping
+        default: .idle
+        }
+    }
+
+    private static func renderSmallFace(for bot: BotWidget?) -> UIImage? {
+        if bot?.isPhoto == true, let target = bot?.target,
+           let url = PushShared.current.faceURL(gateway: target.gatewayID, bot: target.profile),
+           let image = UIImage(contentsOfFile: url.path) {
+            return image
+        }
+        let look = bot?.look ?? FaceLook(profile: "default")
+        let mood = faceMood(for: bot)
+        guard let cgImage = FacePainter.renderStillImage(look, mood: mood, size: 48, scale: 3, time: 0.6) else { return nil }
+        return UIImage(cgImage: cgImage, scale: 3, orientation: .up)
+    }
+
     private func entry(_ configuration: BotWidgetConfiguration, at date: Date) -> BotWidgetEntry {
         let directory = BotWidgetDirectoryStore(defaults: PushShared.current.defaults).read()
         // A picked Bot stays, even once removed from its gateway; only a forgotten gateway falls
@@ -45,13 +67,15 @@ struct BotWidgetProvider: AppIntentTimelineProvider {
         }
         return BotWidgetEntry(date: date, entity: entity, bot: bot, reply: reply,
                               replyHidesWhenLocked: showDetails != .always,
-                              isActive: bot.map { directory.bot($0.target) != nil } ?? false)
+                              isActive: bot.map { directory.bot($0.target) != nil } ?? false,
+                              smallFaceImage: Self.renderSmallFace(for: bot))
     }
     func placeholder(in context: Context) -> BotWidgetEntry {
         let target = BotWidget.Target(gatewayID: UUID(), profile: "default")!
         let bot = BotWidget(target: target, name: "Hermes", look: FaceLook(profile: "default"), mood: .idle, moodAt: .now)
         return BotWidgetEntry(date: .now, entity: WidgetBotEntity(bot: bot, subtitle: nil), bot: bot, reply: nil,
-                              replyHidesWhenLocked: true, isActive: true)
+                              replyHidesWhenLocked: true, isActive: true,
+                              smallFaceImage: Self.renderSmallFace(for: bot))
     }
     func snapshot(for configuration: BotWidgetConfiguration, in context: Context) async -> BotWidgetEntry {
         entry(configuration, at: .now)
@@ -141,13 +165,12 @@ private struct BotWidgetView: View {
         case .sleeping, nil: .sleeping
         default: .idle
         }
-        if bot?.isPhoto == true, let target = bot?.target,
-           let url = PushShared.current.faceURL(gateway: target.gatewayID, bot: target.profile),
-           let image = UIImage(contentsOfFile: url.path) {
+        if family == .systemSmall, let image = entry.smallFaceImage {
             Image(uiImage: image).resizable().widgetAccentedRenderingMode(.fullColor)
                 .scaledToFit().frame(width: size, height: size).accessibilityHidden(true)
-        } else if family == .systemSmall,
-                  let image = ImageRenderer(content: StillFace(look: look, mood: mood, size: size, time: 0.6)).uiImage {
+        } else if bot?.isPhoto == true, let target = bot?.target,
+                  let url = PushShared.current.faceURL(gateway: target.gatewayID, bot: target.profile),
+                  let image = UIImage(contentsOfFile: url.path) {
             Image(uiImage: image).resizable().widgetAccentedRenderingMode(.fullColor)
                 .scaledToFit().frame(width: size, height: size).accessibilityHidden(true)
         } else {

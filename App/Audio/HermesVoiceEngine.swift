@@ -234,7 +234,7 @@ final class HermesVoiceEngine {
             // The gateway needs no speech model on the device.
             let prepared = transcription == nil ? try await prepareDevice() : nil
             guard attempt == generation else { return }
-            let player = SpokenPlayer(graph: lease.graph, voice: voice, fallback: fallback)
+            let player = SpokenPlayer(graph: lease.graph, voice: voice, fallback: fallback, meteringEnabled: true)
             player.onSpeaking = { [weak self] speaking in self?.speakingChanged(speaking) }
             player.onFellBack = { [weak self] why in self?.onVoiceFellBack?(why) }
             player.onFinished = { [weak self] in self?.onFinishedSpeaking?() }

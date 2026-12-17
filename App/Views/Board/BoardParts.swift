@@ -780,6 +780,7 @@ private struct BoardSkeletonPulse: ViewModifier {
             .onAppear {
                 withAnimation(.easeInOut(duration: 1).repeatForever(autoreverses: true)) { dimmed = true }
             }
+            .onDisappear { dimmed = false }
     }
 }
 

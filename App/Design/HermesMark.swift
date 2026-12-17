@@ -13,25 +13,28 @@ struct HermesMarkView: View {
     var color: Color = Theme.primaryText
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.pausesDecorativeMotion) private var motionPaused
 
     var body: some View {
         HermesMark()
             .fill(color)
             .overlay {
-                if isAnimating && !reduceMotion {
-                    TimelineView(.animation(minimumInterval: 1 / 30, paused: motionPaused)) { context in
-                        let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: phase - 0.25),
-                                .init(color: Theme.canvas.opacity(0.75), location: phase),
-                                .init(color: .clear, location: phase + 0.25),
-                            ],
-                            startPoint: .bottomLeading,
-                            endPoint: .topTrailing
-                        )
-                        .mask(HermesMark())
+                if isAnimating {
+                    DecorativeLoop { runs in
+                        if runs {
+                            TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+                                let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .clear, location: phase - 0.25),
+                                        .init(color: Theme.canvas.opacity(0.75), location: phase),
+                                        .init(color: .clear, location: phase + 0.25),
+                                    ],
+                                    startPoint: .bottomLeading,
+                                    endPoint: .topTrailing
+                                )
+                                .mask(HermesMark())
+                            }
+                        }
                     }
                 }
             }

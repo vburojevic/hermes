@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// One inbound frame on the `/api/ws` JSON-RPC gateway (`hermes serve`).
 public enum GatewayFrame: Sendable, Equatable {
@@ -213,10 +214,42 @@ public actor GatewaySocket {
         return (failure.domain, (error as? GatewayRPCError)?.code ?? failure.code)
     }
 
+    /// Heartbeat timing: 10 s while active, lengthened to 60 s while macOS is in the background so
+    /// idle sockets don't wake the CPU and radio every 10 s.
+    public struct HeartbeatCadence: Sendable, Equatable {
+        public let interval: Double
+        public let staleAfter: Double
+
+        public init(interval: Double, staleAfter: Double) {
+            self.interval = interval
+            self.staleAfter = staleAfter
+        }
+
+        public static let foreground = HeartbeatCadence(interval: 10, staleAfter: 75)
+        public static let background = HeartbeatCadence(interval: 60, staleAfter: 180)
+
+        public static func current(inBackground: Bool) -> HeartbeatCadence {
+            inBackground ? .background : .foreground
+        }
+    }
+
+    private static let appInBackground = Mutex<Bool>(false)
+
+    /// Tells open sockets whether the Mac app is currently behind other apps so their heartbeat
+    /// cadence backs off without importing AppKit into `HermesKit`.
+    public nonisolated static func setAppInBackground(_ inBackground: Bool) {
+        appInBackground.withLock { $0 = inBackground }
+    }
+
+    public nonisolated static var isAppInBackground: Bool {
+        appInBackground.withLock { $0 }
+    }
+
     private let url: URL
     private let session: URLSession
     /// A session made for this socket alone, closed with it.
     private let ownsSession: Bool
+    private let isBackgrounded: @Sendable () -> Bool
     /// Closed for good: a socket is opened once (its own session is gone with it).
     private var isFinished = false
     private var task: URLSessionWebSocketTask?
@@ -257,9 +290,10 @@ public actor GatewaySocket {
 
     /// - Parameter session: by default the socket has a session of its own, so its upgrade never
     ///   rides a pooled connection the system closed while the app was suspended.
-    public init(url: URL, session: URLSession? = nil) {
+    public init(url: URL, session: URLSession? = nil, isBackgrounded: @escaping @Sendable () -> Bool = { GatewaySocket.isAppInBackground }) {
         self.url = url
         ownsSession = session == nil
+        self.isBackgrounded = isBackgrounded
         // Redirects only on the same server: the socket's URL carries its token.
         self.session = session ?? URLSession(configuration: Self.sessionConfiguration, delegate: SameOriginRedirects.shared, delegateQueue: nil)
     }
@@ -592,50 +626,58 @@ public actor GatewaySocket {
         }
     }
 
-    /// Keeps the link proven: a quiet socket is pinged every 10 s, and one that has heard nothing
-    /// for 75 s is closed so the roster reconnects, instead of waiting on a connection a network
-    /// change or a sleep already killed (those are probed straight away). Not sooner: a backend on
-    /// a busy Mac goes quiet for a minute or more and then carries on, and closing it then only
-    /// queued a reconnect behind the same stall. Uses `gateway.ping` when the backend offers it (it also
-    /// keeps the backend's side of the session alive), else a WebSocket ping.
+    /// Keeps the link proven: a quiet socket is pinged every 10 s in front (60 s while macOS is
+    /// backgrounded), and one that has heard nothing past `cadence.staleAfter` is closed so the
+    /// roster reconnects, instead of waiting on a connection a network change or a sleep already
+    /// killed (those are probed straight away). Not sooner: a backend on a busy Mac goes quiet for
+    /// a minute or more and then carries on, and closing it then only queued a reconnect behind the
+    /// same stall. Uses `gateway.ping` when the backend offers it (it also keeps the backend's side
+    /// of the session alive), else a WebSocket ping.
     private func startHeartbeat() {
         heartbeatTask?.cancel()
         heartbeatTask = Task { [weak self] in
             var beat = 0
             while !Task.isCancelled {
+                guard let self else { return }
+                let cadence = await self.currentCadence()
                 let asleep = ContinuousClock.now
-                try? await Task.sleep(for: .seconds(Self.heartbeatInterval))
-                guard let self, !Task.isCancelled else { return }
+                try? await Task.sleep(for: .seconds(cadence.interval), tolerance: .seconds(cadence.interval * 0.1))
+                guard !Task.isCancelled else { return }
                 beat += 1
                 // Woke far later than asked: the app was suspended or the Mac slept. The silence is
                 // ours, not the backend's, so ask the link once (a failed probe closes it) rather
                 // than calling it stale for the time nobody was listening.
-                if ContinuousClock.now - asleep > .seconds(Self.heartbeatInterval * 3) {
+                if ContinuousClock.now - asleep > .seconds(cadence.interval * 3) {
                     _ = await self.probe(timeout: .seconds(5))
                     continue
                 }
-                if await self.isStale() {
+                let activeCadence = await self.currentCadence()
+                if await self.isStale(after: max(cadence.staleAfter, activeCadence.staleAfter)) {
                     if await self.waitsOutStall() { continue }
                     await self.shutdown(error: Failure.lost(self.hostWord))
                     return
                 }
                 // Recent traffic (a roster poll, a streaming turn) already proves the link.
-                guard await self.isQuiet() else { continue }
+                guard await self.isQuiet(interval: activeCadence.interval) else { continue }
                 await self.ping(beat: beat)
             }
         }
     }
 
-    static let heartbeatInterval: Double = 10
+    static let heartbeatInterval: Double = HeartbeatCadence.foreground.interval
     /// How long an opened socket may take to say `gateway.ready` (a busy Mac's backend can take most
     /// of a minute, and Hermes Agent 1.0's relay waits up to 60 s for a gateway that's starting,
     /// `_SETTLE_S`, before it says anything). One that can't connect at all fails sooner: the
     /// upgrade request times out after 15 s and closes the wait.
     static let readyTimeout: Double = 90
-    static let staleAfter: Double = 75
+    static let staleAfter: Double = HeartbeatCadence.foreground.staleAfter
     /// The longest a quiet socket is kept for a backend that's stalled (Hermes's dashboard was seen
     /// frozen for 349 s). A new socket couldn't get in any sooner: it waits on the same loop.
     static let longestStall: Double = 600
+
+    private func currentCadence() -> HeartbeatCadence {
+        HeartbeatCadence.current(inBackground: isBackgrounded())
+    }
 
     /// Stale, but its machine still answers: keep the socket and keep pinging (the backend reads
     /// them all when it wakes and answers), up to `longestStall`.
@@ -689,12 +731,12 @@ public actor GatewaySocket {
         isOpen && Date().timeIntervalSince(lastInbound) < seconds
     }
 
-    private func isQuiet() -> Bool {
-        Date().timeIntervalSince(lastInbound) >= Self.heartbeatInterval - 1
+    private func isQuiet(interval: Double = GatewaySocket.heartbeatInterval) -> Bool {
+        Date().timeIntervalSince(lastInbound) >= interval - 1
     }
 
-    private func isStale() -> Bool {
-        Date().timeIntervalSince(lastInbound) > Self.staleAfter
+    private func isStale(after limit: Double = GatewaySocket.staleAfter) -> Bool {
+        Date().timeIntervalSince(lastInbound) > limit
     }
 
     private func shutdown(error: (any Error)?) {

@@ -310,9 +310,11 @@ an iPad scene in the background) stops until one does.
   said nothing for 15 s is running on a Mac too loaded to get to it (at load 500 Hermes left
   `/health` on both ports unanswered for over 20 s). That's busy: the status says replies are
   slow, the Bot Mode socket is kept, and a connect that couldn't finish tries again every few
-  seconds. The task's metrics say how far the connection got; each check has a session, and so a
-  connection, of its own, so the silence of a pooled link that died meanwhile never reads as busy
-  (HTTP/2 would share one whatever the request asked). One limit: behind a proxy on the device
+  seconds. The task's metrics say how far the connection got. Periodic checks reuse a dedicated
+  pooled session (`HermesClient.healthSession`) so steady probes skip repeated cold TLS handshakes;
+  if a reused connection fails with a transport error, the check retries once on a fresh, unpooled
+  session (`checkingSession`), so the silence of a pooled link that died meanwhile never reads as
+  busy (HTTP/2 would share one whatever the request asked). One limit: behind a proxy on the device
   that takes every connection itself, a Mac that's asleep reads busy. A starved Mac answers
   quickly for the moment it gets to run, then goes quiet again: a request still running after 8 s,
   an answer that took over 5 s or a health check it took and didn't answer all say busy. Busy
@@ -354,7 +356,9 @@ an iPad scene in the background) stops until one does.
   WebSocket ping). One that has heard nothing for 75 s is closed and reconnected, unless the
   gateway's `/health` still answers: then its machine is up and the dashboard is frozen (Hermes
   logs "event loop stalled N s (GIL pressure suspected)", seen at 349 s on a loaded Mac), so the
-  socket is kept, still pinging, for up to 10 minutes (`GatewaySocket.longestStall`). A new socket
+  socket is kept, still pinging, for up to 10 minutes (`GatewaySocket.longestStall`). While the Mac
+  app is behind other apps or the screen is locked, the quiet heartbeat lengthens to every 60 s and
+  the stale timeout to 180 s (`GatewaySocket.HeartbeatCadence`). A new socket
   couldn't get in sooner: it would wait on the same loop.
 - **Busy, not offline.** A proxy's 502, 503 or 504, or a timeout, while the gateway answers is a
   busy dashboard (`BackendClient.isSlowAnswer`): the Bots stay listed and the status says

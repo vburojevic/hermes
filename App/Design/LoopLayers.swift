@@ -53,6 +53,9 @@ class LoopLayerView: FacePlatformView {
     /// Lays the layers out for `bounds` and starts their animation; called again when either changes.
     func refresh() {}
 
+    /// Removes active animations when the view leaves its window so offscreen layers never animate.
+    func stopAnimations() {}
+
     #if os(macOS)
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -60,9 +63,13 @@ class LoopLayerView: FacePlatformView {
         super.layout()
         refresh()
     }
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        refresh()
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            stopAnimations()
+        } else {
+            refresh()
+        }
     }
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
@@ -75,7 +82,11 @@ class LoopLayerView: FacePlatformView {
     }
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        refresh()
+        if window == nil {
+            stopAnimations()
+        } else {
+            refresh()
+        }
     }
     #endif
 
@@ -142,7 +153,13 @@ final class HaloLayerView: LoopLayerView {
         refresh()
     }
 
+    override func stopAnimations() {
+        shown = nil
+        circle.removeAllAnimations()
+    }
+
     override func refresh() {
+        guard window != nil else { return }
         var next = wanted
         next.size = bounds.size
         next.displayScale = displayScale
@@ -219,7 +236,13 @@ final class ShimmerLayerView: LoopLayerView {
         refresh()
     }
 
+    override func stopAnimations() {
+        shown = nil
+        sweep.removeAllAnimations()
+    }
+
     override func refresh() {
+        guard window != nil else { return }
         var next = wanted
         next.size = bounds.size
         guard next != shown, next.size.width > 0, let color = next.color else { return }
@@ -243,6 +266,82 @@ final class ShimmerLayerView: LoopLayerView {
         // the sweep where it was rather than starting it again, and rows sweep together.
         let phase = CACurrentMediaTime().truncatingRemainder(dividingBy: ShimmerBand.period)
         sweep.add(looping(move, duration: ShimmerBand.period, delay: -phase), forKey: "sweep")
+        CATransaction.commit()
+    }
+}
+
+// MARK: - Pulse fill
+
+/// A flat fill pulsing opacity between `0` and `maxOpacity` on Core Animation (`SkeletonGlow`),
+/// so skeleton shimmer uses zero SwiftUI per-frame work and stops cleanly when removed.
+struct PulseFillLayer {
+    let color: Color
+    var maxOpacity: Double = 0.5
+    var duration: Double = 0.7
+}
+
+#if os(macOS)
+extension PulseFillLayer: NSViewRepresentable {
+    func makeNSView(context: Context) -> PulseFillLayerView { PulseFillLayerView() }
+    func updateNSView(_ view: PulseFillLayerView, context: Context) {
+        view.show(color: color.resolve(in: context.environment).cgColor, maxOpacity: maxOpacity, duration: duration)
+    }
+}
+#else
+extension PulseFillLayer: UIViewRepresentable {
+    func makeUIView(context: Context) -> PulseFillLayerView { PulseFillLayerView() }
+    func updateUIView(_ view: PulseFillLayerView, context: Context) {
+        view.show(color: color.resolve(in: context.environment).cgColor, maxOpacity: maxOpacity, duration: duration)
+    }
+}
+#endif
+
+final class PulseFillLayerView: LoopLayerView {
+    private struct Shown: Equatable {
+        var color: CGColor?
+        var maxOpacity: Double
+        var duration: Double
+        var size: CGSize
+    }
+
+    private let fill = CALayer()
+    private var wanted = Shown(color: nil, maxOpacity: 0.5, duration: 0.7, size: .zero)
+    private var shown: Shown?
+
+    override init() {
+        super.init()
+        rootLayer.addSublayer(fill)
+    }
+
+    func show(color: CGColor, maxOpacity: Double, duration: Double) {
+        wanted.color = color
+        wanted.maxOpacity = maxOpacity
+        wanted.duration = duration
+        refresh()
+    }
+
+    override func stopAnimations() {
+        shown = nil
+        fill.removeAllAnimations()
+    }
+
+    override func refresh() {
+        guard window != nil else { return }
+        var next = wanted
+        next.size = bounds.size
+        guard next != shown, next.size.width > 0, next.size.height > 0, let color = next.color else { return }
+        shown = next
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fill.frame = CGRect(origin: .zero, size: next.size)
+        fill.backgroundColor = color
+        fill.opacity = 0
+        fill.removeAllAnimations()
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 0
+        pulse.toValue = next.maxOpacity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        fill.add(looping(pulse, duration: next.duration, autoreverses: true), forKey: "pulse")
         CATransaction.commit()
     }
 }

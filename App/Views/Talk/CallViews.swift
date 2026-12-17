@@ -31,7 +31,7 @@ struct CallPill: View {
                         .foregroundStyle(Theme.secondaryText)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    PillWave(level: session.phase == .speaking ? session.outputLevel : session.inputLevel)
+                    PillWave(session: session)
                 }
                 .contentShape(Rectangle())
             }
@@ -66,18 +66,29 @@ struct CallPill: View {
 }
 
 /// Seven bars that follow the call's sound, newest level in the middle.
+/// Isolates audio-level observation from `CallPill` and scales fixed-size capsules on the GPU
+/// (`scaleEffect(y:)`) instead of re-laying out and re-rasterizing paths at 60 Hz.
 private struct PillWave: View {
-    let level: Float
+    let session: any TalkDisplay
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let shape: [CGFloat] = [0.35, 0.85, 0.75, 0.3, 0.5, 0.85, 0.35]
 
+    private var level: Float {
+        session.phase == .speaking ? session.outputLevel : session.inputLevel
+    }
+
     var body: some View {
+        let level = level
+        let factor: CGFloat = reduceMotion ? 0.7 : CGFloat(0.4 + 0.6 * level)
         HStack(spacing: 2) {
             ForEach(Array(Self.shape.enumerated()), id: \.offset) { _, height in
+                let base = 18 * height
+                let scale = max(4 / base, factor)
                 Capsule()
                     .fill(Theme.primaryText)
-                    .frame(width: 3, height: max(4, 18 * height * (reduceMotion ? 0.7 : CGFloat(0.4 + 0.6 * level))))
+                    .frame(width: 3, height: base)
+                    .scaleEffect(y: scale, anchor: .center)
             }
         }
         .frame(height: 18)

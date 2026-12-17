@@ -54,14 +54,23 @@ public struct ConnectionProgress: Sendable, Equatable {
 final class ConnectionWitness: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var progress = ConnectionProgress.none
+    private var reused = false
 
     var reached: ConnectionProgress {
         lock.withLock { progress }
     }
 
+    var reusedConnection: Bool {
+        lock.withLock { reused }
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
         let found = ConnectionProgress(metrics.transactionMetrics)
-        lock.withLock { progress = found }
+        let didReuse = metrics.transactionMetrics.contains(where: \.isReusedConnection)
+        lock.withLock {
+            progress = found
+            reused = didReuse
+        }
         // This task's metrics come here instead of to the session's delegate.
         SameOriginRedirects.noteAnswers(metrics)
     }

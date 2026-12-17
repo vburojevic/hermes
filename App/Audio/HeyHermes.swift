@@ -105,7 +105,11 @@ final class HeyHermes {
     /// changes (`RootView`, Settings, the battery, the app coming to the front). A refusal is asked
     /// again only with `retry` (a reconnect, Check Again, the setting turned on).
     func update(workspace: BotWorkspace?, retry: Bool = false) {
-        watchDevice()
+        if TalkPreferences.heyHermes {
+            watchDevice()
+        } else {
+            stopWatchingDevice()
+        }
         if let workspace { self.workspace = workspace }
         let roster = self.workspace?.roster
         let wanted = TalkPreferences.heyHermes && roster?.isConnected == true && pauseReason == nil
@@ -338,6 +342,16 @@ final class HeyHermes {
                 MainActor.assumeIsolated { HeyHermes.shared.update(workspace: nil) }
             }
         }
+        #endif
+    }
+
+    private func stopWatchingDevice() {
+        guard watching else { return }
+        watching = false
+        #if os(iOS)
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = []
+        UIDevice.current.isBatteryMonitoringEnabled = false
         #endif
     }
 }

@@ -40,6 +40,11 @@ extension PushCenter {
     /// be reached (`PushReadQueue`).
     func didRead(chats: [String], rooms: [String], in workspace: BotWorkspace) {
         let id = workspace.id
+        let profiles = chats.compactMap { workspace.roster?.botChats[$0] }
+        if unreadBuffer.noteRead(chats: chats, rooms: rooms, profiles: profiles, gateway: id) {
+            badgeTracker.invalidate()
+            markDirty(.unread)
+        }
         var queue = readQueue(id)
         queue.add(chats: chats, rooms: rooms, lastActive: Self.activity(in: workspace))
         setReadQueue(queue, id)
@@ -76,6 +81,7 @@ extension PushCenter {
     /// Chats read on another device (a `read` background push): their notifications go, and the
     /// badge follows, before the app's own read marks have caught up.
     func read(_ notice: PushNotice) async {
+        badgeTracker.invalidate()
         await followReads(in: notice)
         await applyBadge()
     }
@@ -86,6 +92,16 @@ extension PushCenter {
     func followReads(in notice: PushNotice) async {
         let appID = shared.gateway(notice.gateway?.id)?.appID
         let marks = shared.noteBackground(notice, gateway: appID)
+        badgeTracker.invalidate()
+        if let appID {
+            if !marks.isEmpty {
+                unreadBuffer.noteRead(marks, gateway: appID)
+            } else {
+                unreadBuffer.invalidate(gateway: appID)
+            }
+        } else {
+            unreadBuffer.invalidateAll()
+        }
         guard let appID, !marks.isEmpty else { return }
         model?.workspaces[appID]?.roster?.groupRooms.readElsewhere(marks.rooms)
         await removeDelivered(gateway: appID, readAt: marks.readAt)
@@ -95,7 +111,10 @@ extension PushCenter {
     /// read on another device, whose message no notice carried, is read here too, unless it moved
     /// since, and its notifications go.
     func followReads(_ marks: ReadMarks, in workspace: BotWorkspace) {
-        shared.noteRead(marks, gateway: workspace.id)
+        if shared.noteRead(marks, gateway: workspace.id) || !marks.isEmpty {
+            unreadBuffer.noteRead(marks, gateway: workspace.id)
+            badgeTracker.invalidate()
+        }
         workspace.roster?.groupRooms.readElsewhere(marks.rooms)
         readMayHaveMoved(in: workspace)
     }

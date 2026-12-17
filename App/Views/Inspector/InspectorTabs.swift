@@ -151,6 +151,12 @@ private struct ProcessRow: View {
     let stop: () -> Void
     let open: () -> Void
 
+    @Environment(\.pausesDecorativeMotion) private var motionPaused
+
+    private var needsPeriodicClock: Bool {
+        process.isRunning || process.finishedAt != nil
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             ProcessStateGlyph(state: process.state, showsFailure: true, size: 16)
@@ -167,8 +173,15 @@ private struct ProcessRow: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                TimelineView(.periodic(from: .now, by: process.isRunning ? 15 : 60)) { context in
-                    Text(meta(now: context.date))
+                if !motionPaused && needsPeriodicClock {
+                    TimelineView(.periodic(from: .now, by: process.isRunning ? 15 : 60)) { context in
+                        Text(meta(now: context.date))
+                            .font(.caption)
+                            .foregroundStyle(process.state == .failed ? Theme.danger : Theme.tertiaryText)
+                            .lineLimit(2)
+                    }
+                } else {
+                    Text(meta(now: .now))
                         .font(.caption)
                         .foregroundStyle(process.state == .failed ? Theme.danger : Theme.tertiaryText)
                         .lineLimit(2)
@@ -334,6 +347,12 @@ private struct ProcessHeader: View {
     var gateway: String?
     let stop: () -> Void
 
+    @Environment(\.pausesDecorativeMotion) private var motionPaused
+
+    private var needsPeriodicClock: Bool {
+        process.isRunning || process.finishedAt != nil
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             ProcessStateGlyph(state: process.state, showsFailure: true, size: 14)
@@ -350,8 +369,15 @@ private struct ProcessHeader: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                TimelineView(.periodic(from: .now, by: process.isRunning ? 15 : 60)) { context in
-                    Text(detail(now: context.date))
+                if !motionPaused && needsPeriodicClock {
+                    TimelineView(.periodic(from: .now, by: process.isRunning ? 15 : 60)) { context in
+                        Text(detail(now: context.date))
+                            .font(.caption)
+                            .foregroundStyle(process.state == .failed ? Theme.danger : Theme.tertiaryText)
+                            .lineLimit(1)
+                    }
+                } else {
+                    Text(detail(now: .now))
                         .font(.caption)
                         .foregroundStyle(process.state == .failed ? Theme.danger : Theme.tertiaryText)
                         .lineLimit(1)

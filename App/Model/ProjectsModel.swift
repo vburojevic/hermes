@@ -262,17 +262,18 @@ final class ProjectsModel {
         scheduleRefresh(delay: 0.25, includeProjects: type == "projects.changed")
     }
 
-    /// The desktop re-pulls running chats every 30 s even with change events; turns that start
-    /// and end on other clients don't otherwise show. Every 2 minutes while the Mac app is behind
-    /// other apps.
+    /// Fallback poll for running chats when no chat list is polling `activeSessions()` on screen:
+    /// reuses `LiveActivity`'s shared `activeSessions` cache so an already-fresh answer triggers
+    /// zero duplicate RPCs. Backs off to 60 s when idle (120 s behind other apps on macOS).
     private func startPolling() {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                let interval: Double = AppPresence.isInBack ? 120 : 30
+                let isIdle = self?.running.isEmpty ?? true
+                let interval: Double = AppPresence.isInBack ? 120 : (isIdle ? 60 : 30)
                 try? await Task.sleep(for: .seconds(interval), tolerance: .seconds(interval * 0.2))
                 guard !Task.isCancelled, let self else { return }
-                await self.refreshRunning()
+                _ = await self.activeSessions(maxAge: interval - 1)
             }
         }
     }
@@ -349,10 +350,10 @@ final class ProjectsModel {
 
     /// `session.active_list`, shared. The chat list's live lines and the projects' running chats
     /// ask at the same moments (a change event, the polls), and one answer serves both: a request
-    /// under way is joined, and an answer under 2 s old is reused. Each answer also updates
+    /// under way is joined, and an answer under `maxAge` s old is reused. Each answer also updates
     /// `running`.
-    func activeSessions() async -> [ActiveSession]? {
-        if let activeFetched, Date.now.timeIntervalSince(activeFetched.at) < 2 { return activeFetched.rows }
+    func activeSessions(maxAge: TimeInterval = 2) async -> [ActiveSession]? {
+        if let activeFetched, Date.now.timeIntervalSince(activeFetched.at) < maxAge { return activeFetched.rows }
         if let activeFetch { return await activeFetch.value }
         guard let client else { return nil }
         let fetch = Task { try? await client.activeSessions() }

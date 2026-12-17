@@ -930,14 +930,8 @@ private struct SkeletonShimmer: ViewModifier {
 private struct SkeletonGlow: View {
     let towards: Color
 
-    @State private var bright = false
-
     var body: some View {
-        towards
-            .opacity(bright ? 0.5 : 0)
-            .onAppear {
-                withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { bright = true }
-            }
+        PulseFillLayer(color: towards, maxOpacity: 0.5, duration: 0.7)
     }
 }
 

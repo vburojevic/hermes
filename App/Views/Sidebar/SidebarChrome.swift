@@ -324,11 +324,15 @@ struct SidebarState: View {
 struct KeptList<Rows: View>: View {
     let isShown: Bool
     @ViewBuilder let rows: Rows
+    @Environment(\.pausesDecorativeMotion) private var motionPaused
+    @Environment(\.isContentHidden) private var contentHidden
     @State private var scroll = KeptListScroll()
 
     var body: some View {
         List { rows }
             .environment(\.keptListScroll, scroll)
+            .environment(\.pausesDecorativeMotion, motionPaused || !isShown)
+            .environment(\.isContentHidden, contentHidden || !isShown)
             .opacity(isShown ? 1 : 0)
             .allowsHitTesting(isShown)
             .accessibilityHidden(!isShown)
