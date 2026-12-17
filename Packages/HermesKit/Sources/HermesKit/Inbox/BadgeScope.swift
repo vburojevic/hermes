@@ -53,4 +53,52 @@ public enum BadgeScope {
     public static func countedBotChats(_ botChats: [String: String], hiddenBots: Set<String>) -> [String: String] {
         botChats.filter { !hiddenBots.contains($0.value) }
     }
+
+    /// Groups each Bot's session ids by Bot name in one pass, with each Bot's aliases sorted
+    /// lexicographically (matching `botChats.filter { $0.value == name }.keys.sorted()`).
+    public static func botSessionIDsByBot(_ botChats: [String: String]) -> [String: [String]] {
+        var visits = 0
+        return botSessionIDsByBot(botChats, visitedEntries: &visits)
+    }
+
+    /// Entry-visit-instrumented form used by linear-scaling tests.
+    static func botSessionIDsByBot(
+        _ botChats: [String: String],
+        visitedEntries: inout Int
+    ) -> [String: [String]] {
+        guard !botChats.isEmpty else { return [:] }
+        var grouped: [String: [String]] = [:]
+        for (sessionID, botName) in botChats {
+            visitedEntries += 1
+            grouped[botName, default: []].append(sessionID)
+        }
+        var index = grouped.startIndex
+        while index != grouped.endIndex {
+            if grouped.values[index].count > 1 {
+                grouped.values[index].sort()
+            }
+            grouped.formIndex(after: &index)
+        }
+        return grouped
+    }
+
+    /// Groups Bot session ids for a snapshot of accepted keys, invoking `botChats` at most once
+    /// and skipping it altogether when no accepted key names a Bot (`bot:`).
+    public static func botSessionIDsByBot(
+        forAcceptedKeys keys: some Sequence<String>,
+        botChats: () -> [String: String]
+    ) -> [String: [String]] {
+        var visits = 0
+        return botSessionIDsByBot(forAcceptedKeys: keys, botChats: botChats, visitedEntries: &visits)
+    }
+
+    /// Entry-visit-instrumented form used by linear-scaling tests.
+    static func botSessionIDsByBot(
+        forAcceptedKeys keys: some Sequence<String>,
+        botChats: () -> [String: String],
+        visitedEntries: inout Int
+    ) -> [String: [String]] {
+        guard keys.contains(where: { $0.hasPrefix("bot:") }) else { return [:] }
+        return botSessionIDsByBot(botChats(), visitedEntries: &visitedEntries)
+    }
 }
