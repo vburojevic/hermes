@@ -536,6 +536,107 @@ public struct UnreadSyncBuffer: Sendable, Equatable {
         public var count: Int { chats.count + rooms.count }
     }
 
+    /// O(1)-lookup index of `UnreadChat` identities matching `UnreadChat.isSameChat(as:)`:
+    /// canonical key, room ID, and every session alias.
+    private struct ChatIdentityIndex {
+        private var keys: Set<String>
+        private var rooms: Set<String> = []
+        private var ids: Set<String>
+
+        init(minimumCapacity: Int = 0) {
+            keys = Set(minimumCapacity: minimumCapacity)
+            ids = Set(minimumCapacity: minimumCapacity)
+        }
+
+        func containsMatch(for chat: UnreadChat, probes: inout Int) -> Bool {
+            probes &+= 1
+            if keys.contains(chat.key) { return true }
+            if let room = chat.room {
+                probes &+= 1
+                if rooms.contains(room) { return true }
+            }
+            for id in chat.ids {
+                probes &+= 1
+                if ids.contains(id) { return true }
+            }
+            return false
+        }
+
+        mutating func insert(_ chat: UnreadChat) {
+            keys.insert(chat.key)
+            if let room = chat.room {
+                rooms.insert(room)
+            }
+            for id in chat.ids {
+                ids.insert(id)
+            }
+        }
+    }
+
+    /// O(1)-lookup index over an ordered `[UnreadChat]` array returning the first entry matching
+    /// `UnreadChat.isSameChat(as:)` in exact array order.
+    private struct FirstChatMatchIndex {
+        private let entries: [UnreadChat]
+        private var firstIndexByKey: [String: Int]
+        private var firstIndexByRoom: [String: Int]
+        private var firstIndexByID: [String: Int]
+
+        init(_ entries: [UnreadChat]) {
+            self.entries = entries
+            var byKey: [String: Int] = [:]
+            var byRoom: [String: Int] = [:]
+            var byID: [String: Int] = [:]
+            byKey.reserveCapacity(entries.count)
+            byID.reserveCapacity(entries.count)
+            for (index, entry) in entries.enumerated() {
+                if byKey[entry.key] == nil {
+                    byKey[entry.key] = index
+                }
+                if let room = entry.room, byRoom[room] == nil {
+                    byRoom[room] = index
+                }
+                for id in entry.ids where byID[id] == nil {
+                    byID[id] = index
+                }
+            }
+            self.firstIndexByKey = byKey
+            self.firstIndexByRoom = byRoom
+            self.firstIndexByID = byID
+        }
+
+        func containsMatch(for chat: UnreadChat, probes: inout Int) -> Bool {
+            probes &+= 1
+            if firstIndexByKey[chat.key] != nil { return true }
+            if let room = chat.room {
+                probes &+= 1
+                if firstIndexByRoom[room] != nil { return true }
+            }
+            for id in chat.ids {
+                probes &+= 1
+                if firstIndexByID[id] != nil { return true }
+            }
+            return false
+        }
+
+        func firstMatch(for chat: UnreadChat, probes: inout Int) -> UnreadChat? {
+            probes &+= 1
+            var best = firstIndexByKey[chat.key]
+            if let room = chat.room {
+                probes &+= 1
+                if let index = firstIndexByRoom[room] {
+                    best = best.map { min($0, index) } ?? index
+                }
+            }
+            for id in chat.ids {
+                probes &+= 1
+                if let index = firstIndexByID[id] {
+                    best = best.map { min($0, index) } ?? index
+                }
+            }
+            return best.map { entries[$0] }
+        }
+    }
+
     /// Resolves the outgoing `presence away` unread session and room IDs by combining the app's
     /// counted `badgeChats`, any `awaitingChats` present on `onBadge`, and any `retained` offscreen
     /// notices present on `onBadge` — deduplicated by `isSameChat(as:)` and respecting read, mute,
@@ -551,46 +652,83 @@ public struct UnreadSyncBuffer: Sendable, Equatable {
         resolveBotSession: (String) -> String? = { _ in nil },
         resolveSession: (String) -> String? = { _ in nil }
     ) -> AwayUnread {
+        var probes = 0
+        return awayUnreadLists(
+            badgeChats: badgeChats,
+            awaitingChats: awaitingChats,
+            onBadge: onBadge,
+            retained: retained,
+            countable: countable,
+            reads: reads,
+            isMuted: isMuted,
+            resolveBotSession: resolveBotSession,
+            resolveSession: resolveSession,
+            identityProbes: &probes
+        )
+    }
+
+    static func awayUnreadLists(
+        badgeChats: [UnreadChat],
+        awaitingChats: [UnreadChat],
+        onBadge: [UnreadChat],
+        retained: [UnreadChat] = [],
+        countable: CountableChats? = nil,
+        reads: ReadMarks = ReadMarks(),
+        isMuted: ([String]) -> Bool = { _ in false },
+        resolveBotSession: (String) -> String? = { _ in nil },
+        resolveSession: (String) -> String? = { _ in nil },
+        identityProbes: inout Int
+    ) -> AwayUnread {
         var counted: [UnreadChat] = []
+        counted.reserveCapacity(badgeChats.count)
+        var countedIndex = ChatIdentityIndex(minimumCapacity: badgeChats.count)
+
         func appendUnique(_ chat: UnreadChat) {
-            guard !counted.contains(where: { $0.isSameChat(as: chat) }) else { return }
+            guard !countedIndex.containsMatch(for: chat, probes: &identityProbes) else { return }
             counted.append(chat)
+            countedIndex.insert(chat)
         }
+
         for chat in badgeChats {
             appendUnique(chat)
         }
-        for chat in awaitingChats where onBadge.contains(where: { chat.isSameChat(as: $0) }) {
-            appendUnique(chat)
-        }
-        for entry in retained {
-            guard let badgeEntry = onBadge.first(where: { entry.isSameChat(as: $0) }) else { continue }
-            let mergedIDs = Array(Set(badgeEntry.ids).union(entry.ids)).sorted()
-            let mergedKey = badgeEntry.key.hasPrefix("push:") && !entry.key.hasPrefix("push:")
-                ? entry.key : badgeEntry.key
-            let candidate = UnreadChat(
-                key: mergedKey,
-                ids: mergedIDs,
-                room: badgeEntry.room ?? entry.room,
-                since: max(badgeEntry.since, entry.since)
-            )
-            guard !counted.contains(where: { $0.isSameChat(as: candidate) }) else { continue }
-            guard !candidate.isRead(by: reads) else { continue }
-            let noticeChat = ReadNotices.Chat(
-                ids: Set(candidate.ids),
-                profile: candidate.key.hasPrefix("bot:") ? String(candidate.key.dropFirst(4)) : nil,
-                room: candidate.room
-            )
-            if let countable {
-                guard countable.contains(noticeChat), !countable.isUnmarked(noticeChat) else { continue }
+
+        if !onBadge.isEmpty && (!awaitingChats.isEmpty || !retained.isEmpty) {
+            let onBadgeIndex = FirstChatMatchIndex(onBadge)
+            for chat in awaitingChats where onBadgeIndex.containsMatch(for: chat, probes: &identityProbes) {
+                appendUnique(chat)
             }
-            var muteKeys = candidate.ids
-            if !muteKeys.contains(candidate.key) { muteKeys.append(candidate.key) }
-            if let room = candidate.room {
-                let roomKey = "group:\(room)"
-                if !muteKeys.contains(roomKey) { muteKeys.append(roomKey) }
+            for entry in retained {
+                guard let badgeEntry = onBadgeIndex.firstMatch(for: entry, probes: &identityProbes) else { continue }
+                let mergedIDs = Array(Set(badgeEntry.ids).union(entry.ids)).sorted()
+                let mergedKey = badgeEntry.key.hasPrefix("push:") && !entry.key.hasPrefix("push:")
+                    ? entry.key : badgeEntry.key
+                let candidate = UnreadChat(
+                    key: mergedKey,
+                    ids: mergedIDs,
+                    room: badgeEntry.room ?? entry.room,
+                    since: max(badgeEntry.since, entry.since)
+                )
+                guard !countedIndex.containsMatch(for: candidate, probes: &identityProbes) else { continue }
+                guard !candidate.isRead(by: reads) else { continue }
+                let noticeChat = ReadNotices.Chat(
+                    ids: Set(candidate.ids),
+                    profile: candidate.key.hasPrefix("bot:") ? String(candidate.key.dropFirst(4)) : nil,
+                    room: candidate.room
+                )
+                if let countable {
+                    guard countable.contains(noticeChat), !countable.isUnmarked(noticeChat) else { continue }
+                }
+                var muteKeys = candidate.ids
+                if !muteKeys.contains(candidate.key) { muteKeys.append(candidate.key) }
+                if let room = candidate.room {
+                    let roomKey = "group:\(room)"
+                    if !muteKeys.contains(roomKey) { muteKeys.append(roomKey) }
+                }
+                guard !isMuted(muteKeys) else { continue }
+                counted.append(candidate)
+                countedIndex.insert(candidate)
             }
-            guard !isMuted(muteKeys) else { continue }
-            counted.append(candidate)
         }
 
         var chats: [String] = []
