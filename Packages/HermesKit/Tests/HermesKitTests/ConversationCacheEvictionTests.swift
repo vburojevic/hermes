@@ -151,7 +151,7 @@ struct ConversationCacheEvictionTests {
             sessionAuthority: true, runtime: "rt-1", subscription: nil, reopened: false
         ) == .none)
 
-        // Legacy Hermes: close idle runtime when not reopened; skip close if rapidly reopened or busy.
+        // Legacy Hermes: close idle runtime when not reopened; skip close if rapidly reopened.
         #expect(ConversationCacheEviction.releaseAction(
             sessionAuthority: false, runtime: "rt-1", subscription: nil, reopened: false
         ) == .close(runtime: "rt-1"))
@@ -159,69 +159,456 @@ struct ConversationCacheEvictionTests {
             sessionAuthority: false, runtime: "rt-1", subscription: nil, reopened: true
         ) == .none)
         #expect(ConversationCacheEviction.releaseAction(
-            sessionAuthority: false, runtime: "rt-1", subscription: nil, reopened: false, sessionBusy: true
-        ) == .none)
-        #expect(ConversationCacheEviction.releaseAction(
-            sessionAuthority: true, runtime: "rt-1", subscription: "sub-1", reopened: false, sessionBusy: true
-        ) == .detach(runtime: "rt-1", subscription: "sub-1"))
-        #expect(ConversationCacheEviction.releaseAction(
             sessionAuthority: false, runtime: nil, subscription: nil, reopened: false
         ) == .none)
     }
 
-    @Test func delayedResumeProtectsRunningAndApprovalAndEvictsIdleAfterApply() {
-        // 1. Delayed resume with a running turn: protected while pending AND stays protected after reply applies.
-        var runningState = ConversationCacheEviction.Eligibility(hasPendingAttachment: true)
-        #expect(!runningState.canEvict)
-        let runningSnapshot: JSONValue = .object(["session_id": .string("rt-run"), "running": .bool(true)])
-        #expect(ConversationCacheEviction.snapshotLooksBusy(runningSnapshot))
-        runningState.isWorking = true
-        runningState.hasPendingAttachment = false
-        #expect(!runningState.canEvict)
+    @MainActor
+    private final class DelayedResumeGate {
+        private var startWaiter: CheckedContinuation<Void, Never>?
+        private var resumeWaiter: CheckedContinuation<JSONValue?, Never>?
+        private(set) var startCount = 0
 
-        // 2. Delayed resume with an open request / approval or queued prompt: protected before and after apply.
+        func waitForReply() async -> JSONValue? {
+            startCount += 1
+            startWaiter?.resume()
+            startWaiter = nil
+            return await withCheckedContinuation { continuation in
+                resumeWaiter = continuation
+            }
+        }
+
+        func waitUntilStarted() async {
+            if startCount > 0 { return }
+            await withCheckedContinuation { continuation in
+                startWaiter = continuation
+            }
+        }
+
+        func deliver(_ snapshot: JSONValue?) {
+            let continuation = resumeWaiter
+            resumeWaiter = nil
+            continuation?.resume(returning: snapshot)
+        }
+    }
+
+    @MainActor
+    private final class MockAttachedChat {
+        let key: String
+        let attachment = ConversationCacheEviction.PendingAttachment()
+        var sessionPrompts = SessionPrompts()
+        var isEvicted = false
+        var runtimeSessionID: String?
+        var subscriptionID: String?
+        var isWorking = false
+        var hasLiveTurn = false
+        var hasPendingApproval = false
+        var hasOpenRequests = false
+        var hasGatewayHeld = false
+
+        init(key: String) { self.key = key }
+
+        var eligibility: ConversationCacheEviction.Eligibility {
+            ConversationCacheEviction.Eligibility(
+                isWorking: isWorking,
+                hasLiveTurn: hasLiveTurn,
+                hasPendingApproval: hasPendingApproval,
+                hasOpenRequests: hasOpenRequests,
+                hasGatewayHeld: hasGatewayHeld,
+                hasPendingAttachment: attachment.isPending
+            )
+        }
+
+        func apply(_ snapshot: ConversationCacheEviction.ResumeSnapshot) -> Bool {
+            runtimeSessionID = snapshot.runtimeSessionID
+            subscriptionID = snapshot.subscriptionID
+            if snapshot.isRunning {
+                isWorking = true
+                hasLiveTurn = true
+            }
+            if snapshot.queuedPrompt != nil {
+                hasGatewayHeld = true
+            }
+            if snapshot.pendingConnection != nil {
+                hasOpenRequests = true
+            }
+            if let rawPrompts = snapshot.rawPrompts {
+                let listed = sessionPrompts.list(rawPrompts)
+                for card in listed.cards {
+                    switch card {
+                    case .approval: hasPendingApproval = true
+                    case .question: hasOpenRequests = true
+                    }
+                }
+            }
+            for request in snapshot.openRequests {
+                switch request {
+                case .approval: hasPendingApproval = true
+                case .request: hasOpenRequests = true
+                }
+            }
+            return snapshot.isRunning
+        }
+    }
+
+    @MainActor
+    @Test func delayedResumeProtectsRunningAndApprovalAndEvictsIdleAfterApply() async {
+        // Exercises the production PendingAttachment + ResumeSnapshot transition:
+        // 1. While session.resume is in flight, hasPendingAttachment blocks eviction.
+        // 2. When the reply lands, apply runs BEFORE hasPendingAttachment clears.
+        // 3. After apply clears hasPendingAttachment and triggers onSettled, busy chats stay
+        //    protected by their applied state while an idle chat past capacity evicts promptly.
+        func runDelayedAttach(
+            snapshot: JSONValue,
+            expectRunning: Bool,
+            expectEvictedAfterSettle: Bool
+        ) async -> (chat: MockAttachedChat, evicted: [String], pendingDuringApply: Bool, canEvictDuringApply: Bool, pendingDuringSettle: Bool) {
+            var order = (0..<13).map { "bot:researcher:chat:\($0)" }
+            var chats: [String: MockAttachedChat] = Dictionary(
+                uniqueKeysWithValues: order.map { ($0, MockAttachedChat(key: $0)) }
+            )
+            let targetKey = "bot:researcher:chat:0"
+            let target = chats[targetKey]!
+            var pinned: Set<String> = ["bot:researcher:chat:12"]
+            var evicted: [String] = []
+
+            func recheckCapacity() {
+                let victims = ConversationCacheEviction.victims(
+                    order: order, capacity: ConversationCacheEviction.defaultCapacity, pinned: pinned
+                ) { chats[$0]?.eligibility.canEvict == true }
+                for victim in victims {
+                    chats[victim]?.isEvicted = true
+                    chats.removeValue(forKey: victim)
+                    evicted.append(victim)
+                }
+                order.removeAll { Set(victims).contains($0) }
+            }
+
+            let gate = DelayedResumeGate()
+            var pendingDuringApply = false
+            var canEvictDuringApply = true
+            var pendingDuringSettle = true
+
+            let attachTask = Task<Bool?, Never> { @MainActor in
+                await target.attachment.attach(
+                    shouldContinue: { !target.isEvicted },
+                    resume: { await gate.waitForReply() },
+                    apply: { decoded in
+                        // Production invariant: snapshot applies while hasPendingAttachment is still true.
+                        pendingDuringApply = target.attachment.isPending
+                        canEvictDuringApply = target.eligibility.canEvict
+                        return target.apply(decoded)
+                    },
+                    onSettled: {
+                        pendingDuringSettle = target.attachment.isPending
+                        recheckCapacity()
+                    }
+                )
+            }
+
+            await gate.waitUntilStarted()
+            #expect(target.attachment.isPending)
+            #expect(!target.eligibility.canEvict)
+
+            // Past capacity while resume is in flight: skips pending chat:0 and evicts oldest idle chat:1.
+            recheckCapacity()
+            #expect(evicted == ["bot:researcher:chat:1"])
+            #expect(chats[targetKey] != nil)
+
+            // Open another chat so cache is back at 13 with chat:0 still oldest.
+            let extraKey = "bot:researcher:chat:13"
+            order = ConversationCacheEviction.touching(extraKey, in: order)
+            chats[extraKey] = MockAttachedChat(key: extraKey)
+            pinned = [extraKey]
+
+            gate.deliver(snapshot)
+            let result = await attachTask.value
+            #expect(result == expectRunning)
+            #expect(pendingDuringApply)
+            #expect(!canEvictDuringApply)
+            #expect(!pendingDuringSettle)
+            #expect(!target.attachment.isPending)
+            #expect((chats[targetKey] == nil) == expectEvictedAfterSettle)
+            return (target, evicted, pendingDuringApply, canEvictDuringApply, pendingDuringSettle)
+        }
+
+        // 1. Running turn: protected while pending, during apply, and after settle.
+        let runningSnapshot: JSONValue = .object([
+            "session_id": .string("rt-run"),
+            "running": .bool(true),
+        ])
+        let runningOutcome = await runDelayedAttach(
+            snapshot: runningSnapshot, expectRunning: true, expectEvictedAfterSettle: false
+        )
+        #expect(runningOutcome.chat.isWorking)
+        #expect(!runningOutcome.chat.eligibility.canEvict)
+        #expect(runningOutcome.evicted == ["bot:researcher:chat:1", "bot:researcher:chat:2"])
+
+        // 2. Legacy open_requests approval: protected before, during, and after apply.
         let approvalSnapshot: JSONValue = .object([
             "session_id": .string("rt-appr"),
             "running": .bool(false),
-            "open_requests": .array([.object(["id": .string("req-1"), "method": .string("approval.request")])]),
+            "open_requests": .array([
+                .object([
+                    "id": .string("srq-1"),
+                    "method": .string("approval"),
+                    "params": .object([
+                        "request_id": .string("req-1"),
+                        "command": .string("rm -rf build"),
+                        "description": .string("Recursive delete"),
+                        "choices": .array([.string("once"), .string("deny")]),
+                    ]),
+                ]),
+            ]),
         ])
-        #expect(ConversationCacheEviction.snapshotLooksBusy(approvalSnapshot))
+        let approvalOutcome = await runDelayedAttach(
+            snapshot: approvalSnapshot, expectRunning: false, expectEvictedAfterSettle: false
+        )
+        #expect(approvalOutcome.chat.hasPendingApproval)
+        #expect(!approvalOutcome.chat.eligibility.canEvict)
+
+        // 3. Hermes 0.23 session prompt (prompts): protected before, during, and after apply.
         let promptSnapshot: JSONValue = .object([
             "session_id": .string("rt-prompt"),
             "running": .bool(false),
-            "prompts": .array([.object(["id": .string("p-1")])]),
+            "prompts": .array([
+                .object([
+                    "prompt_id": .string("p-1"),
+                    "kind": .string("clarify"),
+                    "execution_generation": .number(1),
+                    "question": .string("Which target should I build?"),
+                    "choices": .array([.string("iOS"), .string("macOS")]),
+                ]),
+            ]),
         ])
-        #expect(ConversationCacheEviction.snapshotLooksBusy(promptSnapshot))
-        var approvalState = ConversationCacheEviction.Eligibility(hasPendingAttachment: true)
-        #expect(!approvalState.canEvict)
-        approvalState.hasOpenRequests = true
-        approvalState.hasPendingAttachment = false
-        #expect(!approvalState.canEvict)
-
-        // 3. Delayed resume with an idle reply past capacity: protected while pending, then evicted on recheck.
-        var order = (0..<13).map { "bot:researcher:chat:\($0)" }
-        var stateByKey: [String: ConversationCacheEviction.Eligibility] = Dictionary(
-            uniqueKeysWithValues: order.map { ($0, ConversationCacheEviction.Eligibility()) }
+        let promptOutcome = await runDelayedAttach(
+            snapshot: promptSnapshot, expectRunning: false, expectEvictedAfterSettle: false
         )
-        stateByKey["bot:researcher:chat:0"]?.hasPendingAttachment = true
-        let whilePending = ConversationCacheEviction.victims(
-            order: order, capacity: 12, pinned: ["bot:researcher:chat:12"]
-        ) { stateByKey[$0]?.canEvict == true }
-        // Skips pending chat:0 and evicts oldest idle chat:1 instead.
-        #expect(whilePending == ["bot:researcher:chat:1"])
-        order.removeAll { $0 == "bot:researcher:chat:1" }
+        #expect(promptOutcome.chat.hasOpenRequests)
+        #expect(!promptOutcome.chat.eligibility.canEvict)
 
-        // Open one more chat (now 13 entries with chat:0 oldest and still pending -> evicts chat:2).
-        // Now mark chat:0 idle after its idle snapshot lands and recheck capacity with 13 entries.
-        let idleSnapshot: JSONValue = .object(["session_id": .string("rt-idle"), "running": .bool(false)])
-        #expect(!ConversationCacheEviction.snapshotLooksBusy(idleSnapshot))
-        order.append("bot:researcher:chat:13")
-        stateByKey["bot:researcher:chat:13"] = ConversationCacheEviction.Eligibility()
-        stateByKey["bot:researcher:chat:0"]?.hasPendingAttachment = false
-        let onRecheck = ConversationCacheEviction.victims(
-            order: order, capacity: 12, pinned: ["bot:researcher:chat:13"]
-        ) { stateByKey[$0]?.canEvict == true }
-        #expect(onRecheck == ["bot:researcher:chat:0"])
+        // 4. Queued prompt and pending connection: both protect the chat after apply.
+        let queuedSnapshot: JSONValue = .object([
+            "session_id": .string("rt-queued"),
+            "running": .bool(false),
+            "queued": .object(["user": .string("Follow up next")]),
+        ])
+        let queuedOutcome = await runDelayedAttach(
+            snapshot: queuedSnapshot, expectRunning: false, expectEvictedAfterSettle: false
+        )
+        #expect(queuedOutcome.chat.hasGatewayHeld)
+        #expect(!queuedOutcome.chat.eligibility.canEvict)
+
+        let connectionSnapshot: JSONValue = .object([
+            "session_id": .string("rt-conn"),
+            "running": .bool(false),
+            "pending_connection": .object([
+                "op_id": .string("op-1"),
+                "targets": .array([.object(["name": .string("github"), "kind": .string("connector")])]),
+            ]),
+        ])
+        let connectionOutcome = await runDelayedAttach(
+            snapshot: connectionSnapshot, expectRunning: false, expectEvictedAfterSettle: false
+        )
+        #expect(connectionOutcome.chat.hasOpenRequests)
+        #expect(!connectionOutcome.chat.eligibility.canEvict)
+
+        // 5. Idle reply past capacity: protected while pending, then evicted on onSettled recheck.
+        let idleSnapshot: JSONValue = .object([
+            "session_id": .string("rt-idle"),
+            "running": .bool(false),
+        ])
+        let idleOutcome = await runDelayedAttach(
+            snapshot: idleSnapshot, expectRunning: false, expectEvictedAfterSettle: true
+        )
+        #expect(idleOutcome.evicted == ["bot:researcher:chat:1", "bot:researcher:chat:0"])
+        #expect(ConversationCacheEviction.releaseAction(
+            sessionAuthority: false, runtime: idleOutcome.chat.runtimeSessionID, subscription: nil, reopened: false
+        ) == .close(runtime: "rt-idle"))
+    }
+
+    @MainActor
+    @Test func pendingAttachmentCoalescesFailsCleanlyAndRespectsCancellation() async {
+        // Coalescing + waitIfPending: two attaches and a waiter share one resume RPC and observe applied state.
+        let chat = MockAttachedChat(key: "bot:researcher:chat:0")
+        let gate = DelayedResumeGate()
+        var settledCount = 0
+
+        let first = Task<Bool?, Never> { @MainActor in
+            await chat.attachment.attach(
+                shouldContinue: { !chat.isEvicted },
+                resume: { await gate.waitForReply() },
+                apply: { chat.apply($0) },
+                onSettled: { settledCount += 1 }
+            )
+        }
+        await gate.waitUntilStarted()
+        let second = Task<Bool?, Never> { @MainActor in
+            await chat.attachment.attach(
+                shouldContinue: { !chat.isEvicted },
+                resume: {
+                    Issue.record("Expected coalesced attach not to start a second resume")
+                    return nil
+                },
+                apply: { chat.apply($0) },
+                onSettled: { settledCount += 1 }
+            )
+        }
+        let waiter = Task<Bool, Never> { @MainActor in
+            await chat.attachment.waitIfPending()
+            return chat.isWorking
+        }
+        await Task.yield()
+        #expect(gate.startCount == 1)
+
+        gate.deliver(.object(["session_id": .string("rt-coalesced"), "running": .bool(true)]))
+        #expect(await first.value == true)
+        #expect(await second.value == true)
+        #expect(await waiter.value == true)
+        #expect(settledCount == 1)
+        #expect(!chat.attachment.isPending)
+
+        // Failed resume (nil): skips apply, clears isPending, and still runs onSettled so idle chats can evict.
+        let failedChat = MockAttachedChat(key: "bot:researcher:chat:failed")
+        var failedApplied = false
+        var failedSettled = false
+        let failedResult = await failedChat.attachment.attach(
+            shouldContinue: { !failedChat.isEvicted },
+            resume: { nil },
+            apply: { _ in failedApplied = true; return false },
+            onSettled: { failedSettled = true }
+        )
+        #expect(failedResult == nil)
+        #expect(!failedApplied)
+        #expect(failedSettled)
+        #expect(!failedChat.attachment.isPending)
+
+        // Cancel + restart race: an older cancelled attach unwinding never clears the newer attach's isPending.
+        let racedChat = MockAttachedChat(key: "bot:researcher:chat:race")
+        let gate1 = DelayedResumeGate()
+        let gate2 = DelayedResumeGate()
+        var racedSettled = 0
+        let firstAttempt = Task<Bool?, Never> { @MainActor in
+            await racedChat.attachment.attach(
+                shouldContinue: { !racedChat.isEvicted },
+                resume: { await gate1.waitForReply() },
+                apply: { racedChat.apply($0) },
+                onSettled: { racedSettled += 1 }
+            )
+        }
+        await gate1.waitUntilStarted()
+        racedChat.attachment.cancel()
+        #expect(!racedChat.attachment.isPending)
+
+        let secondAttempt = Task<Bool?, Never> { @MainActor in
+            await racedChat.attachment.attach(
+                shouldContinue: { !racedChat.isEvicted },
+                resume: { await gate2.waitForReply() },
+                apply: { racedChat.apply($0) },
+                onSettled: { racedSettled += 1 }
+            )
+        }
+        await gate2.waitUntilStarted()
+        #expect(racedChat.attachment.isPending)
+
+        // Unwind the cancelled first attempt while the second is still in flight.
+        gate1.deliver(.object(["session_id": .string("rt-stale"), "running": .bool(false)]))
+        #expect(await firstAttempt.value == nil)
+        #expect(racedChat.attachment.isPending)
+        #expect(racedSettled == 0)
+        #expect(racedChat.runtimeSessionID == nil)
+
+        gate2.deliver(.object(["session_id": .string("rt-fresh"), "running": .bool(false)]))
+        #expect(await secondAttempt.value == false)
+        #expect(!racedChat.attachment.isPending)
+        #expect(racedSettled == 1)
+        #expect(racedChat.runtimeSessionID == "rt-fresh")
+
+        // Reverse completion order: cancel A while suspended, start B, deliver and await B, then deliver A
+        // while the model remains alive and unevicted. Only B settles and B's runtime survives.
+        let reverseRaceChat = MockAttachedChat(key: "bot:researcher:chat:race-reverse")
+        let reverseGateA = DelayedResumeGate()
+        let reverseGateB = DelayedResumeGate()
+        var reverseSettledFrom: [String] = []
+        let attemptA = Task<Bool?, Never> { @MainActor in
+            await reverseRaceChat.attachment.attach(
+                shouldContinue: { !reverseRaceChat.isEvicted },
+                resume: { await reverseGateA.waitForReply() },
+                apply: { reverseRaceChat.apply($0) },
+                onSettled: { reverseSettledFrom.append("A") }
+            )
+        }
+        await reverseGateA.waitUntilStarted()
+        reverseRaceChat.attachment.cancel()
+        #expect(!reverseRaceChat.attachment.isPending)
+
+        let attemptB = Task<Bool?, Never> { @MainActor in
+            await reverseRaceChat.attachment.attach(
+                shouldContinue: { !reverseRaceChat.isEvicted },
+                resume: { await reverseGateB.waitForReply() },
+                apply: { reverseRaceChat.apply($0) },
+                onSettled: { reverseSettledFrom.append("B") }
+            )
+        }
+        await reverseGateB.waitUntilStarted()
+        #expect(reverseRaceChat.attachment.isPending)
+
+        // Complete B first so inFlight clears before A unwinds.
+        reverseGateB.deliver(.object(["session_id": .string("rt-b"), "running": .bool(false)]))
+        #expect(await attemptB.value == false)
+        #expect(!reverseRaceChat.attachment.isPending)
+        #expect(reverseSettledFrom == ["B"])
+        #expect(reverseRaceChat.runtimeSessionID == "rt-b")
+
+        // Now unwind stale A while the model is still alive and unevicted: A must not settle or overwrite B.
+        reverseGateA.deliver(.object(["session_id": .string("rt-a-stale"), "running": .bool(true)]))
+        #expect(await attemptA.value == nil)
+        #expect(!reverseRaceChat.attachment.isPending)
+        #expect(reverseSettledFrom == ["B"])
+        #expect(reverseRaceChat.runtimeSessionID == "rt-b")
+        #expect(!reverseRaceChat.isWorking && !reverseRaceChat.hasLiveTurn)
+
+        // Cancel without replacement on an unevicted model still runs onSettled once so capacity can recheck.
+        let cancelOnlyChat = MockAttachedChat(key: "bot:researcher:chat:cancel-only")
+        let cancelOnlyGate = DelayedResumeGate()
+        var cancelOnlySettled = 0
+        let cancelOnlyTask = Task<Bool?, Never> { @MainActor in
+            await cancelOnlyChat.attachment.attach(
+                shouldContinue: { !cancelOnlyChat.isEvicted },
+                resume: { await cancelOnlyGate.waitForReply() },
+                apply: { cancelOnlyChat.apply($0) },
+                onSettled: { cancelOnlySettled += 1 }
+            )
+        }
+        await cancelOnlyGate.waitUntilStarted()
+        cancelOnlyChat.attachment.cancel()
+        #expect(!cancelOnlyChat.attachment.isPending)
+        cancelOnlyGate.deliver(.object(["session_id": .string("rt-cancelled"), "running": .bool(true)]))
+        #expect(await cancelOnlyTask.value == nil)
+        #expect(cancelOnlySettled == 1)
+        #expect(cancelOnlyChat.runtimeSessionID == nil)
+        #expect(!cancelOnlyChat.isWorking && !cancelOnlyChat.hasLiveTurn)
+
+        // Evicted while in flight: skips apply and does not re-trigger onSettled.
+        let evictedChat = MockAttachedChat(key: "bot:researcher:chat:evicted")
+        let evictedGate = DelayedResumeGate()
+        var evictedApplied = false
+        var evictedSettled = false
+        let evictedTask = Task<Bool?, Never> { @MainActor in
+            await evictedChat.attachment.attach(
+                shouldContinue: { !evictedChat.isEvicted },
+                resume: { await evictedGate.waitForReply() },
+                apply: { _ in evictedApplied = true; return false },
+                onSettled: { evictedSettled = true }
+            )
+        }
+        await evictedGate.waitUntilStarted()
+        evictedChat.isEvicted = true
+        evictedGate.deliver(.object(["session_id": .string("rt-late"), "running": .bool(true)]))
+        #expect(await evictedTask.value == nil)
+        #expect(!evictedApplied)
+        #expect(!evictedSettled)
+        #expect(!evictedChat.attachment.isPending)
     }
 
     @Test func localMockGuardRefusesNonlocalAndMismatchedWorkspaces() throws {

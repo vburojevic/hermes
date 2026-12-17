@@ -141,26 +141,134 @@ public enum ConversationCacheEviction {
     }
 
     public static func releaseAction(
-        sessionAuthority: Bool, runtime: String?, subscription: String?, reopened: Bool, sessionBusy: Bool = false
+        sessionAuthority: Bool, runtime: String?, subscription: String?, reopened: Bool
     ) -> ReleaseAction {
         guard let runtime else { return .none }
         if sessionAuthority {
             guard let subscription else { return .none }
             return .detach(runtime: runtime, subscription: subscription)
         }
-        return (reopened || sessionBusy) ? .none : .close(runtime: runtime)
+        return reopened ? .none : .close(runtime: runtime)
     }
 
-    /// Whether a `session.resume` reply reports active work on the gateway (running turn, queued
-    /// prompt, pending connection, open requests, or open prompts), so legacy eviction never closes
-    /// a session another device is still driving.
-    public static func snapshotLooksBusy(_ snapshot: JSONValue) -> Bool {
-        if snapshot["running"]?.boolValue == true { return true }
-        if GatewayQueue.queuedPrompt(in: snapshot) != nil { return true }
-        if let pending = snapshot["pending_connection"], HermesRequest.connection(from: pending) != nil { return true }
-        if case .array(let requests)? = snapshot["open_requests"], !requests.isEmpty { return true }
-        if case .array(let prompts)? = snapshot["prompts"], !prompts.isEmpty { return true }
-        return false
+    /// The session state decoded from a `session.resume` reply that `ConversationModel` applies
+    /// before `PendingAttachment` clears: runtime and subscription ids, running status, queued
+    /// prompt, pending connection, open server requests, and Hermes 0.23 session prompts.
+    public struct ResumeSnapshot: Sendable {
+        public enum OpenRequest: Sendable {
+            case approval(id: String, ApprovalRequest)
+            case request(id: String, HermesRequest)
+
+            public var id: String {
+                switch self {
+                case .approval(let id, _), .request(let id, _): id
+                }
+            }
+        }
+
+        public let runtimeSessionID: String
+        public let subscriptionID: String?
+        public let isRunning: Bool
+        public let queuedPrompt: String?
+        public let pendingConnection: HermesRequest?
+        public let openRequestIDs: Set<String>?
+        public let rawOpenRequestIDs: [String]?
+        public let openRequests: [OpenRequest]
+        public let rawPrompts: JSONValue?
+        public let raw: JSONValue
+
+        public init?(_ snapshot: JSONValue) {
+            guard let runtime = snapshot["session_id"]?.stringValue else { return nil }
+            self.runtimeSessionID = runtime
+            self.subscriptionID = snapshot["subscription_id"]?.stringValue
+            self.isRunning = snapshot["running"]?.boolValue ?? false
+            self.queuedPrompt = GatewayQueue.queuedPrompt(in: snapshot)
+            self.pendingConnection = snapshot["pending_connection"].flatMap { HermesRequest.connection(from: $0) }
+            self.openRequestIDs = RequestSync.openIDs(snapshot["open_requests"])
+            if case .array(let rows)? = snapshot["open_requests"] {
+                self.rawOpenRequestIDs = rows.compactMap { $0["id"]?.stringValue }
+                self.openRequests = rows.compactMap { row -> OpenRequest? in
+                    guard let id = row["id"]?.stringValue, let method = row["method"]?.stringValue else { return nil }
+                    let serverRequest = GatewayServerRequest(id: id, method: method, params: row["params"] ?? .object([:]))
+                    if let approval = GatewayTurnDecoder.approval(from: serverRequest) {
+                        return .approval(id: id, approval)
+                    }
+                    if let other = HermesRequest.parse(serverRequest) {
+                        return .request(id: id, other)
+                    }
+                    return nil
+                }
+            } else {
+                self.rawOpenRequestIDs = nil
+                self.openRequests = []
+            }
+            self.rawPrompts = snapshot["prompts"]
+            self.raw = snapshot
+        }
+    }
+
+    /// Tracks a chat's in-flight `session.resume` attach (`docs/chat.md` §3c.5).
+    ///
+    /// Keeps `isPending` true (feeding `Eligibility.hasPendingAttachment`) across both the async
+    /// `session.resume` call and the synchronous `apply` of its decoded reply. `isPending` clears
+    /// only after `apply` returns, followed by `onSettled` to recheck cache capacity, so any active
+    /// turn, queued prompt, approval, or open request is already recorded in `Eligibility` before
+    /// eviction can inspect the chat, while an idle reply lets an excess chat evict promptly.
+    @MainActor
+    public final class PendingAttachment {
+        private var latestGeneration: UInt64 = 0
+        private var inFlight: (generation: UInt64, task: Task<Bool?, Never>)?
+
+        /// `true` while `session.resume` is in flight or applying its snapshot.
+        public var isPending: Bool { inFlight != nil }
+
+        public init() {}
+
+        /// Coalesces onto an existing in-flight attach, or starts one that awaits `resume`, decodes
+        /// the reply into a `ResumeSnapshot`, applies it while `isPending` is still `true`, then
+        /// clears `isPending` and invokes `onSettled` when `shouldContinue()` holds and no newer
+        /// attach replaced it.
+        public func attach(
+            shouldContinue: @escaping @MainActor () -> Bool,
+            resume: @escaping @MainActor () async -> JSONValue?,
+            apply: @escaping @MainActor (ResumeSnapshot) -> Bool?,
+            onSettled: @escaping @MainActor () -> Void
+        ) async -> Bool? {
+            if let existing = inFlight?.task { return await existing.value }
+            guard shouldContinue() else { return nil }
+            latestGeneration &+= 1
+            let generation = latestGeneration
+            let task = Task<Bool?, Never> { [weak self] in
+                defer {
+                    if let self, self.inFlight?.generation == generation { self.inFlight = nil }
+                    if let self, self.latestGeneration == generation, !self.isPending, shouldContinue() {
+                        onSettled()
+                    }
+                }
+                guard let raw = await resume() else { return nil }
+                guard let self, self.inFlight?.generation == generation, shouldContinue(), !Task.isCancelled else {
+                    return nil
+                }
+                guard let snapshot = ResumeSnapshot(raw) else { return nil }
+                return apply(snapshot)
+            }
+            inFlight = (generation, task)
+            return await task.value
+        }
+
+        /// Waits for an in-flight attach to finish applying and returns its result, or `nil` when
+        /// none is running.
+        @discardableResult
+        public func waitIfPending() async -> Bool? {
+            guard let task = inFlight?.task else { return nil }
+            return await task.value
+        }
+
+        /// Cancels any in-flight attach and clears `isPending` immediately.
+        public func cancel() {
+            inFlight?.task.cancel()
+            inFlight = nil
+        }
     }
 
     /// How background sync (`keepCurrent`) reads a batch of chats without growing the cache past
