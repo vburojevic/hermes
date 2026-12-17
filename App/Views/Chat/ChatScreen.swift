@@ -54,6 +54,8 @@ struct ChatScreen: View {
     @Environment(\.windowWidth) private var windowWidth
     /// Where the Bot's open cards are laid, read only while they're open (`BotCardsFrames`).
     @State private var cardsFrames = BotCardsFrames()
+    /// Block-scoped quote & list copy overlay and quiet zero-reflow receipt (`docs/chat.md` §3).
+    @State private var blockCopy = BlockCopyCoordinator()
 
     private var isMac: Bool {
         #if os(macOS)
@@ -154,6 +156,7 @@ struct ChatScreen: View {
                 isWide: isWide,
                 composerFocused: $composerFocused
             )
+            .environment(\.blockCopy, blockCopy)
             // Behind another route the Bot's cards stop being read, as when the chat closes.
             if let botCards, isActive {
                 BotCardsLifetime(model: botCards)
@@ -237,7 +240,9 @@ struct ChatScreen: View {
         // view below it, which with Increase Contrast was a grey band above the open list.
         #if !os(macOS)
         .overlay { botCardsLayer }
+        .overlay { BlockCopyOverlay(coordinator: blockCopy, bottomBarHeight: heights.bar) }
         #endif
+        .onChange(of: conversation.stableKey) { _, _ in blockCopy.dismiss() }
         .onChange(of: composerFocused) { _, focused in
             if focused { closeBotCardsPanel() }
         }

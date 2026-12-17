@@ -179,9 +179,36 @@ nonisolated enum MarkdownCache {
         let key = "\(compact ? 1 : 0)\u{0}\(look)\u{0}\(names)\u{0}\(text)" as NSString
         if let hit = replies.object(forKey: key) { return hit.reply }
         let reply = ReplyText.build(
-            document(for: text).blocks, compact: compact, scale: scale, named: named, typeSize: typeSize, legibility: legibility)
+            document(for: text), compact: compact, scale: scale, named: named, typeSize: typeSize, legibility: legibility)
         replies.setObject(ReplyBox(reply), forKey: key)
         return reply
+    }
+
+    private final class SliceBox {
+        let slice: BlockCopySlice?
+        init(_ slice: BlockCopySlice?) { self.slice = slice }
+    }
+
+    nonisolated(unsafe) private static let slices: NSCache<NSString, SliceBox> = {
+        let cache = NSCache<NSString, SliceBox>()
+        cache.countLimit = 400
+        return cache
+    }()
+
+    /// Cached block-scoped copy slice for a settled document's quote or list item (`docs/chat.md` §3).
+    static func blockCopySlice(for document: MarkdownDocument, at path: MarkdownBlockPath) -> BlockCopySlice? {
+        guard let source = document.source else { return document.blockCopySlice(at: path) }
+        let pathKey = path.steps.map { step -> String in
+            switch step {
+            case .block(let index): "b\(index)"
+            case .listItem(let index): "i\(index)"
+            }
+        }.joined(separator: ".")
+        let key = "\(pathKey)\u{0}\(source)" as NSString
+        if let hit = slices.object(forKey: key) { return hit.slice }
+        let slice = document.blockCopySlice(at: path)
+        slices.setObject(SliceBox(slice), forKey: key)
+        return slice
     }
 
     /// Parses these texts (and tokenizes their code) off the main thread.

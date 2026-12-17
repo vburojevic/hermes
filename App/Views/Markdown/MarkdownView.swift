@@ -88,8 +88,14 @@ struct MarkdownView: View, Equatable {
         #endif
     }
 
+    @ViewBuilder
     private var blocks: some View {
-        MarkdownBlocksView(blocks: caches ? MarkdownCache.document(for: text).blocks : MarkdownCache.streamingBlocks(for: text), highlight: highlight)
+        if caches {
+            let document = MarkdownCache.document(for: text)
+            MarkdownBlocksView(blocks: document.blocks, highlight: highlight, copySource: document)
+        } else {
+            MarkdownBlocksView(blocks: MarkdownCache.streamingBlocks(for: text), highlight: highlight)
+        }
     }
 
     /// Whether the reply selects as one text once it has finished, and at which size (compact or
@@ -150,13 +156,22 @@ struct MarkdownBlocksView: View {
     let blocks: [MarkdownBlock]
     /// The sentence being read aloud, by its top-level block.
     var highlight: SpokenSentence?
+    /// Settled document used to resolve block-scoped copy slices (`docs/chat.md` §3).
+    var copySource: MarkdownDocument?
+    /// Structural path to this block list within `copySource`.
+    var path = MarkdownBlockPath()
     @Environment(\.voiceOverLandingEnds) private var ends
 
     var body: some View {
         VStack(alignment: .leading, spacing: MarkdownSpacing.block) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 // Equatable: while a reply streams only the block still arriving redraws.
-                MarkdownBlockView(block: block, sentence: highlight?.block == index ? highlight : nil)
+                MarkdownBlockView(
+                    block: block,
+                    sentence: highlight?.block == index ? highlight : nil,
+                    copySource: copySource,
+                    path: path.appending(.block(index))
+                )
                     .equatable()
                     .modifier(SpokenTone(isDimmed: highlight.map { $0.block != index } ?? false))
                     // Only the last block can hold the row's last element (`docs/chat.md` §1).
@@ -192,9 +207,14 @@ struct MarkdownBlockView: View, Equatable {
     let block: MarkdownBlock
     /// The sentence of this block being read aloud: in a paragraph, it's ink and the rest lighter.
     var sentence: SpokenSentence?
+    var copySource: MarkdownDocument?
+    var path = MarkdownBlockPath()
     @Environment(\.markdownBodyFont) private var bodyFont
 
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.block == rhs.block && lhs.sentence == rhs.sentence }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.block == rhs.block && lhs.sentence == rhs.sentence
+            && lhs.path == rhs.path && lhs.copySource?.source == rhs.copySource?.source
+    }
 
     /// `text` with only `sentence` in ink (the gateway gives no word timings: a sentence at a time).
     static func lit(_ text: AttributedString, sentence: SpokenSentence?) -> AttributedString {
@@ -266,13 +286,14 @@ struct MarkdownBlockView: View, Equatable {
                     .modifier(StreamingAppear())
                 // Nested blocks by their own type, never type-erased: SwiftUI diffs them
                 // like the top level instead of rebuilding the quote on every redraw.
-                MarkdownBlocksView(blocks: blocks)
+                MarkdownBlocksView(blocks: blocks, copySource: copySource, path: path)
                     .foregroundStyle(Theme.secondaryText)
             }
             .fixedSize(horizontal: false, vertical: true)
+            .modifier(BlockCopyAccessibility(document: copySource, path: path))
 
         case .list(let list):
-            MarkdownListView(list: list)
+            MarkdownListView(list: list, copySource: copySource, path: path)
 
         case .table(let table):
             MarkdownTableView(table: table)
@@ -436,19 +457,23 @@ private nonisolated struct RevealRenderer: TextRenderer {
 
 private struct MarkdownListView: View {
     let list: MarkdownList
+    var copySource: MarkdownDocument?
+    var path = MarkdownBlockPath()
     @Environment(\.markdownBodyFont) private var bodyFont
 
     var body: some View {
         VStack(alignment: .leading, spacing: MarkdownSpacing.item) {
             ForEach(Array(list.items.enumerated()), id: \.offset) { index, item in
+                let itemPath = path.appending(.listItem(index))
                 HStack(alignment: .firstTextBaseline, spacing: MarkdownSpacing.marker) {
                     marker(index: index, item: item)
                         .modifier(StreamingAppear())
-                    MarkdownBlocksView(blocks: item.blocks)
+                    MarkdownBlocksView(blocks: item.blocks, copySource: copySource, path: itemPath)
                         // Its marker reads first, so the last item's text ends the list
                         // (`docs/chat.md` §1).
                         .modifier(VoiceOverLandingEnds(isLast: index == list.items.count - 1))
                 }
+                .modifier(BlockCopyAccessibility(document: copySource, path: itemPath))
             }
         }
         .padding(.leading, MarkdownSpacing.listLeading)
@@ -912,6 +937,62 @@ extension Text {
 extension Array {
     subscript(safe index: Int) -> Element? {
         indices.contains(index) ? self[index] : nil
+    }
+}
+
+/// Exposes named VoiceOver / assistive actions `"Copy Text"` and `"Copy Markdown"` on settled
+/// quote blocks and list items (`docs/chat.md` §3).
+private struct BlockCopyAccessibility: ViewModifier {
+    let document: MarkdownDocument?
+    let path: MarkdownBlockPath
+    @Environment(\.blockCopy) private var blockCopy
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityEnabled) private var accessibilityEnabled
+
+    func body(content: Content) -> some View {
+        // Keep validated slicing off the normal visual render path. When assistive technology is
+        // active, validate through the cached slice so VoiceOver offers "Copy Markdown" strictly
+        // when isolated Markdown is actually authorized.
+        if accessibilityEnabled, let document, let slice = MarkdownCache.blockCopySlice(for: document, at: path) {
+            let actions = slice.assistiveActions
+            if actions.contains(.copyMarkdown) {
+                content
+                    .accessibilityAction(named: Text("Copy Text")) { performCopyText(slice) }
+                    .accessibilityAction(named: Text("Copy Markdown")) { performCopyMarkdown(slice) }
+            } else if actions.contains(.copyText) {
+                content
+                    .accessibilityAction(named: Text("Copy Text")) { performCopyText(slice) }
+            } else {
+                content
+            }
+        } else {
+            content
+        }
+    }
+
+    private func performCopyText(_ slice: BlockCopySlice) {
+        guard let payload = slice.copyPayload(for: .copyText) else { return }
+        if let blockCopy {
+            blockCopy.copyText(slice, reduceMotion: reduceMotion)
+        } else {
+            Pasteboard.copy(payload.text)
+            AccessibilityNotification.Announcement(String(localized: "Copied text")).post()
+        }
+    }
+
+    private func performCopyMarkdown(_ slice: BlockCopySlice) {
+        // Never post a success receipt or trigger .success feedback when Markdown is unavailable.
+        guard let payload = slice.copyPayload(for: .copyMarkdown) else {
+            let note = slice.fallback?.note ?? BlockCopySlice.Fallback.defaultNote
+            AccessibilityNotification.Announcement(note).post()
+            return
+        }
+        if let blockCopy {
+            blockCopy.copyMarkdown(slice, reduceMotion: reduceMotion)
+        } else {
+            Pasteboard.copy(payload.text)
+            AccessibilityNotification.Announcement(String(localized: "Copied Markdown")).post()
+        }
     }
 }
 

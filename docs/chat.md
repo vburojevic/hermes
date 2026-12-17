@@ -787,16 +787,53 @@ code with syntax colours, a language label and Copy, horizontal rules, and image
   pixel as SwiftUI rounds each block, so the words stay where they were (at most a pixel off). The
   word under the finger is selected, the handles carry the selection across the reply's paragraphs,
   lists, checklists and quotes and over its blocks, and the edit menu puts Reply first
-  (`docs/inbox.md` §4). A tap anywhere else clears the selection and puts the blocks back. Only the
-  words take the press: a long press on a code block, a table, an image or the margin opens the
-  message menu (§4) as before, and a drag to the left on the words still replies. Links open through
-  the chat's gate only, with no system preview or menu. VoiceOver reads the blocks, as before. The
-  text view is built only on a long press because keeping one for every reply made the chat hitch
-  twice as often while scrolling, and SwiftUI's own text selection stays off because it made laying
-  out a chat a fifth heavier as it opened and scrolled. A streaming reply isn't selectable. The
-  reply's menu (long press, or …) still has **Select Text**, a sheet with the reply's words to
-  select any part of and copy (Copy, or Copy All). The person's bubbles aren't selectable; their
-  long press opens the message menu (§4).
+  (`docs/inbox.md` §4), adds Copy Markdown when a selection spans a whole quote or list item, and
+  shows the disabled partial-block note when a selection covers only part of one. A tap anywhere
+  else clears the selection and puts the blocks back. Only the words take the press: a long press on
+  a code block, a table, an image or the margin opens the message menu (§4) as before, and a drag to
+  the left on the words still replies. Links open through the chat's gate only, with no system
+  preview or menu. VoiceOver reads the blocks, as before. The text view is built only on a long
+  press because keeping one for every reply made the chat hitch twice as often while scrolling, and
+  SwiftUI's own text selection stays off because it made laying out a chat a fifth heavier as it
+  opened and scrolled. A streaming reply isn't selectable and shows no block copy menu until it
+  settles. The reply's menu (long press, or …) still has **Select Text**, a sheet with the reply's
+  words to select any part of and copy (Copy, or Copy All). The person's bubbles aren't selectable;
+  their long press opens the message menu (§4).
+- **Block-scoped quote and list copy** (`liftedQuoteBlock`, `liftedListItemBlock`, `blockCopyMenu`,
+  `blockCopyMenuPartialFallback`, `copyReceiptQuiet`): a settled quote block or single list item
+  (bullet, numbered or task, nested items included) can be copied on its own as clean readable plain
+  text (**Copy Text**) or as its exact raw Markdown (**Copy Markdown**, `BlockCopySlice` in
+  `HermesMarkdown`). Copy Markdown is offered only when the exact raw Markdown slice is authorized
+  and round-trips to the matching block AST (keeping original source markers on ordered items);
+  partial selections, blocks without raw source, and blocks that depend on external link reference
+  definitions or preprocessed math/nesting transforms omit Copy Markdown, keep plain Copy / Copy
+  Text clean, and note "Markdown unavailable for partial block." Streaming replies do not open a
+  block copy menu (`BlockCopySlice` also rejects Markdown while `isStreaming` is true). Code blocks
+  and tables keep their own horizontal scrolling and Copy controls untouched.
+  - On iPhone and iPad, a long press held on a quote or list item's text, marker, quote bar or
+    checkbox (including list items starting with a quote or heading) dims the reading column
+    (`scrim`, leaving the iPad sidebar untouched) and lifts that single block forward on a 16 pt
+    opaque, non-interactive card (scrollable when tall, with links inert so nothing bypasses the
+    chat's `openURL` gate) with a two-action Liquid Glass menu directly beneath; pressing in the
+    trailing empty margin beside a short line, or on embedded code, tables or cards, keeps the
+    message menu. Holding and dragging on a quote or list item transitions directly into native
+    in-place word selection so quote-only and list-only replies stay selectable for **Reply** and
+    partial **Copy**. VoiceOver exposes named **Copy Text** on every settled quote and list item,
+    and **Copy Markdown** only when that block's exact Markdown slice is authorized.
+  - On the Mac, secondary-clicking a quote or list item's text, marker, quote bar or checkbox
+    (including list items starting with a quote or heading) outside a selection, or focusing it from
+    the keyboard (Tab or arrow keys inside the reply, marked with a 2 pt `focus-ring`), opens the
+    native context menu (**Copy Text** `⌘C`, **Copy Markdown** `⇧⌘C` when authorized, and **Reply to
+    Quote** / **Reply to Item** `⇧⌘R` when quotable); right-clicking the trailing empty margin
+    beside a short line, or on embedded code, tables or cards, keeps the reply menu. Native
+    character selection (with **Copy Markdown** for full-block selections and the disabled
+    partial-block note for partial selections inside quotes or lists), Reply beside selected words,
+    and the reply menu outside quotes and lists stay as before.
+  - Copying closes the overlay and shows a quiet checkmark pill (**Copied Markdown** or **Copied
+    text**) in a reserved overlay slot (above the composer on iPhone and iPad, under the toolbar on
+    the Mac) so zero lines of transcript reflow: 0.24 s gentle fade in, a full 1.8 s hold at full
+    opacity, and 0.24 s fade out; under Reduce Motion it swaps immediately with no motion, holds
+    for 1.8 s, and posts a VoiceOver announcement.
 - **The person's own messages** are plain text, as in Hermes Desktop (§2a). A routine's, a
   webhook's or an automation's delivery is Markdown like a reply.
 - **Resizing** a window or sliding a panel lays a finished reply out again at most ten times a
