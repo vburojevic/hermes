@@ -55,6 +55,35 @@ def read_status_line(sock, limit=1024):
         data.extend(chunk)
 
 
+def read_http_headers(sock, limit=8192):
+    """Reads an HTTP response header block through CRLFCRLF within `limit` bytes."""
+    if limit < 4:
+        raise ValueError("limit must be at least 4 bytes")
+    data = bytearray()
+    while not data.endswith(b"\r\n\r\n"):
+        if len(data) >= limit:
+            raise ValueError(f"HTTP response headers exceeded {limit} bytes")
+        # Read one byte at a time so post-upgrade payload bytes remain unread on the socket.
+        chunk = sock.recv(1)
+        if not chunk:
+            raise EOFError(f"socket closed before HTTP headers completed: {bytes(data)!r}")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def read_exact(sock, count):
+    """Reads exactly `count` bytes from a socket, failing immediately on premature EOF."""
+    if count < 0:
+        raise ValueError("count must be non-negative")
+    data = bytearray()
+    while len(data) < count:
+        chunk = sock.recv(count - len(data))
+        if not chunk:
+            raise EOFError(f"socket closed after {len(data)} of {count} bytes: {bytes(data)!r}")
+        data.extend(chunk)
+    return bytes(data)
+
+
 class Upstream(http.server.BaseHTTPRequestHandler):
     """Stands in for Hermes: echoes what reached it, streams events, takes uploads, serves files and
     upgrades sockets that echo."""
@@ -245,19 +274,14 @@ class AccessGatewayTests(GatewayTestCase):
         self.assertEqual(body, bytes(range(256)) * 400)
 
     def test_upgrades_a_socket_and_passes_its_bytes(self):
-        sock = socket.create_connection(("127.0.0.1", self.port), timeout=10)
-        sock.sendall(("GET /socket HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                      f"CF-Access-Client-Id: {CLIENT_ID}\r\nCF-Access-Client-Secret: {CLIENT_SECRET}\r\n\r\n").encode())
-        head = b""
-        while b"\r\n\r\n" not in head:
-            head += sock.recv(1)
-        self.assertIn(b" 101 ", head)
-        sock.sendall(b"ping")
-        echoed = b""
-        while len(echoed) < 4:
-            echoed += sock.recv(4)
-        self.assertEqual(echoed, b"ping")
-        sock.close()
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+            sock.sendall(("GET /socket HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                          f"CF-Access-Client-Id: {CLIENT_ID}\r\nCF-Access-Client-Secret: {CLIENT_SECRET}\r\n\r\n").encode())
+            head = read_http_headers(sock)
+            self.assertIn(b" 101 ", head.split(b"\r\n", 1)[0])
+            sock.sendall(b"ping")
+            echoed = read_exact(sock, 4)
+            self.assertEqual(echoed, b"ping")
 
     def test_refuses_a_socket_without_the_token(self):
         with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
@@ -527,41 +551,44 @@ class HeadersOnlyTests(GatewayTestCase):
             self.assertIn("text/html", response.getheader("Content-Type"))
 
 
+class ChunkedSocket:
+    """In-memory socket stand-in that yields fixed chunks and then EOF."""
+
+    def __init__(self, chunks):
+        self.chunks = list(chunks)
+        self.bytes_read = 0
+
+    def recv(self, size):
+        assert size > 0
+        if not self.chunks:
+            return b""
+        head = self.chunks[0]
+        if len(head) <= size:
+            self.chunks.pop(0)
+            self.bytes_read += len(head)
+            return head
+        self.chunks[0] = head[size:]
+        self.bytes_read += size
+        return head[:size]
+
+
 class ReadStatusLineTests(unittest.TestCase):
     """Bounded status-line reads handle short TCP chunks, EOF and oversized lines."""
 
-    class ChunkedSocket:
-        def __init__(self, chunks):
-            self.chunks = list(chunks)
-            self.bytes_read = 0
-
-        def recv(self, size):
-            assert size > 0
-            if not self.chunks:
-                return b""
-            head = self.chunks[0]
-            if len(head) <= size:
-                self.chunks.pop(0)
-                self.bytes_read += len(head)
-                return head
-            self.chunks[0] = head[size:]
-            self.bytes_read += size
-            return head[:size]
-
     def test_reads_status_line_across_one_byte_and_split_chunks(self):
         raw = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
-        one_byte = self.ChunkedSocket([bytes([b]) for b in raw])
+        one_byte = ChunkedSocket([bytes([b]) for b in raw])
         self.assertEqual(read_status_line(one_byte), b"HTTP/1.1 403 Forbidden")
         self.assertEqual(one_byte.bytes_read, len(b"HTTP/1.1 403 Forbidden\r\n"))
 
-        split = self.ChunkedSocket([b"HTTP/1.1 ", b"4", b"00", b" Bad Request\r", b"\nConnection: close\r\n\r\n"])
+        split = ChunkedSocket([b"HTTP/1.1 ", b"4", b"00", b" Bad Request\r", b"\nConnection: close\r\n\r\n"])
         self.assertEqual(read_status_line(split), b"HTTP/1.1 400 Bad Request")
 
     def test_raises_eof_when_socket_closes_before_crlf(self):
         for chunks in ([], [b"HTTP/1.1 403"], [b"HTTP/1.1 403 Forbidden\r"], [b"HTTP/1.1 403\n"]):
             with self.subTest(chunks=chunks):
                 with self.assertRaises(EOFError):
-                    read_status_line(self.ChunkedSocket(chunks))
+                    read_status_line(ChunkedSocket(chunks))
 
         left, right = socket.socketpair()
         with left:
@@ -572,26 +599,126 @@ class ReadStatusLineTests(unittest.TestCase):
 
     def test_enforces_size_limit_including_crlf(self):
         exact = b"HTTP/1.1 200 OK\r\n"
-        self.assertEqual(read_status_line(self.ChunkedSocket([exact]), limit=len(exact)), b"HTTP/1.1 200 OK")
+        self.assertEqual(read_status_line(ChunkedSocket([exact]), limit=len(exact)), b"HTTP/1.1 200 OK")
 
-        too_long = self.ChunkedSocket([exact])
+        too_long = ChunkedSocket([exact])
         with self.assertRaises(ValueError):
             read_status_line(too_long, limit=len(exact) - 1)
         self.assertEqual(too_long.bytes_read, len(exact) - 1)
 
-        unterminated = self.ChunkedSocket([b"A" * 512])
+        unterminated = ChunkedSocket([b"A" * 512])
         with self.assertRaises(ValueError):
             read_status_line(unterminated, limit=32)
         self.assertEqual(unterminated.bytes_read, 32)
 
         with self.assertRaises(ValueError):
-            read_status_line(self.ChunkedSocket([exact]), limit=1)
+            read_status_line(ChunkedSocket([exact]), limit=1)
 
     def test_reads_status_line_from_real_socketpair(self):
         left, right = socket.socketpair()
         with left, right:
             right.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
             self.assertEqual(read_status_line(left), b"HTTP/1.1 400 Bad Request")
+
+
+class ReadUpgradeSocketTests(unittest.TestCase):
+    """Bounded upgrade-header and exact-byte reads fail cleanly on EOF and oversized headers."""
+
+    def test_reads_headers_across_split_chunks_without_consuming_body(self):
+        headers = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+        raw = headers + b"ping"
+
+        one_byte = ChunkedSocket([bytes([b]) for b in raw])
+        self.assertEqual(read_http_headers(one_byte), headers)
+        self.assertEqual(one_byte.bytes_read, len(headers))
+        self.assertEqual(read_exact(one_byte, 4), b"ping")
+
+        split = ChunkedSocket([
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r",
+            b"\nConnection: Upgrade\r",
+            b"\n\r",
+            b"\nping",
+        ])
+        self.assertEqual(read_http_headers(split), headers)
+        self.assertEqual(read_exact(split, 4), b"ping")
+
+        left, right = socket.socketpair()
+        with left, right:
+            left.settimeout(5)
+            right.sendall(raw)
+            self.assertEqual(read_http_headers(left), headers)
+            self.assertEqual(read_exact(left, 4), b"ping")
+
+    def test_raises_eof_when_peer_closes_mid_header(self):
+        cases = (
+            [],
+            [b"HTTP/1.1 101"],
+            [b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: web"],
+            [b"HTTP/1.1 101 Switching Protocols\r\n\r"],
+            [b"HTTP/1.1 101 Switching Protocols\r\n\n"],
+        )
+        for chunks in cases:
+            with self.subTest(chunks=chunks):
+                with self.assertRaises(EOFError):
+                    read_http_headers(ChunkedSocket(chunks))
+
+        left, right = socket.socketpair()
+        with left:
+            left.settimeout(5)
+            with right:
+                right.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: web")
+            with self.assertRaises(EOFError):
+                read_http_headers(left)
+
+    def test_enforces_header_size_limit_including_terminator(self):
+        exact = b"HTTP/1.1 101 Switching Protocols\r\n\r\n"
+        self.assertEqual(read_http_headers(ChunkedSocket([exact]), limit=len(exact)), exact)
+
+        too_long = ChunkedSocket([exact])
+        with self.assertRaises(ValueError):
+            read_http_headers(too_long, limit=len(exact) - 1)
+        self.assertEqual(too_long.bytes_read, len(exact) - 1)
+
+        unterminated = ChunkedSocket([b"X-Pad: " + b"A" * 512])
+        with self.assertRaises(ValueError):
+            read_http_headers(unterminated, limit=64)
+        self.assertEqual(unterminated.bytes_read, 64)
+
+        left, right = socket.socketpair()
+        with left, right:
+            left.settimeout(5)
+            right.sendall(b"HTTP/1.1 101 Switching Protocols\r\nX-Pad: " + b"A" * 200 + b"\r\n\r\n")
+            with self.assertRaises(ValueError):
+                read_http_headers(left, limit=64)
+
+        with self.assertRaises(ValueError):
+            read_http_headers(ChunkedSocket([exact]), limit=3)
+
+    def test_reads_exact_bytes_and_raises_eof_mid_echo(self):
+        split = ChunkedSocket([b"p", b"in", b"g", b"extra"])
+        self.assertEqual(read_exact(split, 4), b"ping")
+        self.assertEqual(split.bytes_read, 4)
+
+        zero = ChunkedSocket([b"ping"])
+        self.assertEqual(read_exact(zero, 0), b"")
+        self.assertEqual(zero.bytes_read, 0)
+
+        with self.assertRaises(ValueError):
+            read_exact(ChunkedSocket([b"ping"]), -1)
+
+        for chunks in ([], [b"p"], [b"p", b"i"], [b"pin"]):
+            with self.subTest(chunks=chunks):
+                with self.assertRaises(EOFError):
+                    read_exact(ChunkedSocket(chunks), 4)
+
+        left, right = socket.socketpair()
+        with left:
+            left.settimeout(5)
+            with right:
+                right.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\npi")
+            self.assertEqual(read_http_headers(left), b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+            with self.assertRaises(EOFError):
+                read_exact(left, 4)
 
 
 if __name__ == "__main__":
