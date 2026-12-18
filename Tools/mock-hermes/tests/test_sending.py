@@ -153,6 +153,24 @@ class MockCase(unittest.TestCase):
 
 
 class Sending(MockCase):
+    def test_hidden_bot_chat_resumes_with_its_refreshed_profile_model(self):
+        ws, _, root = self.open_chat()
+        root_info = self.rpc(ws, "session.resume", {"session_id": root})["result"]["info"]
+        _, _, stored = self.open_chat(profile="researcher", title="Bot Chat", hidden=True)
+        params = {"session_id": stored, "profile": "researcher", "omit_messages": True}
+        before = self.rpc(ws, "session.resume", params)["result"]["info"]
+        self.assertNotEqual(before["provider"], root_info["provider"])
+        model = {"model": "gemini-2.5-flash", "provider": "google"}
+        configured = self.rpc(ws, "profiles.configure", {"name": "researcher", **model})["result"]
+        self.assertTrue(configured["applied"]["model"])
+        self.addCleanup(self.rpc, ws, "profiles.configure",
+                        {"name": "researcher", "model": before["model"], "provider": before["provider"]})
+        after = self.rpc(ws, "session.resume", params)["result"]["info"]
+        for key, value in model.items():
+            self.assertEqual(after[key], value)
+        self.assertEqual(self.rpc(ws, "session.resume", {"session_id": root})["result"]["info"]["model"],
+                         root_info["model"])
+
     # ------------------------------------------------------------ prompt.submit's answers
 
     def test_an_idle_chat_streams_and_a_typed_stop_phrase_starts_nothing(self):

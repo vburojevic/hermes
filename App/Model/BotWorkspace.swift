@@ -298,7 +298,7 @@ final class BotWorkspace: Identifiable {
     /// A row picked in the sidebar: the row that is already selected shows its screen again.
     func pick(_ item: SidebarItem?) {
         if detailPass.pick(item, current: selection) { selection = item }
-        navigation.show()
+        navigation.showPickedItem()
     }
 
     /// "Message <Bot>" from the Home Screen (`docs/bots-groups-skills.md` §1.1): the Bot's chat,
@@ -1139,12 +1139,28 @@ final class BotWorkspace: Identifiable {
     /// tree, which reaches further back).
     /// - Parameter projectID: the project home it was opened from, so Back returns to it.
     func open(_ session: HermesSession, fromProject projectID: String? = nil) {
+        if openCanonicalBotChat(session.id, lineageRoot: session.lineageRootID, fromProject: projectID) != nil { return }
         list(session)
         if let projectID {
             select(.session(session.stableID), fromProject: projectID)
         } else {
             selection = .session(session.stableID)
         }
+    }
+
+    @discardableResult
+    func openCanonicalBotChat(_ id: String, lineageRoot: String? = nil,
+                              fromProject projectID: String? = nil) -> ConversationModel? {
+        guard let roster, let profile = roster.profiles.first(where: {
+            $0.canonicalSession?.matches(sessionID: id, lineageRoot: lineageRoot) == true
+        })?.name else { return nil }
+        if let projectID {
+            select(.bot(profile), fromProject: projectID)
+        } else {
+            sidebarMode = .bots
+            pick(.bot(profile))
+        }
+        return roster.conversation(for: profile)
     }
 
     /// Puts a chat opened from elsewhere in the list, in its place by time, unless it's there.
@@ -1167,6 +1183,10 @@ final class BotWorkspace: Identifiable {
             roster.conversation(for: botName).searchFocus = focus
             return
         }
+        if let conversation = openCanonicalBotChat(result.sessionID, lineageRoot: result.lineageRoot) {
+            conversation.searchFocus = focus
+            return
+        }
         sidebarMode = .chats
         let known = allSessions.first { $0.id == result.sessionID || (result.lineageRoot != nil && $0.stableID == result.lineageRoot) }
         var session = known ?? HermesSession(id: result.sessionID)
@@ -1187,9 +1207,8 @@ final class BotWorkspace: Identifiable {
     /// Checkpoints… from a chat's menu: opens the chat with its checkpoints on top.
     func showCheckpoints(for session: HermesSession) {
         open(session)
-        let conversation = conversation(forKey: session.stableID)
-        conversation.loadIfNeeded()
-        conversation.checkpoints.showTimeline()
+        currentConversation.loadIfNeeded()
+        currentConversation.checkpoints.showTimeline()
     }
 
     /// The composer at the bottom of a project home: its next chat in that project.

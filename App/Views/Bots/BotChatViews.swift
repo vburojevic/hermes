@@ -58,7 +58,9 @@ struct BotChatTitle: View {
         // Another chat says which chat it is, unless the turn waits for the person.
         if let otherChat, status == .handle { return otherChat.title }
         return switch status {
-        case .handle: "@\(bot?.mentionTag ?? botName)"
+        case .handle:
+            if let model = bot?.model, !model.isEmpty { ModelNames.display(model) }
+            else { "@\(bot?.mentionTag ?? botName)" }
         case .activeNow: String(localized: "Active now")
         case .background: String(localized: "Working in the background")
         case .needsYou(let need): ActivityLine.waiting(need).text

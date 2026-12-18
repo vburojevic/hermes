@@ -174,6 +174,34 @@ struct CompactNavigationTests {
         #expect(DetailRoute(selection: .project("p1"), mode: .chats, hasBotMode: true).backSelection == nil)
     }
 
+    @Test func aCanonicalBotChatOpenedFromAProjectGoesBackToIt() {
+        let bot = SidebarItem.bot("researcher")
+        var navigation = CompactNavigation()
+        navigation.selectionChanged(to: .project("p1"), keepsPlace: false)
+        navigation.selectionChanged(to: bot, keepsPlace: false, fromProject: "p1")
+        #expect(navigation.parentProject == "p1")
+        let route = DetailRoute(selection: bot, mode: .bots, hasBotMode: true, parentProject: navigation.parentProject)
+        #expect(route == .projectChat("p1"))
+        #expect(route.backSelection == .project("p1"))
+        navigation.selectionChanged(to: bot, keepsPlace: false)
+        #expect(navigation.parentProject == nil)
+    }
+
+    @Test func pickingTheSameBotChatFromTheSidebarLeavesItsProject() {
+        let bot = SidebarItem.bot("researcher")
+        var navigation = CompactNavigation()
+        var detail = DetailPass()
+        navigation.selectionChanged(to: bot, keepsPlace: false, fromProject: "p1")
+        let changesSelection = detail.pick(bot, current: bot)
+        #expect(!changesSelection)
+        if changesSelection { navigation.selectionChanged(to: bot, keepsPlace: false) }
+        navigation.showPickedItem()
+        let route = DetailRoute(selection: bot, mode: .bots, hasBotMode: true, parentProject: navigation.parentProject)
+        #expect(navigation.parentProject == nil)
+        #expect(route == .chat)
+        #expect(route.backSelection == nil)
+    }
+
     @Test func backToAProjectsHomeKeepsTheHomeOnShow() {
         var navigation = CompactNavigation()
         navigation.selectionChanged(to: .project("p1"), keepsPlace: false)
@@ -272,7 +300,7 @@ struct CompactNavigationTests {
         #expect(DetailRoute(selection: .session("s1"), mode: .chats, hasBotMode: true) == .chat)
         // Bots mode with nothing picked stays on the Bots' home.
         #expect(DetailRoute(selection: nil, mode: .bots, hasBotMode: true, parentProject: "p1") == .botsHome)
-        #expect(DetailRoute(selection: .bot("ada"), mode: .bots, hasBotMode: true, parentProject: "p1") == .chat)
+        #expect(DetailRoute(selection: .bot("ada"), mode: .bots, hasBotMode: true) == .chat)
         #expect(DetailRoute(selection: .board("p1"), mode: .chats, hasBotMode: true).backSelection == .project("p1"))
     }
 

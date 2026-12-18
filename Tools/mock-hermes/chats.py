@@ -224,6 +224,15 @@ def switch_model(sid, value):
     with B["LOCK"]:
         runtime = B["RUNTIME"].get(sid)
         stored = runtime and runtime["stored"]
+        if stored and model and runtime.get("kind") != "chat":
+            session = B["STORED"][B["ensure_row"](sid)]
+            session["model"] = model
+            if provider:
+                session["provider"] = provider
+            info = B["profile_session_model"](session)
+            print(f"[mock-hermes] {stored} model set to {info['model']} via {info['provider']}", flush=True)
+            emit(sid, "session.info", {**info, "running": runtime["running"]})
+            return
     if not stored or not model:
         return
     with G.LOCK:

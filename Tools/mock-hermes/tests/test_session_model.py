@@ -12,6 +12,25 @@ from test_sending import TOKEN, MockCase
 
 
 class SessionModel(MockCase):
+    def test_a_pick_in_a_profile_chat_survives_the_next_turn_and_resume(self):
+        ws, _, stored = self.open_chat(profile="researcher")
+        params = {"session_id": stored, "profile": "researcher"}
+        resumed = self.rpc(ws, "session.resume", params)["result"]
+        sid = resumed["session_id"]
+        selection = {"model": "openai/gpt-5", "provider": "openrouter"}
+        self.assertNotEqual(resumed["info"]["provider"], selection["provider"])
+        self.rpc(ws, "config.set", {"session_id": sid, "key": "model",
+                                   "value": "openai/gpt-5 --provider openrouter"})
+        self.until_event(ws, "session.info", where=lambda p: p.get("model") == selection["model"])
+        self.assertEqual(self.submit(ws, sid, "short hello")["result"]["status"], "streaming")
+        self.until_event(ws, "message.complete")
+        info = self.until_event(ws, "session.info", where=lambda p: p.get("running") is False
+                                and p.get("model") == selection["model"])
+        resumed = self.rpc(ws, "session.resume", params)["result"]["info"]
+        for key, value in selection.items():
+            self.assertEqual(info[key], value)
+            self.assertEqual(resumed[key], value)
+
     def second_client(self, stored):
         """Another device opening the same chat: its socket and what `session.resume` answered."""
         ws = Socket(self.port, f"/api/ws?token={TOKEN}")

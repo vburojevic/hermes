@@ -120,8 +120,9 @@ Not built yet:
 
 The chat's title is the model picker (`modelPicker`): the chosen model, else the model the chat's
 row reports, else the gateway default, else the gateway's name. iPhone and iPad show a sheet with
-search, the Mac a compact popover (`macModelPicker`). Bot Chats have no picker; a Bot's model is
-part of its profile (`docs/bots-groups-skills.md`).
+search, the Mac a compact popover (`macModelPicker`). A canonical Bot Chat opened by its session
+id opens under its Bot instead. Bot Chats have no picker; the title's subtitle shows the Bot
+profile's model when there is no activity status to show (`docs/bots-groups-skills.md`).
 
 | Action | Call | Notes |
 |---|---|---|
