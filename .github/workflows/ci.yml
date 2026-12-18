@@ -70,6 +70,7 @@ jobs:
               - '.github/workflows/ci.yml'
             scripts:
               - 'Scripts/**'
+              - '.github/scripts/**'
               - '.github/workflows/ci.yml'
             plugins:
               - 'Tools/hermes-app-push/**'
