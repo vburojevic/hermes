@@ -175,11 +175,12 @@ final class FrameMonitor: NSObject {
     }
 
     /// Marks the start of a user send (`send.input`) with an anonymous signpost interval.
-    func beginSendTiming() {
+    func beginSendTiming(generation: UInt64? = nil) {
         endSendSignpostInterval()
+        activeSendSignpostID = nil
         let now = CACurrentMediaTime()
         if start == 0 { start = Self.processStart() }
-        stats.beginSend(at: now)
+        stats.beginSend(at: now, generation: generation)
         let id = Self.signposter.makeSignpostID()
         activeSendSignpostID = id
         activeSendInterval = Self.signposter.beginInterval("SendLifecycle", id: id)
@@ -189,16 +190,27 @@ final class FrameMonitor: NSObject {
         }
     }
 
+    /// Cancels an in-progress send when its generation matches `generation`, closing its
+    /// `SendLifecycle` signpost interval without emitting a false milestone or clearing
+    /// accumulated frame pacing or latency samples. Stale generations are ignored.
+    @discardableResult
+    func cancelSend(generation: UInt64) -> Bool {
+        guard stats.cancelSend(generation: generation) else { return false }
+        endSendSignpostInterval()
+        activeSendSignpostID = nil
+        return true
+    }
+
     /// Records an anonymous send milestone relative to `beginSendTiming()` and emits a static
     /// signpost event. Never accepts or logs user text, prompts, or chat titles.
     @discardableResult
-    func recordSendPhase(_ phase: FramePacingStats.SendPhase) -> TimeInterval? {
+    func recordSendPhase(_ phase: FramePacingStats.SendPhase, generation: UInt64? = nil) -> TimeInterval? {
         if phase == .input {
-            beginSendTiming()
+            beginSendTiming(generation: generation)
             return 0
         }
         let now = CACurrentMediaTime()
-        guard let elapsed = stats.recordSendPhase(phase, at: now) else { return nil }
+        guard let elapsed = stats.recordSendPhase(phase, at: now, generation: generation) else { return nil }
         let id = activeSendSignpostID ?? .exclusive
         emitSendPhaseSignpost(phase, elapsedMs: elapsed * 1000, id: id)
         if phase == .settled || phase == .userTakeover {

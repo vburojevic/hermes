@@ -170,7 +170,12 @@ public struct FramePacingStats: Equatable, Sendable {
 
     private var sendSamples: [SendPhase: [TimeInterval]] = [:]
     private var activeSendStart: TimeInterval?
+    /// Generation identifier of the currently active send, when started with one.
+    public private(set) var activeSendGeneration: UInt64?
     private var activeSendRecordedPhases: Set<SendPhase> = []
+
+    /// True while a send is in progress (started via `beginSend` and not cancelled or reset).
+    public var hasActiveSend: Bool { activeSendStart != nil }
 
     public init(
         hitchTolerance: TimeInterval = FramePacingStats.defaultHitchTolerance,
@@ -481,24 +486,43 @@ public struct FramePacingStats: Equatable, Sendable {
     }
 
     /// Starts timing a new send at `timestamp` (`send.input`), replacing any prior active send.
-    public mutating func beginSend(at timestamp: TimeInterval) {
+    public mutating func beginSend(at timestamp: TimeInterval, generation: UInt64? = nil) {
         guard timestamp.isFinite else { return }
         activeSendStart = timestamp
+        activeSendGeneration = generation
         activeSendRecordedPhases = [.input]
+    }
+
+    /// Cancels the in-progress send when its generation matches `generation`, clearing active send
+    /// tracking without recording any milestone or clearing accumulated frame pacing or latency
+    /// samples. Stale or unmatched generations are ignored and return `false`.
+    @discardableResult
+    public mutating func cancelSend(generation: UInt64) -> Bool {
+        guard activeSendStart != nil, activeSendGeneration == generation else { return false }
+        activeSendStart = nil
+        activeSendGeneration = nil
+        activeSendRecordedPhases.removeAll()
+        return true
     }
 
     /// Records the first arrival of `phase` for the active send and returns its elapsed time since
     /// `send.input`. Calling with `.input` starts a new send and returns `0`. Subsequent arrivals
     /// of the same phase within one send return `nil` so streaming redraws do not duplicate samples.
+    /// When `generation` is provided for a non-`.input` phase, it must match `activeSendGeneration`.
     @discardableResult
-    public mutating func recordSendPhase(_ phase: SendPhase, at timestamp: TimeInterval) -> TimeInterval? {
+    public mutating func recordSendPhase(
+        _ phase: SendPhase,
+        at timestamp: TimeInterval,
+        generation: UInt64? = nil
+    ) -> TimeInterval? {
         guard timestamp.isFinite else { return nil }
         if phase == .input {
-            beginSend(at: timestamp)
+            beginSend(at: timestamp, generation: generation)
             return 0
         }
         guard let start = activeSendStart,
               timestamp >= start,
+              generation == nil || activeSendGeneration == generation,
               !activeSendRecordedPhases.contains(phase) else { return nil }
         let elapsed = timestamp - start
         activeSendRecordedPhases.insert(phase)
@@ -560,6 +584,7 @@ public struct FramePacingStats: Equatable, Sendable {
     public mutating func resetLatencies() {
         sendSamples.removeAll()
         activeSendStart = nil
+        activeSendGeneration = nil
         activeSendRecordedPhases.removeAll()
     }
 
