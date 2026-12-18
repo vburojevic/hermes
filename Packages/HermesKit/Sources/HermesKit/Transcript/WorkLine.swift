@@ -89,6 +89,84 @@ public enum WorkLine {
         // "Searched X" keeps its capital: only the verb is lowered.
         text.prefix(1).lowercased() + text.dropFirst()
     }
+
+    /// Fixed-width tabular duration styles for turn headers, helper rows and collapsed summaries
+    /// (`docs/chat.md` §4a, `blocks/polish-continuity.elyx`).
+    public enum DurationStyle: Sendable, Hashable {
+        /// Compact collapsed summary: "8s", "42s", "1m 05s", "2h 05m".
+        case compact
+        /// Live ticking header with zero-padded seconds under a minute: "08s", "42s", "1m 05s".
+        case livePadded
+        /// Running helper or step clock: "0:09", "0:18", "1:05", "1:02:03".
+        case clock
+    }
+
+    /// Formats `seconds` with ASCII digits suited to tabular-figure display so ticking durations
+    /// never jitter horizontally. Out-of-range finite values clamp safely without trapping.
+    public static func tabularDuration(_ seconds: TimeInterval, style: DurationStyle = .compact) -> String {
+        let total = clampedWholeSeconds(seconds)
+        switch style {
+        case .clock:
+            let hours = total / 3600
+            let minutes = (total % 3600) / 60
+            let secs = total % 60
+            if hours > 0 {
+                return "\(hours):\(twoDigits(minutes)):\(twoDigits(secs))"
+            }
+            return "\(minutes):\(twoDigits(secs))"
+        case .compact, .livePadded:
+            if total < 60 {
+                return style == .livePadded ? "\(twoDigits(total))s" : "\(total)s"
+            }
+            if total < 3600 {
+                let minutes = total / 60
+                let secs = total % 60
+                return "\(minutes)m \(twoDigits(secs))s"
+            }
+            let hours = total / 3600
+            let minutes = (total % 3600) / 60
+            return "\(hours)h \(twoDigits(minutes))m"
+        }
+    }
+
+    private static func clampedWholeSeconds(_ seconds: TimeInterval) -> Int {
+        guard seconds.isFinite, seconds > 0 else { return 0 }
+        let rounded = seconds.rounded()
+        guard rounded.isFinite, rounded > 0 else { return 0 }
+        return Int(exactly: rounded) ?? Int.max
+    }
+
+    /// Compact single-line count for finished helpers and routine steps ("3 helpers done · 5 steps · 42s").
+    public static func collapsedSummary(
+        finishedHelpers: Int = 0,
+        runningHelpers: Int = 0,
+        routineSteps: Int = 0,
+        duration: TimeInterval? = nil
+    ) -> String? {
+        var parts: [String] = []
+        if runningHelpers > 0 {
+            if finishedHelpers > 0 {
+                parts.append(String(localized: "\(runningHelpers) running"))
+                parts.append(finishedHelpers == 1 ? String(localized: "1 helper done") : String(localized: "\(finishedHelpers) helpers done"))
+            } else {
+                parts.append(runningHelpers == 1 ? String(localized: "1 helper running") : String(localized: "\(runningHelpers) helpers running"))
+            }
+        } else if finishedHelpers > 0 {
+            parts.append(finishedHelpers == 1 ? String(localized: "1 helper done") : String(localized: "\(finishedHelpers) helpers done"))
+        }
+        if routineSteps > 0 {
+            parts.append(routineSteps == 1 ? String(localized: "1 step") : String(localized: "\(routineSteps) steps"))
+        }
+        guard !parts.isEmpty else { return nil }
+        if let duration, duration.isFinite {
+            parts.append(tabularDuration(duration, style: .compact))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private static func twoDigits(_ value: Int) -> String {
+        value < 10 ? "0\(value)" : "\(value)"
+    }
 }
 
 extension ToolDescriptor {

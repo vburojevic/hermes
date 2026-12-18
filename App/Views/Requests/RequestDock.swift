@@ -10,43 +10,102 @@ struct NeedsYouDock: View {
     let conversation: ConversationModel
     let onExpand: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let items = conversation.waitingItems
         if let shown = WaitingItem.shown(items, selected: conversation.shownWaitingID) {
-            VStack(alignment: .leading, spacing: 9) {
+            let resolvedDecision = OutcomeWorkSummary.resolve(
+                turn: AssistantTurn(id: "dock", state: .waitingForApproval),
+                waitingItems: items,
+                selectedWaitingID: conversation.shownWaitingID,
+                inlineFit: isLarge ? .compactOnly : .untruncatedPresentation(maxCharacters: 44, maxLines: 1)
+            ).decision
+            let inlineApproval: ApprovalRequest? = {
+                guard case .approval(let approval) = shown.item,
+                      !isLarge,
+                      RequestDock.answersHere(approval),
+                      resolvedDecision?.allowsInlineApproval == true
+                else { return nil }
+                return approval
+            }()
+            let compactReviewApproval: ApprovalRequest? = {
+                guard case .approval(let approval) = shown.item, inlineApproval == nil else { return nil }
+                return approval
+            }()
+            VStack(alignment: .leading, spacing: isLarge ? 6 : 9) {
                 header(shown.item, index: shown.index, count: items.count)
-                HStack(spacing: 10) {
-                    Button(action: onExpand) {
-                        Text(subject(shown.item))
-                            .font(isCommand(shown.item) ? .footnote.monospaced() : .footnote)
-                            .foregroundStyle(Theme.primaryText)
-                            // Never cut in the middle: it wraps, and the rest is in the card.
-                            .lineLimit(showsWhole(shown.item) ? nil : (isLarge ? 2 : RequestDock.questionLines))
-                            .truncationMode(.tail)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+                if isLarge {
+                    VStack(alignment: .leading, spacing: 6) {
+                        subjectButton(shown.item, showsWhole: inlineApproval != nil)
+                        if let approval = compactReviewApproval {
+                            compactReviewButton(approval)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Shows the full card")
-                    // Deny and Allow beside the command they answer.
-                    if case .approval(let approval) = shown.item, RequestDock.answersHere(approval) {
-                        decision(approval)
+                } else {
+                    HStack(spacing: 10) {
+                        subjectButton(shown.item, showsWhole: inlineApproval != nil)
+                        // Deny and Allow only when the whole decoded command fits without truncation;
+                        // otherwise a compact Review action opens the full card (`outcomeCompactReviewCard`).
+                        if let approval = inlineApproval {
+                            decision(approval)
+                        } else if let approval = compactReviewApproval {
+                            compactReviewButton(approval)
+                        }
                     }
                 }
-                answers(shown.item)
+                answers(shown.item, inlineAllowed: inlineApproval != nil, decision: resolvedDecision)
             }
             .id(shown.item.id)
-            .padding(12)
+            .padding(isLarge ? 10 : 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .glassEffect(.regular, in: .rect(cornerRadius: 22))
-            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: shown.item.id)
+            .motionContract(.replace, value: shown.item.id)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("needsYouDock")
         }
+    }
+
+    private func subjectButton(_ item: WaitingItem, showsWhole: Bool) -> some View {
+        Button(action: onExpand) {
+            Text(subject(item))
+                .font(isCommand(item) ? .footnote.monospaced() : .footnote)
+                .foregroundStyle(Theme.primaryText)
+                // Never cut in the middle: it wraps, and the rest is in the card.
+                .lineLimit(showsWhole ? nil : (isLarge ? 1 : RequestDock.questionLines))
+                .truncationMode(.tail)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Shows the full card")
+    }
+
+    /// Compact `Review` fallback (`outcomeCompactReviewCard`): never places Allow beside an
+    /// abbreviated, flagged, or accessibility-scaled command.
+    private func compactReviewButton(_ approval: ApprovalRequest) -> some View {
+        Button(action: onExpand) {
+            Text("Review")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.inkForeground)
+                .padding(.horizontal, 14)
+                .frame(maxWidth: isLarge ? .infinity : nil, minHeight: isLarge ? 44 : 32)
+                .background(Theme.ink, in: Capsule())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityHint(compactReviewHint(for: approval))
+        .accessibilityIdentifier("needsYouDockReview")
+    }
+
+    private func compactReviewHint(for approval: ApprovalRequest) -> String {
+        if approval.smartDenied {
+            return String(localized: "Flagged by Hermes's safety check. Opens the full approval card to inspect before allowing.")
+        }
+        if approval.isMemorySave {
+            return String(localized: "Opens the full memory card to inspect before saving.")
+        }
+        return String(localized: "Opens the full approval card to inspect before allowing.")
     }
 
     // MARK: Parts
@@ -114,14 +173,21 @@ struct NeedsYouDock: View {
     }
 
     @ViewBuilder
-    private func answers(_ item: WaitingItem) -> some View {
+    private func answers(_ item: WaitingItem, inlineAllowed: Bool, decision: OutcomeWorkSummary.Decision?) -> some View {
         switch item {
-        case .approval(let approval) where RequestDock.answersHere(approval):
+        case .approval where inlineAllowed || isLarge:
+            // At accessibility sizes, keep the dock short enough to sit between the keyboard and
+            // the toolbar; the full explanation lives on the card and in Review's hint.
             EmptyView()
         case .approval(let approval):
-            Text(approval.smartDenied ? String(localized: "Flagged by Hermes's safety check. Open it to answer.") : String(localized: "Open it to read it whole and answer."))
+            Text(decision?.compactSubtitle ?? (approval.smartDenied
+                ? String(localized: "Flagged by Hermes's safety check. Open to inspect before allowing.")
+                : (approval.isMemorySave
+                    ? String(localized: "Open to inspect full memory before saving")
+                    : String(localized: "Open to inspect full command before allowing"))))
                 .font(.caption)
                 .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
         case .request(let request):
             // At the largest text sizes the picks are on the card, one tap away: the dock stays
             // short enough to sit between the keyboard and the toolbar.
@@ -205,9 +271,9 @@ struct NeedsYouDock: View {
     private func subject(_ item: WaitingItem) -> String {
         switch item {
         case .approval(let approval):
-            if approval.isMemorySave { return approval.memoryText }
-            if let fill = approval.paymentFill { return String(localized: "Fill your card on \(fill.site)?") }
-            return approval.summary
+            if approval.isMemorySave { return VisibleText.of(approval.memoryText) }
+            if let fill = approval.paymentFill { return String(localized: "Fill your card on \(VisibleText.of(fill.site))?") }
+            return VisibleText.of(approval.summary)
         case .request(let request):
             // A card of several questions: the step it's on, which the composer answers.
             if let steps = conversation.steps(for: request) { return steps.question.question }
@@ -223,12 +289,6 @@ struct NeedsYouDock: View {
 
     private func isCommand(_ item: WaitingItem) -> Bool {
         if case .approval(let approval) = item { return approval.command != nil && !approval.isMemorySave }
-        return false
-    }
-
-    /// A command with Allow beside it is shown whole, whatever the text size.
-    private func showsWhole(_ item: WaitingItem) -> Bool {
-        if case .approval(let approval) = item { return RequestDock.answersHere(approval) }
         return false
     }
 }
@@ -278,7 +338,7 @@ extension AnyTransition {
     static let risesFromComposer = AnyTransition.asymmetric(
         insertion: .modifier(active: RisesFromComposer(progress: 0), identity: RisesFromComposer(progress: 1)),
         removal: .modifier(active: RisesFromComposer(progress: 0), identity: RisesFromComposer(progress: 1))
-            .animation(.smooth(duration: 0.26))
+            .animation(Theme.snappy)
     )
 }
 
