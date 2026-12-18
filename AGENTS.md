@@ -257,12 +257,16 @@ These bind every agent that opens or updates a pull request on `vburojevic/herme
   [docs/development.md](docs/development.md#before-and-after-screenshots): on a simulator by UDID,
   on the Mac through `Scripts/run-mac-dev.sh`, so the Hermes Dev you or a person uses on that Mac
   keeps its data and settings. A short recording shows motion better than stills.
-- No pull request that changes the UI merges without real before and after screenshots, or a
-  screen recording, uploaded to its description (owner, 2026-12-15). The PR Screenshots check runs
-  on every pull request, from any branch or fork, and nothing skips it. Never merge a UI pull
-  request while that check fails or its screenshots aren't uploaded.
-- Tick `Non-visual change (no UI or layout changes)` only when nothing anyone can see changed, and
-  delete the table then. Never tick it to get past the check, or when anything visible changes.
+- No pull request that changes the UI or user-facing copy merges without real before and after
+  screenshots (or new-screen screenshots / a screen recording) uploaded and hosted on GitHub in its
+  description (owner, 2026-12-15; tightened 2026-12-18). The PR Screenshots check runs on every pull
+  request, from any branch or fork, and fails on `_Awaiting upload_` / pending placeholders, empty
+  Before or After table cells, missing media, or unjustified `Non-visual change` ticks. Never leave
+  a UI PR with placeholder cells when you can upload the screenshots through the GitHub web editor,
+  and never merge a UI PR until the owner has reviewed it and `PR Screenshots` passes.
+- Tick `Non-visual change (no UI or layout changes)` only when nothing anyone can see changed,
+  delete the table, and explain why in `Review notes` when UI paths are touched. Never tick it to
+  get past the check, or when anything visible changes.
 - Upload images and recordings to the pull request itself (drag them in, or attach them through
   the GitHub web editor), so GitHub hosts them. Never commit screenshots to git, and never paste a
   local path (`/Users/…`, a temp folder), a gateway address, a key, a real name or anything from a
