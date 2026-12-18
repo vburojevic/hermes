@@ -488,14 +488,22 @@ python3 Tools/mock-hermes/backend.py --port 19119 --password pw --webapp-gateway
 python3 Tools/mock-hermes/backend.py --port 19119 --auth-providers session-token
 python3 Tools/mock-hermes/backend.py --port 19119 --api-server-only
 python3 Tools/mock-hermes/backend.py --port 19119 --withhold-token unbuilt --token <t>
+python3 Tools/mock-hermes/backend.py --port 19119 --gateway-port 18642 --session-relay \
+  --withhold-token page --ws-reject-pre-accept --rendezvous-dir <dir>
 ```
 
-`--withhold-token page|unbuilt|stale` answers like a gateway's Webapp from Hermes 0.23 on:
-`/api/status` says no sign-in is needed, but the start page carries no session token (`page`),
-answers 404 "The Webapp is not built" (`unbuilt`) or 503 with Hermes's "is unavailable" page for a
-bundle `hermes update` couldn't rebuild (`stale`), so Automatic finds none and Bot Mode stops and asks for it
-(`docs/setup.md` §4.1). With `--token <t>`, Session token `<t>` in Edit Gateway still signs in;
-`-HERMES_BOOTSTRAP_BACKEND_TOKEN <t>` (Debug only) adds the gateway signed in that way.
+`--withhold-token page|unbuilt|stale` answers like a gateway's Webapp from Hermes 0.23 on, and like
+Hermes 1.0+ (`html_token=False` on `hermes dashboard` and `hermes serve`): `/api/status` says no
+sign-in is needed, while `GET /` carries no session token (`page`), answers 404 "The Webapp is not
+built" (`unbuilt`) or 503 with Hermes's "is unavailable" page for a bundle `hermes update` couldn't
+rebuild (`stale`). Without a local loopback rendezvous token, Automatic finds none and Bot Mode
+stops and asks for it (`docs/setup.md` §4.1). With `--token <t>`, Session token `<t>` in Edit
+Gateway still signs in; `-HERMES_BOOTSTRAP_BACKEND_TOKEN <t>` (Debug only) adds the gateway signed
+in that way. `--ws-reject-pre-accept` rejects unauthorized `/api/ws` upgrades with HTTP 403 before
+`101 Switching Protocols`, matching Hermes 1.0+'s pre-accept `ws.close(code=4401)`.
+`--rendezvous-dir <dir>` writes `host-serve.json` and mode-0600 `host-serve.token` in `<dir>` at
+startup and rewrites both whenever `POST /api/mock/rotate-token` rotates the token (see
+[Simulating Hermes 1.0 token rotation](#simulating-hermes-10-token-rotation)).
 
 `--auth-providers` sets the sign-ins `/api/status` lists, comma-separated: `session-token` alone
 gates the backend behind `--token` with no password (Edit Gateway offers only Session token),
@@ -610,12 +618,14 @@ of CPU every `gap` seconds (5–30 by default), when everything waiting goes out
 Hermes did at load 500 on 2026-10-19, and how the app tells busy from offline
 ([connecting-and-voice.md](connecting-and-voice.md) §8); `{"seconds": 0}` ends it.
 `POST /api/mock/rotate-token` on the backend mock changes the session token in place, as a
-`hermes serve` restart does: the start page carries the new one and the old one gets 401
-(`{"token": "..."}` picks it). `{"blips": n}` refuses the next n signed-in calls that carry the
-right token, a passing hiccup, and `{"refuse": true}` refuses every token from then on, a
-backend that never takes the sign-in (`false` lifts it). Once the route is used, the mock logs
-each start page read and each refused call by path, never the token, so a refusal's cost can be
-counted ([setup.md](setup.md) §4.1).
+`hermes serve` restart does: the start page carries the new one (and `--rendezvous-dir` rewrites
+`host-serve.json` and `host-serve.token`), while the old one gets 401 (`{"token": "..."}` picks a
+specific token; `"close": true` cuts open sockets so they reconnect at once). `{"blips": n}` refuses
+the next n signed-in calls that carry the right token without rotating it, a passing hiccup, and
+`{"refuse": true}` refuses every token from then on without rotating it, a backend that never takes
+the sign-in (`false` lifts it). Once the route is used, the mock logs each start page read and each
+refused call by path, never the token, so a refusal's cost can be counted ([setup.md](setup.md)
+§4.1; [Simulating Hermes 1.0 token rotation](#simulating-hermes-10-token-rotation)).
 `POST /api/mock/profile-gone {"profile": "researcher"}` on the backend mock takes a Bot off
 `profiles.list`, as `hermes profile delete` on the host would, and `"gone": false` puts it back:
 `BotQuickActionUITests` uses it for a Home Screen shortcut to a deleted Bot
@@ -1809,3 +1819,69 @@ homeassistant update that asks for more access in Hermes's words. `--plugin-cata
 404 for the feed; `POST /api/mock/plugin-hub {failing, feed}` makes installs fail or the feed vanish
 while it runs. `-HERMES_APPS_TOOLS plugins` opens the hub, `plugins:suggested` the Mac's pane.
 
+### Simulating Hermes 1.0 token rotation
+
+Hermes 1.0+ withholds `window.__HERMES_SESSION_TOKEN__` from `GET /` (`html_token=False`), rejects
+unauthorized `/api/ws` upgrades with HTTP 403 before `101 Switching Protocols` (pre-accept
+`ws.close(code=4401)`), and mints a fresh session token on each `hermes serve` or `hermes dashboard`
+restart ([setup.md](setup.md) §4.1). To exercise rotation and refusal locally without touching your
+own `~/.local/state/hermes/gateway-locks`, start the mock backend with a throwaway rendezvous
+folder:
+
+```sh
+locks="$(mktemp -d "${TMPDIR:-/tmp}/hermes-locks.XXXXXX")"
+python3 -I Tools/mock-hermes/backend.py --port 19119 --gateway-port 18642 \
+  --session-relay --withhold-token page --ws-reject-pre-accept \
+  --rendezvous-dir "$locks" --token tok-initial
+```
+
+`--rendezvous-dir "$locks"` writes `host-serve.json` (the mock's live PID, port and `"role":
+"serve"`) and mode-0600 `host-serve.token`, and rewrites both atomically whenever the token rotates.
+
+1. **macOS loopback Automatic recovery.** Launch Hermes Dev with `HERMES_GATEWAY_LOCK_DIR="$locks"`
+   and no `-HERMES_BOOTSTRAP_BACKEND_TOKEN`, so `LocalRendezvousToken` reads
+   `"$locks/host-serve.token"` for Automatic sign-in:
+
+   ```sh
+   HERMES_GATEWAY_LOCK_DIR="$locks" Scripts/run-mac-dev.sh \
+     -HERMES_BOOTSTRAP_URL http://127.0.0.1:18642 \
+     -HERMES_BOOTSTRAP_KEY dev-key-0123456789abcdef \
+     -HERMES_BOOTSTRAP_BACKEND http://127.0.0.1:19119 -HERMES_OPEN bots
+   ```
+
+   Once Bot Mode connects, rotate the session token and drop open sockets (the mock endpoint needs
+   no auth header and never echoes the token):
+
+   ```sh
+   curl -sS -X POST http://127.0.0.1:19119/api/mock/rotate-token \
+     -H 'Content-Type: application/json' -d '{"close": true}'
+   ```
+
+   The mock logs `[backend] refused a signed-in call: GET /api/ws`, `[backend] socket refused 403
+   (pre-accept 4401)` and `[backend] start page read, token withheld (page)`. Hermes Dev falls back
+   to the updated `host-serve.token` and reconnects without stopping or looping.
+
+2. **Automatic without a local rendezvous token.** Omit `--rendezvous-dir` (or omit
+   `HERMES_GATEWAY_LOCK_DIR`, or run on an iOS simulator). Because `GET /` withholds the token
+   (`page`, `unbuilt` for 404, or `stale` for 503) and no local rendezvous token matches, Bot Mode
+   stops cleanly with "Bot Mode needs the session token" (`bot.tokenWithheld`) rather than retrying
+   or showing `bot.refused`.
+
+3. **Explicit Session token after rotation.** Launch with `-HERMES_BOOTSTRAP_BACKEND_TOKEN
+   tok-initial` (or save `tok-initial` under Session token in Edit Gateway), then run the same
+   `POST /api/mock/rotate-token` call with `{"close": true}` (or `{"token": "tok-next", "close":
+   true}`). The dropped socket reconnects into HTTP 403 (`[backend] socket refused 403 (pre-accept
+   4401)`), the app confirms the refusal with one `GET /api/sessions?limit=1` (HTTP 401), and Bot
+   Mode stops in `bot.refused` with no further reconnect attempts until you save the new token in
+   Edit Gateway or rotate back (`{"token": "tok-initial"}`) and choose Check Again.
+
+4. **Passing hiccups and hard refusals.** `{"blips": 1}` refuses the next signed-in call carrying
+   the current token without rotating it (Automatic recovers after one re-read); `{"refuse": true,
+   "close": true}` refuses every token until `{"refuse": false}` lifts it.
+
+Remove `"$locks"` when you are done (`rm -rf "$locks"`). For automated checks in
+`Packages/HermesKit`, plain `swift test` runs `LocalRendezvousTokenTests` and
+`BackendRefreshRetryTests`; against a running mock, set `HERMES_MOCK_BACKEND_ROTATION` for
+`BackendRotationIntegrationTests` (ungated mock without `--withhold-token`) or
+`HERMES_MOCK_BACKEND_WITHHELD` and `HERMES_MOCK_BACKEND_TOKEN` for
+`BackendWithheldTokenIntegrationTests`.
