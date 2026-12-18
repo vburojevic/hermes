@@ -88,9 +88,10 @@ struct SparkleBurst: View {
     var radius: CGFloat = 78
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pausesDecorativeMotion) private var motionPaused
 
     var body: some View {
-        if !reduceMotion {
+        if !reduceMotion, !motionPaused, !PowerState.shared.isLowPower {
             ZStack {
                 // A nonisolated row builder: a `ViewThatFits` measuring a hidden layout with the
                 // burst in it may build these rows on SwiftUI's render thread, where a main-actor
@@ -168,6 +169,65 @@ struct PairingRevealEffect: ViewModifier, Animatable {
                 maxSampleOffset: CGSize(width: 18, height: 18),
                 isEnabled: progress < 1
             )
+        }
+    }
+}
+
+/// One subtle `aura` reveal stage behind a single newly paired Bot's flat `BotFace`
+/// (`arrivalSingleBotCard`, `docs/onboarding.md` §3.1). Plays one 0.42 s pulse on initial
+/// normal-motion arrival only; never loops, never attaches a shader per row, and holds still
+/// under Reduce Motion, Low Power Mode, or `pausesDecorativeMotion`.
+struct PairingArrivalAuraPulse: View {
+    var size: CGFloat = 84
+    var playsPulse: Bool
+    /// True for floating card/banner stages that keep a soft aura disc behind `BotFace`;
+    /// false on `BotTile`, where only the transient 0.42 s pulse draws behind the flat face.
+    var showsBaseStage: Bool = true
+    var onSettled: () -> Void = {}
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pausesDecorativeMotion) private var motionPaused
+    @State private var pulseScale: CGFloat = 1
+    @State private var pulseOpacity: Double = 0
+    @State private var hasPulsed = false
+
+    private var allowsPulse: Bool {
+        playsPulse && !reduceMotion && !motionPaused && !PowerState.shared.isLowPower
+    }
+
+    var body: some View {
+        ZStack {
+            if allowsPulse {
+                Circle()
+                    .fill(Palette.aura)
+                    .frame(width: size, height: size)
+                    .scaleEffect(pulseScale)
+                    .opacity(pulseOpacity)
+            }
+            if showsBaseStage {
+                Circle()
+                    .fill(Palette.aura)
+                    .frame(width: size, height: size)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: playsPulse) {
+            guard playsPulse, !hasPulsed else { return }
+            guard allowsPulse else {
+                onSettled()
+                return
+            }
+            hasPulsed = true
+            pulseScale = 0.86
+            pulseOpacity = 0.9
+            withAnimation(Theme.cardMotion) {
+                pulseScale = 1.18
+                pulseOpacity = 0
+            }
+            try? await Task.sleep(for: .milliseconds(420))
+            guard !Task.isCancelled else { return }
+            onSettled()
         }
     }
 }

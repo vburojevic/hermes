@@ -64,8 +64,12 @@ final class AppModel {
         if let shown { _ = workspaces[shown] }
         windows = WindowGateways(lastUsed: shown)
         sweepRetiredWebStores()
+        // Already-saved gateways must never replay the first-pairing Bot arrival encore on launch
+        // or reconnect (`docs/onboarding.md` §3.1).
+        PairingArrivalStore.shared.markConsumed(bots.map(\.id))
         #if DEBUG
         bootstrapFromEnvironment()
+        PairingArrivalStore.shared.markConsumed(bots.map(\.id))
         LaunchTrace.mark("model ready (\(bots.count) gateways)")
         #endif
         #if HERMES_PUSH
@@ -432,6 +436,9 @@ final class AppModel {
         registerAccess(bot)
         workspaces[bot.id] = makeWorkspace(bot, apiKey: apiKey)
         select(bot.id)
+        if startsSetup {
+            PairingArrivalStore.shared.noteFirstPairing(gateway: bot)
+        }
         if isFirst, startsSetup { setupGatewayID = bot.id }
         return bot
     }
@@ -570,6 +577,7 @@ final class AppModel {
         releaseCertificate(certificate)
         UserDefaults.standard.removeObject(forKey: "model.\(botID.uuidString)")
         UserDefaults.standard.removeObject(forKey: "effort.\(botID.uuidString)")
+        PairingArrivalStore.shared.forget(gatewayID: botID)
         // Windows on it go to the first gateway left.
         keptConnected.remove(botID)
         updateWindows { $0.remove(gateway: botID, fallback: bots.first?.id) }
