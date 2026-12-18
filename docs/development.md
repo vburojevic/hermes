@@ -917,6 +917,17 @@ source `cron` and ids `cron_<job>_<YYYYmmdd_HHMMSS>`, most of them empty. "Watch
 something every sixth run, "Watch the website" every 47th. All Chats shows none of them, Show →
 Scheduled Tasks only the ones with something in them, and the tasks' recent runs the same
 ([inbox.md](inbox.md) §5, [tasks.md](tasks.md) §5).
+
+`--routine-repair` (on `server.py`, or on `backend.py` with `--gateway-port`) seeds the Wave 2D
+routine failure-taxonomy fixtures across Tasks and Research Buddy's Routines: a delivery failure
+with saved Past run output (`job_papers`, 403 Forbidden), a clean silent run with zero messages
+(`job_nas_quiet`, `end_reason: cron_complete`), a missed start (`job_index`, `last_fire_error`), a
+wrong-profile job (`job_wrong_profile`), and an unconfirmed Run Now trigger (`job_no_answer`, 503
+`control_socket_no_answer`). With `-HERMES_OPEN tasks`, `-HERMES_TASK_OPEN <id>` selects or pushes
+that task, `-HERMES_TASK_SHEET draft|delivery|taxonomy` opens the unsent repair draft, delivery
+settings or four-state taxonomy sheet, and `-HERMES_TASK_UNCERTAIN <id>` marks a task with
+`control_socket_no_answer` ([tasks.md](tasks.md) §6).
+
 With `-HERMES_SEARCH` and `-HERMES_SEARCH_OPEN YES`, `-HERMES_SEARCH_AFTER <s>` waits that long
 after launch before typing, and the load log marks `search result opened` for the chat it opens. `-HERMES_RESTORE bot:ops` (or `session:<key>`) opens as if the
 window had been showing that chat; with `-HERMES_OPEN bot:ops` (or `-HERMES_OPEN_SESSION <key>`)

@@ -28,6 +28,11 @@ final class RoutinesModel {
     var refusal: RefusedChange?
     /// A new routine the gateway refused, kept so New Routine can open with it again.
     var refusedDraft: RoutineDraft?
+    /// Newest raw run per routine (before `ScheduledRuns.shown` filters empty runs), so Wave 2D
+    /// diagnosis can show execution duration, saved output summary, and clean silent runs.
+    private(set) var latestRuns: [String: CronRun] = [:]
+    /// Per-routine `RoutineRefusal` (e.g. `control_socket_no_answer`), never retried automatically.
+    private(set) var routineRefusals: [String: RoutineRefusal] = [:]
 
     init(roster: BotRoster, botName: String) {
         self.roster = roster
@@ -47,6 +52,71 @@ final class RoutinesModel {
         }
     }
 
+    /// Wave 2D diagnosis separating execution from delivery, with explicit IANA timezone and
+    /// sanitized unsent repair draft (`docs/tasks.md` §1, §5, §6).
+    func diagnosis(for routine: BotRoutine, now: Date = .now) -> RoutineDeliveryDiagnosis {
+        let expected = routine.taggedBot ?? botName
+        let ownerName = roster.bot(named: expected)?.title ?? roster.bot(named: botName)?.title
+        return RoutineDeliveryDiagnosis.diagnose(
+            routine: routine,
+            lastRun: latestRuns[routine.id],
+            runningProfile: botName,
+            expectedProfile: expected,
+            ownerDisplayName: ownerName,
+            refusal: routineRefusals[routine.id],
+            now: now
+        )
+    }
+
+    /// Records the newest raw run for a routine so rows and detail stay in sync without showing
+    /// empty runs in Past runs.
+    func recordLatestRun(_ run: CronRun?, for routineID: String) {
+        if let run {
+            latestRuns[routineID] = run
+            if routineRefusals[routineID]?.isRetryUncertain == true {
+                routineRefusals[routineID] = nil
+            }
+        } else {
+            latestRuns[routineID] = nil
+        }
+    }
+
+    /// Loads the newest raw run for each active routine that has run so rows distinguish clean
+    /// silent runs (`Ran · No output`) and delivery-failed durations.
+    func loadLatestRuns() async {
+        guard roster.isConnected else { return }
+        let candidates = routines.filter { !isAdding($0) && $0.lastRunAt != nil }
+        for routine in candidates.prefix(20) {
+            guard !Task.isCancelled else { return }
+            if let cached = latestRuns[routine.id], let lastAt = routine.lastRunAt,
+               let startedAt = cached.startedAt, abs(startedAt.timeIntervalSince(lastAt)) < 120 {
+                continue
+            }
+            if let fetched = try? await roster.cronRuns(jobID: routine.id, profile: botName, limit: 1) {
+                recordLatestRun(fetched.first, for: routine.id)
+            }
+        }
+    }
+
+    /// Opens the Bot's chat composer with the sanitized text as an unsent draft, focused for
+    /// review. Never auto-sends diagnostics and never auto-reruns the routine.
+    func stageRepairDraft(_ draft: RoutineRepairDraft, in workspace: BotWorkspace?) {
+        let targetBot: String = {
+            if let profile = draft.targetProfile, roster.bot(named: profile) != nil {
+                return profile
+            }
+            return botName
+        }()
+        let conversation = roster.conversation(for: targetBot)
+        conversation.draft = draft.body
+        if let workspace {
+            workspace.sidebarMode = .bots
+            workspace.pick(.bot(targetBot))
+            workspace.composerFocusRequest = conversation.id
+        }
+        AccessibilityNotification.Announcement(String(localized: "Repair draft staged in chat. Review before sending.")).post()
+    }
+
     /// A new routine the gateway hasn't made yet: it can't be paused, run or deleted until it has.
     func isAdding(_ routine: BotRoutine) -> Bool {
         routine.id.hasPrefix(Self.newPrefix) && pending.isPending(routine.id)
@@ -59,7 +129,13 @@ final class RoutinesModel {
             withAnimation(phase == .loaded ? Theme.spring : nil) {
                 gatewayRoutines = fresh
             }
+            let liveIDs = Set(fresh.map(\.id))
+            latestRuns = latestRuns.filter { liveIDs.contains($0.key) }
+            for routine in fresh where routine.runningSince != nil {
+                routineRefusals[routine.id] = nil
+            }
             phase = .loaded
+            await loadLatestRuns()
         } catch {
             let context = problemContext
             phase = .failed(Problem.routinesLoad(error, in: context), context)
@@ -121,6 +197,8 @@ final class RoutinesModel {
         do {
             try await roster.removeRoutine(routine, for: botName)
             gatewayRoutines.removeAll { $0.id == routine.id }
+            latestRuns[routine.id] = nil
+            routineRefusals[routine.id] = nil
         } catch {
             if pending.isNewest(token, for: routine.id) {
                 refuse(String(localized: "Couldn't delete “\(routine.title)”"), error)
@@ -136,8 +214,12 @@ final class RoutinesModel {
         defer { starting.remove(routine.id) }
         do {
             try await roster.runRoutineNow(routine, for: botName)
+            routineRefusals[routine.id] = nil
             AccessibilityNotification.Announcement(String(localized: "\(routine.title) started")).post()
         } catch {
+            if let routineRefusal = RoutineRefusal.runNow(error), routineRefusal.isRetryUncertain {
+                routineRefusals[routine.id] = routineRefusal
+            }
             refuse(String(localized: "Couldn't run “\(routine.title)”"), error, undone: false)
         }
     }

@@ -18,6 +18,7 @@ struct RoutinesView: View {
     /// What New Routine opens with: a routine the gateway refused, to edit and try again.
     @State private var draft: RoutineDraft?
     @State private var removing: BotRoutine?
+    @State private var inspecting: BotRoutine?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppModel.self) private var app: AppModel?
     @Environment(WindowRouter.self) private var router: WindowRouter?
@@ -65,6 +66,25 @@ struct RoutinesView: View {
                         draft = nil
                         Task { await model.add(saved) }
                     }
+                }
+                .navigationDestination(item: $inspecting) { routine in
+                    RoutineDetailView(
+                        routine: routine,
+                        model: model,
+                        roster: roster,
+                        botName: botName,
+                        gatewayProfile: gatewayProfile,
+                        workspace: app?.workspaces[roster.botID],
+                        openRun: openRun,
+                        onRemove: { target in
+                            inspecting = nil
+                            removing = target
+                        },
+                        onStageDraft: { repairDraft in
+                            model.stageRepairDraft(repairDraft, in: app?.workspaces[roster.botID])
+                            onDone()
+                        }
+                    )
                 }
         }
         .task { await model.load() }
@@ -166,14 +186,21 @@ struct RoutinesView: View {
                     Section {
                         ForEach(routines) { routine in
                             let adding = model.isAdding(routine)
-                            RoutineRow(routine: routine, isAdding: adding, isStarting: model.starting.contains(routine.id)) { paused in
+                            let diagnosis = model.diagnosis(for: routine)
+                            RoutineRow(
+                                routine: routine,
+                                diagnosis: diagnosis,
+                                isAdding: adding,
+                                isStarting: model.starting.contains(routine.id),
+                                onInspect: adding ? nil : { inspecting = routine }
+                            ) { paused in
                                 Task { await model.setPaused(routine, paused) }
                             }
                             .id(routine.id)
                             .listRowBackground(isFocused(routine) ? Theme.infoTint : nil)
                             .accessibilityAddTraits(isFocused(routine) ? .isSelected : [])
                             .contextMenu {
-                                if !adding { actions(for: routine) }
+                                if !adding { actions(for: routine, diagnosis: diagnosis) }
                             }
                             .swipeActions(edge: .trailing) {
                                 if !adding {
@@ -237,7 +264,17 @@ struct RoutinesView: View {
     }
 
     @ViewBuilder
-    private func actions(for routine: BotRoutine) -> some View {
+    private func actions(for routine: BotRoutine, diagnosis: RoutineDeliveryDiagnosis) -> some View {
+        Button("Details", systemImage: "info.circle") {
+            inspecting = routine
+        }
+        if diagnosis.canDraftRepair, let repairDraft = diagnosis.repairDraft {
+            Button("Stage Repair Draft in Chat", systemImage: "pencil.line") {
+                model.stageRepairDraft(repairDraft, in: app?.workspaces[roster.botID])
+                onDone()
+            }
+        }
+        Divider()
         Button("Run Now", systemImage: "play") {
             Task { await model.runNow(routine) }
         }
@@ -261,58 +298,25 @@ struct RoutinesView: View {
 
 private struct RoutineRow: View {
     let routine: BotRoutine
+    let diagnosis: RoutineDeliveryDiagnosis
     /// New Routine's row before the gateway has made the routine.
     let isAdding: Bool
     /// Run Now before the gateway has the run.
     let isStarting: Bool
+    let onInspect: (() -> Void)?
     let setPaused: (Bool) -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(routine.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(routine.isPaused ? Theme.secondaryText : Theme.primaryText)
-                Label(RoutineSchedule.describe(routine.schedule), systemImage: "clock")
-                    .labelStyle(TightLabelStyle())
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryText)
-                if !routine.promptPreview.isEmpty {
-                    Text(routine.promptPreview)
-                        .font(.caption)
-                        .foregroundStyle(Theme.tertiaryText)
-                        .lineLimit(2)
-                }
-                HStack(spacing: 8) {
-                    // Still words, not a spinner: the change is shown, the gateway settles it.
-                    if isAdding {
-                        Label("Adding…", systemImage: "arrow.up.circle")
-                            .foregroundStyle(Theme.tertiaryText)
-                    } else if isStarting {
-                        Label("Starting…", systemImage: "play.circle")
-                            .foregroundStyle(Theme.tertiaryText)
-                    } else if routine.hasFailed {
-                        Label("Last run failed", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(Theme.danger)
-                    } else if routine.isPaused {
-                        Label("Paused", systemImage: "pause.fill")
-                            .foregroundStyle(Theme.warning)
-                    } else if let next = routine.nextRunAt {
-                        Text("Runs \(next.formatted(.relative(presentation: .named)))")
-                            .foregroundStyle(Theme.tertiaryText)
+            Group {
+                if let onInspect {
+                    Button(action: onInspect) {
+                        rowContent
                     }
-                    if routine.deliversToBotChat {
-                        Label("Posts here", systemImage: "bubble.left")
-                            .foregroundStyle(Theme.tertiaryText)
-                    }
-                }
-                .labelStyle(TightLabelStyle())
-                .font(.caption2)
-                if let issue = routine.issue, routine.hasFailed {
-                    Text(issue)
-                        .font(.caption2)
-                        .foregroundStyle(Theme.secondaryText)
-                        .lineLimit(2)
+                    .buttonStyle(.plain)
+                    .accessibilityHint(Text("Opens routine details and delivery status"))
+                } else {
+                    rowContent
                 }
             }
             Spacer(minLength: 8)
@@ -324,6 +328,371 @@ private struct RoutineRow: View {
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .contain)
+    }
+
+    private var rowContent: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(routine.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(routine.isPaused ? Theme.secondaryText : Theme.primaryText)
+            Label(diagnosis.listScheduleLine, systemImage: "clock")
+                .labelStyle(TightLabelStyle())
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryText)
+                .monospacedDigit()
+            if !routine.promptPreview.isEmpty {
+                Text(routine.promptPreview)
+                    .font(.caption)
+                    .foregroundStyle(Theme.tertiaryText)
+                    .lineLimit(2)
+            }
+            HStack(spacing: 8) {
+                statusBadge
+                if routine.deliversToBotChat {
+                    Label("Posts here", systemImage: "bubble.left")
+                        .foregroundStyle(Theme.tertiaryText)
+                }
+            }
+            .labelStyle(TightLabelStyle())
+            .font(.caption2)
+            if let summary = statusSummary {
+                Text(summary)
+                    .font(.caption2)
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var statusBadge: some View {
+        // Still words, not a spinner: the change is shown, the gateway settles it.
+        if isAdding {
+            Label("Adding…", systemImage: "arrow.up.circle")
+                .foregroundStyle(Theme.tertiaryText)
+        } else if isStarting {
+            Label("Starting…", systemImage: "play.circle")
+                .foregroundStyle(Theme.tertiaryText)
+        } else if case .running(let since) = diagnosis.kind {
+            TimelineView(.periodic(from: since, by: 1)) { context in
+                ShimmerText(text: String(localized: "Running now · \(TaskTimes.duration(context.date.timeIntervalSince(since)))"),
+                            font: .caption2, tone: .row)
+            }
+        } else {
+            switch diagnosis.kind {
+            case .running:
+                EmptyView()
+            case .deliveryFailed:
+                RoutineStatusBadge(title: String(localized: "Delivery failed"), symbol: "exclamationmark.triangle.fill", kind: .warning)
+            case .didNotStart:
+                RoutineStatusBadge(title: String(localized: "Didn't start"), symbol: "exclamationmark.circle.fill", kind: .danger)
+            case .executionFailed:
+                RoutineStatusBadge(title: String(localized: "Last run failed"), symbol: "exclamationmark.circle.fill", kind: .danger)
+            case .retryUncertain:
+                RoutineStatusBadge(title: String(localized: "May still start"), symbol: "clock.badge.exclamationmark", kind: .caution)
+            case .wrongProfile:
+                RoutineStatusBadge(title: String(localized: "Wrong profile"), symbol: "exclamationmark.triangle.fill", kind: .caution)
+            case .ranWithoutOutput:
+                RoutineStatusBadge(title: String(localized: "Ran · No output"), symbol: "checkmark", kind: .success)
+            case .paused:
+                Label("Paused", systemImage: "pause.fill")
+                    .foregroundStyle(Theme.warning)
+            case .scheduled:
+                if let next = diagnosis.nextRunLabel {
+                    Text("Next · \(next)")
+                        .foregroundStyle(Theme.tertiaryText)
+                        .monospacedDigit()
+                }
+            }
+        }
+    }
+
+    private var statusSummary: String? {
+        switch diagnosis.kind {
+        case .deliveryFailed:
+            return "\(diagnosis.execution.headline) · \(diagnosis.delivery.detail ?? String(localized: "Results didn't arrive."))"
+        case .didNotStart, .executionFailed, .wrongProfile, .retryUncertain:
+            return diagnosis.detail
+        default:
+            return nil
+        }
+    }
+}
+
+/// Routine detail view inside the Bot's Routines sheet (`docs/tasks.md` §5, §6), sharing the exact
+/// Wave 2D cards (`RoutineScheduleTimezoneCard`, `RoutineDeliveryRepairCard`,
+/// `RoutineStatusTaxonomyRow`, `RoutineRepairDraftSheet`, `RoutineDeliverySettingSheet`).
+private struct RoutineDetailView: View {
+    let routine: BotRoutine
+    let model: RoutinesModel
+    let roster: BotRoster
+    let botName: String
+    let gatewayProfile: String?
+    let workspace: BotWorkspace?
+    let openRun: ((CronRun, String) -> Void)?
+    let onRemove: (BotRoutine) -> Void
+    let onStageDraft: (RoutineRepairDraft) -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    private enum SheetFollowUp {
+        case showSheet(RoutineDetailSheet)
+        case stageDraft(RoutineRepairDraft)
+    }
+
+    @State private var latestRun: CronRun?
+    @State private var inlineReply: String?
+    @State private var savedRunExpanded = false
+    @State private var activeSheet: RoutineDetailSheet?
+    @State private var pendingSheetFollowUp: SheetFollowUp?
+
+    private var current: BotRoutine {
+        model.routines.first { $0.id == routine.id } ?? routine
+    }
+
+    private var diagnosis: RoutineDeliveryDiagnosis {
+        model.diagnosis(for: current)
+    }
+
+    private var savedRun: CronRun? {
+        let candidate = latestRun ?? model.latestRuns[current.id]
+        guard let candidate, !candidate.isLive, !candidate.ranWithoutOutput else { return nil }
+        return candidate
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? 16 : 14) {
+                header
+                if typeSize.isAccessibilitySize {
+                    diagnosisCards
+                    savedRunCard
+                    RoutineScheduleTimezoneCard(diagnosis: diagnosis)
+                } else {
+                    RoutineScheduleTimezoneCard(diagnosis: diagnosis)
+                    diagnosisCards
+                    savedRunCard
+                }
+                if !current.promptPreview.isEmpty {
+                    promptCard
+                }
+                actionBar
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Theme.groupedBackground)
+        .navigationTitle(current.title)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .task(id: current.id) { await loadSavedRun() }
+        .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
+            switch sheet {
+            case .draft:
+                if let draft = diagnosis.repairDraft {
+                    RoutineRepairDraftSheet(
+                        draft: draft,
+                        onEditSetting: {
+                            pendingSheetFollowUp = .showSheet(.delivery)
+                            activeSheet = nil
+                        },
+                        onStageInChat: {
+                            pendingSheetFollowUp = .stageDraft(draft)
+                            activeSheet = nil
+                        }
+                    )
+                }
+            case .delivery:
+                RoutineDeliverySettingSheet(
+                    title: current.title,
+                    diagnosis: diagnosis,
+                    runningProfile: botName,
+                    workspace: workspace,
+                    onDraftRepair: diagnosis.repairDraft.map { _ in
+                        {
+                            pendingSheetFollowUp = .showSheet(.draft)
+                            activeSheet = nil
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    private func handleSheetDismiss() {
+        guard let next = pendingSheetFollowUp else { return }
+        pendingSheetFollowUp = nil
+        switch next {
+        case .showSheet(let sheet):
+            activeSheet = sheet
+        case .stageDraft(let draft):
+            onStageDraft(draft)
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(current.title)
+                .font(typeSize.isAccessibilitySize ? .title2.weight(.bold) : .title2.weight(.bold))
+                .foregroundStyle(Theme.primaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            if typeSize.isAccessibilitySize, let compactNext = diagnosis.nextRunCompactAX5 {
+                Text(compactNext)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondaryText)
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var diagnosisCards: some View {
+        switch diagnosis.kind {
+        case .deliveryFailed:
+            RoutineDeliveryRepairCard(
+                diagnosis: diagnosis,
+                onReviewDelivery: { activeSheet = .delivery },
+                onDraftRepair: { activeSheet = .draft },
+                onReadSavedRun: savedRun == nil ? nil : {
+                    withAnimation(reduceMotion ? nil : Theme.snappy) {
+                        savedRunExpanded.toggle()
+                    }
+                }
+            )
+        case .didNotStart, .executionFailed, .wrongProfile, .retryUncertain, .ranWithoutOutput:
+            RoutineStatusTaxonomyRow(
+                diagnosis: diagnosis,
+                onPrimaryAction: diagnosis.kind == .wrongProfile ? { activeSheet = .draft } : nil
+            )
+            if diagnosis.kind == .didNotStart || diagnosis.kind == .executionFailed, diagnosis.repairDraft != nil {
+                Button("Draft Repair", systemImage: "pencil.line") {
+                    activeSheet = .draft
+                }
+                .cardButton()
+                .controlSize(.small)
+            }
+        case .scheduled where diagnosis.delivery.outcome == .unverified:
+            RoutineStatusTaxonomyRow(
+                diagnosis: diagnosis,
+                onPrimaryAction: { activeSheet = .delivery }
+            )
+        case .running, .paused, .scheduled:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var savedRunCard: some View {
+        if diagnosis.kind == .deliveryFailed, let savedRun {
+            let displayRun: CronRun = {
+                var copy = savedRun
+                if let inlineReply { copy.summary = inlineReply }
+                return copy
+            }()
+            let canOpenAsChat = openRun != nil && savedRun.opensAsChat(gatewayProfile: gatewayProfile)
+            RoutineSavedOutputCard(
+                run: displayRun,
+                timeZoneIdentifier: current.timezone,
+                isExpanded: savedRunExpanded,
+                onToggleExpand: {
+                    withAnimation(reduceMotion ? nil : Theme.snappy) {
+                        savedRunExpanded.toggle()
+                    }
+                },
+                onOpenChat: canOpenAsChat ? { openRun?(savedRun, current.title) } : nil
+            )
+        }
+    }
+
+    private var promptCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Prompt")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.secondaryText)
+                .accessibilityAddTraits(.isHeader)
+            Text(current.promptPreview)
+                .font(.callout)
+                .foregroundStyle(Theme.primaryText)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(Theme.groupedCell, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Theme.hairline, lineWidth: contrast == .increased ? 1 : 0.5)
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var actionBar: some View {
+        let isStarting = model.starting.contains(current.id)
+        let pauseTitle = current.isPaused ? String(localized: "Resume") : String(localized: "Pause")
+        let runTitle = isStarting ? String(localized: "Starting…") : String(localized: "Run Now")
+        if typeSize.isAccessibilitySize {
+            VStack(spacing: 10) {
+                RoutineStackedActionButton(title: runTitle, prominent: true) {
+                    Task { await model.runNow(current) }
+                }
+                .disabled(isStarting)
+                RoutineStackedActionButton(title: pauseTitle, prominent: false) {
+                    Task { await model.setPaused(current, !current.isPaused) }
+                }
+                Button(role: .destructive) {
+                    onRemove(current)
+                } label: {
+                    Text("Delete Routine")
+                        .font(.headline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                }
+                .cardButton()
+            }
+        } else {
+            HStack(spacing: 8) {
+                Button(pauseTitle, systemImage: current.isPaused ? "play" : "pause") {
+                    Task { await model.setPaused(current, !current.isPaused) }
+                }
+                .cardButton()
+                .frame(maxWidth: .infinity)
+
+                Button(runTitle, systemImage: "play.fill") {
+                    Task { await model.runNow(current) }
+                }
+                .inkFilledButton()
+                .disabled(isStarting)
+                .frame(maxWidth: .infinity)
+
+                Button(role: .destructive) {
+                    onRemove(current)
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .cardButton()
+                .accessibilityLabel("Delete routine")
+            }
+        }
+    }
+
+    private func loadSavedRun() async {
+        guard roster.isConnected else { return }
+        if let fetched = try? await roster.cronRuns(jobID: current.id, profile: botName, limit: 10) {
+            model.recordLatestRun(fetched.first, for: current.id)
+            latestRun = fetched.first
+            if let run = fetched.first, let sessionID = run.sessionID, !run.ranWithoutOutput {
+                let profile = run.profile ?? botName
+                if let transcript = try? await roster.transcript(storedSessionID: sessionID, profile: profile, limit: 20),
+                   let reply = ScheduledRuns.reply(in: transcript) {
+                    inlineReply = reply
+                }
+            }
+        }
     }
 }
 
