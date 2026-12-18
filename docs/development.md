@@ -883,14 +883,15 @@ turns `simctl push` into a plain background fetch that never reaches `didReceive
 so the push handler itself only runs on a device.
 
 Measuring how chats open (iOS Debug, built with `SWIFT_OPTIMIZATION_LEVEL=-O` so the numbers mean
-something): `-HERMES_FRAME_LOG YES` logs every frame that kept the main thread busy, with its CPU
-time, `-HERMES_LOAD_LOG YES` times each step of loading a chat and lists each reply
-announcement a chat posts for VoiceOver (a chat kept hidden posts none), and `-HERMES_OPEN_CYCLE
-bot:ops,chat:<id>` opens those chats in turn (3 rounds, `-HERMES_OPEN_CYCLE_ROUNDS`), marking the
-frame log as each opens and 4 s later: the main thread's work per open, without taps or the
-accessibility queries a tapping tool sends. `--seed-bot-chat` with an export of long code replies
-and tables makes Ops a heavy chat to open. `-HERMES_INLINE_SELECTION YES` makes iPhone and iPad
-replies selectable in place again, as they were, to measure what that costs.
+something): `-HERMES_FRAME_LOG YES` logs every display-link interval that kept the main thread busy
+(> 8 ms CPU) or hitched on wall timing (even with low main CPU), `-HERMES_LOAD_LOG YES` times each
+step of loading a chat and lists each reply announcement a chat posts for VoiceOver (a chat kept
+hidden posts none), and `-HERMES_OPEN_CYCLE bot:ops,chat:<id>` opens those chats in turn (3 rounds,
+`-HERMES_OPEN_CYCLE_ROUNDS`), marking the frame log as each opens and 4 s later: the main thread's
+work per open, without taps or the accessibility queries a tapping tool sends. `--seed-bot-chat`
+with an export of long code replies and tables makes Ops a heavy chat to open.
+`-HERMES_INLINE_SELECTION YES` makes iPhone and iPad replies selectable in place again, as they
+were, to measure what that costs.
 
 Bot photos after memory pressure ([bots-groups-skills.md](bots-groups-skills.md) §1):
 `-HERMES_EVICT_FACES <s>` empties the decoded image caches that many seconds after the first
@@ -938,29 +939,59 @@ samples, of which the hosting view's layout 128 to 141, the toolbar 43 to 45 and
 row heights 14 to 29; then the transcript's first measure, `RowEdges` 89 to 95 (tables 20 to 24,
 text selection 17, TextKit 13). Reordering the two doesn't help; one of them has to get cheaper.
 
-The frame log's times count from the process's start, with marks for the root view, the first
-frame and the open chat showing (`chat showing`), and each mark carries the main thread's CPU so
-far: a cold launch reads straight off it. `-HERMES_SCROLL_RUN <rounds>` scrolls the open chat from
-its end to its top and back, `-HERMES_SCROLL_SPEED` points a second (2000 by default), starting
+The frame log's times count from the process's start, with marks for the root view, the first frame
+and the open chat showing (`chat showing`), and each mark carries the main thread's CPU so far: a
+cold launch reads straight off it. `-HERMES_SCROLL_RUN <rounds>` scrolls the open chat from its end
+to its top and back, `-HERMES_SCROLL_SPEED` points a second (2000 by default), starting
 `-HERMES_SCROLL_AFTER` seconds after launch (10), only up with `-HERMES_SCROLL_LEGS up` (to send,
 jump to the end or let a turn end from far back): a step a frame, taken by the chat as a drag, so
-pages come in at the top and go below as they would under a finger. Each leg is marked
-(`SCROLLRUN`, and in the frame log on iOS). It works on the Mac too, where each leg's mark says
-whether the window is on screen or covered, and a change mid-leg is marked (`window covered`): a
-covered window gets no frames, so a run with one measures nothing. With `-HERMES_SCROLL_LOG YES`
-the window's changes show between the per-frame offsets (`SCROLLLOG drop below`, `later in`,
-`drop above`, `back above`, `earlier page`) with each step the run set (`SCROLLRUN set`): across
-every change but a new earlier page the offset must stay where the run put it. Each step also says
-where the run found the chat (`from`), and each row logs its top in the content as it moves
-(`SCROLLLOG row`). Between two steps the first row on screen moved by its top's change less the
-offset's change the chat made itself: that stays within 2 pt, across an earlier page too.
-`SCROLLLOG at the first message` marks the run reaching the chat's first message, and
-`waiting at the edge` and `moving again` the run waiting at an edge for rows (up to 4 s; a leg
-stops after 150 s). On the Mac, `-HERMES_SCROLL_WHO YES` logs each move of the chat the run didn't
-make, with who made it (`SCROLLRUN chat moved`, from where to where, and the call stack).
-`-HERMES_SCROLL_THEN_JUMP <s>` (with `-HERMES_SCROLL_LEGS up`) jumps to the end that long after
-the run, as ⌘↓ would, and `-HERMES_SEARCH_OPEN YES` (with `-HERMES_SEARCH`) opens the first result:
-both reach on the Mac what a tap or a key would, without taking over the screen.
+pages come in at the top and go below as they would under a finger. Each leg is marked (`SCROLLRUN`,
+and in the frame log when `-HERMES_FRAME_LOG YES` is on) and ends with a `FrameMonitor` pacing
+summary (`scroll <n> up|down pacing:` and `scroll sidebar <n> down|up pacing:`): observed Hz vs
+target Hz, hitch ratio in `ms/s` of active movement, `>2-int stalls` and `low-cpu` wall-hitch
+counts, worst wall and main CPU frame times, and frame count. Stationary edge waits and covered
+windows are excluded from active leg totals so they never dilute hitch `ms/s` (while
+`-HERMES_FRAME_LOG YES` keeps logging busy frames and wall hitches on visible pauses and post-run
+jumps); resuming preserves the leg's totals, and an entirely inactive leg reports `0 frames
+(inactive)`. It works on the Mac too, where each leg's mark says whether the window is on screen or
+covered, and a change mid-leg is marked (`window covered`): a covered window gets no active frames,
+so a run with one measures nothing. With `-HERMES_SCROLL_LOG YES` the window's changes show between
+the per-frame offsets (`SCROLLLOG drop below`, `later in`, `drop above`, `back above`, `earlier
+page`) with each step the run set (`SCROLLRUN set`): across every change but a new earlier page the
+offset must stay where the run put it. Each step also says where the run found the chat (`from`),
+and each row logs its top in the content as it moves (`SCROLLLOG row`). Between two steps the first
+row on screen moved by its top's change less the offset's change the chat made itself: that stays
+within 2 pt, across an earlier page too. `SCROLLLOG at the first message` marks the run reaching the
+chat's first message, and `waiting at the edge` and `moving again` the run waiting at an edge for
+rows (up to 4 s; a leg stops after 150 s). On the Mac, `-HERMES_SCROLL_WHO YES` logs each move of
+the chat the run didn't make, with who made it (`SCROLLRUN chat moved`, from where to where, and
+the call stack). `-HERMES_SCROLL_THEN_JUMP <s>` (with `-HERMES_SCROLL_LEGS up`) jumps to the end
+that long after the run, as ⌘↓ would, and `-HERMES_SEARCH_OPEN YES` (with `-HERMES_SEARCH`) opens
+the first result: both reach on the Mac what a tap or a key would, without taking over the screen.
+
+Display-link pacing estimates and signposts (Debug only, `FrameMonitor` and `FramePacingStats`):
+these measure `CADisplayLink` callback timing rather than confirmed compositor presentations. Each
+completed wall gap (`timestamp - previousTimestamp`) is compared against the refresh budget cached
+from the preceding tick (`previousTarget - previousTimestamp`, guarded against invalid values, 16.67
+ms at 60 Hz, 8.33 ms at 120 Hz, and ProMotion variable intervals) so 60/120 Hz transitions neither
+manufacture hitches nor hide drops; display rebinds and uncovering a covered window re-prime the
+baseline, while visible scroll pauses keep continuous diagnostics running without altering leg
+totals. Hitch time uses a 2 ms tolerance (`wall - (expected + 2 ms)`), while `>2-int stall` counts
+intervals strictly above `2 * expected`. Busy frames (`> 8 ms` main CPU) keep the legacy prefix
+through its closing parenthesis and append cadence metrics: `busy frame: main cpu … (wall …)
+[expected …]` (adding `, hitch …` and `, >2-int stall` when late). Wall hitches with low main CPU
+log `wall hitch: wall … (expected …, hitch …, main cpu …, low cpu)` to flag delayed or possibly
+blocked display-link ticks (a low-CPU gap alone cannot prove main-thread blocking). On the Mac,
+`FrameMonitor` tracks the authoritative window in priority order (pinned scroll window, key window,
+main window, visible fallback), binds its `CADisplayLink` to that window's screen (falling back to
+`NSScreen.main`), ignores screen or occlusion changes on unrelated windows, and rebinds on
+authoritative screen, key/main, or display parameter changes so external and ProMotion displays use
+their real refresh rate. `OSSignposter` emits strictly anonymous intervals and events under
+subsystem `co.caffeinatedcode.hermes`, category `FramePacing`: `ScrollLeg` animation intervals,
+`SendLifecycle` intervals, `WallHitch`, `BlockedWallHitch`, `DisplayRebound`, and the static
+milestones `send.input`, `send.accepted`, `send.layout`, `send.firstWork`, `send.firstProse`,
+`send.userTakeover`, and `send.settled`, carrying numeric timings only and never user text, prompts,
+or chat titles.
 
 In a group chat, `-HERMES_SCROLL_LOG YES` logs each poll that brings events (`GROUPLOG model`,
 with the room's item count) and the transcript's geometry (`GROUPLOG geometry`, with the content

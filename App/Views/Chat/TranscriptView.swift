@@ -264,6 +264,11 @@ struct TranscriptView: View {
                                     .onDisappear {
                                         guard anchorKey == shown.key else { return }
                                         edge.anchorTop = nil
+                                        #if DEBUG
+                                        if SendFrameTiming.enabled, case .anchor = edge.sendTarget {
+                                            edge.clearSendLanding()
+                                        }
+                                        #endif
                                         updateRunway()
                                     }
                             }
@@ -305,6 +310,11 @@ struct TranscriptView: View {
                     // The room after a sent message is in: the glide can reach it.
                     if edge.landing, edge.landingArmed { land() }
                     updateRunway()
+                    #if DEBUG
+                    if SendFrameTiming.enabled, case .bottom = edge.sendTarget {
+                        recordBottomTailMeasured(edge.tailEnd)
+                    }
+                    #endif
                 }
             }
             .scrollTargetLayout()
@@ -400,6 +410,12 @@ struct TranscriptView: View {
                 edge.room = room
                 updateRunway()
             }
+            #if DEBUG
+            if SendFrameTiming.enabled, edge.sendTarget != .none {
+                recordSendScrollGeometry(contentHeight: new.height, distance: distance)
+                confirmSendSettledIfReached()
+            }
+            #endif
             // The message held at the top was pulled down anyway (the view grew with nothing to
             // warn of it: the composer losing a line, the keyboard dragged away): back up it goes.
             if edge.pinned, holdsTurn, runway > 0, !isScrolledByHand, !edge.landing, let anchor = edge.anchorTop,
@@ -491,7 +507,12 @@ struct TranscriptView: View {
         }
         // Sending turns the page: the message glides up to the top (unless the chat is kept at
         // the bottom, `beginLanding`).
-        .onChange(of: conversation.sentTurns) { beginLanding() }
+        .onChange(of: conversation.sentTurns) {
+            #if DEBUG
+            if SendFrameTiming.enabled { recordSendAccepted() }
+            #endif
+            beginLanding()
+        }
         // Only coming onto the loading row or leaving it counts; a swipe between other elements
         // leaves the state nil and redraws nothing.
         .onChange(of: voiceOverOn) { old, new in
@@ -523,7 +544,12 @@ struct TranscriptView: View {
         .animation(Theme.snappy, value: isFollowing)
         .onAppear {
             // The chat's first message (the transcript appears with it): it goes to the top too.
-            if conversation.pendingUser != nil, conversation.isWorking { beginLanding() }
+            if conversation.pendingUser != nil, conversation.isWorking {
+                #if DEBUG
+                if SendFrameTiming.enabled { recordSendAccepted() }
+                #endif
+                beginLanding()
+            }
         }
         .task {
             LoadTrace.mark(conversation.stableKey, "transcript appeared (\(conversation.rows.count) rows)")
@@ -657,6 +683,9 @@ struct TranscriptView: View {
         case .tracking, .interacting, .decelerating:
             if !isScrolledByHand { isScrolledByHand = true }
             edge.pinned = false // where the person scrolls it, it stays
+            #if DEBUG
+            if SendFrameTiming.enabled { recordSendUserTakeover() }
+            #endif
             if edge.landing || isGliding { abandonGlide() }
         case .idle:
             // (The end of the window isn't the end of the chat while reading far back.)
@@ -1393,6 +1422,61 @@ struct TranscriptView: View {
         var visibleKeys: [String] = []
         /// The window's next trim (`trimWindow`), once rows stop coming.
         var trim: Task<Void, Never>?
+        #if DEBUG
+        struct BottomFollow: Equatable {
+            /// Bottom edge (`maxY` in `contentSpace`) of the current send's live turn row,
+            /// populated by `SendLiveProbe` for `edge.timedTurnID`. `nil` until this send's
+            /// own rows have laid out.
+            var liveRowMaxY: CGFloat?
+            /// `tailEnd` reported by `TranscriptEnd` after this send began (`nil` until
+            /// `TranscriptEnd` updates after `beginBottomFollowTiming`).
+            var tailEnd: CGFloat?
+            /// Latest `ScrollEdge` snapshot (`contentSize.height`, `distance`) observed
+            /// after this send began; never carries pre-send values from a previous message.
+            var scrollContentHeight: CGFloat?
+            var scrollDistance: CGFloat?
+            var layoutRecorded = false
+        }
+
+        enum SendTarget: Equatable {
+            case none
+            /// Page-turn landing toward `anchorTop - landingGap`; `ready` turns true once the
+            /// anchor scroll is requested (Reduce Motion) or the landing glide pins, and
+            /// `requestedTop` stores the scroll target passed to `scrollToAnchor()`.
+            case anchor(ready: Bool, requestedTop: CGFloat?)
+            /// Bottom-follow send (`keepsAtBottom` or no pending user bubble): waits for a
+            /// measurement of this send's own rows and a consistent post-send `ScrollEdge`
+            /// bottom position before recording `send.layout` and `send.settled`.
+            case bottom(BottomFollow)
+        }
+
+        /// Shared `SendFrameTiming` generation owned by this transcript's active send (`0` = none).
+        /// Kept out of SwiftUI state so recording milestones never redraws the transcript.
+        var sendGeneration: UInt64 = 0
+        /// Live turn id paired with `sendGeneration` so `firstWork`/`firstProse` fire only for
+        /// that turn while `sendGeneration` remains the current global send.
+        var timedTurnID: String?
+        /// True while automatic landing or post-send follow is active and can be cancelled by
+        /// manual drag/scroll (`send.userTakeover`).
+        var sendAutoMoving = false
+        /// Geometry target required before emitting `send.settled`.
+        var sendTarget: SendTarget = .none
+
+        func clearSendLanding() {
+            sendAutoMoving = false
+            sendTarget = .none
+        }
+
+        func recordFirstWork(for turnID: String) {
+            guard timedTurnID == turnID else { return }
+            SendFrameTiming.recordPhase(.firstWork, generation: sendGeneration)
+        }
+
+        func recordFirstProse(for turnID: String) {
+            guard timedTurnID == turnID else { return }
+            SendFrameTiming.recordPhase(.firstProse, generation: sendGeneration)
+        }
+        #endif
     }
 
     /// A row and the identity it's drawn under (`ConversationModel.displayID(for:)`).
@@ -1538,7 +1622,11 @@ struct TranscriptView: View {
             // Sent from far back in the chat: the end's page, at its end.
             if lastShownKey != nil {
                 isFollowing = true
-                return showEndPage()
+                showEndPage()
+                #if DEBUG
+                if SendFrameTiming.enabled { beginBottomFollowTiming() }
+                #endif
+                return
             }
         }
         isFollowing = true
@@ -1557,12 +1645,21 @@ struct TranscriptView: View {
         } else {
             withAnimation(Self.rowsAnimation) { scrollToLatest() }
         }
+        #if DEBUG
+        if SendFrameTiming.enabled { beginBottomFollowTiming() }
+        #endif
     }
 
     private func land() {
         cancelLanding()
-        guard anchorKey != nil else { return endGlide() }
+        guard anchorKey != nil else {
+            #if DEBUG
+            if SendFrameTiming.enabled { edge.clearSendLanding() }
+            #endif
+            return endGlide()
+        }
         #if DEBUG
+        if SendFrameTiming.enabled { recordAnchorLayoutIfMeasured() }
         if UserDefaults.standard.bool(forKey: "HERMES_SCROLL_LOG") {
             // (Formatted, not `Int(_:)`: the smallest inset is infinite until one is seen.)
             let numbers = [edge.anchorTop ?? -1, edge.tailEnd ?? -1, runway, edge.viewport, edge.minInset].map { String(format: "%.0f", Double($0)) }
@@ -1570,8 +1667,14 @@ struct TranscriptView: View {
         }
         #endif
         if reduceMotion {
+            #if DEBUG
+            let requestedTop = SendFrameTiming.enabled ? edge.anchorTop.map { max(0, $0 - Self.landingGap) } : nil
+            #endif
             scrollToAnchor()
             edge.pinned = true
+            #if DEBUG
+            if SendFrameTiming.enabled { armAnchorSettleCheck(glide: edge.glide, requestedTop: requestedTop) }
+            #endif
             return
         }
         // The send's first frame (the message, the reply's row, the emptied composer) is its
@@ -1582,9 +1685,19 @@ struct TranscriptView: View {
         let glide = edge.glide
         NextFrame.run {
             guard edge.glide == glide else { return }
-            guard anchorKey != nil, !isScrolledByHand else { return endGlide() }
+            guard anchorKey != nil, !isScrolledByHand else {
+                #if DEBUG
+                if SendFrameTiming.enabled {
+                    if isScrolledByHand { recordSendUserTakeover() } else { edge.clearSendLanding() }
+                }
+                #endif
+                return endGlide()
+            }
             #if DEBUG && os(iOS)
             FrameMonitor.shared.mark("send: glide starts")
+            #endif
+            #if DEBUG
+            let requestedTop = SendFrameTiming.enabled ? edge.anchorTop.map { max(0, $0 - Self.landingGap) } : nil
             #endif
             withAnimation(Self.landingMotion) { scrollToAnchor() }
             Task { @MainActor in
@@ -1592,9 +1705,148 @@ struct TranscriptView: View {
                 guard edge.glide == glide else { return }
                 endGlide()
                 edge.pinned = true
+                #if DEBUG
+                if SendFrameTiming.enabled { armAnchorSettleCheck(glide: glide, requestedTop: requestedTop) }
+                #endif
             }
         }
     }
+
+    #if DEBUG
+    private func recordSendAccepted() {
+        guard isEnabled else { return }
+        guard let claimed = SendFrameTiming.claimAcceptance(for: conversation) else {
+            edge.sendGeneration = 0
+            edge.timedTurnID = nil
+            edge.clearSendLanding()
+            return
+        }
+        edge.sendGeneration = claimed.generation
+        edge.timedTurnID = claimed.turnID
+        edge.sendAutoMoving = true
+        edge.sendTarget = .none
+    }
+
+    private func recordAnchorLayoutIfMeasured() {
+        guard isEnabled, SendFrameTiming.isCurrent(edge.sendGeneration), edge.sendAutoMoving else { return }
+        // Only confirm layout when both anchor row and tail/runway geometry were measured for this
+        // send (`tailEnd > anchorTop` rejects stale pre-send tail geometry). If the 300 ms
+        // fallback fires without a measured anchor, suppress layout and settlement.
+        guard let anchorTop = edge.anchorTop, let tailEnd = edge.tailEnd, tailEnd > anchorTop else {
+            edge.clearSendLanding()
+            return
+        }
+        SendFrameTiming.recordPhase(.layout, generation: edge.sendGeneration)
+        edge.sendTarget = .anchor(ready: false, requestedTop: nil)
+    }
+
+    private func armAnchorSettleCheck(glide: Int, requestedTop: CGFloat?) {
+        guard isEnabled,
+              SendFrameTiming.isCurrent(edge.sendGeneration),
+              edge.sendAutoMoving,
+              case .anchor = edge.sendTarget
+        else { return }
+        edge.sendTarget = .anchor(ready: true, requestedTop: requestedTop)
+        let gen = edge.sendGeneration
+        NextFrame.run {
+            guard edge.glide == glide, SendFrameTiming.isCurrent(gen) else { return }
+            confirmSendSettledIfReached()
+        }
+    }
+
+    private func beginBottomFollowTiming() {
+        guard isEnabled, SendFrameTiming.isCurrent(edge.sendGeneration), edge.sendAutoMoving else { return }
+        // Start with no geometry carried over from the previous message; `send.layout` and
+        // `send.settled` wait for this send's own row layout and a consistent ScrollEdge snapshot.
+        edge.sendTarget = .bottom(.init())
+    }
+
+    private func recordBottomLiveRowMeasured(_ frame: CGRect, for turnID: String) {
+        guard isEnabled,
+              SendFrameTiming.isCurrent(edge.sendGeneration),
+              edge.sendAutoMoving,
+              edge.timedTurnID == turnID,
+              frame.height > 0,
+              frame.maxY > 0,
+              case .bottom(var bottom) = edge.sendTarget
+        else { return }
+        bottom.liveRowMaxY = frame.maxY
+        if !bottom.layoutRecorded {
+            bottom.layoutRecorded = true
+            edge.sendTarget = .bottom(bottom)
+            SendFrameTiming.recordPhase(.layout, generation: edge.sendGeneration)
+        } else {
+            edge.sendTarget = .bottom(bottom)
+        }
+        confirmSendSettledIfReached()
+    }
+
+    private func recordBottomTailMeasured(_ tailEnd: CGFloat?) {
+        guard isEnabled,
+              SendFrameTiming.isCurrent(edge.sendGeneration),
+              edge.sendAutoMoving,
+              let tailEnd,
+              case .bottom(var bottom) = edge.sendTarget
+        else { return }
+        bottom.tailEnd = tailEnd
+        edge.sendTarget = .bottom(bottom)
+        confirmSendSettledIfReached()
+    }
+
+    private func recordSendScrollGeometry(contentHeight: CGFloat, distance: CGFloat) {
+        guard isEnabled, SendFrameTiming.isCurrent(edge.sendGeneration), edge.sendAutoMoving else { return }
+        if case .bottom(var bottom) = edge.sendTarget {
+            bottom.scrollContentHeight = contentHeight
+            bottom.scrollDistance = distance
+            edge.sendTarget = .bottom(bottom)
+        }
+    }
+
+    private func confirmSendSettledIfReached() {
+        guard isEnabled, SendFrameTiming.isCurrent(edge.sendGeneration), edge.sendAutoMoving else {
+            edge.clearSendLanding()
+            return
+        }
+        guard !isScrolledByHand else { return }
+        switch edge.sendTarget {
+        case .none:
+            return
+        case .anchor(let ready, let requestedTop):
+            guard ready, edge.pinned, holdsTurn, anchorKey != nil, let anchorTop = edge.anchorTop else { return }
+            let currentTop = max(0, anchorTop - Self.landingGap)
+            let targetTop = requestedTop ?? currentTop
+            let reachedAnchor = abs(edge.top - targetTop) <= 4
+                || abs(edge.top - currentTop) <= 4
+                || (edge.top <= max(targetTop, currentTop) + 4 && (edge.distance + runway) <= 4)
+            guard reachedAnchor else { return }
+            let gen = edge.sendGeneration
+            edge.clearSendLanding()
+            SendFrameTiming.recordPhase(.settled, generation: gen)
+        case .bottom(let bottom):
+            guard bottom.layoutRecorded,
+                  let liveRowMaxY = bottom.liveRowMaxY,
+                  let contentHeight = bottom.scrollContentHeight,
+                  let scrollDistance = bottom.scrollDistance,
+                  isFollowing, !holdsTurn, lastShownKey == nil
+            else { return }
+            let requiredTail = max(liveRowMaxY, bottom.tailEnd ?? 0)
+            let requiredHeight = requiredTail + runway + Self.bottomPadding - 2
+            guard contentHeight >= requiredHeight, scrollDistance <= 4 else { return }
+            let gen = edge.sendGeneration
+            edge.clearSendLanding()
+            SendFrameTiming.recordPhase(.settled, generation: gen)
+        }
+    }
+
+    private func recordSendUserTakeover() {
+        guard isEnabled, SendFrameTiming.isCurrent(edge.sendGeneration) else { return }
+        let activeFollow = !holdsTurn && isFollowing && conversation.isWorking && edge.timedTurnID == conversation.liveTurnID
+        guard edge.sendAutoMoving || activeFollow else { return }
+        let gen = edge.sendGeneration
+        edge.clearSendLanding()
+        SendFrameTiming.recordPhase(.userTakeover, generation: gen)
+    }
+    #endif
 
     /// The message is at the top (or the person took over): the loops move again.
     private func endGlide() {
@@ -1778,7 +2030,7 @@ struct TranscriptView: View {
             let note = conversation.deliveryNote
             let runWaits = conversation.runWaitsInQueue
             let isLive = turn.id == conversation.liveOutline?.id
-            TurnRow(
+            let row = TurnRow(
                 listed: turn,
                 conversation: conversation,
                 isLive: isLive,
@@ -1791,6 +2043,21 @@ struct TranscriptView: View {
                 runWaitsInQueue: isLive && runWaits
             )
             .equatable()
+            #if DEBUG
+            if SendFrameTiming.enabled {
+                row.background {
+                    if isLive, isEnabled {
+                        SendLiveProbe(conversation: conversation, turnID: turn.id, edge: edge) { frame in
+                            recordBottomLiveRowMeasured(frame, for: turn.id)
+                        }
+                    }
+                }
+            } else {
+                row
+            }
+            #else
+            row
+            #endif
         case .notice(let notice) where notice.kind == "background-sent":
             if let caption = FollowUpRecord(text: notice.text, state: .background(answer: ""), turnID: nil).caption {
                 FollowUpBubble(text: notice.text, caption: caption)
@@ -2815,6 +3082,40 @@ extension ScrollHoldFinder: NSViewRepresentable {
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+#endif
+
+#if DEBUG
+/// Observes only the active live turn when `-HERMES_FRAME_LOG YES` is on, emitting anonymous
+/// `send.firstWork` and `send.firstProse` milestones and reporting the live row's frame for
+/// bottom-follow measurement without reading live words in `TranscriptView.body` or modifying any
+/// row's view hierarchy when frame logging is off.
+private struct SendLiveProbe: View {
+    let conversation: ConversationModel
+    let turnID: String
+    let edge: TranscriptView.EdgeTracker
+    let onMeasure: (CGRect) -> Void
+
+    var body: some View {
+        let turn = conversation.liveTurn
+        let hasWork = turn.map {
+            $0.id == turnID && (
+                !$0.steps.isEmpty || !$0.plan.isEmpty || $0.models != nil
+                    || $0.state == .waitingForApproval || conversation.live?.status != nil
+            )
+        } ?? false
+        let hasProse = turn.map { $0.id == turnID && !$0.answer.isEmpty } ?? false
+        Color.clear
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(TranscriptView.contentSpace)) } action: { frame in
+                onMeasure(frame)
+            }
+            .onChange(of: hasWork, initial: true) { _, arrived in
+                if arrived { edge.recordFirstWork(for: turnID) }
+            }
+            .onChange(of: hasProse, initial: true) { _, arrived in
+                if arrived { edge.recordFirstProse(for: turnID) }
+            }
     }
 }
 #endif

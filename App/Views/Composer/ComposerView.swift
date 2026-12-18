@@ -954,8 +954,14 @@ struct ComposerView: View {
     /// device heard no words, it shows as audio at once and the gateway transcribes it on the way
     /// (`ConversationModel.gatewayWords`, `docs/voice.md` §2).
     private func sendRecording() {
+        #if DEBUG
+        let sendGen = SendFrameTiming.beginVoiceInputIfStartingTurn(for: conversation)
+        #endif
         Task {
             guard let recording = await recorder.finish() else {
+                #if DEBUG
+                SendFrameTiming.discard(generation: sendGen)
+                #endif
                 // Too short to be a message.
                 showsHoldHint = true
                 try? await Task.sleep(for: .seconds(2))
@@ -964,11 +970,23 @@ struct ComposerView: View {
             }
             let transcript = recording.transcript
             if transcript.isEmpty, !conversation.usesGateway {
+                #if DEBUG
+                SendFrameTiming.discard(generation: sendGen)
+                #endif
                 try? FileManager.default.removeItem(at: recording.file)
                 recordingFailure = .messageNoWords
                 return
             }
+            #if DEBUG
+            SendFrameTiming.dispatching(generation: sendGen) { keepAndSend(recording) }
+            if unkeptRecording != nil {
+                SendFrameTiming.discard(generation: sendGen)
+            } else {
+                SendFrameTiming.confirmOrDiscard(generation: sendGen, conversation: conversation)
+            }
+            #else
             keepAndSend(recording)
+            #endif
         }
     }
 
@@ -990,7 +1008,17 @@ struct ComposerView: View {
     /// hands-free, since no finger is holding the button.
     private func retryRecording(_ problem: Problem) {
         if problem.id == "voice.messageKeep", let recording = unkeptRecording {
+            #if DEBUG
+            let sendGen = SendFrameTiming.beginVoiceInputIfStartingTurn(for: conversation)
+            SendFrameTiming.dispatching(generation: sendGen) { keepAndSend(recording) }
+            if unkeptRecording != nil {
+                SendFrameTiming.discard(generation: sendGen)
+            } else {
+                SendFrameTiming.confirmOrDiscard(generation: sendGen, conversation: conversation)
+            }
+            #else
             keepAndSend(recording)
+            #endif
         } else {
             startRecording(locked: true)
         }
@@ -1008,14 +1036,22 @@ struct ComposerView: View {
             }
             guard sendWithReturn else { return false }
             if conversation.canSteerHelper || conversation.canSend || conversation.canAnswer || conversation.canSendFollowUp || conversation.canQueue || conversation.editingQueued != nil {
+                #if DEBUG
+                SendFrameTiming.performTextSend(in: conversation) { conversation.send() }
+                #else
                 conversation.send()
+                #endif
             }
             return true
         case .commandSend:
             if let choice = selectedSlashChoice {
                 choose(choice)
             } else if conversation.canSteerHelper || conversation.canSend || conversation.canAnswer || conversation.canSendFollowUp || conversation.canQueue || conversation.editingQueued != nil {
+                #if DEBUG
+                SendFrameTiming.performTextSend(in: conversation) { conversation.send() }
+                #else
                 conversation.send()
+                #endif
             }
             return true
         case .newline:
@@ -1035,7 +1071,11 @@ struct ComposerView: View {
             if conversation.canSendFollowUp, sendWithReturn, conversation.availableFollowUpModes.contains(.redirect) {
                 conversation.sendFollowUp(.redirect)
             } else if conversation.canSteerHelper || conversation.canSend || conversation.canAnswer || conversation.canSendFollowUp || conversation.canQueue || conversation.editingQueued != nil {
+                #if DEBUG
+                SendFrameTiming.performTextSend(in: conversation) { conversation.send() }
+                #else
                 conversation.send()
+                #endif
             }
             return true
         case .up:
@@ -1313,7 +1353,12 @@ private struct TrailingButton: View {
         Button {
             switch mode {
             case .stop: conversation.stop()
-            case .send: conversation.send()
+            case .send:
+                #if DEBUG
+                SendFrameTiming.performTextSend(in: conversation) { conversation.send() }
+                #else
+                conversation.send()
+                #endif
             case .voice: onVoiceMode?()
             }
         } label: {
@@ -1821,6 +1866,168 @@ private struct FoldReadingBottomBar<Bar: View>: ViewModifier {
                 transaction.disablesAnimations = true
                 withTransaction(transaction) { reading = newReading }
             }
+    }
+}
+#endif
+
+#if DEBUG
+/// Coordinates anonymous `FrameMonitor.shared` send-latency milestones across `ComposerView` and
+/// `TranscriptView` under `-HERMES_FRAME_LOG YES`.
+///
+/// - Zero overhead when `-HERMES_FRAME_LOG` is off (cached static flag checked before any work).
+/// - Every composer send owns a globally monotonic generation so late callbacks from an earlier
+///   chat or window can never record milestones against a newer active send.
+/// - Transcript acceptance consumes a pending composer input at most once for its exact
+///   `(conversation, turnID)` pair and never fabricates synthetic `send.input` samples.
+@MainActor
+enum SendFrameTiming {
+    static let enabled = UserDefaults.standard.bool(forKey: "HERMES_FRAME_LOG")
+
+    private struct Pending {
+        let generation: UInt64
+        weak var conversation: ConversationModel?
+        let sentTurnsBefore: Int
+        var turnID: String?
+        /// True while the composer's own synchronous send dispatch (`conversation.send()` /
+        /// `keepAndSend`) is on the call stack, so a synchronous AppKit/SwiftUI `.onChange` flush
+        /// during `action()` can claim acceptance before `confirmOrDiscard` runs.
+        var dispatching = false
+        var accepted = false
+    }
+
+    private static var activeGeneration: UInt64 = 0
+    private static var pending: Pending?
+
+    static func performTextSend(in conversation: ConversationModel, action: () -> Void) {
+        guard enabled, canStartTextTurnNow(conversation) else {
+            action()
+            return
+        }
+        let gen = beginInput(for: conversation, dispatching: true)
+        action()
+        confirmOrDiscard(generation: gen, conversation: conversation)
+    }
+
+    static func beginVoiceInputIfStartingTurn(for conversation: ConversationModel) -> UInt64? {
+        guard enabled else { return nil }
+        guard !conversation.isWorking,
+              !conversation.isFinishing,
+              !conversation.isBotTurnOpen,
+              !conversation.waitsForChat
+        else { return nil }
+        return beginInput(for: conversation, dispatching: false)
+    }
+
+    static func dispatching(generation gen: UInt64?, action: () -> Void) {
+        guard enabled, let gen, var current = pending, current.generation == gen else {
+            action()
+            return
+        }
+        current.dispatching = true
+        pending = current
+        defer {
+            if var after = pending, after.generation == gen {
+                after.dispatching = false
+                pending = after
+            }
+        }
+        action()
+    }
+
+    static func confirmOrDiscard(generation gen: UInt64?, conversation: ConversationModel) {
+        guard enabled, let gen, var current = pending, current.generation == gen else { return }
+        current.dispatching = false
+        if current.accepted {
+            pending = current
+            return
+        }
+        if current.conversation === conversation,
+           conversation.sentTurns > current.sentTurnsBefore,
+           let turnID = conversation.liveTurnID {
+            current.turnID = turnID
+            pending = current
+        } else {
+            pending = nil
+            activeGeneration &+= 1
+        }
+    }
+
+    static func discard(generation gen: UInt64?) {
+        guard enabled, let gen, pending?.generation == gen else { return }
+        pending = nil
+        activeGeneration &+= 1
+    }
+
+    static func claimAcceptance(for conversation: ConversationModel) -> (generation: UInt64, turnID: String)? {
+        guard enabled,
+              var current = pending,
+              !current.accepted,
+              current.generation == activeGeneration,
+              current.conversation === conversation,
+              conversation.sentTurns > current.sentTurnsBefore,
+              let liveTurnID = conversation.liveTurnID
+        else { return nil }
+        if let turnID = current.turnID {
+            guard turnID == liveTurnID else { return nil }
+        } else if current.dispatching {
+            current.turnID = liveTurnID
+        } else {
+            return nil
+        }
+        current.accepted = true
+        pending = current
+        FrameMonitor.shared.recordSendPhase(.accepted)
+        return (current.generation, liveTurnID)
+    }
+
+    static func isCurrent(_ generation: UInt64) -> Bool {
+        enabled && generation != 0 && generation == activeGeneration
+    }
+
+    static func recordPhase(_ phase: FramePacingStats.SendPhase, generation: UInt64) {
+        guard isCurrent(generation) else { return }
+        FrameMonitor.shared.recordSendPhase(phase)
+    }
+
+    private static func beginInput(for conversation: ConversationModel, dispatching: Bool) -> UInt64 {
+        activeGeneration &+= 1
+        let gen = activeGeneration
+        pending = Pending(
+            generation: gen,
+            conversation: conversation,
+            sentTurnsBefore: conversation.sentTurns,
+            turnID: nil,
+            dispatching: dispatching
+        )
+        FrameMonitor.shared.beginSendTiming()
+        return gen
+    }
+
+    private static func canStartTextTurnNow(_ conversation: ConversationModel) -> Bool {
+        guard !conversation.canSteerHelper,
+              conversation.draftCommand == nil,
+              conversation.editingQueued == nil,
+              !conversation.canAnswer,
+              !conversation.canSendFollowUp,
+              !(conversation.editing != nil && !conversation.isWorking)
+        else { return false }
+        if conversation.canSendQueued {
+            return !conversation.isWorking && !conversation.isFinishing && !conversation.isBotTurnOpen
+        }
+        guard !conversation.canQueue, !conversation.waitsForChat, conversation.canSend else {
+            return false
+        }
+        let parts = conversation.draftParts
+        if parts.skills.isEmpty, parts.references.isEmpty,
+           conversation.attachments.isEmpty, conversation.files.isEmpty,
+           SlashCommands.parse(parts.body) != nil {
+            let isSkillShortcut = conversation.slashCatalog.map { catalog in
+                catalog.isLoaded && conversation.usesGateway
+                    && !SlashCommands.leadingSkills(in: parts.body, skills: catalog.skillNames).skills.isEmpty
+            } ?? false
+            if !isSkillShortcut { return false }
+        }
+        return true
     }
 }
 #endif

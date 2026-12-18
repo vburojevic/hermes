@@ -12,8 +12,9 @@ import AppKit
 /// only up), `-HERMES_SCROLL_SPEED` points a second (2000 by default), a step each frame as a
 /// finger would. The chat takes it as a drag
 /// (`drags`), so pages come in at the top and go below as they would under a finger. Each leg is
-/// marked (`SCROLLRUN`, and in the frame log on iOS): scroll hitches and the window's changes are
-/// read without a tapping tool, whose accessibility queries cost more than the scrolling.
+/// marked (`SCROLLRUN`, and in the frame log when enabled) with a concise `FrameMonitor` pacing
+/// summary: scroll hitches and the window's changes are read without a tapping tool, whose
+/// accessibility queries cost more than the scrolling.
 @MainActor
 final class ScrollRun {
     static let shared = ScrollRun()
@@ -63,6 +64,12 @@ final class ScrollRun {
             return
         }
         #if os(macOS)
+        FrameMonitor.shared.beginScrollSession(window: scroll.view.window)
+        #else
+        FrameMonitor.shared.beginScrollSession()
+        #endif
+        defer { FrameMonitor.shared.endScrollSession() }
+        #if os(macOS)
         // A covered Mac window gets no frames, so a run in one measures the cover, not the chat:
         // each mark says whether the window is on screen, and a change mid-leg is marked too.
         let covering = NotificationCenter.default.addObserver(
@@ -92,7 +99,11 @@ final class ScrollRun {
         for round in 1...rounds {
             mark(String(format: "scroll %d: up from the end (content %.0f pt)", round, scroll.contentHeight)
                 + scroll.windowNote)
+            FrameMonitor.shared.resetWindowStats()
+            FrameMonitor.shared.beginScrollLegSignpost()
             await move(scroll, up: true, speed: speed)
+            FrameMonitor.shared.endScrollLegSignpost()
+            mark(String(format: "scroll %d up pacing: %@", round, FrameMonitor.shared.legSummary().formattedLine))
             mark(String(format: "scroll %d: top, back down (content %.0f pt)", round, scroll.contentHeight)
                 + scroll.windowNote)
             if upOnly {
@@ -103,7 +114,11 @@ final class ScrollRun {
                 NotificationCenter.default.post(name: Self.jumpToEnd, object: nil)
                 return
             }
+            FrameMonitor.shared.resetWindowStats()
+            FrameMonitor.shared.beginScrollLegSignpost()
             await move(scroll, up: false, speed: speed)
+            FrameMonitor.shared.endScrollLegSignpost()
+            mark(String(format: "scroll %d down pacing: %@", round, FrameMonitor.shared.legSummary().formattedLine))
             mark(String(format: "scroll %d: end (content %.0f pt)", round, scroll.contentHeight) + scroll.windowNote)
             try? await Task.sleep(for: .seconds(1))
         }
@@ -130,9 +145,7 @@ final class ScrollRun {
     private func mark(_ event: String) {
         print("SCROLLRUN \(Int(CACurrentMediaTime() * 1000) % 100_000)ms \(event)")
         HangLog.shared.mark(event)
-        #if os(iOS)
         FrameMonitor.shared.mark(event)
-        #endif
     }
 
     #if os(macOS)
@@ -144,14 +157,24 @@ final class ScrollRun {
             mark("scroll sidebar: no sidebar list to scroll")
             return
         }
+        FrameMonitor.shared.beginScrollSession(window: window)
+        defer { FrameMonitor.shared.endScrollSession() }
         scroll.offset = scroll.top
         for round in 1...max(rounds, 1) {
             mark(String(format: "scroll sidebar %d: down from the top (content %.0f pt)", round, scroll.contentHeight)
                 + scroll.windowNote)
+            FrameMonitor.shared.resetWindowStats()
+            FrameMonitor.shared.beginScrollLegSignpost()
             await move(scroll, up: false, speed: speed, drags: false)
+            FrameMonitor.shared.endScrollLegSignpost()
+            mark(String(format: "scroll sidebar %d down pacing: %@", round, FrameMonitor.shared.legSummary().formattedLine))
             mark(String(format: "scroll sidebar %d: end, back up (content %.0f pt)", round, scroll.contentHeight)
                 + scroll.windowNote)
+            FrameMonitor.shared.resetWindowStats()
+            FrameMonitor.shared.beginScrollLegSignpost()
             await move(scroll, up: true, speed: speed, drags: false)
+            FrameMonitor.shared.endScrollLegSignpost()
+            mark(String(format: "scroll sidebar %d up pacing: %@", round, FrameMonitor.shared.legSummary().formattedLine))
             mark(String(format: "scroll sidebar %d: top", round) + scroll.windowNote)
         }
     }
@@ -161,6 +184,9 @@ final class ScrollRun {
     /// 100): pages coming in and going on the way change its length.
     private func move(_ scroll: Scrolled, up: Bool, speed: CGFloat, drags: Bool = true) async {
         if drags { NotificationCenter.default.post(name: Self.drags, object: true) }
+        let canMove = up ? scroll.offset > scroll.top + 0.01 : scroll.offset < scroll.end - 0.01
+        FrameMonitor.shared.setScrollLegMoving(canMove)
+        defer { FrameMonitor.shared.setScrollLegMoving(false) }
         await withCheckedContinuation { done in
             glide = Glide(scroll: scroll, up: up, speed: speed, until: CACurrentMediaTime() + 150, done: done)
             last = CACurrentMediaTime()
@@ -191,19 +217,23 @@ final class ScrollRun {
         // its moves from the chat's (with the rows' tops, `SCROLLLOG row`, what moved on screen).
         if logsSteps { print(String(format: "SCROLLRUN set %.0f from %.0f", Double(y), Double(from))) }
         // At an edge, more rows may be on their way, as when a finger stops there: rows that
-        // come in give the run room, and it carries on.
+        // come in give the run room, and it carries on. Exclude stationary edge waits from active
+        // pacing so smooth waiting never dilutes the leg's hitch ratio.
         let reached = glide.up ? y <= scroll.top : y >= scroll.end
         if reached, now < glide.until {
+            FrameMonitor.shared.setScrollLegMoving(false)
             // Marked, so a check can tell how long the run waited at the edge for rows.
             if glide.reachedEdge == nil, logsSteps { mark("waiting at the edge") }
             let since = glide.reachedEdge ?? now
             self.glide?.reachedEdge = since
             if now - since < 4 { return }
         } else if !reached {
+            FrameMonitor.shared.setScrollLegMoving(true)
             if glide.reachedEdge != nil, logsSteps { mark("moving again") }
             self.glide?.reachedEdge = nil
         }
         if reached || now >= glide.until {
+            FrameMonitor.shared.setScrollLegMoving(false)
             self.glide = nil
             glide.done.resume()
         }
