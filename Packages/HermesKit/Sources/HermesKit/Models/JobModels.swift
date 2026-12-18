@@ -19,9 +19,15 @@ public struct CronJob: Decodable, Sendable, Hashable, Identifiable {
     public var lastError: String?
     /// The run finished, but its results didn't reach `deliver` (`last_status: delivery_failed`).
     public var lastDeliveryError: String?
+    /// Delivery targets Hermes accepted without confirmation (`last_delivery_unverified`).
+    public var lastDeliveryUnverified: [String] = []
     /// A scheduled run that couldn't be started (`last_fire_error.detail`), until one runs.
     public var lastFireError: String?
+    /// When the missed fire happened (`last_fire_error.at`), if the gateway reported it.
+    public var lastFireErrorAt: Date?
     public var deliver: String?
+    /// Optional IANA timezone identifier pinning the schedule's wall clock (`timezone`).
+    public var timezone: String?
     public var repeatTimes: Int?
     public var repeatCompleted: Int?
     /// The model the task runs on, when the job names one (`model`); `nil` means the gateway's default.
@@ -31,7 +37,7 @@ public struct CronJob: Decodable, Sendable, Hashable, Identifiable {
     public var runningSince: Date?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, prompt, skills, enabled, state, schedule, deliver, model
+        case id, name, prompt, skills, enabled, state, schedule, deliver, model, timezone
         case liveExecution = "live_execution"
         case repeatInfo = "repeat"
         case scheduleDisplay = "schedule_display"
@@ -42,6 +48,7 @@ public struct CronJob: Decodable, Sendable, Hashable, Identifiable {
         case lastStatus = "last_status"
         case lastError = "last_error"
         case lastDeliveryError = "last_delivery_error"
+        case lastDeliveryUnverified = "last_delivery_unverified"
         case lastFireError = "last_fire_error"
     }
 
@@ -58,21 +65,97 @@ public struct CronJob: Decodable, Sendable, Hashable, Identifiable {
         skills = (try? c.decodeIfPresent([String].self, forKey: .skills)) ?? []
         enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
         state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? (enabled ? "scheduled" : "paused")
-        pausedReason = try? c.decodeIfPresent(String.self, forKey: .pausedReason)
+        pausedReason = Self.nonEmpty(try? c.decodeIfPresent(String.self, forKey: .pausedReason))
         createdAt = Self.date(c, .createdAt)
         nextRunAt = Self.date(c, .nextRunAt)
         lastRunAt = Self.date(c, .lastRunAt)
-        lastStatus = try? c.decodeIfPresent(String.self, forKey: .lastStatus)
-        lastError = try? c.decodeIfPresent(String.self, forKey: .lastError)
-        lastDeliveryError = (try? c.decodeIfPresent(String.self, forKey: .lastDeliveryError)).flatMap { $0.isEmpty ? nil : $0 }
-        lastFireError = (try? c.decodeIfPresent(JSONValue.self, forKey: .lastFireError))?["detail"]?.stringValue
-        deliver = try? c.decodeIfPresent(String.self, forKey: .deliver)
+        lastStatus = Self.nonEmpty(try? c.decodeIfPresent(String.self, forKey: .lastStatus))
+        lastError = Self.nonEmpty(try? c.decodeIfPresent(String.self, forKey: .lastError))
+        lastDeliveryError = Self.nonEmpty(try? c.decodeIfPresent(String.self, forKey: .lastDeliveryError))
+        lastDeliveryUnverified = ((try? c.decodeIfPresent([String].self, forKey: .lastDeliveryUnverified)) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let rawFireError = try? c.decodeIfPresent(JSONValue.self, forKey: .lastFireError)
+        (lastFireError, lastFireErrorAt) = Self.parseFireError(rawFireError)
+        deliver = Self.nonEmpty(try? c.decodeIfPresent(String.self, forKey: .deliver))
+        timezone = Self.nonEmpty(try? c.decodeIfPresent(String.self, forKey: .timezone))
+            ?? Self.nonEmpty(schedule?["timezone"]?.stringValue)
         let repeatInfo = try? c.decodeIfPresent(JSONValue.self, forKey: .repeatInfo)
         repeatTimes = repeatInfo?["times"]?.truncatedIntValue
         repeatCompleted = repeatInfo?["completed"]?.truncatedIntValue
-        model = (try? c.decodeIfPresent(String.self, forKey: .model))
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        model = Self.nonEmpty(try? c.decodeIfPresent(String.self, forKey: .model))
         runningSince = Self.liveStart(try? c.decodeIfPresent(JSONValue.self, forKey: .liveExecution))
+    }
+
+    public init(
+        id: String,
+        name: String,
+        prompt: String = "",
+        scheduleDisplay: String = "",
+        skills: [String] = [],
+        enabled: Bool = true,
+        state: String? = nil,
+        pausedReason: String? = nil,
+        createdAt: Date? = nil,
+        nextRunAt: Date? = nil,
+        lastRunAt: Date? = nil,
+        lastStatus: String? = nil,
+        lastError: String? = nil,
+        lastDeliveryError: String? = nil,
+        lastDeliveryUnverified: [String] = [],
+        lastFireError: String? = nil,
+        lastFireErrorAt: Date? = nil,
+        deliver: String? = nil,
+        timezone: String? = nil,
+        repeatTimes: Int? = nil,
+        repeatCompleted: Int? = nil,
+        model: String? = nil,
+        runningSince: Date? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.prompt = prompt
+        self.scheduleDisplay = scheduleDisplay
+        self.skills = skills
+        self.enabled = enabled
+        self.state = state ?? (enabled ? "scheduled" : "paused")
+        self.pausedReason = Self.nonEmpty(pausedReason)
+        self.createdAt = createdAt
+        self.nextRunAt = nextRunAt
+        self.lastRunAt = lastRunAt
+        self.lastStatus = Self.nonEmpty(lastStatus)
+        self.lastError = Self.nonEmpty(lastError)
+        self.lastDeliveryError = Self.nonEmpty(lastDeliveryError)
+        self.lastDeliveryUnverified = lastDeliveryUnverified
+        self.lastFireError = Self.nonEmpty(lastFireError)
+        self.lastFireErrorAt = lastFireErrorAt
+        self.deliver = Self.nonEmpty(deliver)
+        self.timezone = Self.nonEmpty(timezone)
+        self.repeatTimes = repeatTimes
+        self.repeatCompleted = repeatCompleted
+        self.model = Self.nonEmpty(model)
+        self.runningSince = runningSince
+    }
+
+    /// Parses `last_fire_error` whether Hermes sent `{at, detail}` (`cron/jobs.py`) or a bare string.
+    static func parseFireError(_ value: JSONValue?) -> (detail: String?, at: Date?) {
+        guard let value else { return (nil, nil) }
+        if let detail = nonEmpty(value.stringValue) {
+            return (detail, nil)
+        }
+        let detail = nonEmpty(value["detail"]?.stringValue)
+        let at: Date?
+        if let iso = value["at"]?.stringValue {
+            at = HermesDate.fromISO(iso)
+        } else {
+            at = HermesDate.fromEpoch(value["at"]?.doubleValue)
+        }
+        return (detail, detail == nil ? nil : at)
+    }
+
+    private static func nonEmpty(_ text: String?) -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
     }
 
     /// The start of a live run: `started_at` once it runs, `claimed_at` while it is being handed to
@@ -196,6 +279,10 @@ public struct CronRun: Identifiable, Hashable, Sendable {
     public var messageCount: Int?
     /// The profile whose store holds the run's chat (`profile`), when Hermes says.
     public var profile: String?
+    /// Why the run ended (`end_reason`), such as `cron_complete`, `no_change`, `suppressed`, or `error`.
+    public var endReason: String?
+    /// Status string reported on the run (`status` or `last_status`), when present.
+    public var status: String?
 
     public var id: String { sessionID ?? "\(startedAt?.timeIntervalSince1970 ?? 0)" }
 
@@ -203,6 +290,32 @@ public struct CronRun: Identifiable, Hashable, Sendable {
     public var duration: TimeInterval? {
         guard let startedAt, let endedAt, endedAt >= startedAt else { return nil }
         return endedAt.timeIntervalSince(startedAt)
+    }
+
+    /// Completed cleanly with nothing new to post (`[SILENT]`, a `cron_output` doc with
+    /// `**Status:** no_change` / `**Status:** silent`, or a clean empty `cron_complete` session).
+    /// Separate from `isEmpty` so `ScheduledRuns.shown` keeps filtering empty runs unchanged.
+    public var ranWithoutOutput: Bool {
+        guard !failed, !isLive else { return false }
+        let reason = endReason?.lowercased() ?? ""
+        let runStatus = status?.lowercased() ?? ""
+        if ["no_change", "silent", "suppressed", "no_output"].contains(reason)
+            || ["no_change", "silent", "suppressed", "no_output"].contains(runStatus) {
+            return true
+        }
+        if let summary {
+            let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            let upper = trimmed.uppercased()
+            if upper == "[SILENT]" || upper == "NO_REPLY" || upper == "HEARTBEAT_OK" {
+                return true
+            }
+            let lower = trimmed.lowercased()
+            if lower.contains("**status:** no_change") || lower.contains("**status:** silent") {
+                return true
+            }
+            return false
+        }
+        return messageCount == 0
     }
 
     /// The run going on now, as the task's list reports it (`live_execution`). Set only by
@@ -228,7 +341,7 @@ public struct CronRun: Identifiable, Hashable, Sendable {
     }
 
     public init(sessionID: String?, startedAt: Date?, endedAt: Date? = nil, summary: String? = nil, failed: Bool = false, error: String? = nil,
-                messageCount: Int? = nil, profile: String? = nil) {
+                messageCount: Int? = nil, profile: String? = nil, endReason: String? = nil, status: String? = nil) {
         self.sessionID = sessionID
         self.startedAt = startedAt
         self.endedAt = endedAt
@@ -237,6 +350,8 @@ public struct CronRun: Identifiable, Hashable, Sendable {
         self.error = error
         self.messageCount = messageCount
         self.profile = profile
+        self.endReason = endReason
+        self.status = status
     }
 
     /// The run's chat opens in Chats only when the gateway's own profile holds it: the app reads
@@ -254,8 +369,12 @@ public struct CronRun: Identifiable, Hashable, Sendable {
             if let seconds = value?.doubleValue { return HermesDate.fromEpoch(seconds) }
             return HermesDate.fromISO(value?.stringValue)
         }
-        let status = (json["status"]?.stringValue ?? json["last_status"]?.stringValue ?? "").lowercased()
-        let reason = (json["end_reason"]?.stringValue ?? "").lowercased()
+        let rawStatus = (json["status"]?.stringValue ?? json["last_status"]?.stringValue)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        let rawReason = json["end_reason"]?.stringValue
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        let status = (rawStatus ?? "").lowercased()
+        let reason = (rawReason ?? "").lowercased()
         let error = json["error"]?.stringValue ?? json["last_error"]?.stringValue
         let id = json["id"]?.stringValue ?? json["session_id"]?.stringValue
         self.init(
@@ -264,10 +383,16 @@ public struct CronRun: Identifiable, Hashable, Sendable {
             endedAt: date(json["ended_at"] ?? json["finished_at"]),
             summary: (json["summary"]?.stringValue ?? json["preview"]?.stringValue ?? json["output"]?.stringValue)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 },
-            failed: ["error", "failed", "failure"].contains(status) || reason.contains("error") || reason.contains("fail") || (error?.isEmpty == false),
+            failed: ["error", "failed", "failure"].contains(status)
+                || reason.contains("error")
+                || reason.contains("fail")
+                || reason.contains("incomplete")
+                || (error?.isEmpty == false),
             error: error.flatMap { $0.isEmpty ? nil : $0 },
             messageCount: json["message_count"]?.truncatedIntValue,
-            profile: json["profile"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+            profile: json["profile"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 },
+            endReason: rawReason,
+            status: rawStatus
         )
     }
 }

@@ -33,10 +33,127 @@ final class TasksModel {
     @ObservationIgnored var problemContext: (any Error) -> Problem.Context = { _ in Problem.Context() }
     /// A new task the gateway refused, kept so New Task can open with it again.
     var refusedDraft: TaskPrefill?
+    /// Newest raw run per task (before `ScheduledRuns.shown` filters empty runs), so Wave 2D
+    /// diagnosis can show execution duration, saved output summary, and clean silent runs.
+    private(set) var latestRuns: [String: CronRun] = [:]
+    /// Per-task `RoutineRefusal` (e.g. `control_socket_no_answer`), never retried automatically.
+    private(set) var taskRefusals: [String: RoutineRefusal] = [:]
 
     /// The tasks with every change still on its way: active first by next run, paused last.
     var jobs: [CronJob] {
         pending.applied(to: gatewayJobs).sorted(by: Self.order)
+    }
+
+    /// Splits an optional `[bot:<profile>]` prefix from a cron job name.
+    static func parseBotTag(name: String) -> (bot: String?, title: String) {
+        guard let range = name.range(
+            of: #"^\[bot:([a-z0-9][a-z0-9_-]*)\]\s*"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) else {
+            return (nil, name.isEmpty ? "Untitled routine" : name)
+        }
+        let tag = name[range]
+        let bot = tag.dropFirst(5).prefix { $0 != "]" }.lowercased()
+        let title = String(name[range.upperBound...])
+        return (bot, title.isEmpty ? "Untitled routine" : title)
+    }
+
+    /// Wave 2D diagnosis for a job within a workspace, resolving the running profile and owner name.
+    func diagnosis(for job: CronJob, in workspace: BotWorkspace, now: Date = .now) -> RoutineDeliveryDiagnosis {
+        let profile = workspace.bot.profileName ?? "default"
+        let (taggedBot, _) = Self.parseBotTag(name: job.name)
+        let target = RoutineDeliveryTarget.parse(job.deliver)
+        let ownerProfile = taggedBot ?? target.targetProfile ?? profile
+        let ownerName = workspace.roster?.bot(named: ownerProfile)?.title
+        return diagnosis(
+            for: job,
+            runningProfile: profile,
+            ownerDisplayName: ownerName,
+            now: now
+        )
+    }
+
+    /// Wave 2D diagnosis separating execution from delivery, with explicit IANA timezone and
+    /// sanitized unsent repair draft (`docs/tasks.md` §1, §6).
+    func diagnosis(
+        for job: CronJob,
+        runningProfile: String = "default",
+        expectedProfile: String? = nil,
+        ownerDisplayName: String? = nil,
+        now: Date = .now
+    ) -> RoutineDeliveryDiagnosis {
+        RoutineDeliveryDiagnosis.diagnose(
+            job: job,
+            lastRun: latestRuns[job.id],
+            runningProfile: runningProfile,
+            expectedProfile: expectedProfile,
+            ownerDisplayName: ownerDisplayName,
+            refusal: taskRefusals[job.id],
+            now: now
+        )
+    }
+
+    /// Records the newest raw run for a task so list and detail stay in sync without showing empty
+    /// runs in Recent runs.
+    func recordLatestRun(_ run: CronRun?, for jobID: String) {
+        if let run {
+            latestRuns[jobID] = run
+            if taskRefusals[jobID]?.isRetryUncertain == true {
+                taskRefusals[jobID] = nil
+            }
+        } else {
+            latestRuns[jobID] = nil
+        }
+    }
+
+    /// Loads the newest raw run for each active task that has run, when Bot Mode is connected, so
+    /// list rows distinguish clean silent runs (`Ran · No output`) and delivery-failed durations.
+    func loadLatestRuns(roster: BotRoster?, profile: String?) async {
+        guard let roster, roster.isConnected else { return }
+        let candidates = jobs.filter { !isAdding($0) && $0.lastRunAt != nil }
+        for job in candidates.prefix(20) {
+            guard !Task.isCancelled else { return }
+            if let cached = latestRuns[job.id], let lastAt = job.lastRunAt,
+               let startedAt = cached.startedAt, abs(startedAt.timeIntervalSince(lastAt)) < 120 {
+                continue
+            }
+            if let fetched = try? await roster.cronRuns(jobID: job.id, profile: profile, limit: 1) {
+                recordLatestRun(fetched.first, for: job.id)
+            }
+        }
+    }
+
+    /// Records a refusal for a task (such as `control_socket_no_answer`), never retrying it.
+    func recordRefusal(_ refusal: RoutineRefusal, for jobID: String) {
+        taskRefusals[jobID] = refusal
+    }
+
+    /// Clears a recorded refusal once the person has checked Past runs or a new run started.
+    func clearRefusal(for jobID: String) {
+        taskRefusals[jobID] = nil
+    }
+
+    /// Opens the routine's chat or Bot composer with the sanitized text as an unsent draft,
+    /// focused for review. Never auto-sends diagnostics and never auto-reruns the job.
+    func stageRepairDraft(_ draft: RoutineRepairDraft, in workspace: BotWorkspace) {
+        if let profile = draft.targetProfile,
+           let roster = workspace.roster,
+           roster.isConnected,
+           roster.bot(named: profile) != nil {
+            let conversation = roster.conversation(for: profile)
+            conversation.draft = draft.body
+            workspace.sidebarMode = .bots
+            workspace.pick(.bot(profile))
+            workspace.composerFocusRequest = conversation.id
+        } else {
+            workspace.sidebarMode = .chats
+            workspace.startNewChat()
+            if let conversation = workspace.draft {
+                conversation.draft = draft.body
+                workspace.composerFocusRequest = conversation.id
+            }
+        }
+        AccessibilityNotification.Announcement(String(localized: "Repair draft staged in chat. Review before sending.")).post()
     }
 
     /// The task with this id, following a new task to the id the gateway gave it.
@@ -64,6 +181,11 @@ final class TasksModel {
         case .success(let jobs):
             gatewayJobs = jobs
             loadFailure = nil
+            let liveIDs = Set(jobs.map(\.id))
+            latestRuns = latestRuns.filter { liveIDs.contains($0.key) }
+            for job in jobs where job.isRunning {
+                taskRefusals[job.id] = nil
+            }
         case .failure(let error):
             loadFailure = error
         }
@@ -129,6 +251,9 @@ final class TasksModel {
             await load(client: client)
         } catch {
             starting.remove(job.id)
+            if let routineRefusal = RoutineRefusal.runNow(error), routineRefusal.isRetryUncertain {
+                taskRefusals[job.id] = routineRefusal
+            }
             refusal = RefusedChange(String(localized: "Couldn't run “\(job.name)”"), error: error, in: problemContext(error), undone: false)
         }
     }
@@ -153,6 +278,8 @@ final class TasksModel {
         do {
             try await client.deleteJob(id: job.id)
             gatewayJobs.removeAll { $0.id == job.id }
+            latestRuns[job.id] = nil
+            taskRefusals[job.id] = nil
         } catch {
             if pending.isNewest(token, for: job.id) {
                 refusal = RefusedChange(String(localized: "Couldn't delete “\(job.name)”"), error: error, in: problemContext(error))

@@ -91,8 +91,9 @@ struct RoutineRunsView: View {
         let run = entry.run
         let opens = open != nil && run.opensAsChat(gatewayProfile: gatewayProfile)
         let isExpanded = expanded.contains(entry.id)
-        let item = RunRow(run: run, routine: entry.routine, opens: opens, reply: replies[entry.id],
-                          isReading: reading.contains(entry.id), isExpanded: isExpanded)
+        let tz = routines.first { $0.title == entry.routine }?.timezone
+        let item = RunRow(run: run, routine: entry.routine, opens: opens, timeZoneIdentifier: tz,
+                          reply: replies[entry.id], isReading: reading.contains(entry.id), isExpanded: isExpanded)
         return Button {
             if opens {
                 open?(run, entry.routine)

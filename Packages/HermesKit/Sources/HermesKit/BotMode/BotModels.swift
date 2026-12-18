@@ -252,11 +252,25 @@ public struct BotRoutine: Identifiable, Hashable, Sendable {
     public var schedule: String
     public var repeatDescription: String?
     public var deliver: String
+    /// Optional IANA timezone identifier pinning the schedule's wall clock (`timezone`).
+    public var timezone: String?
     public var enabled: Bool
     public var state: String
+    public var pausedReason: String?
     public var nextRunAt: Date?
     public var lastRunAt: Date?
     public var lastStatus: String?
+    public var lastError: String?
+    /// The run finished, but its results didn't reach `deliver` (`last_status: delivery_failed`).
+    public var lastDeliveryError: String?
+    /// Delivery targets Hermes accepted without confirmation (`last_delivery_unverified`).
+    public var lastDeliveryUnverified: [String] = []
+    /// A scheduled run that couldn't be started (`last_fire_error.detail`), until one runs.
+    public var lastFireError: String?
+    /// When the missed fire happened (`last_fire_error.at`), if reported.
+    public var lastFireErrorAt: Date?
+    /// When a live run started (`live_execution`), if present.
+    public var runningSince: Date?
     public var issue: String?
 
     public init?(json: JSONValue) {
@@ -267,15 +281,69 @@ public struct BotRoutine: Identifiable, Hashable, Sendable {
         promptPreview = json["prompt_preview"]?.stringValue ?? json["prompt"]?.stringValue ?? ""
         schedule = json["schedule"]?.stringValue ?? json["schedule"]?["display"]?.stringValue ?? json["schedule_display"]?.stringValue ?? ""
         repeatDescription = json["repeat"]?.stringValue
-        deliver = json["deliver"]?.stringValue ?? "local"
+        deliver = Self.nonEmpty(json["deliver"]?.stringValue) ?? "local"
+        timezone = Self.nonEmpty(json["timezone"]?.stringValue) ?? Self.nonEmpty(json["schedule"]?["timezone"]?.stringValue)
         enabled = json["enabled"]?.boolValue ?? true
         state = json["state"]?.stringValue ?? (enabled ? "scheduled" : "paused")
+        pausedReason = Self.nonEmpty(json["paused_reason"]?.stringValue)
         nextRunAt = HermesDate.fromISO(json["next_run_at"]?.stringValue)
         lastRunAt = HermesDate.fromISO(json["last_run_at"]?.stringValue)
-        lastStatus = json["last_status"]?.stringValue
-        // `last_fire_error` is `{at, detail}`; the others are strings.
-        issue = [json["last_fire_error"]?["detail"], json["last_delivery_error"], json["last_error"], json["paused_reason"]]
-            .compactMap { $0?.stringValue }.first { !$0.isEmpty }
+        lastStatus = Self.nonEmpty(json["last_status"]?.stringValue)
+        lastError = Self.nonEmpty(json["last_error"]?.stringValue)
+        lastDeliveryError = Self.nonEmpty(json["last_delivery_error"]?.stringValue)
+        lastDeliveryUnverified = json["last_delivery_unverified"].items
+            .compactMap { Self.nonEmpty($0.stringValue) }
+        // `last_fire_error` is `{at, detail}` or a bare string; the others are strings.
+        (lastFireError, lastFireErrorAt) = CronJob.parseFireError(json["last_fire_error"])
+        runningSince = CronJob.liveStart(json["live_execution"])
+        issue = [lastFireError, lastDeliveryError, lastError, pausedReason].compactMap { $0 }.first
+    }
+
+    public init(
+        id: String,
+        title: String,
+        taggedBot: String? = nil,
+        promptPreview: String = "",
+        schedule: String = "",
+        repeatDescription: String? = nil,
+        deliver: String = "local",
+        timezone: String? = nil,
+        enabled: Bool = true,
+        state: String? = nil,
+        pausedReason: String? = nil,
+        nextRunAt: Date? = nil,
+        lastRunAt: Date? = nil,
+        lastStatus: String? = nil,
+        lastError: String? = nil,
+        lastDeliveryError: String? = nil,
+        lastDeliveryUnverified: [String] = [],
+        lastFireError: String? = nil,
+        lastFireErrorAt: Date? = nil,
+        runningSince: Date? = nil,
+        issue: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.taggedBot = taggedBot
+        self.promptPreview = promptPreview
+        self.schedule = schedule
+        self.repeatDescription = repeatDescription
+        self.deliver = deliver
+        self.timezone = Self.nonEmpty(timezone)
+        self.enabled = enabled
+        self.state = state ?? (enabled ? "scheduled" : "paused")
+        self.pausedReason = Self.nonEmpty(pausedReason)
+        self.nextRunAt = nextRunAt
+        self.lastRunAt = lastRunAt
+        self.lastStatus = Self.nonEmpty(lastStatus)
+        self.lastError = Self.nonEmpty(lastError)
+        self.lastDeliveryError = Self.nonEmpty(lastDeliveryError)
+        self.lastDeliveryUnverified = lastDeliveryUnverified
+        self.lastFireError = Self.nonEmpty(lastFireError)
+        self.lastFireErrorAt = lastFireErrorAt
+        self.runningSince = runningSince
+        self.issue = Self.nonEmpty(issue)
+            ?? [self.lastFireError, self.lastDeliveryError, self.lastError, self.pausedReason].compactMap { $0 }.first
     }
 
     /// A routine the gateway hasn't made yet, as New Routine sent it: shown until the gateway's job
@@ -302,9 +370,25 @@ public struct BotRoutine: Identifiable, Hashable, Sendable {
     }
 
     public var isPaused: Bool { !enabled || state == "paused" }
+    public var isRunning: Bool { runningSince != nil }
     public var deliversToBotChat: Bool { deliver.hasPrefix("bot-chat") }
+    /// The last run itself failed (or `blocked_config`), distinct from delivery failure.
+    public var executionFailed: Bool {
+        lastStatus == "error" || lastStatus == "blocked_config" || state == "error"
+    }
+    /// The last run completed normally, but its output didn't reach `deliver`.
+    public var deliveryFailed: Bool {
+        !executionFailed && (lastStatus == "delivery_failed" || lastDeliveryError != nil)
+    }
+    /// A scheduled run couldn't be started (`last_fire_error`).
+    public var missedRun: Bool { lastFireError?.isEmpty == false }
     public var hasFailed: Bool {
-        lastStatus == "error" || lastStatus == "delivery_failed" || lastStatus == "blocked_config" || state == "error"
+        executionFailed || lastStatus == "delivery_failed"
+    }
+
+    private static func nonEmpty(_ text: String?) -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
     }
 
     /// `[bot:researcher] Morning digest` → ("researcher", "Morning digest").
