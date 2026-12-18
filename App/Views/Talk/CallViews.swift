@@ -97,8 +97,9 @@ private struct PillWave: View {
     }
 }
 
-/// After a call (`callSummary`): the spoken turns fold into one card. What was done, how long,
-/// turns, approvals and steps, Transcript (opens the turns in place) and Talk Again.
+/// After a call (`callSummary`, `callSummaryEnded`): the spoken turns fold into one card. What was
+/// done, how long, turns, approvals and steps, Transcript (opens the turns in place) and Talk Again
+/// (or Call Again when the live service ended the call).
 struct CallSummaryCard: View {
     let record: CallRecord
     @Binding var showsTurns: Bool
@@ -123,17 +124,32 @@ struct CallSummaryCard: View {
                         .foregroundStyle(Theme.secondaryText)
                 }
                 Spacer(minLength: 0)
-                Button {
-                    withAnimation(reduceMotion ? nil : Theme.snappy) { showsTurns.toggle() }
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 13, weight: .semibold))
-                        .rotationEffect(.degrees(showsTurns ? 180 : 0))
-                        .foregroundStyle(Theme.secondaryText)
-                        .frame(width: 32, height: 32)
+                if record.turns > 0 {
+                    Button {
+                        withAnimation(reduceMotion ? nil : Theme.snappy) { showsTurns.toggle() }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 13, weight: .semibold))
+                            .rotationEffect(.degrees(showsTurns ? 180 : 0))
+                            .foregroundStyle(Theme.secondaryText)
+                            .frame(width: 32, height: 32)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showsTurns ? "Hide the turns" : "Show the turns")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(showsTurns ? "Hide the turns" : "Show the turns")
+            }
+            if let endReason = record.endReason {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.warning)
+                        .accessibilityHidden(true)
+                    Text(endReason.message)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
             }
             if let summary = record.summary {
                 VStack(alignment: .leading, spacing: 4) {
@@ -148,29 +164,33 @@ struct CallSummaryCard: View {
                     }
                 }
             }
-            HStack(spacing: 6) {
-                Chip(text: record.turns == 1 ? String(localized: "1 turn") : String(localized: "\(record.turns) turns"))
-                if record.approvals > 0 {
-                    Chip(text: record.approvals == 1 ? String(localized: "1 approval") : String(localized: "\(record.approvals) approvals"))
-                }
-                if record.steps > 0 {
-                    Chip(text: record.steps == 1 ? String(localized: "1 step") : String(localized: "\(record.steps) steps"))
+            if record.turns > 0 {
+                HStack(spacing: 6) {
+                    Chip(text: record.turns == 1 ? String(localized: "1 turn") : String(localized: "\(record.turns) turns"))
+                    if record.approvals > 0 {
+                        Chip(text: record.approvals == 1 ? String(localized: "1 approval") : String(localized: "\(record.approvals) approvals"))
+                    }
+                    if record.steps > 0 {
+                        Chip(text: record.steps == 1 ? String(localized: "1 step") : String(localized: "\(record.steps) steps"))
+                    }
                 }
             }
             HStack(spacing: 8) {
-                Button {
-                    withAnimation(reduceMotion ? nil : Theme.snappy) { showsTurns.toggle() }
-                } label: {
-                    Text("Transcript")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Theme.primaryText)
-                        .frame(maxWidth: .infinity, minHeight: 40)
-                        .background(Theme.controlFill, in: Capsule())
-                        .contentShape(Capsule())
+                if record.turns > 0 {
+                    Button {
+                        withAnimation(reduceMotion ? nil : Theme.snappy) { showsTurns.toggle() }
+                    } label: {
+                        Text("Transcript")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.primaryText)
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .background(Theme.controlFill, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressableStyle())
                 }
-                .buttonStyle(PressableStyle())
                 Button(action: onTalkAgain) {
-                    Label("Talk Again", systemImage: "waveform")
+                    Label(record.endReason == nil ? "Talk Again" : "Call Again", systemImage: "waveform")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 40)
                 }
@@ -183,11 +203,17 @@ struct CallSummaryCard: View {
         .accessibilityElement(children: .contain)
     }
 
-    /// "6 min 12 s · 09:41–09:47".
+    /// "3 min 08 s · GPT-Live" when service-ended with an engine, or "6 min 12 s · 09:41–09:47".
     private var meta: String {
         let length = Duration.seconds(record.duration).formatted(.units(allowed: [.minutes, .seconds], width: .abbreviated))
+        if record.endReason != nil, let engine = record.engineTitle {
+            return "\(length) · \(engine)"
+        }
         let start = record.startedAt.formatted(date: .omitted, time: .shortened)
         let end = record.endedAt.formatted(date: .omitted, time: .shortened)
+        if let engine = record.engineTitle {
+            return "\(length) · \(start)–\(end) · \(engine)"
+        }
         return "\(length) · \(start)–\(end)"
     }
 
@@ -229,9 +255,20 @@ struct TalkPresentation: ViewModifier {
             .onGeometryChange(for: CGSize.self) { $0.size } action: { new in
                 if LayoutBucket.moves(size, to: new, step: 32) { size = new }
             }
+            .onAppear {
+                center.usesPanelPresentation = usesPanel
+                if !(usesPanel && hasCall && center.isExpanded) { center.panelFrameInGlobal = nil }
+            }
+            .onChange(of: usesPanel) { _, value in
+                center.usesPanelPresentation = value
+                if !(value && hasCall && center.isExpanded) { center.panelFrameInGlobal = nil }
+            }
+            .onChange(of: hasCall && center.isExpanded) { _, shown in
+                if !(usesPanel && shown) { center.panelFrameInGlobal = nil }
+            }
             .overlay(alignment: .topTrailing) {
-                if usesPanel, center.isExpanded {
-                    Group {
+                if usesPanel, hasCall, center.isExpanded {
+                    ZStack {
                         if let session = center.session {
                             TalkPanel(session: session)
                         } else if let call = center.pendingCall {
@@ -239,6 +276,10 @@ struct TalkPresentation: ViewModifier {
                             PendingCallPanel(call: call)
                         }
                     }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                        center.panelFrameInGlobal = frame.isEmpty ? nil : frame
+                    }
+                    .onDisappear { center.panelFrameInGlobal = nil }
                     .padding(.top, 88)
                     .padding(.trailing, 24)
                     .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .topTrailing)))
@@ -1045,6 +1086,9 @@ struct PendingCallPill: View {
 struct PendingCallAnnouncer: ViewModifier {
     @Environment(AppModel.self) private var app
     @Environment(WindowRouter.self) private var router: WindowRouter?
+    #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+    #endif
     private var center: TalkCenter { .shared }
 
     private struct Key: Equatable {
@@ -1072,6 +1116,14 @@ struct PendingCallAnnouncer: ViewModifier {
                 case .setUpBotMode:
                     guard let workspace = app.currentWorkspace else { return }
                     router.sheet = .editGateway(workspace.bot)
+                case .voiceSettings(let target):
+                    center.pendingVoiceTarget = target
+                    #if os(macOS)
+                    UserDefaults.standard.set("voice", forKey: MacSettingsView.paneKey)
+                    openSettings()
+                    #else
+                    router.showVoiceSettings()
+                    #endif
                 }
             }
     }

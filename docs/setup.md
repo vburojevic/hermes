@@ -637,30 +637,64 @@ a passcode: [widgets.md](widgets.md).
 
 Talk, Listen and voice messages, per gateway and per Bot (`VoiceSetup`, one per gateway,
 `workspace.voiceSetup`; the rules are `VoiceSetupRules` in HermesKit, tested in
-`VoiceMediaTests.swift`). Read from `GET /api/config?profile=` (the speech and transcription
-providers and voices), `GET /api/env?profile=` (which keys are set, by name only),
-`GET /api/audio/voice-live/status`, `GET /api/audio/voice-config` (its verdicts, never its keys)
-and `GET /api/providers/oauth` (the sign-ins). A provider has what it needs when its key is set,
-when voice-config hands out its settings (`direct`: Hermes does that only with credentials, a key
-from `hermes auth add` or a Nous subscription's included), or when a sign-in covers it: xAI's
-speech and voice messages work through the xAI Grok sign-in (`xai-oauth`) with no `XAI_API_KEY`,
-so the app never asks for a key the gateway doesn't need. Transcribing as you speak takes a key
-of its own (Hermes: "API key only"), and its row says so.
+`VoiceMediaTests.swift` and `VoiceLiveTests.swift`). Read from `GET /api/config?profile=` (the
+speech, transcription and `voice.*` settings), `GET /api/env?profile=` (which keys are set, by name
+only), `GET /api/audio/voice-live/status`, `GET /api/audio/voice-live/gemini/models`, `GET
+/api/audio/voice-config` (its verdicts, never its keys) and `GET /api/providers/oauth` (the
+sign-ins). A provider has what it needs when its key is set, when voice-config hands out its
+settings (`direct`: Hermes does that only with credentials, a key from `hermes auth add` or a Nous
+subscription's included), or when a sign-in covers it: xAI's speech and voice messages work through
+the xAI Grok sign-in (`xai-oauth`) with no `XAI_API_KEY`, so the app never asks for a key the
+gateway doesn't need. Transcribing as you speak takes a key of its own (Hermes: "API key only"),
+and its row says so.
 
 | Feature | Ready | Partly set up (and the fallback) |
 |---|---|---|
-| Talk | Realtime is offered ("Realtime · Cedar") | Hermes Voice answers, in the gateway's voice or the device's; Hermes's reason for no Realtime |
+| Talk | A live voice engine can take the call ("Auto · GPT-Live, 2 of 4 engines"), or mode is Hermes Voice | Hermes Voice answers, in the gateway's voice or the device's; Hermes's reason for no live voice, a rejected key, Gemini model read failure, or Nous-credit calls |
 | Listen | The speech provider has its key or a sign-in that covers it ("ElevenLabs · Adam", "xAI") | Replies are read in the device's voice; also after a read fails on the gateway, in a sentence |
 | Voice messages | The transcription provider has its key or a sign-in that covers it, or needs none | The device transcribes; only "heard no words" needs the gateway |
 | Transcribe on the gateway (only while chosen) | "OpenAI, as you speak" (voice-config `stt.streaming`) | Calls transcribe on the device: the provider can't stream, its key is missing (Add Key…; with the xAI Grok sign-in: "the xAI sign-in doesn't cover transcribing as you speak, which needs XAI_API_KEY on the gateway"), `stt.streaming` is off (Turn On), or a call just failed |
 | Hey Hermes (only while on, the gateway's own) | Listening, or the gateway's own microphone listens (`wake.status`) | Waiting for charging (iPhone, iPad); another device is listening. Not set up: off on the gateway (Turn On, `wake.start {persist: true}`), kept for another surface, or no engine (Hermes's hint) |
 
 Without Bot Mode, while the gateway is out of reach, or on a Hermes too old to answer, all three
-say Can't check (Hey Hermes too on a Hermes without `wake.*`). Fixes: Add Key… (`PUT /api/env?profile=`, sent once, never kept or logged; a
-refusal shows Hermes's reason) and Choose a Voice…; the steps are `hermes config set
-OPENAI_API_KEY <your key>`, `hermes config set tts.provider edge` (with `-p <bot>` for a Bot).
-Each row in Settings → Setup opens Voice & Audio; Talk, the Listen player and the chat show a
+say Can't check (Hey Hermes too on a Hermes without `wake.*`). Fixes: Add Key… (`PUT
+/api/env?profile=` or `config.set` for `voice.<section>.api_key`, sent once, pinned by
+`VoiceKeyDestination` and allowlisted by `VoiceKeyValidation`, never kept or logged; a refusal
+shows Hermes's reason), Sign In with ChatGPT… / Sign In with xAI… (device-code OAuth) and Choose a
+Voice…. The steps are `hermes config set OPENAI_API_KEY <your key>` and `hermes config set
+tts.provider edge` (with `-p <bot>` for a Bot). Each row in Settings → Setup opens Voice & Audio,
+except Talk, which opens its own checks page (below). Talk, the Listen player and the chat show a
 `SetupNote` with Set Up… when they fall back. [voice.md](voice.md) §6.1 has the rest.
+
+**Talk with live voice** (`LiveVoiceSetupPage` in `SetupOverviewView.swift`, designed as
+`setupLiveVoice`, `setupLiveVoicePage` and its `NotSetUp`, `KeyRejected` and `Ax5` frames in
+`screens/iphone/setup.elyx`, `ipadSetupLiveVoice` in `screens/ipad/setup.elyx`, `macSetupLiveVoice`
+and `macSetupLiveVoiceLargest` in `screens/mac/setup.elyx`): `VoiceSetup` folds `VoiceSetupRules`'s
+live call status into the single `voice.talk` row under Voice & Audio, reading the mode, engine and
+ready count ("Auto · GPT-Live, 2 of 4 engines"), and opening the checks below. Read from `GET
+/api/audio/voice-live/status`, `GET /api/audio/voice-live/gemini/models` and
+`voice.voice_chat_mode`. Its page opens with a summary card carrying Open Voice & Audio, Check
+Again and Learn More, followed by Prerequisites, Engines (`setupRowLiveEngine` /
+`setupRowLiveEngineMac`, in Auto's order) and On This `<device>` (Microphone). When Bot Mode is
+disconnected, `/api/audio/voice-live/status` returns 404 or fails to read (`VoiceLiveEnginesState`),
+the page shows that state on Bot Mode instead of manufacturing four "Not set up" engine rows.
+
+| Row | Ready | Partly set up | Not set up / Can't check | Fix and manual steps |
+|---|---|---|---|---|
+| Bot Mode | Linked, and live voice status answers | | Not set up: gateway only, or 404 (older Hermes). Can't check: status read failed | Set Up Bot Mode…, `hermes update` + `hermes gateway restart`, Check Again |
+| Hermes version | Supports all four live voice engines (`listsEngines`) and `/release` | Legacy v1.0.2 (`!listsEngines`, GPT-Live only), or a Nous-credit session observed without `/release` support (pre-1.0.4) | | `hermes update`, `hermes gateway restart` |
+| Live voice mode | A ready engine, or Auto with one ready | Auto with nothing ready (falls back to Hermes Voice) | Hermes Voice (`chained`) | Mode picker (`config.set`), `hermes config set voice.voice_chat_mode auto` (or `gpt-live` on legacy) |
+| GPT-Live | Runs on ChatGPT sign-in or an OpenAI API key | Nous credits only (billed per second), or a 502 `api_key_rejected` key | No sign-in, key or Nous credits | Sign In with ChatGPT…, Add/Replace `OPENAI_API_KEY`…, `hermes config set OPENAI_API_KEY <your key>`, `hermes auth add openai-codex` |
+| Grok Voice | Runs on xAI sign-in or `XAI_API_KEY` | A 502 `api_key_rejected` key | Neither | Sign In with xAI…, Add/Replace `XAI_API_KEY`…, `hermes config set XAI_API_KEY <your key>`, `hermes auth add xai-oauth` |
+| Gemini Live | Runs on `GEMINI_API_KEY` with models available | Rejected key, `/gemini/models` read failed, or key reaches no Live model | No key | Add/Replace `GEMINI_API_KEY`…, `hermes config set GEMINI_API_KEY <your key>` |
+| ElevenLabs | Runs on `ELEVENLABS_API_KEY` | A 502 `api_key_rejected` key | No key; Auto never picks it | Add/Replace `ELEVENLABS_API_KEY`…, `hermes config set ELEVENLABS_API_KEY <your key>` |
+| Microphone | Allowed (or not asked yet) | | Denied | Open Settings |
+
+A 502 `api_key_rejected` response is tracked per `(profile, engine)` in `LiveKeyRejectionStore`,
+reads "Replace `<KEY>`…" in the engine row, Voice Settings and Talk (`docs/voice.md` §4.1a),
+persists across automatic background refreshes, and clears when the person taps Check Again (or
+pulls to refresh Setup) or repairs that engine's key or sign-in. With no live engine ready, Talk
+falls back to Hermes Voice and the summary row says so.
 
 ### 4.17 Priority (the gateway's Mac)
 

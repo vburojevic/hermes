@@ -124,6 +124,27 @@ public struct BackendStatus: Sendable, Equatable {
     }
 }
 
+/// The backend's vendor refused the API key a call ran on (`detail.kind == "api_key_rejected"`):
+/// live voice's GPT-Live, Grok or ElevenLabs key. Its own error, not `BackendClient.Failure`, so it
+/// is never taken for a busy backend (`isSlowAnswer`) and names the key to replace.
+public struct APIKeyRejected: Error, LocalizedError, Equatable, Sendable {
+    static let kind = "api_key_rejected"
+
+    public var status: Int
+    /// Hermes's sentence: "GPT-Live: OpenAI rejected the API key (401: …). Replace …".
+    public var message: String
+    /// The key's name: an environment variable (`OPENAI_API_KEY`) or a config path (`voice.…`).
+    public var key: String?
+
+    public init(status: Int, message: String, key: String?) {
+        self.status = status
+        self.message = message
+        self.key = key
+    }
+
+    public var errorDescription: String? { message }
+}
+
 /// REST calls to a `hermes serve` backend (the dashboard API Hermes Desktop uses).
 public actor BackendClient {
     public enum Failure: Error, LocalizedError, Equatable {
@@ -947,8 +968,9 @@ public actor BackendClient {
     }
 
     /// A provider sign-in by device code (`POST /api/providers/oauth/<provider>/start`): Nous for
-    /// the Apps tab. The person approves at `url`; `pollProviderSignIn` says when they have.
-    public func startProviderSignIn(provider: String, profile: String?) async throws -> (sessionID: String, url: URL, userCode: String, interval: Int) {
+    /// the Apps tab, Codex/xAI for Live Voice. The person approves at `url`; `pollProviderSignIn`
+    /// says when they have.
+    public func startProviderSignIn(provider: String, profile: String?) async throws -> (sessionID: String, url: URL, userCode: String, interval: Int, expiresIn: Int?) {
         var query: [URLQueryItem] = []
         if let profile, !profile.isEmpty { query.append(URLQueryItem(name: "profile", value: profile)) }
         let (data, _) = try await send(path: "api/providers/oauth/\(Self.escape(provider))/start", method: "POST", query: query, body: .object([:]))
@@ -956,7 +978,8 @@ public actor BackendClient {
         guard let id = json["session_id"]?.stringValue, let url = json["verification_url"]?.stringValue.flatMap(URL.init(string:)) else {
             throw Failure.http(200, "The gateway started no sign-in.")
         }
-        return (id, url, json["user_code"]?.stringValue ?? "", json["poll_interval"]?.truncatedIntValue ?? 3)
+        let expiresIn = json["expires_in"]?.truncatedIntValue.flatMap { $0 > 0 ? $0 : nil }
+        return (id, url, json["user_code"]?.stringValue ?? "", json["poll_interval"]?.truncatedIntValue ?? 3, expiresIn)
     }
 
     /// `pending`, `approved`, `expired`, `error` or `cancelled`.
@@ -994,8 +1017,9 @@ public actor BackendClient {
     /// `WorkspaceAPI.swift`).
     /// `timeout` is for the few calls Hermes answers only when it's done (an install).
     func rest(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: JSONValue? = nil,
-              timeout: TimeInterval? = nil) async throws -> JSONValue {
-        let (data, _) = try await send(path: path, method: method, query: query, body: body, timeout: timeout)
+              timeout: TimeInterval? = nil, retryStructuredServerErrors: Bool = true) async throws -> JSONValue {
+        let (data, _) = try await send(path: path, method: method, query: query, body: body, timeout: timeout,
+                                       retryStructuredServerErrors: retryStructuredServerErrors)
         return (JSONValue.parse(data)) ?? .null
     }
 
@@ -1033,11 +1057,13 @@ public actor BackendClient {
     private func send(
         path: String, method: String = "GET", query: [URLQueryItem] = [], body: JSONValue? = nil,
         authenticated: Bool = true, accept: String = "application/json", captureCookies: Bool = false,
-        timeout: TimeInterval? = nil, headers: [String: String] = [:]
+        timeout: TimeInterval? = nil, headers: [String: String] = [:],
+        retryStructuredServerErrors: Bool = true
     ) async throws -> (Data, HTTPURLResponse) {
         func attempt() async throws -> (Data, HTTPURLResponse) {
             try await sendRetryingBusy(path: path, method: method, query: query, body: body, authenticated: authenticated,
-                                       accept: accept, captureCookies: captureCookies, timeout: timeout, headers: headers)
+                                       accept: accept, captureCookies: captureCookies, timeout: timeout, headers: headers,
+                                       retryStructuredServerErrors: retryStructuredServerErrors)
         }
         do {
             return try await attempt()
@@ -1146,14 +1172,16 @@ public actor BackendClient {
     private func sendRetryingBusy(
         path: String, method: String, query: [URLQueryItem], body: JSONValue?,
         authenticated: Bool, accept: String, captureCookies: Bool,
-        timeout: TimeInterval?, headers: [String: String]
+        timeout: TimeInterval?, headers: [String: String],
+        retryStructuredServerErrors: Bool = true
     ) async throws -> (Data, HTTPURLResponse) {
         let rereadable = method == "GET" || method == "HEAD"
         for wait in rereadable ? [2.0, 5.0] : [] {
             do {
                 return try await sendOnce(path: path, method: method, query: query, body: body, authenticated: authenticated,
                                           accept: accept, captureCookies: captureCookies, timeout: timeout, headers: headers)
-            } catch Failure.http(let status, _) where Failure.busyStatuses.contains(status) {
+            } catch Failure.http(let status, let message)
+                where Failure.busyStatuses.contains(status) && (retryStructuredServerErrors || message == nil || status == 504) {
                 try await Task.sleep(for: .seconds(wait))
             }
         }
@@ -1220,7 +1248,14 @@ public actor BackendClient {
             throw Failure.rateLimited
         default:
             let json = JSONValue.parse(data)
-            let message = json?["detail"]?.stringValue ?? json?["error"]?.stringValue ?? json?["error"]?["message"]?.stringValue
+            // Live voice's refused key comes as an object (`hermes_cli/web_routers/audio.py`): its
+            // own error, so it reads as a key to replace rather than a busy backend.
+            if json?["detail"]?["kind"]?.stringValue == APIKeyRejected.kind,
+               let message = json?["detail"]?["message"]?.stringValue {
+                throw APIKeyRejected(status: http.statusCode, message: message, key: json?["detail"]?["key"]?.stringValue)
+            }
+            let message = json?["detail"]?.stringValue ?? json?["detail"]?["message"]?.stringValue
+                ?? json?["error"]?.stringValue ?? json?["error"]?["message"]?.stringValue
                 ?? (json == nil ? Self.unavailableReason(inPage: String(decoding: data, as: UTF8.self)) : nil)
             throw Failure.http(http.statusCode, message)
         }

@@ -79,6 +79,50 @@ extension Problem {
             "voice.failed", .voice, "§9.1", headline: String(localized: "Talk stopped"), cause: cause, actions: [.tryAgain])
     }
 
+    /// A live voice call Hermes wouldn't open, in Hermes's own words: a refused key names the key
+    /// to replace, a missing one asks for it, and neither reads as a busy gateway. Nil for errors
+    /// that aren't Hermes's answer (a busy proxy, a lost connection), which keep their own rows.
+    public static func liveCall(_ error: any Error, engine: VoiceLiveEngine) -> Problem? {
+        guard let error = VoiceLiveError.classify(error) else { return nil }
+        let code = Detail(domain: "VoiceLiveError", code: 0)
+        switch error {
+        case .apiKeyRejected(let message, let key):
+            return Problem(
+                "voice.liveKeyRejected", .voice, "§9.1", headline: String(localized: "\(engine.vendor) rejected the key"),
+                cause: message,
+                fix: [key.map { String(localized: "Replace \($0) on the gateway, then call again.") }
+                      ?? String(localized: "Replace the key on the gateway, then call again.")],
+                actions: [.addKey, .tryAgain], detail: Detail(domain: "VoiceLiveError", code: 1, status: 502),
+                status: String(localized: "Key rejected"))
+        case .missingCredential(let message):
+            return Problem(
+                "voice.liveNoKey", .voice, "§9.1", headline: String(localized: "\(engine.title) isn't set up"),
+                cause: message, fix: [String(localized: "Give the gateway a key or sign-in for it, or choose another engine.")],
+                actions: [.addKey, .checkAgain], detail: Detail(domain: "VoiceLiveError", code: 2, status: 503),
+                status: String(localized: "Not set up"))
+        case .refused(let message):
+            return Problem(
+                "voice.liveRefused", .voice, "§9.1", headline: String(localized: "\(engine.title) didn't start the call"),
+                cause: message, actions: [.tryAgain], detail: Detail(domain: "VoiceLiveError", code: 3, status: 502))
+        case .badRequest(let message):
+            return Problem(
+                "voice.liveBadRequest", .voice, "§9.1", headline: String(localized: "Hermes couldn't start the call"),
+                cause: message, fix: [String(localized: "Choose another engine, or update Hermes Agent on the gateway.")],
+                actions: [.tryAgain], detail: Detail(domain: "VoiceLiveError", code: 4, status: 400))
+        case .noAnswer, .hostNotAllowed:
+            return Problem(
+                "voice.liveNoAnswer", .voice, "§9.1", headline: String(localized: "\(engine.title) didn't answer"),
+                cause: error.errorDescription, actions: [.tryAgain], detail: code)
+        }
+    }
+
+    /// `voice.liveEnded`: the vendor ended a live call the person didn't hang up.
+    public static func liveCallEnded(_ reason: VoiceLiveCall.EndReason) -> Problem {
+        Problem(
+            "voice.liveEnded", .voice, "§9.1", tone: reason == .connectionLost ? .error : .warning,
+            headline: String(localized: "The call ended"), cause: reason.message, actions: [.tryAgain])
+    }
+
     /// `voice.noMicrophone`: the microphone permission is off, with the common headline and the
     /// way to turn it on on this device (`docs/errors.md` §12 `perm.microphone`).
     public static func talkNoMicrophone(speaker: String, path: String? = nil) -> Problem {
@@ -94,11 +138,11 @@ extension Problem {
     public static func dictationBusy(_ holder: AudioRole) -> Problem {
         Problem(
             "voice.dictationBusy", .voice, "§9.3", tone: .warning,
-            headline: holder == .talk
+            headline: holder.isCall
                 ? String(localized: "Dictation is off during a call")
                 : String(localized: "Dictation is off while \(holder.holderPhrase) uses the microphone"),
-            fix: [holder == .talk ? String(localized: "Talking is the input.") : String(localized: "End it, then try again.")],
-            actions: holder == .talk ? [] : [.tryAgain], detail: Detail(domain: "AudioCoordinatorError", code: 0))
+            fix: [holder.isCall ? String(localized: "Talking is the input.") : String(localized: "End it, then try again.")],
+            actions: holder.isCall ? [] : [.tryAgain], detail: Detail(domain: "AudioCoordinatorError", code: 0))
     }
 
     /// `voice.dictationFailed`: dictation stopped, with the §9.1 cause.

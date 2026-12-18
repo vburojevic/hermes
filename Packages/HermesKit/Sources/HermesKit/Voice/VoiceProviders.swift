@@ -53,6 +53,24 @@ public enum VoiceProviders {
     /// Realtime (GPT-Live) uses `voice.gpt_live.api_key`, else OpenAI's key.
     public static let realtimeKeys = ["OPENAI_API_KEY"]
 
+    /// The ChatGPT sign-in GPT-Live runs on (`hermes model` → OpenAI Codex).
+    public static let openAISignIn = "openai-codex"
+
+    /// What each live voice engine runs on (the `credentials` its voice-live status row reports): its
+    /// vendor's key, a sign-in where the vendor has one, and for GPT-Live a Nous subscription.
+    public static func live(_ engine: VoiceLiveEngine) -> Provider {
+        switch engine {
+        case .gptLive: Provider(id: engine.rawValue, title: engine.title, keys: realtimeKeys, signIn: openAISignIn)
+        case .grokLive: Provider(id: engine.rawValue, title: engine.title, keys: ["XAI_API_KEY"], signIn: xaiSignIn)
+        case .geminiLive:
+            Provider(id: engine.rawValue, title: engine.title, keys: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_LIVE_API_KEY"])
+        case .elevenLabsLive: Provider(id: engine.rawValue, title: engine.title, keys: ["ELEVENLABS_API_KEY"])
+        }
+    }
+
+    /// GPT-Live can also run on a Nous subscription's credits, billed per second.
+    public static func runsOnNous(_ engine: VoiceLiveEngine) -> Bool { engine == .gptLive }
+
     /// The providers that transcribe as you speak (`transcribe-stream`; Hermes's
     /// `STREAMING_PROVIDERS`), with `stt.streaming: true`. All three are paid, and need a key of
     /// their own: never a sign-in (`transcription_streaming._builtin_session`: xAI is "API key
@@ -110,9 +128,27 @@ public struct VoiceFacts: Sendable, Equatable {
     public var wakeFailure: String?
     /// Why `wake.status` couldn't be read, when the gateway has the method (`voice.wakeUnknown`).
     public var wakeReadFailure: String?
+    /// Live voice status (`GET /api/audio/voice-live/status`), when Bot Mode answered it. Nil on
+    /// a gateway the app reads only the older Realtime facts from.
+    public var live: VoiceLiveStatus?
+    /// Why `GET /api/audio/voice-live/status` failed with a real error (not 404).
+    public var liveStatusError: String?
+    /// Observed from `POST /api/audio/voice-live/session` (`release_id` present vs absent on a
+    /// Nous session) or `POST /release` 404. Nil when not yet observed.
+    public var liveReleaseSupported: Bool?
+    /// The last call's key was refused by its vendor (the structured 502).
+    public var liveKeyRejected: APIKeyRejected?
+    /// Gemini Live's models (`GET /api/audio/voice-live/gemini/models`), when they were read.
+    public var geminiModels: GeminiLiveModels?
+    /// Why `GET /api/audio/voice-live/gemini/models` failed (502/503/network).
+    public var geminiModelsError: String?
+    /// Bot Mode is linked and answers: live voice runs through it.
+    public var botModeConnected: Bool = true
+    /// This device may use the microphone (nil: not asked yet).
+    public var microphoneAllowed: Bool?
 
     public init(speechProvider: String = "edge", speechVoice: String? = nil, transcriptionProvider: String = "local",
-                realtimeVoice: String = "marin", keysSet: Set<String> = [], realtimeAvailable: Bool = false,
+                realtimeVoice: String = "cedar", keysSet: Set<String> = [], realtimeAvailable: Bool = false,
                 realtimeReason: String? = nil, lastSpeechFailure: String? = nil, wantsLiveTranscription: Bool = false,
                 liveTranscriptionOn: Bool = false, liveTranscriptionAvailable: Bool = false, lastTranscriptionFailure: String? = nil) {
         self.speechProvider = speechProvider

@@ -20,19 +20,17 @@ import os
 /// canceller, and the levels come from its statistics.
 @MainActor
 @Observable
-final class RealtimeTalk: NSObject {
-    enum State: Equatable {
-        case idle
-        case connecting
-        case live
-        case ended(String)
-    }
-
-    private(set) var state: State = .idle
+final class RealtimeTalk: NSObject, LiveVoiceTransport {
+    var engine: VoiceLiveEngine { .gptLive }
+    private(set) var state: LiveVoiceTransportState = .idle
     /// What GPT-Live heard, and what it's saying, from the transcript deltas.
     private(set) var heard = ""
     private(set) var saying = ""
     private(set) var isSpeaking = false
+    /// Whether the voice's last response said something aloud (used by `VoiceLiveDelegation`).
+    private(set) var lastResponseSpoke = false
+    /// Auth fallback reported by the session answer, if any.
+    private(set) var authFallback: VoiceLiveAuthFallback?
     #if os(iOS)
     var outputLevel: Float { device?.outputLevel ?? 0 }
     var inputLevel: Float { device?.inputLevel ?? 0 }
@@ -53,28 +51,51 @@ final class RealtimeTalk: NSObject {
     /// The person asked for something: the delegation's id, what they said last and the recent
     /// spoken exchange (`voice_context`).
     var onDelegation: ((String, String, String) -> Void)?
-    /// The person's turn so far, once GPT-Live starts answering it, and whether it was heard
-    /// over GPT-Live (`heardOverBot`). Its transcript can still be arriving.
-    var onPersonTurn: ((String, Bool) -> Void)?
+    /// Tool call (`ask_hermes`, `steer_hermes`, `cancel_hermes`), if emitted on the channel.
+    var onToolCall: ((String, String, JSONValue?) -> Void)?
+    /// Fresh user speech began with a monotonic `utteranceID`.
+    var onUserSpeechStarted: ((UInt64) -> Void)?
+    /// The person's settled speech for `utteranceID` (nil when no verifiable `speech_started`
+    /// onset preceded the transcript, so spoken approvals fail closed), and whether it was heard
+    /// over GPT-Live (`heardOverBot`). Returns `true` if the speech was consumed.
+    var onPersonTurn: ((UInt64?, String, Bool) -> Bool)?
     /// Each piece of the person's transcript as it arrives.
     var onPersonWords: ((String) -> Void)?
+    /// Observed whether the gateway supports `POST /api/audio/voice-live/release`.
+    var onReleaseSupportObserved: ((Bool) -> Void)?
     /// The person's last turn started while GPT-Live had been speaking for a while: a barge-in
     /// or its own echo, not a transcript arriving late for the turn it is answering.
     private(set) var heardOverBot = false
-    /// The session ended or failed (its reason).
-    var onEnded: ((String) -> Void)?
+    /// The session ended or failed (classified end reason).
+    var onEnded: ((VoiceLiveCall.EndReason) -> Void)?
 
     @ObservationIgnored private var factory: RTCPeerConnectionFactory?
     @ObservationIgnored private var connection: RTCPeerConnection?
     @ObservationIgnored private var channel: RTCDataChannel?
     @ObservationIgnored private var iceGathered: CheckedContinuation<Void, Never>?
-    @ObservationIgnored private var fragments: [(isUser: Bool, text: String, at: Date)] = []
     @ObservationIgnored private var eventNumber = 0
     @ObservationIgnored private var speakingSince: Date?
     /// When GPT-Live started speaking this time.
     @ObservationIgnored private var speakingStarted: Date?
     @ObservationIgnored private var levelWatch: Task<Void, Never>?
-    #if DEBUG && os(iOS)
+    /// Wire dialect negotiated by `POST /api/audio/voice-live/session` (`live` vs `frameless_bidi`).
+    @ObservationIgnored private var wireProtocol: VoiceLiveProtocol = .live
+    /// Nous-credit release handle to settle at hang-up (`POST /api/audio/voice-live/release`).
+    @ObservationIgnored private var releaseID: String?
+    @ObservationIgnored private var releaseBackend: BackendClient?
+    @ObservationIgnored private var releaseProfile: String?
+    /// Greeting from the session answer, spoken once when the channel opens.
+    @ObservationIgnored private var pendingGreeting: String?
+    /// Thinking notes are held until the person has spoken at least once.
+    @ObservationIgnored private var userHasSpoken = false
+    @ObservationIgnored private var pendingThinks: [(delegation: String?, text: String)] = []
+    @ObservationIgnored private var closeRequested = false
+    @ObservationIgnored private var startGeneration = 0
+    @ObservationIgnored private var speechTracker = LiveSpeechTurnTracker()
+    /// Set by `TalkSession` when the selected GPT-Live row runs on Nous credits, so an absent
+    /// `release_id` on `POST session` records lack of `/release` support.
+    var expectsNousRelease = false
+    #if DEBUG
     @ObservationIgnored private var loopback: RealtimeLoopback?
     #endif
     static let logger = Logger(subsystem: "co.caffeinatedcode.hermes", category: "talk")
@@ -88,6 +109,18 @@ final class RealtimeTalk: NSObject {
     /// the recent chat as GPT-Live items.
     func start(graph: AudioGraph, backend: BackendClient, profile: String?, history: [JSONValue]) async throws {
         guard state == .idle else { return }
+        startGeneration += 1
+        let generation = startGeneration
+        closeRequested = false
+        userHasSpoken = false
+        pendingThinks = []
+        pendingGreeting = nil
+        authFallback = nil
+        wireProtocol = .live
+        releaseID = nil
+        releaseBackend = backend
+        releaseProfile = profile
+        speechTracker.reset()
         state = .connecting
         RTCInitializeSSL()
         #if os(iOS)
@@ -111,9 +144,17 @@ final class RealtimeTalk: NSObject {
             throw Failure.couldNotConnect
         }
         self.connection = connection
+        #if DEBUG && os(macOS)
+        if !RealtimeLoopback.isOn {
+            let source = factory.audioSource(with: constraints)
+            let track = factory.audioTrack(with: source, trackId: "microphone")
+            connection.add(track, streamIds: ["talk"])
+        }
+        #else
         let source = factory.audioSource(with: constraints)
         let track = factory.audioTrack(with: source, trackId: "microphone")
         connection.add(track, streamIds: ["talk"])
+        #endif
         // The channel goes in before the offer, so its m-line is negotiated.
         let channelConfiguration = RTCDataChannelConfiguration()
         let channel = connection.dataChannel(forLabel: "oai-events", configuration: channelConfiguration)
@@ -125,81 +166,202 @@ final class RealtimeTalk: NSObject {
                 if let description { continuation.resume(returning: description) } else { continuation.resume(throwing: error ?? Failure.couldNotConnect) }
             }
         }
+        guard startGeneration == generation else { throw CancellationError() }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             connection.setLocalDescription(offer) { error in
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             }
         }
+        guard startGeneration == generation else { throw CancellationError() }
         await waitForIceGathering(connection)
+        guard startGeneration == generation else { throw CancellationError() }
         guard let sdp = connection.localDescription?.sdp else { throw Failure.couldNotConnect }
-        let answer: String
-        #if DEBUG && os(iOS)
-        if RealtimeLoopback.isOn {
-            // `-HERMES_REALTIME_LOOPBACK YES`: a peer in the app answers instead of GPT-Live.
+        let answerSDP: String
+        #if DEBUG
+        if let loopbackAction = VoiceLiveLoopbackPolicy.resolve(
+            loopbackEnabled: RealtimeLoopback.isOn,
+            mockHandshakeEnabled: RealtimeLoopback.allowsMockHandshake,
+            backendURL: backend.baseURL
+        ) {
+            switch loopbackAction {
+            case .isolatedLocalOnly:
+                // Default `-HERMES_REALTIME_LOOPBACK YES`: zero network calls, never sending SDP
+                // or chat history to any backend (`docs/development.md`).
+                break
+            case .mockHandshakeThenLocal:
+                // Explicit mock-only opt-in against a verified local loopback host; propagate real
+                // rejections instead of swallowing them.
+                let answer = try await requestSession(sdp: sdp, history: history, backend: backend, profile: profile)
+                apply(answer)
+            case .refusedNonMockHost:
+                throw VoiceLiveError.noAnswer(.gptLive)
+            }
             let loopback = RealtimeLoopback()
             self.loopback = loopback
-            answer = try await loopback.answer(sdp)
+            answerSDP = try await loopback.answer(sdp)
         } else {
-            answer = try await backend.voiceLiveSession(offer: sdp, history: history, profile: profile)
+            let answer = try await requestSession(sdp: sdp, history: history, backend: backend, profile: profile)
+            answerSDP = answer.sdp
+            apply(answer)
         }
         #else
-        answer = try await backend.voiceLiveSession(offer: sdp, history: history, profile: profile)
+        let answer = try await requestSession(sdp: sdp, history: history, backend: backend, profile: profile)
+        answerSDP = answer.sdp
+        apply(answer)
         #endif
+        guard startGeneration == generation else {
+            releaseSessionIfNeeded()
+            throw CancellationError()
+        }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            connection.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer)) { error in
+            connection.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answerSDP)) { error in
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             }
+        }
+        guard startGeneration == generation else {
+            releaseSessionIfNeeded()
+            throw CancellationError()
         }
         startLevelWatch()
     }
 
-    /// Asks GPT-Live to close (`session.close`), then tears down.
+    private func requestSession(sdp: String, history: [JSONValue], backend: BackendClient, profile: String?) async throws -> VoiceLiveWebRTCAnswer {
+        let request = VoiceLiveRequest(engine: .gptLive, sdp: sdp, history: history)
+        let answer = try await backend.voiceLiveSession(request, profile: profile)
+        guard case .webRTC(let webRTC) = answer else { throw VoiceLiveError.noAnswer(.gptLive) }
+        return webRTC
+    }
+
+    private func apply(_ answer: VoiceLiveWebRTCAnswer) {
+        wireProtocol = answer.wire
+        releaseID = answer.releaseID
+        authFallback = answer.authFallback
+        pendingGreeting = answer.greeting.isEmpty ? nil : answer.greeting
+        if answer.releaseID != nil {
+            onReleaseSupportObserved?(true)
+        } else if expectsNousRelease || answer.authFallback?.to == .nous {
+            onReleaseSupportObserved?(false)
+        }
+    }
+
+    /// Asks GPT-Live to close (`session.close`), releases any Nous session, then tears down.
     func close() {
-        if !send(.object(["type": .string("session.close")])) { finish("close_requested") }
+        closeRequested = true
+        startGeneration += 1
+        releaseSessionIfNeeded()
+        if !send(.object(["type": .string("session.close")])) { finish(.closed, userInitiated: true) }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
-            self?.finish("close_requested")
+            self?.finish(.closed, userInitiated: true)
         }
     }
 
     // MARK: The conversation
 
-    /// Quiet progress for the voice ("Hermes is working: running a command. Not done yet.").
-    /// Whether all of it went: the caller tries again when the channel is open.
-    @discardableResult
-    func think(_ delegation: String?, _ text: String) -> Bool {
+    /// Quiet progress for the voice ("Status (do not read out): …"), held until the person speaks.
+    func sendSystemNote(_ text: String, delegationID: String?) {
         let content = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard !content.isEmpty else { return true }
-        for chunk in RealtimeChunks.split(content, limit: Self.appendLimit) {
-            let sent = send(.object([
-                "type": .string("session.thinking.append"), "delegation_id": delegation.map(JSONValue.string) ?? .null,
-                "event_id": .string(nextEventID("think")), "content": .string(chunk.trimmingCharacters(in: .whitespaces)),
-            ]))
-            guard sent else { return false }
+        guard !content.isEmpty else { return }
+        guard userHasSpoken else {
+            if pendingThinks.count >= 8 { pendingThinks.removeFirst() }
+            pendingThinks.append((delegationID, content))
+            return
         }
-        return true
+        sendThinkingNow(delegationID, content)
     }
 
-    /// A result for the voice to say (it paraphrases). Answers how many characters of `text`
-    /// went, so what the channel refused is sent again rather than lost.
+    func think(_ delegation: String?, _ text: String) {
+        sendSystemNote(text, delegationID: delegation)
+    }
+
+    /// A result or ask for the voice to say aloud.
     @discardableResult
-    func speak(_ delegation: String, _ text: String) -> Int {
-        var delivered = 0
+    func speakVerbatim(_ text: String, delegationID: String?) -> Bool {
+        guard channel?.readyState == .open else { return false }
+        var ok = true
         for chunk in RealtimeChunks.split(text, limit: Self.appendLimit) {
             let content = chunk.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !content.isEmpty {
-                let sent = send(.object([
-                    "type": .string("session.commentary.append"), "delegation_id": .string(delegation),
-                    "event_id": .string(nextEventID("say")), "content": .string(content),
-                ]))
-                guard sent else {
-                    Self.logger.notice("a result didn't reach the voice; it goes again when the channel is open")
-                    return delivered
-                }
-            }
-            delivered += chunk.count
+            guard !content.isEmpty else { continue }
+            var fields: [String: JSONValue] = [
+                "type": .string("session.commentary.append"),
+                "event_id": .string(nextEventID("say")),
+                "content": .string(content),
+            ]
+            if let delegationID, !delegationID.isEmpty { fields["delegation_id"] = .string(delegationID) }
+            if !send(.object(fields)) { ok = false }
         }
-        return delivered
+        return ok
+    }
+
+    func speak(_ delegation: String, _ text: String) {
+        _ = speakVerbatim(text, delegationID: delegation)
+    }
+
+    /// GPT-Live client delegation has no OpenAI function-call item, so routine acknowledgements
+    /// emit nothing and busy/error notes go through `VoiceLiveWire.gptClientDelegationEvents`.
+    func sendToolOutput(callID: String, output: JSONValue, respond: Bool) {
+        let frames = VoiceLiveWire.gptClientDelegationEvents(toolOutput: output, delegationID: callID, protocol: wireProtocol)
+        for frame in frames {
+            _ = sendRawFrame(frame)
+        }
+    }
+
+    private func sendThinkingNow(_ delegation: String?, _ content: String) {
+        for chunk in RealtimeChunks.split(content, limit: Self.appendLimit) {
+            let trimmed = chunk.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            var fields: [String: JSONValue] = [
+                "type": .string("session.thinking.append"),
+                "event_id": .string(nextEventID("think")),
+                "content": .string(trimmed),
+            ]
+            if let delegation, !delegation.isEmpty { fields["delegation_id"] = .string(delegation) }
+            _ = send(.object(fields))
+        }
+    }
+
+    private func flushPendingThinks() {
+        guard userHasSpoken, !pendingThinks.isEmpty else { return }
+        let queued = pendingThinks
+        pendingThinks = []
+        for item in queued { sendThinkingNow(item.delegation, item.text) }
+    }
+
+    private func markLive() {
+        if state == .connecting { state = .live }
+        if state == .live, let greeting = pendingGreeting {
+            pendingGreeting = nil
+            _ = speakVerbatim(greeting, delegationID: nil)
+        }
+    }
+
+    /// Best-effort `POST /api/audio/voice-live/release` with a 25 s timeout when `release_id` was
+    /// returned, so a Nous-credit call stops billing at hang-up.
+    private func releaseSessionIfNeeded() {
+        guard let id = releaseID, let backend = releaseBackend else { return }
+        let profile = releaseProfile
+        releaseID = nil
+        releaseBackend = nil
+        releaseProfile = nil
+        Task {
+            let releaseTask = Task {
+                try await backend.releaseVoiceLiveSession(engine: .gptLive, releaseID: id, profile: profile)
+            }
+            let timeoutTask = Task {
+                try? await Task.sleep(for: .seconds(25))
+                releaseTask.cancel()
+            }
+            do {
+                _ = try await releaseTask.value
+            } catch {
+                if case BackendClient.Failure.http(404, _) = error {
+                    onReleaseSupportObserved?(false)
+                }
+                let failure = error as NSError
+                Self.logger.error("voice-live release failed: \(failure.domain, privacy: .public) \(failure.code)")
+            }
+            timeoutTask.cancel()
+        }
     }
 
     func setMuted(_ muted: Bool) {
@@ -231,7 +393,17 @@ final class RealtimeTalk: NSObject {
 
     @discardableResult
     private func send(_ event: JSONValue) -> Bool {
-        guard let channel, channel.readyState == .open, let data = try? JSONEncoder().encode(event) else { return false }
+        var sentAll = true
+        for frame in VoiceLiveWire.encode(event, protocol: wireProtocol) {
+            if !sendRawFrame(frame) { sentAll = false }
+        }
+        return sentAll
+    }
+
+    @discardableResult
+    private func sendRawFrame(_ frame: JSONValue) -> Bool {
+        guard let channel, channel.readyState == .open,
+              let data = try? JSONEncoder().encode(frame) else { return false }
         return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
     }
 
@@ -240,8 +412,8 @@ final class RealtimeTalk: NSObject {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             iceGathered = continuation
             Task { [weak self] in
-                // Trickle is fine: the vendor answers with the candidates it has.
-                try? await Task.sleep(for: .seconds(2))
+                // Trickle is fine: Desktop caps ICE gathering at 400 ms.
+                try? await Task.sleep(for: .milliseconds(400))
                 self?.resumeIceWait()
             }
         }
@@ -330,45 +502,77 @@ final class RealtimeTalk: NSObject {
     #endif
 
     private func handle(_ text: String) {
-        guard let event = JSONValue.parse(Data(text.utf8)), let type = event["type"]?.stringValue else { return }
+        guard let raw = JSONValue.parse(Data(text.utf8)) else { return }
+        let event = VoiceLiveWire.decode(raw)
+        guard let type = event["type"]?.stringValue else { return }
         switch type {
         case "session.started":
-            state = .live
-        case "session.input_transcript.delta", "session.output_transcript.delta":
-            let isUser = type == "session.input_transcript.delta"
-            let delta = event["delta"]?.stringValue ?? ""
-            fragments.append((isUser, delta, .now))
-            if fragments.count > 2000 { fragments.removeFirst(500) }
-            if isUser {
-                if heard.isEmpty { heardOverBot = isOverBot }
-                heard += delta
-                saying = ""
-                onPersonWords?(delta)
-            } else {
-                if !heard.isEmpty { onPersonTurn?(heard, heardOverBot) }
-                saying += delta
-                heard = ""
+            markLive()
+        case "input_audio_buffer.speech_started",
+             "session.input_transcript.delta",
+             "session.output_transcript.delta",
+             "session.delegation.created":
+            let actions = speechTracker.ingest(
+                rawEvent: raw,
+                isOverBot: isOverBot,
+                onPersonTurn: { [weak self] verifiedUID, spoken, overBot in
+                    guard let self else { return false }
+                    self.heard = ""
+                    return self.onPersonTurn?(verifiedUID, spoken, overBot) ?? false
+                }
+            )
+            for action in actions {
+                switch action {
+                case .speechStarted(let uid):
+                    onUserSpeechStarted?(uid)
+                case .userWords(let delta, let fullHeard, let overBot):
+                    userHasSpoken = true
+                    lastResponseSpoke = false
+                    flushPendingThinks()
+                    heardOverBot = overBot
+                    heard = fullHeard
+                    saying = ""
+                    onPersonWords?(delta)
+                    #if os(iOS)
+                    personSpoke = true
+                    _ = ears.heard(HeardWords(volatile: heard), at: ProcessInfo.processInfo.systemUptime)
+                    #endif
+                case .outputDelta(let delta):
+                    if !delta.isEmpty { lastResponseSpoke = true }
+                    saying += delta
+                case .delegate(let id):
+                    userHasSpoken = true
+                    flushPendingThinks()
+                    if let (prompt, context) = speechTracker.delegationPrompt(now: .now) {
+                        onDelegation?(id, prompt, context)
+                    }
+                }
             }
-            #if os(iOS)
-            if isUser {
-                personSpoke = true
-                _ = ears.heard(HeardWords(volatile: heard), at: ProcessInfo.processInfo.systemUptime)
-            }
-            #endif
-        case "session.delegation.created":
-            guard let id = event["delegation"]?["id"]?.stringValue else { return }
-            let (prompt, context) = delegationPrompt()
-            heard = ""
-            onDelegation?(id, prompt, context)
+        case "response.function_call_arguments.done":
+            guard let name = event["name"]?.stringValue, let callID = event["call_id"]?.stringValue else { return }
+            userHasSpoken = true
+            flushPendingThinks()
+            onToolCall?(name, callID, event["arguments"])
+        case "delegation.ignored":
+            break
         case "error":
             let code = event["error"]?["code"]?.stringValue ?? ""
             // Late appends after our own close are expected.
             guard code != "context_injection_incomplete" else { return }
             Self.logger.error("realtime error \(code, privacy: .public)")
         case "session.closed":
-            finish(event["reason"]?.stringValue ?? "closed")
+            let reason = Self.classifyCloseReason(event["reason"]?.stringValue)
+            finish(reason, userInitiated: closeRequested)
         default:
             break
+        }
+    }
+
+    private static func classifyCloseReason(_ raw: String?) -> VoiceLiveCall.EndReason {
+        switch raw?.lowercased() {
+        case "session_limit", "session_expired": .sessionLimit
+        case "closed", "normal", "close_requested", nil: .closed
+        default: .connectionLost
         }
     }
 
@@ -379,31 +583,18 @@ final class RealtimeTalk: NSObject {
         return Date.now.timeIntervalSince(speakingStarted) > 2.5
     }
 
-    /// What the person said last (the turn's text) and the spoken exchange of the last 5
-    /// minutes, at most 80 fragments (Hermes Desktop's `delegationPrompt`).
-    private func delegationPrompt() -> (String, String) {
-        let recent = fragments.filter { Date.now.timeIntervalSince($0.at) < 300 }.suffix(80)
-        var turns: [(isUser: Bool, text: String)] = []
-        for fragment in recent {
-            if let last = turns.last, last.isUser == fragment.isUser {
-                turns[turns.count - 1].text += fragment.text
-            } else {
-                turns.append((fragment.isUser, fragment.text))
-            }
-        }
-        let prompt = (turns.last(where: \.isUser)?.text ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let context = VoiceTurn.context(turns)
-        return (prompt.isEmpty ? String(context.suffix(400)) : prompt, context)
-    }
-
-    private func finish(_ reason: String) {
+    private func finish(_ reason: VoiceLiveCall.EndReason, userInitiated: Bool) {
         guard state != .ended(reason), state != .idle || connection != nil else { return }
+        releaseSessionIfNeeded()
         levelWatch?.cancel()
+        levelWatch = nil
         channel?.close()
         connection?.close()
         channel = nil
         connection = nil
-        #if DEBUG && os(iOS)
+        pendingThinks = []
+        pendingGreeting = nil
+        #if DEBUG
         loopback?.close()
         loopback = nil
         #endif
@@ -418,7 +609,7 @@ final class RealtimeTalk: NSObject {
         let wasLive = state == .live || state == .connecting
         state = .ended(reason)
         resumeIceWait()
-        if wasLive { onEnded?(reason) }
+        if wasLive && !userInitiated { onEnded?(reason) }
     }
 }
 
@@ -433,7 +624,7 @@ extension RealtimeTalk: RTCPeerConnectionDelegate {
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
         guard newState == .failed || newState == .disconnected || newState == .closed else { return }
-        Task { @MainActor in self.finish("connection_lost") }
+        Task { @MainActor in self.finish(.connectionLost, userInitiated: self.closeRequested) }
     }
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {
@@ -447,9 +638,9 @@ extension RealtimeTalk: RTCDataChannelDelegate {
         switch dataChannel.readyState {
         case .open:
             // Connected: GPT-Live hears from now on (its `session.started` may come later).
-            Task { @MainActor in if self.state == .connecting { self.state = .live } }
+            Task { @MainActor in self.markLive() }
         case .closed:
-            Task { @MainActor in self.finish("connection_lost") }
+            Task { @MainActor in self.finish(.connectionLost, userInitiated: self.closeRequested) }
         default:
             break
         }

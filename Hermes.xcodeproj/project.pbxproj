@@ -128,6 +128,7 @@
 		4E7E7ED7FFBB02C6D005E18B /* HermesPush in Frameworks */ = {isa = PBXBuildFile; productRef = CD0709194343517D219D7201 /* HermesPush */; };
 		4F1145F47475D2CFEED8157E /* IndicatorsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1110800A83B6C987DEA232F2 /* IndicatorsUITests.swift */; };
 		4F247949E61DBF4AE19D2193 /* WidgetsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C345608D385B87D80B70485E /* WidgetsUITests.swift */; };
+		4F2A8FC14066910B615E8594 /* GeminiLiveTalk.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3324BB5E69BB390AC5AA440 /* GeminiLiveTalk.swift */; };
 		4FA1DED43E46B7A6E0A20581 /* FileDocumentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66592D20F0F732438B09237A /* FileDocumentView.swift */; };
 		505489629C1A4657A24EDC61 /* AreaProblemsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD11B6D39817C99BA5CAD643 /* AreaProblemsUITests.swift */; };
 		50B4719C864A56E8D6BE79B1 /* CodeBlockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC8933EA0ADEC930A6EC2949 /* CodeBlockView.swift */; };
@@ -149,6 +150,7 @@
 		5A581493DF205EFB054EC32C /* Intents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D7674ED0A0BB8F75D6B14E28 /* Intents.framework */; };
 		5AA821E8272B623CC78B56C9 /* ReplyPageCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4DF1A9768EA60242FF029A2 /* ReplyPageCard.swift */; };
 		5AE8722D7CDE52C74ECCBB04 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = CEED5D20099B31E4A4649950 /* PrivacyInfo.xcprivacy */; };
+		5B58207C3EF309C752841E2C /* RealtimeSocketTalk.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BF83C2FBA2024C0475209A5 /* RealtimeSocketTalk.swift */; };
 		5BCCD88714A227069206E374 /* TimeWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA504D55CDD8FAB2620DD1DD /* TimeWidgets.swift */; };
 		5D5F5518DC8A95C3F159C27C /* NativeNavigationUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A2D7B3ABDAE231999604BAF /* NativeNavigationUITests.swift */; };
 		5E92C852B1935CB4F53828DF /* Preferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCE8194331DB2E9630C792EE /* Preferences.swift */; };
@@ -686,6 +688,7 @@
 		8B20471FFD9CF59C1A8BD6D6 /* BotVoiceModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotVoiceModel.swift; sourceTree = "<group>"; };
 		8B7F146A3F863763C495CEF0 /* CheckpointsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CheckpointsModel.swift; sourceTree = "<group>"; };
 		8BE62AA56C7273A33AAF03D0 /* SearchViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchViews.swift; sourceTree = "<group>"; };
+		8BF83C2FBA2024C0475209A5 /* RealtimeSocketTalk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RealtimeSocketTalk.swift; sourceTree = "<group>"; };
 		8D28D9031C970E1F1CF601E1 /* WhatsNew.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhatsNew.swift; sourceTree = "<group>"; };
 		8DFC0967C082B579A639FC13 /* DuoLayoutUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DuoLayoutUITests.swift; sourceTree = "<group>"; };
 		8E3D2825DBC3AEF1CEB79DAE /* TaskSplitViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskSplitViews.swift; sourceTree = "<group>"; };
@@ -820,6 +823,7 @@
 		DFD0B0B2832EFE9469121EE5 /* WindowMiniaturize.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowMiniaturize.swift; sourceTree = "<group>"; };
 		DFF762D074CAEA5B49F439C4 /* PairingCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingCode.swift; sourceTree = "<group>"; };
 		E22C977A1CC27CA2644B252C /* GatewayRelayUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GatewayRelayUITests.swift; sourceTree = "<group>"; };
+		E3324BB5E69BB390AC5AA440 /* GeminiLiveTalk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeminiLiveTalk.swift; sourceTree = "<group>"; };
 		E3D0CA7A8235C4B72F2D1585 /* ReplyTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplyTextView.swift; sourceTree = "<group>"; };
 		E410606B63F05F4A327E8382 /* PluginsAskView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginsAskView.swift; sourceTree = "<group>"; };
 		E47BA9AF3C026D6EEF719EF1 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
@@ -1245,11 +1249,13 @@
 				EC289A9F418A109A87A2C587 /* ClipPlayer.swift */,
 				3913701718FC64048198E1F6 /* GatewayTranscriber.swift */,
 				C302CBEF687D8075AB273EBB /* GatewayVoice.swift */,
+				E3324BB5E69BB390AC5AA440 /* GeminiLiveTalk.swift */,
 				C7B7B8F42380EB1FB57518F8 /* GraphAudioDevice.swift */,
 				B4E8D804398B2FA4A08F5813 /* HermesVoiceEngine.swift */,
 				323D6625E6C8E75666E70022 /* HeyHermes.swift */,
 				545292D32E002C7EFDED3825 /* ListenPlayer.swift */,
 				A10CCD80E543E6E1E4F17479 /* NowPlayingPublisher.swift */,
+				8BF83C2FBA2024C0475209A5 /* RealtimeSocketTalk.swift */,
 				5A0D396632008CFC1877E9DA /* RealtimeTalk.swift */,
 				38D1BC7835D441B9122BE0CF /* SpeechInput.swift */,
 				20C4910F53091194A5E77053 /* SpeechVocabulary.swift */,
@@ -2188,6 +2194,7 @@
 				1E75843BD92DF5E116D855C9 /* GatewayJobView.swift in Sources */,
 				4DF6343EB847C63D3A099EB8 /* GatewayTranscriber.swift in Sources */,
 				CC6798A57CA01ED52A4395AC /* GatewayVoice.swift in Sources */,
+				4F2A8FC14066910B615E8594 /* GeminiLiveTalk.swift in Sources */,
 				A26E6D6ED4321326D67A4192 /* GenuiBoardSession.swift in Sources */,
 				727DA22AF80DAAC3B9ECA424 /* GenuiBoardView.swift in Sources */,
 				2844DE478DC20C304214FB36 /* GetHermesView.swift in Sources */,
@@ -2321,6 +2328,7 @@
 				E39645051EA4341360C7E6EB /* QuoteMemory.swift in Sources */,
 				199EA52B9B260954C0E952AC /* ReadRecheck.swift in Sources */,
 				88CE05BA29E44C4530461A06 /* RealtimeLoopback.swift in Sources */,
+				5B58207C3EF309C752841E2C /* RealtimeSocketTalk.swift in Sources */,
 				18655E6E2F858030BD4FBE42 /* RealtimeTalk.swift in Sources */,
 				AB8ED4FAF20C225BAA0592BB /* ReferenceContext.swift in Sources */,
 				8E30CC8324EBFED6EBB181DC /* ReferencePills.swift in Sources */,

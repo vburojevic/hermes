@@ -1,6 +1,7 @@
 import AVFoundation
 import HermesKit
 import HermesMarkdown
+import HermesPush
 import SwiftUI
 #if os(iOS)
 import AVKit
@@ -45,6 +46,14 @@ struct TalkScreen: View {
             TalkTopBar(session: session, showsTranscript: $showsTranscript)
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
+            if let liveNotice = session.liveNotice {
+                LiveNoticeBanner(notice: liveNotice, onAction: session.performLiveNoticeAction, onDismiss: session.dismissLiveNotice)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .transition(.opacity)
+                    .onAppear { session.notePrivacyDisclosureShown() }
+                    .onChange(of: liveNotice.id) { _, _ in session.notePrivacyDisclosureShown() }
+            }
             #if DEBUG
             // `-HERMES_TALK_LATENCY YES`: from the end of speech to the first audio (`docs/voice.md` §12).
             if UserDefaults.standard.bool(forKey: "HERMES_TALK_LATENCY"), let talk = session as? TalkSession {
@@ -79,6 +88,7 @@ struct TalkScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .coordinateSpace(name: "talkScreen")
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .background(Theme.canvas.ignoresSafeArea())
         .contentShape(Rectangle())
@@ -132,7 +142,7 @@ struct TalkScreen: View {
                 .layoutPriority(1)
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
-        TalkBottom(session: session, showsLabels: style.showsButtonLabels)
+        TalkBottom(session: session, showsLabels: style.showsButtonLabels, isCovered: showsTranscript, containerSize: size)
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
     }
@@ -185,16 +195,21 @@ private struct TalkTopBar: View {
     }
 }
 
-/// "2:14 · Realtime": the call's length counts by itself, without redrawing the screen.
+/// "2:14 · GPT-Live": the call's length counts by itself, without redrawing the screen.
 struct TalkMeta: View {
     let session: any TalkDisplay
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 4) {
             if let started = session.startedAt {
                 Text(timerInterval: started...Date.distantFuture, countsDown: false)
                     .monospacedDigit()
-                Text(" · ")
+                Text("·")
+            }
+            if session.isLiveMode {
+                Image(systemName: "waveform")
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
             }
             Text(session.engineName)
         }
@@ -254,7 +269,7 @@ private struct TalkFace: View {
         switch session.phase {
         case .listening, .connecting, .question: .listening
         case .working: .working
-        case .offline, .onHold: .sleeping
+        case .offline, .onHold, .reconnecting: .sleeping
         default: .idle
         }
     }
@@ -299,14 +314,23 @@ struct TalkTexts: View {
                 Text(notice)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.secondaryText)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Theme.controlFill, in: Capsule())
+                    .multilineTextAlignment(centered ? .center : .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Theme.controlFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .onAppear { session.notePrivacyDisclosureShown() }
+                    .onChange(of: notice) { _, _ in session.notePrivacyDisclosureShown() }
             }
-            Text(session.status)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.secondaryText)
-                .contentTransition(.opacity)
+            HStack(spacing: 6) {
+                if case .reconnecting = session.phase {
+                    Spinner()
+                }
+                Text(session.status)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.secondaryText)
+                    .contentTransition(.opacity)
+            }
             if session.showsCaptions || session.phase != .listening && session.phase != .speaking, let caption = session.caption {
                 Text.caption(caption)
                     .font(large ? .title3 : .body)
@@ -316,6 +340,9 @@ struct TalkTexts: View {
                     .truncationMode(captionLines == nil ? .tail : .head)
                     .contentTransition(.opacity)
                     .accessibilityAddTraits(.updatesFrequently)
+            }
+            if let answerHint = session.liveApprovalHint {
+                LiveAnswerHintBadge(hint: answerHint)
             }
             if let note = session.setupNote {
                 // Talk answers in this device's voice: why, and Set Up… (`docs/voice.md` §6.1).
@@ -331,6 +358,108 @@ struct TalkTexts: View {
             }
         }
         .frame(maxWidth: 520, alignment: centered ? .center : .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Solid `Theme.surface` notice card under the Talk header (`liveNotice`, `liveNoticeNous`,
+/// `liveNoticeMovedOn`, `liveNoticeUnavailable`, `liveNoticeKeyRejected`; `docs/voice.md` §4.1a).
+struct LiveNoticeBanner: View {
+    let notice: LiveNotice
+    let onAction: () -> Void
+    let onDismiss: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.warning)
+                    .accessibilityHidden(true)
+                Text(notice.message)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.primaryText)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.secondaryText)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss notice")
+            }
+            if let title = notice.actionTitle {
+                Button(action: onAction) {
+                    Text(title)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.inkForeground)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil)
+                        .background(Theme.ink, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressableStyle())
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: 520, alignment: .leading)
+        .background(Theme.surface, in: shape)
+        .overlay(shape.strokeBorder(Theme.hairline, lineWidth: 0.5))
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// Spoken-answer badge under an approval question in a live call (`liveAnswerHint`,
+/// `liveAnswerHintFlagged`; `blocks/audio.elyx`).
+struct LiveAnswerHintBadge: View {
+    let hint: LiveApprovalHint
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let flagged = hint == .flagged
+        let text = flagged
+            ? String(localized: "Flagged: answer on the card")
+            : String(localized: "Say yes or no")
+        let symbol = flagged ? "exclamationmark.shield.fill" : "mic.fill"
+        let tint: Color = flagged ? Theme.warning : Theme.secondaryText
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    Image(systemName: symbol)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .accessibilityHidden(true)
+                    Text(text)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Theme.controlFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: symbol)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .accessibilityHidden(true)
+                    Text(text)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.primaryText)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Theme.controlFill, in: Capsule())
+            }
+        }
         .accessibilityElement(children: .combine)
     }
 }
@@ -429,6 +558,8 @@ private nonisolated struct HuggingHeight: Layout {
 private struct TalkBottom: View {
     let session: any TalkDisplay
     var showsLabels = true
+    var isCovered = false
+    var containerSize: CGSize = .zero
 
     var body: some View {
         switch session.phase {
@@ -451,7 +582,12 @@ private struct TalkBottom: View {
             }
         case .approval:
             if let approval = session.pendingApproval {
-                ApprovalCard(approval: approval, asker: session.speakerName) { choice in session.respond(choice, to: approval) }
+                TalkApprovalSlot(
+                    approval: approval,
+                    session: session,
+                    isCovered: isCovered,
+                    containerSize: containerSize
+                )
                     .id(approval.id)
                     .padding(14)
                     .glassEffect(.regular, in: .rect(cornerRadius: Theme.Radius.composer))
@@ -699,54 +835,31 @@ struct TalkPanel: View {
     let session: any TalkDisplay
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var isAX: Bool {
+        #if os(iOS)
+        typeSize.isAccessibilitySize
+        #else
+        false
+        #endif
+    }
 
     var body: some View {
-        VStack(spacing: 12) {
-            TalkFigure(session: session, size: 84)
-                .frame(height: 150)
-            VStack(spacing: 2) {
-                Text(session.speakerName)
-                    .font(.headline)
-                    .foregroundStyle(Theme.primaryText)
-                HStack(spacing: 0) {
-                    Text(session.status + " · ")
-                    TalkMeta(session: session)
+        Group {
+            if isAX {
+                ScrollView {
+                    panelBody
+                        .padding(18)
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Theme.secondaryText)
-                .lineLimit(1)
+                .frame(width: 420)
+                .frame(maxHeight: 520)
+            } else {
+                panelBody
+                    .padding(18)
+                    .frame(width: 340)
             }
-            // The same notice and setup note as the full screen's (`docs/voice.md` §6.1).
-            if let notice = session.notice {
-                Text(notice)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.secondaryText)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Theme.controlFill, in: Capsule())
-            }
-            if let note = session.setupNote {
-                VoiceSetupNote(status: note, beforeOpening: { TalkCenter.shared.isExpanded = false })
-                    .multilineTextAlignment(.center)
-            }
-            if let caption = session.caption, session.showsCaptions || session.phase != .listening {
-                Text.caption(caption)
-                    .font(.title3)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(4)
-                    .accessibilityAddTraits(.updatesFrequently)
-            }
-            if session.isLoudRoom, session.phase == .speaking || session.phase == .listening {
-                Text("It's loud here. Tap to interrupt.")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.tertiaryText)
-                VoiceIsolationButton()
-            }
-            panelBottom
         }
-        .padding(18)
-        .frame(width: 340)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture { if session.phase == .speaking { session.interrupt() } }
@@ -757,13 +870,76 @@ struct TalkPanel: View {
         .accessibilityValue(session.status)
     }
 
+    @ViewBuilder private var panelBody: some View {
+        VStack(spacing: 12) {
+            TalkFigure(session: session, size: isAX ? 72 : 84)
+                .frame(height: isAX ? 128 : 150)
+            VStack(spacing: 2) {
+                Text(session.speakerName)
+                    .font(.headline)
+                    .foregroundStyle(Theme.primaryText)
+                HStack(spacing: 4) {
+                    if case .reconnecting = session.phase {
+                        Spinner()
+                    }
+                    Text(session.status + " ·")
+                    TalkMeta(session: session)
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.secondaryText)
+                .lineLimit(isAX ? 2 : 1)
+                .multilineTextAlignment(.center)
+            }
+            if let liveNotice = session.liveNotice {
+                LiveNoticeBanner(notice: liveNotice, onAction: session.performLiveNoticeAction, onDismiss: session.dismissLiveNotice)
+                    .onAppear { session.notePrivacyDisclosureShown() }
+                    .onChange(of: liveNotice.id) { _, _ in session.notePrivacyDisclosureShown() }
+            }
+            // The same notice and setup note as the full screen's (`docs/voice.md` §6.1).
+            if let notice = session.notice {
+                Text(notice)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Theme.controlFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .onAppear { session.notePrivacyDisclosureShown() }
+                    .onChange(of: notice) { _, _ in session.notePrivacyDisclosureShown() }
+            }
+            if let note = session.setupNote {
+                VoiceSetupNote(status: note, beforeOpening: { TalkCenter.shared.isExpanded = false })
+                    .multilineTextAlignment(.center)
+            }
+            if let caption = session.caption, session.showsCaptions || session.phase != .listening {
+                Text.caption(caption)
+                    .font(.title3)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(isAX ? nil : 4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+            if let answerHint = session.liveApprovalHint {
+                LiveAnswerHintBadge(hint: answerHint)
+            }
+            if session.isLoudRoom, session.phase == .speaking || session.phase == .listening {
+                Text("It’s loud here. Tap to interrupt.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.tertiaryText)
+                VoiceIsolationButton()
+            }
+            panelBottom
+        }
+    }
+
     @ViewBuilder private var panelBottom: some View {
         switch session.phase {
         case .approval:
-            if let approval = session.pendingApproval {
-                ApprovalCard(approval: approval, asker: session.speakerName) { choice in session.respond(choice, to: approval) }
-                    .id(approval.id)
-            }
+            // On iPad and Mac the approval card docks above the composer beside `TalkPanel`, while
+            // the panel shows the question, hint (`LiveAnswerHintBadge`) and call controls
+            // (`docs/voice.md` §4.1a: `ipadTalkLiveApproval`, `macTalkLiveApproval`).
+            CallControls(session: session, compact: true, showsLabels: !isAX)
         case .needsTyping:
             if let request = session.pendingRequest, let chat = session.chat {
                 RequestCard(request: request, conversation: chat)
@@ -786,8 +962,91 @@ struct TalkPanel: View {
                 TalkProblem(session: session, problem: problem)
                     .id(TalkProblem.key(problem))
             }
-            CallControls(session: session, compact: true)
+            CallControls(session: session, compact: true, showsLabels: !isAX)
         }
+    }
+}
+
+/// Renders `ApprovalCard` inside `TalkScreen` and reports actual foreground visibility,
+/// sheet-cover state, ancestor bounds clipping and `CodeBox` overflow back to `TalkSession` so
+/// spoken yes/no is enabled only when the full `VisibleText` command is on screen and unobstructed.
+private struct TalkApprovalSlot: View {
+    let approval: ApprovalRequest
+    let session: any TalkDisplay
+    let isCovered: Bool
+    let containerSize: CGSize
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var presentationToken = UUID()
+    @State private var measuredOverflow: Bool?
+    @State private var cardCovered = false
+    @State private var cardFrame: CGRect = .zero
+
+    private var visibleCommand: String {
+        approval.command.map { VisibleText.of($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+    }
+
+    private var isForegroundVisible: Bool {
+        scenePhase == .active && TalkCenter.shared.isExpanded && !TalkCenter.shared.usesPanelPresentation
+    }
+
+    private var isClippedByAncestor: Bool {
+        guard containerSize.width > 0, containerSize.height > 0, !cardFrame.isEmpty else { return true }
+        let bounds = CGRect(origin: .zero, size: containerSize).insetBy(dx: -1, dy: -1)
+        return !bounds.contains(cardFrame)
+    }
+
+    private func report() {
+        let covered = isCovered || cardCovered
+        let hasLayout = containerSize.width > 0 && containerSize.height > 0 && !cardFrame.isEmpty
+        // Distinguish pending initial measurement from a settled ineligible card so spoken
+        // authorization stays off while measuring without emitting a premature card-only prompt.
+        let measurementPending = !visibleCommand.isEmpty && isForegroundVisible && !covered
+            && (measuredOverflow == nil || !hasLayout)
+        // Until `CodeBox` measures the command height, treat it as overflowing so spoken allow is
+        // never enabled before layout confirms the full command fits.
+        let overflows = visibleCommand.isEmpty ? true : (measuredOverflow ?? true)
+        session.reportApprovalPresentation(
+            id: approval.id,
+            presentationToken: presentationToken,
+            visibleCommand: visibleCommand,
+            commandOverflows: overflows,
+            isForegroundVisible: isForegroundVisible,
+            isCovered: covered,
+            isClippedByAncestor: isClippedByAncestor,
+            isMeasurementPending: measurementPending
+        )
+    }
+
+    var body: some View {
+        ApprovalCard(
+            approval: approval,
+            asker: session.speakerName,
+            onChoice: { choice in session.respond(choice, to: approval) },
+            onCommandOverflowChange: { overflows in
+                measuredOverflow = overflows
+                report()
+            },
+            onCoverChange: { covered in
+                cardCovered = covered
+                report()
+            }
+        )
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("talkScreen")) } action: { frame in
+            cardFrame = frame
+            report()
+        }
+        .onAppear { report() }
+        .onChange(of: approval) { _, _ in
+            presentationToken = UUID()
+            measuredOverflow = nil
+            report()
+        }
+        .onChange(of: scenePhase) { _, _ in report() }
+        .onChange(of: TalkCenter.shared.isExpanded) { _, _ in report() }
+        .onChange(of: TalkCenter.shared.usesPanelPresentation) { _, _ in report() }
+        .onChange(of: isCovered) { _, _ in report() }
+        .onChange(of: containerSize) { _, _ in report() }
+        .onDisappear { session.clearApprovalPresentation(id: approval.id, presentationToken: presentationToken) }
     }
 }
 

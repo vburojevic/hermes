@@ -8,6 +8,7 @@ import SwiftUI
 enum TalkPreferences {
     enum Key {
         static let engine = "talk.engine"
+        static let useHermesVoiceOnThisDevice = "talk.useHermesVoiceOnThisDevice"
         static let pause = "talk.pause"
         static let replies = "voice.replies"
         static let raiseToListen = "voice.raiseToListen"
@@ -56,6 +57,19 @@ enum TalkPreferences {
 
     static var engine: EngineChoice {
         EngineChoice(rawValue: defaults.string(forKey: Key.engine) ?? "") ?? .realtime
+    }
+
+    /// Per-device override (`docs/voice.md` §6.2): on skips live voice on this device only,
+    /// leaving the profile's server `voice.voice_chat_mode` untouched.
+    static var useHermesVoiceOnThisDevice: Bool {
+        if defaults.object(forKey: Key.useHermesVoiceOnThisDevice) != nil {
+            return defaults.bool(forKey: Key.useHermesVoiceOnThisDevice)
+        }
+        return defaults.string(forKey: Key.engine) == EngineChoice.hermesVoice.rawValue
+    }
+
+    static func liveExplainedKey(for engine: VoiceLiveEngine) -> String {
+        "\(Key.realtimeExplained).\(engine.rawValue)"
     }
 
     static var pause: Endpointer.Pause {

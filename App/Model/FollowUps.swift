@@ -277,8 +277,10 @@ struct QueuedFollowUp: Identifiable, Equatable {
     /// gateway's queue, a refusal, one Hermes may already have), for its row. Kept across a
     /// relaunch, except a refusal.
     var note: UpNextNote?
+    /// Live-voice or Talk turn metadata carried until `sendQueued` starts the turn.
+    var voice: VoiceTurn?
 
-    init(id: UUID = UUID(), text: String, parts: MessageParts? = nil, skills: [String] = [], images: [ImageAttachment] = [], files: [FileAttachment] = [], isHeld: Bool = false, note: UpNextNote? = nil) {
+    init(id: UUID = UUID(), text: String, parts: MessageParts? = nil, skills: [String] = [], images: [ImageAttachment] = [], files: [FileAttachment] = [], isHeld: Bool = false, note: UpNextNote? = nil, voice: VoiceTurn? = nil) {
         self.id = id
         self.text = text
         self.parts = parts
@@ -287,6 +289,7 @@ struct QueuedFollowUp: Identifiable, Equatable {
         self.files = files
         self.isHeld = isHeld
         self.note = note
+        self.voice = voice
     }
 
     var hasAttachments: Bool { !images.isEmpty || !files.isEmpty }
