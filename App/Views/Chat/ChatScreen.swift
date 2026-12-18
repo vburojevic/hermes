@@ -1,4 +1,5 @@
 import HermesKit
+import HermesPush
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -12,6 +13,8 @@ struct ChatScreen: View {
     var isActive = true
 
     @Environment(AppModel.self) private var app
+    @Environment(WindowRouter.self) private var router: WindowRouter?
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
     @State private var composerFocused = false
@@ -29,6 +32,18 @@ struct ChatScreen: View {
     /// redraws nothing.
     @State private var heights = ChatHeights()
     @State private var showsPermissions = false
+    /// Measured `CodeBox` overflow of the docked `ApprovalCard` (keyed by approval id so a stale
+    /// measurement or out-of-order appear/disappear can never carry across requests).
+    @State private var dockedCommandOverflows: (id: String, overflows: Bool)?
+    /// Measured `.global` frame of the docked `ApprovalCard`'s `CodeBox`, keyed by approval id, so
+    /// overlap with the floating iPad `TalkPanel` disables spoken Allow immediately.
+    @State private var dockedCommandFrame: (id: String, frame: CGRect)?
+    /// Per-presentation token for the currently mounted docked `ApprovalCard`.
+    @State private var dockedPresentationToken = UUID()
+    /// True when the docked `ApprovalCard` is covered by `panelOverChat` (narrow Inspector or
+    /// sidebar overlay) or one of its own confirmation alerts (`Always Allow`, `Deny with a note`),
+    /// keyed by approval id.
+    @State private var dockedApprovalCovered: (id: String, covered: Bool)?
     /// The card stepped aside for the dock (`docksWhileTyping`), changed with an animation.
     @State private var docksRequest = false
     /// The card's bottom edge in the window, which stays put however tall the card is, and the
@@ -187,6 +202,7 @@ struct ChatScreen: View {
         // it stays below the fold (`docs/chat.md` §5).
         .bottomBarClearOfFold(ceiling: metrics.ceiling) {
             bottomBar
+                .padding(.trailing, talkPanelTrailingClearance)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { heights.bar = $0; refitLift() }
                 #if !os(macOS)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { barTop = $0 }
@@ -463,6 +479,97 @@ struct ChatScreen: View {
         dockScroll.scrollTo(edge: .bottom)
     }
 
+    /// Trailing clearance reserved for the floating iPad `TalkPanel` when an approval card is
+    /// docked, shifting the card cleanly left of the panel whenever the chat column is wide enough
+    /// so wide multiline commands never sit underneath the call panel (`docs/voice.md` §4.1a).
+    private var talkPanelTrailingClearance: CGFloat {
+        #if os(iOS)
+        guard conversation.pendingApproval != nil,
+              TalkCenter.shared.usesPanelPresentation,
+              TalkCenter.shared.isExpanded,
+              let panelFrame = TalkCenter.shared.panelFrameInGlobal,
+              !panelFrame.isEmpty,
+              !chatLayerFrame.isEmpty else { return 0 }
+        let needed = max(0, chatLayerFrame.maxX - (panelFrame.minX - 16))
+        guard needed > 0, chatLayerFrame.width - needed >= 420 else { return 0 }
+        return needed
+        #else
+        0
+        #endif
+    }
+
+    /// True when any Inspector sheet/overlay, permissions sheet, sidebar overlay, floating iPad
+    /// `TalkPanel` intersecting `CodeBox`, chat alert or `ApprovalCard` confirmation dialog
+    /// obscures the docked approval card (`docs/voice.md` §4.1a).
+    private func dockedIsCovered(for approvalID: String) -> Bool {
+        let inspectorSheetOrChanges: Bool = {
+            guard let inspector = conversation.shownInspector else { return false }
+            if inspector.changesSheet != nil { return true }
+            return inspector.isPresented && !usesInspectorPanel
+        }()
+        let panelIntersectsCommand: Bool = {
+            guard TalkCenter.shared.usesPanelPresentation,
+                  TalkCenter.shared.isExpanded,
+                  let panelFrame = TalkCenter.shared.panelFrameInGlobal,
+                  !panelFrame.isEmpty else { return false }
+            // Fail closed until `CodeBox` reports its `.global` frame.
+            guard let measured = dockedCommandFrame, measured.id == approvalID, !measured.frame.isEmpty else {
+                return true
+            }
+            // When the spoken-answer chip is hidden, include its height margin so hiding the chip
+            // cannot shrink `TalkPanel` clear of `CodeBox` and oscillate spoken Allow back on.
+            let hintMargin: CGFloat = TalkCenter.shared.session?.liveApprovalHint == nil ? 56 : 0
+            let effectivePanel = CGRect(
+                x: panelFrame.minX,
+                y: panelFrame.minY,
+                width: panelFrame.width,
+                height: panelFrame.height + hintMargin
+            )
+            return measured.frame.insetBy(dx: -2, dy: -2).intersects(effectivePanel)
+        }()
+        let cardCovered = dockedApprovalCovered?.id == approvalID ? (dockedApprovalCovered?.covered ?? false) : false
+        return showsPermissions
+            || sidebarShowsOverChat
+            || cardCovered
+            || panelIntersectsCommand
+            || inspectorSheetOrChanges
+            || router?.sheet != nil
+            || conversation.modelConfirmation != nil
+            || conversation.pendingRestart != nil
+    }
+
+    /// Reports the composer-docked approval card's actual visibility and clipping state to an
+    /// active Talk call whenever this dock is the presented approval surface (iPad landscape, Mac,
+    /// or minimized iPhone call; `docs/voice.md` §4.1a).
+    private func reportDockedApprovalToTalk(_ approval: ApprovalRequest) {
+        guard let talk = TalkCenter.shared.session, talk.conversation === conversation else { return }
+        // When full-screen `TalkScreen` is expanded over this chat, `TalkApprovalSlot` owns
+        // visibility reporting instead of the covered composer dock underneath.
+        guard TalkCenter.shared.usesPanelPresentation || !TalkCenter.shared.isExpanded else { return }
+        let visibleCommand = approval.command.map { VisibleText.of($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        let measured = dockedCommandOverflows?.id == approval.id ? dockedCommandOverflows?.overflows : nil
+        let overflows = visibleCommand.isEmpty ? true : (measured ?? true)
+        let foreground = scenePhase == .active && isActive
+        let needsPanelFrame = TalkCenter.shared.usesPanelPresentation
+            && TalkCenter.shared.isExpanded
+            && (TalkCenter.shared.panelFrameInGlobal.map { !$0.isEmpty } ?? false)
+        let hasCommandFrame = dockedCommandFrame?.id == approval.id && !(dockedCommandFrame?.frame.isEmpty ?? true)
+        let measurementPending = !visibleCommand.isEmpty
+            && foreground
+            && !(dockOverflows || docksRequest)
+            && (measured == nil || (needsPanelFrame && !hasCommandFrame))
+        talk.reportApprovalPresentation(
+            id: approval.id,
+            presentationToken: dockedPresentationToken,
+            visibleCommand: visibleCommand,
+            commandOverflows: overflows,
+            isForegroundVisible: foreground,
+            isCovered: dockedIsCovered(for: approval.id),
+            isClippedByAncestor: dockOverflows || docksRequest,
+            isMeasurementPending: measurementPending
+        )
+    }
+
     @ViewBuilder
     private var requestDock: some View {
         if docksRequest {
@@ -486,10 +593,50 @@ struct ChatScreen: View {
                         conversation.respond(to: approval, with: .once, quietly: true)
                     },
                     showPermissions: { showsPermissions = true }
-                ) : nil
+                ) : nil,
+                onCommandOverflowChange: { overflows in
+                    dockedCommandOverflows = (approval.id, overflows)
+                    reportDockedApprovalToTalk(approval)
+                },
+                onCommandFrameChange: { frame in
+                    dockedCommandFrame = (approval.id, frame)
+                    reportDockedApprovalToTalk(approval)
+                },
+                onCoverChange: { covered in
+                    dockedApprovalCovered = (approval.id, covered)
+                    reportDockedApprovalToTalk(approval)
+                }
             )
             // A new request gets a new card: no alert or Face ID prompt carries over to it.
             .id(approval.id)
+            .onAppear {
+                dockedPresentationToken = UUID()
+                reportDockedApprovalToTalk(approval)
+            }
+            .onChange(of: approval) { _, next in
+                dockedPresentationToken = UUID()
+                reportDockedApprovalToTalk(next)
+            }
+            .onChange(of: scenePhase) { _, _ in reportDockedApprovalToTalk(approval) }
+            .onChange(of: isActive) { _, _ in reportDockedApprovalToTalk(approval) }
+            .onChange(of: dockedIsCovered(for: approval.id)) { _, _ in reportDockedApprovalToTalk(approval) }
+            .onChange(of: dockOverflows) { _, _ in reportDockedApprovalToTalk(approval) }
+            .onChange(of: docksRequest) { _, _ in reportDockedApprovalToTalk(approval) }
+            .onChange(of: TalkCenter.shared.isActive) { _, _ in reportDockedApprovalToTalk(approval) }
+            .onChange(of: TalkCenter.shared.isExpanded) { _, _ in reportDockedApprovalToTalk(approval) }
+            .onChange(of: TalkCenter.shared.usesPanelPresentation) { _, _ in reportDockedApprovalToTalk(approval) }
+            .onChange(of: TalkCenter.shared.panelFrameInGlobal) { _, _ in reportDockedApprovalToTalk(approval) }
+            .onDisappear {
+                let disappearingToken = dockedPresentationToken
+                if dockedCommandOverflows?.id == approval.id { dockedCommandOverflows = nil }
+                if dockedCommandFrame?.id == approval.id { dockedCommandFrame = nil }
+                if dockedApprovalCovered?.id == approval.id { dockedApprovalCovered = nil }
+                if let talk = TalkCenter.shared.session,
+                   talk.conversation === conversation,
+                   TalkCenter.shared.usesPanelPresentation || !TalkCenter.shared.isExpanded {
+                    talk.clearApprovalPresentation(id: approval.id, presentationToken: disappearingToken)
+                }
+            }
             .sheet(isPresented: $showsPermissions) {
                 ChatPermissionsSheet(conversation: conversation)
             }
@@ -1365,24 +1512,48 @@ private struct ChatContent: View {
         default:
             if conversation.isEmpty, let roster, let name = conversation.botName {
                 if roster.hasLoaded || roster.state.isOnline {
-                    BotHelloView(
-                        roster: roster,
-                        botName: name,
-                        conversation: conversation,
-                        workspace: workspace,
-                        centersComposer: centersComposer,
-                        composerFocused: $composerFocused
-                    )
+                    VStack(spacing: 0) {
+                        if let endedCall = TalkCenter.shared.emptyChatRecord(for: conversation) {
+                            CallSummaryCard(
+                                record: endedCall,
+                                showsTurns: .constant(false),
+                                onTalkAgain: { TalkCenter.shared.start(conversation: conversation, workspace: workspace) }
+                            )
+                            .frame(maxWidth: 680)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 12)
+                        }
+                        BotHelloView(
+                            roster: roster,
+                            botName: name,
+                            conversation: conversation,
+                            workspace: workspace,
+                            centersComposer: centersComposer,
+                            composerFocused: $composerFocused
+                        )
+                    }
                 } else {
                     ChatSkeleton()
                 }
             } else if conversation.isEmpty {
-                EmptyChatView(
-                    workspace: workspace,
-                    conversation: conversation,
-                    centersComposer: centersComposer,
-                    composerFocused: $composerFocused
-                )
+                VStack(spacing: 0) {
+                    if let endedCall = TalkCenter.shared.emptyChatRecord(for: conversation) {
+                        CallSummaryCard(
+                            record: endedCall,
+                            showsTurns: .constant(false),
+                            onTalkAgain: { TalkCenter.shared.start(conversation: conversation, workspace: workspace) }
+                        )
+                        .frame(maxWidth: 680)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                    }
+                    EmptyChatView(
+                        workspace: workspace,
+                        conversation: conversation,
+                        centersComposer: centersComposer,
+                        composerFocused: $composerFocused
+                    )
+                }
             } else {
                 Group {
                     #if os(iOS)

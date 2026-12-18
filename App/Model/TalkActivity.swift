@@ -95,7 +95,7 @@ final class TalkActivity {
 
     static func state(of session: TalkSession) -> TalkActivityAttributes.ContentState {
         let phase: TalkActivityAttributes.ContentState.Phase = switch session.phase {
-        case .connecting: .connecting
+        case .connecting, .reconnecting: .connecting
         case .listening: .listening
         case .working: .working
         case .speaking: .speaking

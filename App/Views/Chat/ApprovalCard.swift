@@ -17,6 +17,14 @@ struct ApprovalCard: View {
     var onChoiceForAll: ((ApprovalChoice, [String]) -> Void)?
     /// The … menu's extras; `nil` hides the menu (Talk).
     var extras: Extras?
+    /// Reports whether the rendered command `CodeBox` overflows its visible height.
+    var onCommandOverflowChange: ((Bool) -> Void)? = nil
+    /// Reports the rendered command `CodeBox`'s `.global` frame so docked surfaces can detect
+    /// overlap with a floating `TalkPanel`.
+    var onCommandFrameChange: ((CGRect) -> Void)? = nil
+    /// Reports whether this card is obscured by a panel over the chat (`panelOverChat`) or one of
+    /// its own confirmation alerts (`Always Allow`, `Allow Everything`, `Deny with a note`).
+    var onCoverChange: ((Bool) -> Void)? = nil
 
     struct Extras {
         var explain: () -> Void
@@ -33,6 +41,10 @@ struct ApprovalCard: View {
     @State private var reviewingEach = false
     /// A panel over the chat takes Esc while it shows, so Esc never denies by surprise.
     @Environment(\.panelOverChat) private var panelOverChat
+
+    private var isCoveredByOverlayOrAlert: Bool {
+        panelOverChat || confirmingAlways || confirmingAlwaysAll || confirmingEverything || writingNote
+    }
 
     /// One answer for all only when each command shows whole on the card, and none is flagged or
     /// a memory save: those are read and answered one at a time.
@@ -90,6 +102,8 @@ struct ApprovalCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Approval needed")
+        .onAppear { onCoverChange?(isCoveredByOverlayOrAlert) }
+        .onChange(of: isCoveredByOverlayOrAlert) { _, covered in onCoverChange?(covered) }
     }
 
     // MARK: One command
@@ -127,7 +141,12 @@ struct ApprovalCard: View {
                 menu: { moreMenu }
             )
             if hasCommand, let command = approval.command {
-                CodeBox(text: command, risk: approval.description)
+                CodeBox(
+                    text: command,
+                    risk: approval.description,
+                    onOverflowChange: onCommandOverflowChange,
+                    onFrameChange: onCommandFrameChange
+                )
                 hiddenMarksLine(command)
             } else if let description = approval.description {
                 Text(description)

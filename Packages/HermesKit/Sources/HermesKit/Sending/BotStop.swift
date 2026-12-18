@@ -26,6 +26,14 @@ public struct ExecutionFence: Sendable, Equatable {
         event(generation, turn: turnID)
     }
 
+    /// The generation `session.resume` proved for a queued successor that promoted onto an
+    /// already-open `live` turn after truncated replay (no replayed turn-end or start events
+    /// replaced `turnID`). Called only after verified successor promotion, leaving `resumed(_:turn:)`
+    /// unchanged for ordinary stale-resume protection.
+    public mutating func promoted(_ generation: Int?, turn turnID: String?) {
+        event(generation, turn: turnID)
+    }
+
     /// What Stop names for `turnID`, or nil while nothing has said yet.
     public func generation(for turnID: String) -> Int? {
         self.turnID == turnID ? generation : nil

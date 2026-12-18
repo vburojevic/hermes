@@ -1,4 +1,4 @@
-#if DEBUG && os(iOS)
+#if DEBUG
 @preconcurrency import AVFoundation
 import Foundation
 import os
@@ -15,16 +15,29 @@ import Synchronization
 @MainActor
 final class RealtimeLoopback: NSObject {
     static var isOn: Bool { UserDefaults.standard.bool(forKey: "HERMES_REALTIME_LOOPBACK") }
+    /// Explicit mock-only handshake opt-in: lets loopback call `/api/audio/voice-live/session`
+    /// ONLY against a verified local loopback host (`127.0.0.1`/`localhost`/`::1`), never a remote
+    /// gateway (`VoiceLiveLoopbackPolicy`).
+    static var allowsMockHandshake: Bool { UserDefaults.standard.bool(forKey: "HERMES_REALTIME_LOOPBACK_MOCK_HANDSHAKE") }
+    static var closeAfterSeconds: Double { UserDefaults.standard.double(forKey: "HERMES_REALTIME_LOOPBACK_CLOSE_AFTER") }
 
+    #if os(iOS)
     private let device = LoopbackAudioDevice()
+    #endif
     private var factory: RTCPeerConnectionFactory?
     private var connection: RTCPeerConnection?
+    private var dataChannel: RTCDataChannel?
     private var gathered: CheckedContinuation<Void, Never>?
+    private var closeTimer: Task<Void, Never>?
 
     /// The answer to the call's offer, from the in-app peer.
     func answer(_ offer: String) async throws -> String {
         RTCInitializeSSL()
+        #if os(iOS)
         let factory = RTCPeerConnectionFactory(encoderFactory: nil, decoderFactory: nil, audioDevice: device)
+        #else
+        let factory = RTCPeerConnectionFactory(encoderFactory: nil, decoderFactory: nil)
+        #endif
         self.factory = factory
         let configuration = RTCConfiguration()
         configuration.sdpSemantics = .unifiedPlan
@@ -38,9 +51,9 @@ final class RealtimeLoopback: NSObject {
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             }
         }
-        // Its voice goes back on the call's audio line.
-        let track = factory.audioTrack(with: factory.audioSource(with: constraints), trackId: "loopback")
+        // Its voice goes back on the call's audio line when audio was offered.
         if let transceiver = connection.transceivers.first(where: { $0.mediaType == .audio }) {
+            let track = factory.audioTrack(with: factory.audioSource(with: constraints), trackId: "loopback")
             transceiver.sender.track = track
             transceiver.setDirection(.sendRecv, error: nil)
         }
@@ -64,10 +77,22 @@ final class RealtimeLoopback: NSObject {
             }
         }
         RealtimeTalk.logger.info("loopback: answering the call in the app")
+        let delay = Self.closeAfterSeconds
+        if delay > 0 {
+            closeTimer = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled else { return }
+                self?.close()
+            }
+        }
         return connection.localDescription?.sdp ?? answer.sdp
     }
 
     func close() {
+        closeTimer?.cancel()
+        closeTimer = nil
+        dataChannel?.close()
+        dataChannel = nil
         connection?.close()
         connection = nil
         factory = nil
@@ -88,13 +113,16 @@ extension RealtimeLoopback: RTCPeerConnectionDelegate {
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {}
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {}
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
-    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
+        Task { @MainActor in self.dataChannel = dataChannel }
+    }
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {
         guard newState == .complete else { return }
         Task { @MainActor in self.iceDone() }
     }
 }
 
+#if os(iOS)
 /// The loopback peer's audio: it records a voiced tone in bursts and plays nothing, measuring what
 /// it's sent instead. One thread, 10 ms at a time, as a real device's IO would.
 nonisolated private final class LoopbackAudioDevice: NSObject, RTCAudioDevice, @unchecked Sendable {
@@ -242,4 +270,5 @@ nonisolated private final class LoopbackAudioDevice: NSObject, RTCAudioDevice, @
         }
     }
 }
+#endif
 #endif

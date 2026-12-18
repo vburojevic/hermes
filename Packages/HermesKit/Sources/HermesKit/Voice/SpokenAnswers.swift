@@ -37,22 +37,37 @@ public enum SpokenAnswers {
             return .deny
         }
         if saidWords.contains("always") { return .needsTap(.always) }
-        let isYes = yeses.contains(said) || (said.hasPrefix("allow") && saidWords.count <= 6)
-        guard isYes else { return .notUnderstood }
+        // Questions ("Allow what in this chat?", "Yes?") never grant an approval.
+        guard !words.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") else {
+            return .notUnderstood
+        }
+        let isSessionYes = sessionYeses.contains(said)
+        let isOnceYes = yeses.contains(said)
+        guard isSessionYes || isOnceYes else { return .notUnderstood }
         if request.isPaymentFill { return .needsTap(.cardFill) }
         if request.smartDenied { return .needsTap(.flagged) }
         if isIrreversible(request) { return .needsTap(.irreversible) }
         if shownFor < readingTime { return .tooSoon }
-        if said.hasPrefix("allow"), saidWords.contains("chat") || saidWords.contains("session") {
+        if isSessionYes {
             return .allow(request.choices.contains(.session) ? .session : .once)
         }
         return .allow(.once)
     }
 
     private static let yeses: Set<String> = [
-        "allow", "allow once", "allow it", "allow it once", "allow this", "allow this once", "approve", "approve it",
-        "yes", "yes allow", "yes allow once", "yes allow it", "yes please", "go ahead", "yes go ahead", "run it", "do it",
-        "yeah", "yep", "sure", "ok", "okay",
+        "allow", "allow once", "allow it", "allow it once", "allow this", "allow this once",
+        "approve", "approve it", "approve once",
+        "yes", "yes allow", "yes allow once", "yes allow it", "yes please", "go ahead",
+        "yes go ahead", "run it", "do it", "yeah", "yep", "sure", "ok", "okay",
+    ]
+
+    private static let sessionYeses: Set<String> = [
+        "allow in this chat", "allow for this chat", "allow in chat", "allow this chat",
+        "allow it in this chat", "allow it for this chat",
+        "allow in this session", "allow for this session", "allow in session", "allow this session",
+        "allow it in this session", "allow it for this session",
+        "yes allow in this chat", "yes allow for this chat", "yes allow in chat", "yes allow this chat",
+        "yes allow in this session", "yes allow for this session", "yes allow in session", "yes allow this session",
     ]
 
     /// Deletes, wipes, kills or spends: a request whose effect can't be taken back needs a tap

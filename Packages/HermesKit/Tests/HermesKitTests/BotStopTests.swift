@@ -42,6 +42,28 @@ struct BotStopTests {
         #expect(fence.generation(for: "attached") == 5)
     }
 
+    @Test("Verified promotion advances the fence while ordinary resume still refuses to overwrite")
+    func promotedTransitionsFenceWhileResumedStaysGuarded() throws {
+        var fence = ExecutionFence()
+        fence.event(41, turn: "live-predecessor")
+        #expect(fence.generation(for: "live-predecessor") == 41)
+
+        // Ordinary stale-resume protection: resumed() never overwrites the same turnID.
+        fence.resumed(42, turn: "live-predecessor")
+        #expect(fence.generation(for: "live-predecessor") == 41)
+
+        // Verified successor promotion explicitly transitions the fence to the successor's generation.
+        fence.promoted(42, turn: "live-predecessor")
+        #expect(fence.generation(for: "live-predecessor") == 42)
+        let params = try GatewaySocket.interruptParams(
+            sessionID: "s1",
+            profile: nil,
+            generation: fence.generation(for: "live-predecessor"),
+            authority: true
+        )
+        #expect(params["execution_generation"] == .number(42))
+    }
+
     @Test("The legacy dispatcher takes the session alone")
     func legacyParams() throws {
         let params = try GatewaySocket.interruptParams(sessionID: "s1", profile: "researcher", generation: 3, authority: false)
