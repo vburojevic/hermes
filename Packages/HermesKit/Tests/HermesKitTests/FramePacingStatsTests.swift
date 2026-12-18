@@ -722,6 +722,85 @@ struct FramePacingStatsTests {
         #expect(abs((stats.latencySummary(for: .firstProse)?.worstMs ?? 0) - 1100.0) < 1e-6)
     }
 
+    @Test func cancelSendDiscardThenIdleThenSendPreservesSamplesWithoutFalseMilestones() {
+        var stats = FramePacingStats()
+        // Accumulate frame pacing samples and one completed prior send.
+        stats.recordFrame(wallInterval: Self.interval60Hz, expectedInterval: Self.interval60Hz, mainCPU: 0.002)
+        stats.recordFrame(wallInterval: 0.045, expectedInterval: Self.interval60Hz, mainCPU: 0.003)
+        stats.beginSend(at: 10.0, generation: 1)
+        #expect(abs((stats.recordSendPhase(.accepted, at: 10.010, generation: 1) ?? 0) - 0.010) < 1e-6)
+        #expect(abs((stats.recordSendPhase(.settled, at: 10.300, generation: 1) ?? 0) - 0.300) < 1e-6)
+        let pacingBeforeDiscard = stats.legSummary
+
+        // Aborted send starts (for example, a too-short voice recording before finish() returns nil),
+        // then discards cleanly.
+        stats.beginSend(at: 50.0, generation: 2)
+        #expect(stats.hasActiveSend == true)
+        #expect(stats.activeSendGeneration == 2)
+        #expect(stats.cancelSend(generation: 2) == true)
+        #expect(stats.hasActiveSend == false)
+        #expect(stats.activeSendGeneration == nil)
+
+        // Cancelling emits no false milestone and keeps both frame pacing and prior send latencies.
+        #expect(stats.legSummary == pacingBeforeDiscard)
+        #expect(stats.latencySamples(for: .accepted).count == 1)
+        #expect(abs((stats.latencySamples(for: .accepted).first ?? 0) - 0.010) < 1e-6)
+        #expect(stats.latencySamples(for: .settled).count == 1)
+        #expect(abs((stats.latencySamples(for: .settled).first ?? 0) - 0.300) < 1e-6)
+        #expect(stats.latencySamples(for: .layout).isEmpty)
+        #expect(stats.latencySamples(for: .userTakeover).isEmpty)
+        #expect(stats.latencySamples(for: .firstWork).isEmpty)
+        #expect(stats.latencySamples(for: .firstProse).isEmpty)
+
+        // Repeating the cancel or recording phases during the following idle period is ignored.
+        #expect(stats.cancelSend(generation: 2) == false)
+        #expect(stats.recordSendPhase(.accepted, at: 65.0, generation: 2) == nil)
+        #expect(stats.recordSendPhase(.settled, at: 65.0) == nil)
+        #expect(stats.recordSendPhase(.userTakeover, at: 65.0) == nil)
+        stats.recordFrame(wallInterval: 5.0, expectedInterval: Self.interval60Hz, mainCPU: 0.001, active: false)
+
+        // After idle time, a subsequent successful send measures cleanly from its own input time.
+        stats.beginSend(at: 120.0, generation: 3)
+        #expect(stats.hasActiveSend == true)
+        #expect(stats.activeSendGeneration == 3)
+        #expect(abs((stats.recordSendPhase(.accepted, at: 120.012, generation: 3) ?? 0) - 0.012) < 1e-6)
+        #expect(abs((stats.recordSendPhase(.layout, at: 120.028, generation: 3) ?? 0) - 0.028) < 1e-6)
+        #expect(abs((stats.recordSendPhase(.settled, at: 120.410, generation: 3) ?? 0) - 0.410) < 1e-6)
+        #expect(abs((stats.recordSendPhase(.firstWork, at: 120.520, generation: 3) ?? 0) - 0.520) < 1e-6)
+        #expect(abs((stats.recordSendPhase(.firstProse, at: 120.900, generation: 3) ?? 0) - 0.900) < 1e-6)
+
+        #expect(stats.latencySamples(for: .accepted).count == 2)
+        #expect(stats.latencySamples(for: .settled).count == 2)
+        #expect(stats.latencySamples(for: .layout).count == 1)
+        #expect(stats.latencySamples(for: .userTakeover).isEmpty)
+        #expect(stats.legSummary == pacingBeforeDiscard)
+    }
+
+    @Test func staleGenerationCancelNeverClosesNewerActiveSend() {
+        var stats = FramePacingStats()
+        stats.beginSend(at: 100.0, generation: 10)
+        // A newer send supersedes generation 10 before the earlier discard arrives.
+        stats.beginSend(at: 101.0, generation: 11)
+        #expect(stats.activeSendGeneration == 11)
+
+        // Stale discard and stale milestone for generation 10 are ignored.
+        #expect(stats.cancelSend(generation: 10) == false)
+        #expect(stats.hasActiveSend == true)
+        #expect(stats.activeSendGeneration == 11)
+        #expect(stats.recordSendPhase(.accepted, at: 101.005, generation: 10) == nil)
+
+        // Generation 11 continues recording normally against its own start timestamp.
+        #expect(abs((stats.recordSendPhase(.accepted, at: 101.015, generation: 11) ?? 0) - 0.015) < 1e-6)
+        #expect(abs((stats.recordSendPhase(.settled, at: 101.350, generation: 11) ?? 0) - 0.350) < 1e-6)
+
+        // A send started without a generation is never cancelled by an arbitrary generation token.
+        stats.beginSend(at: 200.0)
+        #expect(stats.hasActiveSend == true)
+        #expect(stats.activeSendGeneration == nil)
+        #expect(stats.cancelSend(generation: 11) == false)
+        #expect(stats.hasActiveSend == true)
+    }
+
     @Test func resetsClearFrameWindowLatenciesOrAllStateExplicitly() {
         var stats = FramePacingStats()
         stats.recordFrame(wallInterval: 0.050, expectedInterval: Self.interval60Hz, mainCPU: 0.002)

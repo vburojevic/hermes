@@ -1948,14 +1948,16 @@ enum SendFrameTiming {
             pending = current
         } else {
             pending = nil
-            activeGeneration &+= 1
+            _ = nextGeneration()
+            FrameMonitor.shared.cancelSend(generation: gen)
         }
     }
 
     static func discard(generation gen: UInt64?) {
-        guard enabled, let gen, pending?.generation == gen else { return }
+        guard enabled, let gen, let current = pending, current.generation == gen, !current.accepted else { return }
         pending = nil
-        activeGeneration &+= 1
+        _ = nextGeneration()
+        FrameMonitor.shared.cancelSend(generation: gen)
     }
 
     static func claimAcceptance(for conversation: ConversationModel) -> (generation: UInt64, turnID: String)? {
@@ -1976,7 +1978,7 @@ enum SendFrameTiming {
         }
         current.accepted = true
         pending = current
-        FrameMonitor.shared.recordSendPhase(.accepted)
+        FrameMonitor.shared.recordSendPhase(.accepted, generation: current.generation)
         return (current.generation, liveTurnID)
     }
 
@@ -1986,12 +1988,17 @@ enum SendFrameTiming {
 
     static func recordPhase(_ phase: FramePacingStats.SendPhase, generation: UInt64) {
         guard isCurrent(generation) else { return }
-        FrameMonitor.shared.recordSendPhase(phase)
+        FrameMonitor.shared.recordSendPhase(phase, generation: generation)
+    }
+
+    private static func nextGeneration() -> UInt64 {
+        activeGeneration &+= 1
+        if activeGeneration == 0 { activeGeneration = 1 }
+        return activeGeneration
     }
 
     private static func beginInput(for conversation: ConversationModel, dispatching: Bool) -> UInt64 {
-        activeGeneration &+= 1
-        let gen = activeGeneration
+        let gen = nextGeneration()
         pending = Pending(
             generation: gen,
             conversation: conversation,
@@ -1999,7 +2006,7 @@ enum SendFrameTiming {
             turnID: nil,
             dispatching: dispatching
         )
-        FrameMonitor.shared.beginSendTiming()
+        FrameMonitor.shared.beginSendTiming(generation: gen)
         return gen
     }
 
