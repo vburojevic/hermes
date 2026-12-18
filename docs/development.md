@@ -978,13 +978,14 @@ manufacture hitches nor hide drops; display rebinds and uncovering a covered win
 baseline, while visible scroll pauses keep continuous diagnostics running without altering leg
 totals. Hitch time uses a 2 ms tolerance (`wall - (expected + 2 ms)`), while `>2-int stall` counts
 intervals strictly above `2 * expected`. Busy frames (`> 8 ms` main CPU) keep the legacy prefix
-through its closing parenthesis and append cadence metrics: `busy frame: main cpu … (wall …)
-[expected …]` (adding `, hitch …` and `, >2-int stall` when late). Wall hitches with low main CPU
-log `wall hitch: wall … (expected …, hitch …, main cpu …, low cpu)` to flag delayed or possibly
-blocked display-link ticks (a low-CPU gap alone cannot prove main-thread blocking). On the Mac,
-`FrameMonitor` tracks the authoritative window in priority order (pinned scroll window, key window,
-main window, visible fallback), binds its `CADisplayLink` to that window's screen (falling back to
-`NSScreen.main`), ignores screen or occlusion changes on unrelated windows, and rebinds on
+through its closing parenthesis and append cadence metrics and callback-arrival delay: `busy frame:
+main cpu … (wall …) [expected …, arrival +…]` (adding `, hitch …` and `, >2-int stall` when late).
+Wall hitches with low main CPU log `wall hitch: wall … (expected …, hitch …, main cpu …, low cpu,
+arrival +…)` (adding `, >2-int stall` before `arrival` when past two intervals) to flag delayed or
+possibly blocked display-link ticks (a low-CPU gap alone cannot prove main-thread blocking). On the
+Mac, `FrameMonitor` tracks the authoritative window in priority order (pinned scroll window, key
+window, main window, visible fallback), binds its `CADisplayLink` to that window's screen (falling
+back to `NSScreen.main`), ignores screen or occlusion changes on unrelated windows, and rebinds on
 authoritative screen, key/main, or display parameter changes so external and ProMotion displays use
 their real refresh rate. `OSSignposter` emits strictly anonymous intervals and events under
 subsystem `co.caffeinatedcode.hermes`, category `FramePacing`: `ScrollLeg` animation intervals,
@@ -992,6 +993,19 @@ subsystem `co.caffeinatedcode.hermes`, category `FramePacing`: `ScrollLeg` anima
 milestones `send.input`, `send.accepted`, `send.layout`, `send.firstWork`, `send.firstProse`,
 `send.userTakeover`, and `send.settled`, carrying numeric timings only and never user text, prompts,
 or chat titles.
+
+Reading `link.timestamp` cadence beside main-thread CPU samples: `FrameMonitor.tick(_:)` computes
+`wall` from `CADisplayLink.timestamp` deltas (when the last frame displayed), while main-thread CPU
+(`CLOCK_THREAD_CPUTIME_ID`) is sampled when `tick(_:)` actually runs (`CACurrentMediaTime()`). When
+heavy main-thread work delays a callback, that delayed tick still reports its earlier
+`link.timestamp` (so `wall` can stay near one interval, such as 16.7 ms) even though its CPU sample
+already includes the work that delayed it; the resulting wall cadence gap then appears on the next
+`FRAMELOG` line beside only the following tick's CPU work. Correlate adjacent lines with the
+separate callback-arrival delay (`arrival +X.Xms`, `max(0, (CACurrentMediaTime() - link.timestamp)
+* 1000)`) instead of diagnosing a hitch from one line alone: a large `arrival` on an on-time-`wall`
+busy line explains a large `wall` gap on the very next line (even when that next line has lower CPU
+or logs `low cpu`), and adding `arrival` to the line's leading timestamp aligns callback execution
+with `mark(_:)` lines.
 
 In a group chat, `-HERMES_SCROLL_LOG YES` logs each poll that brings events (`GROUPLOG model`,
 with the room's item count) and the transcript's geometry (`GROUPLOG geometry`, with the content

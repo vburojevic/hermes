@@ -765,5 +765,254 @@ struct FramePacingStatsTests {
         #expect(line.contains("worst wall 50.0ms / cpu 3.0ms"))
         #expect(line.contains("(2 frames)"))
     }
+
+    @Test func callbackArrivalDelayTracksNormalExecutionWithoutChangingPacingStats() {
+        var withArrival = FramePacingStats(hitchTolerance: 0.002)
+        var withoutArrival = FramePacingStats(hitchTolerance: 0.002)
+        var t = 40.0
+        var cpu = 0.5
+
+        // Prime both stats identically.
+        #expect(withArrival.recordDisplayLinkTick(
+            timestamp: t,
+            targetTimestamp: t + Self.interval60Hz,
+            threadCPU: cpu,
+            callbackExecutionMediaTime: t + 0.0012
+        ) == nil)
+        #expect(withoutArrival.recordDisplayLinkTick(
+            timestamp: t,
+            targetTimestamp: t + Self.interval60Hz,
+            threadCPU: cpu
+        ) == nil)
+
+        // Clean frame with normal 1.2 ms callback arrival delay: still emits no FRAMELOG line.
+        t += Self.interval60Hz
+        cpu += 0.002
+        let cleanTracked = withArrival.recordDisplayLinkTick(
+            timestamp: t,
+            targetTimestamp: t + Self.interval60Hz,
+            threadCPU: cpu,
+            callbackExecutionMediaTime: t + 0.0012
+        )
+        let cleanBaseline = withoutArrival.recordDisplayLinkTick(
+            timestamp: t,
+            targetTimestamp: t + Self.interval60Hz,
+            threadCPU: cpu
+        )
+        #expect(abs((cleanTracked?.callbackArrivalDelay ?? -1) - 0.0012) < 1e-9)
+        #expect(abs((cleanTracked?.callbackArrivalDelayMs ?? -1) - 1.2) < 1e-6)
+        #expect(cleanBaseline?.callbackArrivalDelay == nil)
+        #expect(cleanBaseline?.callbackArrivalDelayMs == nil)
+        #expect(cleanTracked.flatMap { FramePacingStats.frameLogLine(sinceStartMs: 100.0, classification: $0) } == nil)
+
+        // Follow with a busy hitch frame and a low-CPU wall hitch frame to verify pacing totals match identically.
+        t += 0.042
+        cpu += 0.014
+        let busyTracked = withArrival.recordDisplayLinkTick(
+            timestamp: t,
+            targetTimestamp: t + Self.interval60Hz,
+            threadCPU: cpu,
+            callbackExecutionMediaTime: t + 0.0034
+        )
+        let busyBaseline = withoutArrival.recordDisplayLinkTick(
+            timestamp: t,
+            targetTimestamp: t + Self.interval60Hz,
+            threadCPU: cpu
+        )
+        #expect(abs((busyTracked?.callbackArrivalDelayMs ?? -1) - 3.4) < 1e-6)
+        #expect(busyTracked?.wallInterval == busyBaseline?.wallInterval)
+        #expect(busyTracked?.expectedInterval == busyBaseline?.expectedInterval)
+        #expect(busyTracked?.hitchDuration == busyBaseline?.hitchDuration)
+        #expect(busyTracked?.isWallHitch == busyBaseline?.isWallHitch)
+        #expect(busyTracked?.isTwoIntervalStall == busyBaseline?.isTwoIntervalStall)
+        #expect(busyTracked?.isBusyCPU == busyBaseline?.isBusyCPU)
+        #expect(busyTracked?.isBlockedMainThreadStall == busyBaseline?.isBlockedMainThreadStall)
+
+        t += 0.036
+        cpu += 0.0012
+        let lowCPUTracked = withArrival.recordDisplayLinkTick(
+            timestamp: t,
+            targetTimestamp: t + Self.interval60Hz,
+            threadCPU: cpu,
+            callbackExecutionMediaTime: t + 0.0008
+        )
+        _ = withoutArrival.recordDisplayLinkTick(
+            timestamp: t,
+            targetTimestamp: t + Self.interval60Hz,
+            threadCPU: cpu
+        )
+        #expect(abs((lowCPUTracked?.callbackArrivalDelayMs ?? -1) - 0.8) < 1e-6)
+        #expect(withArrival.legSummary == withoutArrival.legSummary)
+        #expect(withArrival.hitchMsPerSecond == withoutArrival.hitchMsPerSecond)
+        #expect(withArrival.observedHz == withoutArrival.observedHz)
+        #expect(withArrival.expectedHz == withoutArrival.expectedHz)
+    }
+
+    @Test func delayedCallbackSplitsHeavyCPUAndWallGapAcrossAdjacentTicks() {
+        var stats = FramePacingStats(hitchTolerance: 0.002)
+        var t = 10.0
+        var cpu = 1.0
+
+        // Tick 0 primes the 60 Hz display-link budget.
+        #expect(stats.recordDisplayLinkTick(
+            timestamp: t,
+            targetTimestamp: t + Self.interval60Hz,
+            threadCPU: cpu,
+            callbackExecutionMediaTime: t + 0.0005
+        ) == nil)
+
+        // Tick 1: main-thread jump work delays callback execution by 200.3 ms after link.timestamp.
+        // Wall cadence uses link.timestamp (still 16.7 ms), while CPU sampled at execution is 184.5 ms.
+        t += Self.interval60Hz
+        cpu += 0.1845
+        let delayedTick = stats.recordDisplayLinkTick(
+            timestamp: t,
+            targetTimestamp: t + Self.interval60Hz,
+            threadCPU: cpu,
+            callbackExecutionMediaTime: t + 0.2003
+        )
+        #expect(delayedTick?.isBusyCPU == true)
+        #expect(delayedTick?.isWallHitch == false)
+        #expect(delayedTick?.isTwoIntervalStall == false)
+        #expect(abs((delayedTick?.wallMs ?? 0) - (Self.interval60Hz * 1000)) < 0.05)
+        #expect(abs((delayedTick?.mainCPUMs ?? 0) - 184.5) < 1e-6)
+        #expect(abs((delayedTick?.callbackArrivalDelayMs ?? 0) - 200.3) < 1e-6)
+
+        let line1 = delayedTick.flatMap { FramePacingStats.frameLogLine(sinceStartMs: 1200.0, classification: $0) }
+        #expect(
+            line1 == "FRAMELOG   1200.0ms busy frame: main cpu 184.5ms (wall 16.7ms) [expected 16.7ms, arrival +200.3ms]"
+        )
+
+        // Tick 2: next callback runs promptly (+0.4 ms arrival) and carries the 217.9 ms wall cadence gap
+        // beside only its own 27.6 ms CPU delta.
+        t += 0.2179
+        cpu += 0.0276
+        let gapTick = stats.recordDisplayLinkTick(
+            timestamp: t,
+            targetTimestamp: t + Self.interval60Hz,
+            threadCPU: cpu,
+            callbackExecutionMediaTime: t + 0.0004
+        )
+        #expect(gapTick?.isBusyCPU == true)
+        #expect(gapTick?.isWallHitch == true)
+        #expect(gapTick?.isTwoIntervalStall == true)
+        #expect(abs((gapTick?.wallMs ?? 0) - 217.9) < 1e-6)
+        #expect(abs((gapTick?.mainCPUMs ?? 0) - 27.6) < 1e-6)
+        #expect(abs((gapTick?.callbackArrivalDelayMs ?? 0) - 0.4) < 1e-6)
+
+        let line2 = gapTick.flatMap { FramePacingStats.frameLogLine(sinceStartMs: 1417.9, classification: $0) }
+        #expect(
+            line2 == "FRAMELOG   1417.9ms busy frame: main cpu 27.6ms (wall 217.9ms) [expected 16.7ms, hitch 199.2ms, >2-int stall, arrival +0.4ms]"
+        )
+
+        // Low-CPU follow-up gap also preserves the wall hitch format and appends arrival delay.
+        t += 0.050
+        cpu += 0.0012
+        let lowCPUGapTick = stats.recordDisplayLinkTick(
+            timestamp: t,
+            targetTimestamp: t + Self.interval60Hz,
+            threadCPU: cpu,
+            callbackExecutionMediaTime: t + 0.0006
+        )
+        #expect(lowCPUGapTick?.isBlockedMainThreadStall == true)
+        let line3 = lowCPUGapTick.flatMap { FramePacingStats.frameLogLine(sinceStartMs: 1467.9, classification: $0) }
+        #expect(
+            line3 == "FRAMELOG   1467.9ms wall hitch: wall 50.0ms (expected 16.7ms, hitch 31.3ms, main cpu 1.2ms, low cpu, >2-int stall, arrival +0.6ms)"
+        )
+    }
+
+    @Test func callbackArrivalDelayGuardsNegativeAndNonFiniteClockSkew() {
+        // Pure helper: absent and non-finite inputs yield nil; negative clock skew clamps to +0.0.
+        #expect(FramePacingStats.callbackArrivalDelay(linkTimestamp: 10.0, callbackExecutionMediaTime: nil) == nil)
+        #expect(FramePacingStats.callbackArrivalDelay(linkTimestamp: .nan, callbackExecutionMediaTime: 10.0) == nil)
+        #expect(FramePacingStats.callbackArrivalDelay(linkTimestamp: .infinity, callbackExecutionMediaTime: 10.0) == nil)
+        #expect(FramePacingStats.callbackArrivalDelay(linkTimestamp: -.infinity, callbackExecutionMediaTime: 10.0) == nil)
+        #expect(FramePacingStats.callbackArrivalDelay(linkTimestamp: 10.0, callbackExecutionMediaTime: .nan) == nil)
+        #expect(FramePacingStats.callbackArrivalDelay(linkTimestamp: 10.0, callbackExecutionMediaTime: .infinity) == nil)
+        #expect(FramePacingStats.callbackArrivalDelay(linkTimestamp: 10.0, callbackExecutionMediaTime: -.infinity) == nil)
+        #expect(
+            FramePacingStats.callbackArrivalDelay(
+                linkTimestamp: -Double.greatestFiniteMagnitude,
+                callbackExecutionMediaTime: Double.greatestFiniteMagnitude
+            ) == nil
+        )
+        #expect(
+            FramePacingStats.callbackArrivalDelay(
+                linkTimestamp: Double.greatestFiniteMagnitude,
+                callbackExecutionMediaTime: -Double.greatestFiniteMagnitude
+            ) == nil
+        )
+        #expect(FramePacingStats.sanitizedCallbackArrivalDelay(Double.greatestFiniteMagnitude) == nil)
+
+        let negativeSkew = FramePacingStats.callbackArrivalDelay(
+            linkTimestamp: 10.0,
+            callbackExecutionMediaTime: 9.994
+        )
+        #expect(negativeSkew == 0)
+        #expect(negativeSkew?.sign == .plus)
+
+        let exactZero = FramePacingStats.callbackArrivalDelay(
+            linkTimestamp: 10.0,
+            callbackExecutionMediaTime: 10.0
+        )
+        #expect(exactZero == 0)
+        #expect(exactZero?.sign == .plus)
+
+        // Display-link ticks with negative or non-finite execution media times keep cadence math intact.
+        var stats = FramePacingStats(hitchTolerance: 0.002)
+        var t = 25.0
+        var cpu = 0.2
+        stats.recordDisplayLinkTick(timestamp: t, targetTimestamp: t + Self.interval60Hz, threadCPU: cpu)
+
+        t += Self.interval60Hz
+        cpu += 0.011
+        let skewedSample = stats.recordDisplayLinkTick(
+            timestamp: t,
+            targetTimestamp: t + Self.interval60Hz,
+            threadCPU: cpu,
+            callbackExecutionMediaTime: t - 0.004
+        )
+        #expect(skewedSample?.callbackArrivalDelay == 0)
+        #expect(skewedSample?.callbackArrivalDelayMs == 0)
+        #expect(skewedSample?.isBusyCPU == true)
+        #expect(skewedSample?.isWallHitch == false)
+        let skewedLine = skewedSample.flatMap { FramePacingStats.frameLogLine(sinceStartMs: 250.0, classification: $0) }
+        #expect(skewedLine == "FRAMELOG    250.0ms busy frame: main cpu 11.0ms (wall 16.7ms) [expected 16.7ms, arrival +0.0ms]")
+
+        t += 0.040
+        cpu += 0.001
+        let nonFiniteSample = stats.recordDisplayLinkTick(
+            timestamp: t,
+            targetTimestamp: t + Self.interval60Hz,
+            threadCPU: cpu,
+            callbackExecutionMediaTime: .nan
+        )
+        #expect(nonFiniteSample?.callbackArrivalDelay == nil)
+        #expect(nonFiniteSample?.callbackArrivalDelayMs == nil)
+        #expect(nonFiniteSample?.isBlockedMainThreadStall == true)
+        let nonFiniteLine = nonFiniteSample.flatMap { FramePacingStats.frameLogLine(sinceStartMs: 290.0, classification: $0) }
+        #expect(
+            nonFiniteLine == "FRAMELOG    290.0ms wall hitch: wall 40.0ms (expected 16.7ms, hitch 21.3ms, main cpu 1.0ms, low cpu, >2-int stall)"
+        )
+
+        // Direct recordFrame calls also clamp negative arrival delays and discard non-finite ones.
+        let directNegative = stats.recordFrame(
+            wallInterval: Self.interval60Hz,
+            expectedInterval: Self.interval60Hz,
+            mainCPU: 0.002,
+            callbackArrivalDelay: -0.005
+        )
+        #expect(directNegative?.callbackArrivalDelay == 0)
+        #expect(directNegative?.callbackArrivalDelayMs == 0)
+
+        let directInfinity = stats.recordFrame(
+            wallInterval: Self.interval60Hz,
+            expectedInterval: Self.interval60Hz,
+            mainCPU: 0.002,
+            callbackArrivalDelay: .infinity
+        )
+        #expect(directInfinity?.callbackArrivalDelay == nil)
+        #expect(directInfinity?.callbackArrivalDelayMs == nil)
+    }
 }
 #endif

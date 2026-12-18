@@ -55,11 +55,16 @@ public struct FramePacingStats: Equatable, Sendable {
         public let isBusyCPU: Bool
         /// True when the display-link interval hitched while main-thread CPU stayed below the busy limit.
         public let isBlockedMainThreadStall: Bool
+        /// Time elapsed between `link.timestamp` and when `tick(_:)` executed (`CACurrentMediaTime()`),
+        /// clamped at `0` for negative clock skew, or `nil` when callback execution time was absent or
+        /// non-finite.
+        public let callbackArrivalDelay: TimeInterval?
 
         public var wallMs: Double { wallInterval * 1000 }
         public var expectedMs: Double { expectedInterval * 1000 }
         public var mainCPUMs: Double { mainCPU * 1000 }
         public var hitchMs: Double { hitchDuration * 1000 }
+        public var callbackArrivalDelayMs: Double? { callbackArrivalDelay.map { $0 * 1000 } }
     }
 
     /// Deterministic percentile and outlier summary for one send milestone.
@@ -191,6 +196,29 @@ public struct FramePacingStats: Equatable, Sendable {
             && value <= maximumPlausibleExpectedInterval
     }
 
+    /// Guards a pre-computed callback-arrival delay (in seconds) against non-finite values or
+    /// negative clock skew, clamping negative values to `0` and returning `nil` when absent or
+    /// non-finite.
+    public static func sanitizedCallbackArrivalDelay(_ raw: TimeInterval?) -> TimeInterval? {
+        guard let raw, raw.isFinite, (raw * 1000).isFinite else { return nil }
+        return raw > 0 ? raw : 0
+    }
+
+    /// Computes guarded callback-arrival delay (`callbackExecutionMediaTime - linkTimestamp`, in
+    /// seconds) clamped at `0` for negative clock skew, or `nil` when either timestamp is absent
+    /// or non-finite.
+    public static func callbackArrivalDelay(
+        linkTimestamp: TimeInterval,
+        callbackExecutionMediaTime: TimeInterval?
+    ) -> TimeInterval? {
+        guard let executionTime = callbackExecutionMediaTime,
+              linkTimestamp.isFinite,
+              executionTime.isFinite else {
+            return nil
+        }
+        return sanitizedCallbackArrivalDelay(executionTime - linkTimestamp)
+    }
+
     /// Resolves the authoritative window for macOS display-link tracking:
     /// pinned scroll window > current key window > current main window > first visible window.
     public static func authoritativeWindow<WindowID: Equatable & Sendable, ScreenID: Equatable & Sendable>(
@@ -217,41 +245,47 @@ public struct FramePacingStats: Equatable, Sendable {
 
     /// Formats one `FRAMELOG` line for a frame classification, keeping the legacy prefix
     /// `FRAMELOG %8.1fms busy frame: main cpu %.1fms (wall %.1fms)` intact through its closing
-    /// parenthesis before appending display-link cadence metrics.
+    /// parenthesis before appending display-link cadence metrics and optional callback-arrival delay.
     public static func frameLogLine(
         sinceStartMs: Double,
         classification: FrameClassification
     ) -> String? {
         let stallTag = classification.isTwoIntervalStall ? ", >2-int stall" : ""
+        let arrivalTag = classification.callbackArrivalDelayMs.map {
+            String(format: ", arrival +%.1fms", $0)
+        } ?? ""
         if classification.isBusyCPU {
             if classification.isWallHitch {
                 return String(
-                    format: "FRAMELOG %8.1fms busy frame: main cpu %.1fms (wall %.1fms) [expected %.1fms, hitch %.1fms%@]",
+                    format: "FRAMELOG %8.1fms busy frame: main cpu %.1fms (wall %.1fms) [expected %.1fms, hitch %.1fms%@%@]",
                     sinceStartMs,
                     classification.mainCPUMs,
                     classification.wallMs,
                     classification.expectedMs,
                     classification.hitchMs,
-                    stallTag
+                    stallTag,
+                    arrivalTag
                 )
             }
             return String(
-                format: "FRAMELOG %8.1fms busy frame: main cpu %.1fms (wall %.1fms) [expected %.1fms]",
+                format: "FRAMELOG %8.1fms busy frame: main cpu %.1fms (wall %.1fms) [expected %.1fms%@]",
                 sinceStartMs,
                 classification.mainCPUMs,
                 classification.wallMs,
-                classification.expectedMs
+                classification.expectedMs,
+                arrivalTag
             )
         }
         if classification.isWallHitch {
             return String(
-                format: "FRAMELOG %8.1fms wall hitch: wall %.1fms (expected %.1fms, hitch %.1fms, main cpu %.1fms, low cpu%@)",
+                format: "FRAMELOG %8.1fms wall hitch: wall %.1fms (expected %.1fms, hitch %.1fms, main cpu %.1fms, low cpu%@%@)",
                 sinceStartMs,
                 classification.wallMs,
                 classification.expectedMs,
                 classification.hitchMs,
                 classification.mainCPUMs,
-                stallTag
+                stallTag,
+                arrivalTag
             )
         }
         return nil
@@ -309,9 +343,12 @@ public struct FramePacingStats: Equatable, Sendable {
     }
 
     /// Consumes one `CADisplayLink` tick (`timestamp`, `targetTimestamp`, and cumulative main-thread
-    /// CPU in seconds). Each completed wall gap (`timestamp - previousTimestamp`) is evaluated
-    /// against the refresh budget cached on the preceding tick (`previousTarget - previousTimestamp`),
-    /// avoiding false hitches or masked drops across 60/120 Hz and ProMotion transitions.
+    /// CPU in seconds, plus optional `callbackExecutionMediaTime` from `CACurrentMediaTime()`). Each
+    /// completed wall gap (`timestamp - previousTimestamp`) is evaluated against the refresh budget
+    /// cached on the preceding tick (`previousTarget - previousTimestamp`), avoiding false hitches or
+    /// masked drops across 60/120 Hz and ProMotion transitions. Supplying
+    /// `callbackExecutionMediaTime` populates `callbackArrivalDelay` as a separate diagnostic without
+    /// changing wall cadence, expected intervals, or hitch accounting.
     ///
     /// Continuous visibility (`visible`) is tracked separately from active-leg accumulation (`active`):
     /// - When `visible == false` (covered window), ticks update idle counters only, return `nil`,
@@ -327,6 +364,7 @@ public struct FramePacingStats: Equatable, Sendable {
         timestamp: TimeInterval,
         targetTimestamp: TimeInterval,
         threadCPU: TimeInterval,
+        callbackExecutionMediaTime: TimeInterval? = nil,
         fallbackExpectedInterval: TimeInterval = FramePacingStats.defaultExpectedInterval,
         active: Bool = true,
         visible: Bool = true
@@ -367,6 +405,10 @@ public struct FramePacingStats: Equatable, Sendable {
 
         let wallInterval = timestamp - prevTimestamp
         let cpuDelta = max(0, cpuNow - (lastTickThreadCPU ?? cpuNow))
+        let arrivalDelay = Self.callbackArrivalDelay(
+            linkTimestamp: timestamp,
+            callbackExecutionMediaTime: callbackExecutionMediaTime
+        )
         let shouldAccumulateIntoLeg = active && lastTickWasActive
 
         lastTickTimestamp = timestamp
@@ -379,6 +421,7 @@ public struct FramePacingStats: Equatable, Sendable {
             wallInterval: wallInterval,
             expectedInterval: expectedForCompletedGap,
             mainCPU: cpuDelta,
+            callbackArrivalDelay: arrivalDelay,
             fallbackExpectedInterval: fallbackExpectedInterval,
             active: shouldAccumulateIntoLeg
         )
@@ -391,12 +434,14 @@ public struct FramePacingStats: Equatable, Sendable {
         wallInterval: TimeInterval,
         expectedInterval: TimeInterval,
         mainCPU: TimeInterval,
+        callbackArrivalDelay: TimeInterval? = nil,
         fallbackExpectedInterval: TimeInterval = FramePacingStats.defaultExpectedInterval,
         active: Bool = true
     ) -> FrameClassification? {
         guard wallInterval.isFinite, wallInterval > 0 else { return nil }
         let expected = Self.sanitizedExpectedInterval(expectedInterval, fallback: fallbackExpectedInterval)
         let cpu = mainCPU.isFinite ? max(0, mainCPU) : 0
+        let sanitizedArrivalDelay = Self.sanitizedCallbackArrivalDelay(callbackArrivalDelay)
         let hitchDuration = max(0, wallInterval - (expected + hitchTolerance))
         let isWallHitch = hitchDuration > 0
         let isTwoIntervalStall = wallInterval > expected * 2
@@ -430,7 +475,8 @@ public struct FramePacingStats: Equatable, Sendable {
             isWallHitch: isWallHitch,
             isTwoIntervalStall: isTwoIntervalStall,
             isBusyCPU: isBusyCPU,
-            isBlockedMainThreadStall: isBlockedMainThreadStall
+            isBlockedMainThreadStall: isBlockedMainThreadStall,
+            callbackArrivalDelay: sanitizedArrivalDelay
         )
     }
 
