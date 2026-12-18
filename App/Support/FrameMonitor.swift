@@ -428,6 +428,10 @@ final class FrameMonitor: NSObject {
 
     @objc private func tick(_ link: CADisplayLink) {
         let now = link.timestamp
+        // Display cadence uses `link.timestamp` while `CLOCK_THREAD_CPUTIME_ID` is read when
+        // `tick(_:)` actually runs; sampling `CACurrentMediaTime()` here lets the Debug log expose
+        // callback-arrival delay alongside wall and CPU times (`docs/development.md`).
+        let callbackExecutionTime = CACurrentMediaTime()
         let cpuMs = Self.threadCPU()
         if lastCPUForMark > 0 {
             cpuSinceMark += max(0, cpuMs - lastCPUForMark)
@@ -443,21 +447,36 @@ final class FrameMonitor: NSObject {
             timestamp: now,
             targetTimestamp: link.targetTimestamp,
             threadCPU: cpuMs / 1000,
+            callbackExecutionMediaTime: callbackExecutionTime,
             fallbackExpectedInterval: fallbackExpectedInterval,
             active: isActiveForPacing,
             visible: isWindowVisible
         ) else { return }
 
         if sample.isBlockedMainThreadStall {
-            Self.signposter.emitEvent(
-                "BlockedWallHitch",
-                "wall=\(sample.wallMs, format: .fixed(precision: 1))ms exp=\(sample.expectedMs, format: .fixed(precision: 1))ms cpu=\(sample.mainCPUMs, format: .fixed(precision: 1))ms"
-            )
+            if let arrivalMs = sample.callbackArrivalDelayMs {
+                Self.signposter.emitEvent(
+                    "BlockedWallHitch",
+                    "wall=\(sample.wallMs, format: .fixed(precision: 1))ms exp=\(sample.expectedMs, format: .fixed(precision: 1))ms cpu=\(sample.mainCPUMs, format: .fixed(precision: 1))ms arrival=+\(arrivalMs, format: .fixed(precision: 1))ms"
+                )
+            } else {
+                Self.signposter.emitEvent(
+                    "BlockedWallHitch",
+                    "wall=\(sample.wallMs, format: .fixed(precision: 1))ms exp=\(sample.expectedMs, format: .fixed(precision: 1))ms cpu=\(sample.mainCPUMs, format: .fixed(precision: 1))ms"
+                )
+            }
         } else if sample.isWallHitch {
-            Self.signposter.emitEvent(
-                "WallHitch",
-                "wall=\(sample.wallMs, format: .fixed(precision: 1))ms exp=\(sample.expectedMs, format: .fixed(precision: 1))ms cpu=\(sample.mainCPUMs, format: .fixed(precision: 1))ms"
-            )
+            if let arrivalMs = sample.callbackArrivalDelayMs {
+                Self.signposter.emitEvent(
+                    "WallHitch",
+                    "wall=\(sample.wallMs, format: .fixed(precision: 1))ms exp=\(sample.expectedMs, format: .fixed(precision: 1))ms cpu=\(sample.mainCPUMs, format: .fixed(precision: 1))ms arrival=+\(arrivalMs, format: .fixed(precision: 1))ms"
+                )
+            } else {
+                Self.signposter.emitEvent(
+                    "WallHitch",
+                    "wall=\(sample.wallMs, format: .fixed(precision: 1))ms exp=\(sample.expectedMs, format: .fixed(precision: 1))ms cpu=\(sample.mainCPUMs, format: .fixed(precision: 1))ms"
+                )
+            }
         }
 
         guard logsFrames,
