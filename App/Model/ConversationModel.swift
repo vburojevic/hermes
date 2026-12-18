@@ -3657,6 +3657,7 @@ final class ConversationModel: Identifiable {
     /// only ever goes into the running turn; when that turn can't take it, it goes as the next
     /// message instead, in Up Next (`SteerOutcome`, `docs/chat.md` §4c).
     private func steer(_ text: String, whileQuestionWaits: Bool = false) {
+        donateSuggestion(for: text)
         let record = addSteer(text, whileQuestionWaits: whileQuestionWaits)
         if turnUsesGateway, gatewayRoster != nil {
             Task { [weak self] in
@@ -3797,6 +3798,7 @@ final class ConversationModel: Identifiable {
             steer(text)
             return
         }
+        donateSuggestion(for: text)
         let turnID = live?.turn.id
         Task {
             var result: JSONValue?
@@ -3879,6 +3881,7 @@ final class ConversationModel: Identifiable {
             return
         }
         holdOnGateway(item.line, item: item)
+        donateSuggestion(for: item.text)
         Task {
             var staged = StagedImages()
             var stagedOn: String?
@@ -4447,6 +4450,7 @@ final class ConversationModel: Identifiable {
             sentTurns += 1
         }
         beginDelivery(QueuedFollowUp(id: id, text: text, parts: parts?.hasStructure == true ? parts : nil, skills: skills, images: images, files: files))
+        donateSuggestion(for: text)
         turnGate = TurnSettleGate()
         isRemoteTurn = false
         if !isBotChat {
@@ -4459,6 +4463,16 @@ final class ConversationModel: Identifiable {
             return
         }
         turnTask = Task { await runTurn(text: text, images: images, files: files, entryID: entry.id) }
+    }
+
+    /// Slash commands and the kickoff aren't messages to a Bot, so they donate nothing.
+    private func donateSuggestion(for text: String) {
+        guard !text.hasPrefix("/"), text != Self.kickoffText else { return }
+        if let botName {
+            if let roster { ShareSuggestions.sent(toBot: botName, in: roster) }
+        } else if let workspace {
+            ShareSuggestions.sent(toGateway: workspace)
+        }
     }
 
     /// The API server has no upload: readable files go inline after the message.

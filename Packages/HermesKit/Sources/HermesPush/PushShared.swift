@@ -243,6 +243,15 @@ public final class PushShared: @unchecked Sendable {
         countableLists[appID.uuidString] = nil
     }
 
+    // MARK: Share suggestions
+
+    /// Written by the app and the Notification Service. A write racing the other
+    /// process can lose an entry; that suggestion then stays until iOS ages it out.
+    public var shareSuggestions: ShareSuggestionLedger {
+        get { decode(ShareSuggestionLedger.self, "share.suggestions") ?? ShareSuggestionLedger() }
+        set { encode(newValue, "share.suggestions") }
+    }
+
     // MARK: Badge
 
     private var openCounts: [String: OpenCount] {
