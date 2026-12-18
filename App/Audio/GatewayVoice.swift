@@ -22,21 +22,26 @@ nonisolated final class GatewayVoice: SentenceVoice {
             let task = Task {
                 do {
                     let stream = try await backend.speakStream(text, profile: profile)
+                    var audio = SpeakStreamAudio()
                     var format: AVAudioFormat?
-                    events: for try await event in stream.events() {
-                        switch event {
-                        case .start(let rate):
-                            format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: false)
-                        case .pcm(let data):
-                            if let format, let buffer = Self.buffer(data, format: format) { continuation.yield(buffer) }
-                        case .end:
-                            break events
-                        case .fallback:
+                    for try await event in stream.events() {
+                        if event == .fallback {
                             let (data, mimeType) = try await backend.speak(text, profile: profile)
                             for buffer in try Self.decode(data, mimeType: mimeType) { continuation.yield(buffer) }
-                            break events
+                            break
                         }
+                        let ready = audio.take(event)
+                        if format == nil, let rate = audio.sampleRate {
+                            format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: false)
+                        }
+                        if let format {
+                            for data in ready {
+                                if let buffer = Self.buffer(data, format: format) { continuation.yield(buffer) }
+                            }
+                        }
+                        if event == .end { break }
                     }
+                    // No audio at all is the player's to judge (`SpokenFetch`): it falls back.
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)

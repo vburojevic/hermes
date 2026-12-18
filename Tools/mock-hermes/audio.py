@@ -63,9 +63,18 @@ logged in): xAI then speaks and transcribes whole recordings with no XAI_API_KEY
 resolve_xai_http_credentials does, but never transcribes as you speak (API key only).
 
 Switches: POST /api/mock/audio {"realtime": bool, "key": bool, "tts": "stream" | "fallback"
-| "broken" | "slow", "direct": bool, "elevenlabs": bool, "stt_streaming": bool, "transcript": str,
+| "broken" | "slow" | "fail-nth" | "stall" | "error" | "empty" | "pcm-before-start" | "close-no-end"
+| "ogg-speak", "n": int, "direct": bool, "elevenlabs": bool, "stt_streaming": bool, "transcript": str,
 "transcribe_delay": seconds, "transcribe_refusal": str | null, "xai_oauth": bool};
 POST /api/mock/audio/reset.
+
+The speech failure modes (`docs/voice.md` §11), each per sentence socket of
+/api/audio/speak-stream, counted from the last "tts" switch: "fail-nth" answers `fallback` on
+socket n ("n", default 2) and speaks the others; "stall" says `start` and then nothing, socket kept
+open; "error" sends an error frame and closes (Hermes 0.23 sends none, a proxy or a later Hermes
+may); "empty" says `start` and `end` with no audio; "pcm-before-start" sends the first chunk before
+`start`; "close-no-end" speaks and closes with 1011 instead of `end`; "ogg-speak" answers
+`fallback` and makes /api/audio/speak return Ogg the app can't decode.
 
 Voices: GET/PUT /api/config keep each Bot's `tts` and `voice` sections. With "direct" on,
 voice-config points the client at this mock's /mock-provider/openai/v1 (or elevenlabs/v1 when
@@ -108,7 +117,7 @@ GPT_LIVE_VOICES = ["marin", "cedar", "quartz", "ripple", "vesper", "willow", "st
 def reset():
     with LOCK:
         STATE.clear()
-        STATE.update({"realtime": False, "key": True, "tts": "stream", "direct": False, "elevenlabs": True, "xai_oauth": False,
+        STATE.update({"realtime": False, "key": True, "tts": "stream", "n": 2, "tts_streams": 0, "direct": False, "elevenlabs": True, "xai_oauth": False,
                       "stt_streaming": False, "transcript": "", "env_refusal": None, "stt_live_fail": None,
                       "transcribe_delay": 0.0, "transcribe_refusal": None})
         TURNS.clear()
@@ -360,12 +369,18 @@ def speak(query, body):
     profile = profile_name(query, body)
     with LOCK:
         broken = STATE["tts"] == "broken"
+        ogg = STATE["tts"] == "ogg-speak"
         refusal = None if can_speak(profile) else speech_refusal(profile)
         provider, _ = providers(profile)
     if broken:
         return 500, {"detail": "Speech synthesis failed"}
     if refusal:
         return 400, {"detail": refusal}
+    if ogg:
+        # An Ogg page header and then nothing a decoder can read.
+        data = b"OggS" + bytes(60)
+        return 200, {"ok": True, "data_url": "data:audio/ogg;base64," + base64.b64encode(data).decode(),
+                     "mime_type": "audio/ogg", "provider": provider}
     data = wav_bytes(speechlike(text))
     return 200, {"ok": True, "data_url": "data:audio/wav;base64," + base64.b64encode(data).decode(),
                  "mime_type": "audio/wav", "provider": provider}
@@ -419,13 +434,20 @@ def elevenlabs_voices(query, body):
     return 200, {"available": True, "voices": sorted(rows, key=lambda r: r["label"])}
 
 
+TTS_MODES = ("stream", "fallback", "broken", "slow", "fail-nth", "stall", "error", "empty", "pcm-before-start",
+             "close-no-end", "ogg-speak")
+
+
 def mock_switch(query, body):
     with LOCK:
         for key in ("realtime", "key", "direct", "elevenlabs", "stt_streaming", "xai_oauth"):
             if key in (body or {}):
                 STATE[key] = bool(body[key])
-        if (body or {}).get("tts") in ("stream", "fallback", "broken", "slow"):
+        if (body or {}).get("tts") in TTS_MODES:
             STATE["tts"] = body["tts"]
+            STATE["tts_streams"] = 0
+        if "n" in (body or {}):
+            STATE["n"] = max(1, int(body["n"] or 1))
         if "transcript" in (body or {}):
             STATE["transcript"] = str(body["transcript"])
         if "env_refusal" in (body or {}):
@@ -711,6 +733,11 @@ def speak_stream(handler, query):
     threading.Thread(target=reader, daemon=True).start()
     with LOCK:
         mode = STATE["tts"]
+        STATE["tts_streams"] += 1
+        if mode == "fail-nth":
+            mode = "fallback" if STATE["tts_streams"] == STATE["n"] else "stream"
+        elif mode == "ogg-speak":
+            mode = "fallback"
         # No credentials: Hermes's sentence synthesis fails and produced nothing.
         if not can_speak(profile_name(query)):
             mode = "fallback"
@@ -724,22 +751,37 @@ def speak_stream(handler, query):
         if mode in ("fallback", "broken") and (pending or done.is_set()):
             peer.send({"type": "fallback"})
             break
+        if mode == "error" and (pending or done.is_set()):
+            peer.send({"type": "error", "message": "Speech synthesis failed"})
+            return peer.close(1011, "")
+        if mode == "stall" and (pending or done.is_set()):
+            peer.send({"type": "start", "sample_rate": RATE, "channels": 1})
+            while peer.alive and not stop.is_set():
+                stop.wait(0.5)
+            break
+        if mode == "empty":
+            pending = []   # the provider answered with no audio for words it should have said
         for text in pending:
             with LOCK:
                 SPOKEN.append({"text": text, "profile": (query.get("profile") or [None])[0], "at": time.time()})
             pcm = speechlike(text)
+            offset = 0
             if not started:
                 time.sleep(0.25 if mode != "slow" else 2.5)   # time to first audio
+                if mode == "pcm-before-start":
+                    send_binary(peer, pcm[:4800])
+                    offset = 4800
                 peer.send({"type": "start", "sample_rate": RATE, "channels": 1})
                 started = True
             # Provider-sized chunks, not sample-aligned.
-            offset = 0
             while offset < len(pcm) and not stop.is_set() and peer.alive:
                 size = 4801 if (offset // 4801) % 3 == 0 else 4800
                 send_binary(peer, pcm[offset:offset + size])
                 offset += size
                 time.sleep(0.02)
         if done.is_set() and not texts:
+            if mode == "close-no-end":
+                return peer.close(1011, "")
             if not started:
                 peer.send({"type": "start", "sample_rate": RATE, "channels": 1})
             peer.send({"type": "end"})

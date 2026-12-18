@@ -79,6 +79,9 @@ public struct TalkEars: Sendable {
         /// voice heard just before them.
         public var voiceForWords: TimeInterval = 0.25
         public var voiceForUntimedWords: TimeInterval = 0.4
+        /// Untimed words once the reply's text is all in: the voice reads on for a while after,
+        /// and the transcriber's late echo of earlier sentences is all there is to hear then.
+        public var voiceForUntimedWordsOnceWritten: TimeInterval = 0.6
         public var voiceForStopWord: TimeInterval = 0.1
         /// Words the transcriber is less sure of than this don't count.
         public var leastConfidence: Double = 0.3
@@ -176,7 +179,12 @@ public struct TalkEars: Sendable {
     private var backgroundCount = 0
     private var recentLevels: [Float] = []
     private var botSince: TimeInterval?
+    /// The words of what the Bot read lately, sentence by sentence: the gateway's transcriber
+    /// hears its echo late, sentences after it was said (`docs/voice.md` §4.2).
+    private var botSaid: [Set<String>] = []
     private var botWords: Set<String> = []
+    /// How many of the last things the Bot read (`botSaying`) its echo is looked for in.
+    static let echoSentences = 6
     /// The room's return of the Bot's voice: input minus output, in dB.
     private var echoGain: Float = -30
     /// The Bot's output level, held at its peaks and falling 1 dB a frame: what its echo can still
@@ -262,9 +270,15 @@ public struct TalkEars: Sendable {
         return [decision(.discardHeard, "heard before the Bot spoke", at: time)]
     }
 
+    /// The reply being read is all written: only its voice is still to come. Words that aren't
+    /// timed need more of the person's voice to stop it then.
+    public var replyIsWritten = false
+
     /// What the Bot is reading changed (the next sentence).
     public mutating func botSaying(_ text: String) {
-        botWords = Set(Self.words(text))
+        botSaid.append(Set(Self.words(text)))
+        if botSaid.count > Self.echoSentences { botSaid.removeFirst(botSaid.count - Self.echoSentences) }
+        botWords = botSaid.reduce(into: []) { $0.formUnion($1) }
     }
 
     /// The Bot went quiet. Words heard over it that didn't stop it aren't the next turn, unless
@@ -374,6 +388,11 @@ public struct TalkEars: Sendable {
         }
         endpointer.reset()
         resetHeard()
+        if sent {
+            // The reply to come is new words: what the Bot read before is no echo of it.
+            botSaid = []
+            botWords = []
+        }
         turnHasWords = false
         turnStart = nil
         wordsChangedAt = nil
@@ -506,7 +525,8 @@ public struct TalkEars: Sendable {
         }
         let content = own.filter { !Self.backchannels.contains($0) && !Self.isFiller($0) }
         let untimed = tokens.contains { $0.own && !$0.timed }
-        if content.count >= 2, voice >= (untimed ? tuning.voiceForUntimedWords : tuning.voiceForWords) {
+        let untimedVoice = replyIsWritten ? max(tuning.voiceForUntimedWords, tuning.voiceForUntimedWordsOnceWritten) : tuning.voiceForUntimedWords
+        if content.count >= 2, voice >= (untimed ? untimedVoice : tuning.voiceForWords) {
             return [bargeIn("words", at: time, level: level, words: all, own: own.count)]
         }
         guard lastIgnored?.words != all || lastIgnored?.own != own.count else { return [] }

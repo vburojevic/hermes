@@ -7,7 +7,9 @@ import Observation
 import os
 
 /// Turns one sentence into audio. The Bot's gateway voice and the device's voice both do.
-protocol SentenceVoice: Sendable {
+/// Nonisolated: a voice's work runs on its own queues, and a requirement left to the app's default
+/// main-actor isolation makes the closures it builds main-actor ones, which trap off main.
+nonisolated protocol SentenceVoice: Sendable {
     /// Audio for `text`, in order; the stream ends when the sentence has been synthesised.
     func audio(for text: String) -> AsyncThrowingStream<AVAudioPCMBuffer, any Error>
 }
@@ -18,55 +20,104 @@ protocol SentenceVoice: Sendable {
 nonisolated final class DeviceVoice: SentenceVoice, @unchecked Sendable {
     private let synthesizer = AVSpeechSynthesizer()
     private let language: String?
+    private static let logger = Logger(subsystem: "co.caffeinatedcode.hermes", category: "audio")
+    /// The synthesizer's calls run here, never on Swift's own threads: the speech service can hold
+    /// a call for seconds (in the Simulator, for good), and every thread held there is one fewer
+    /// for the rest of the app. A serial queue holds one at most.
+    private let queue = DispatchQueue(label: "co.caffeinatedcode.hermes.device-voice", qos: .userInitiated)
 
-    /// Instant: the voice is looked up on first use, off the main thread, because the list of
-    /// voices can take seconds to come (a call froze on it).
+    /// Instant: the best voice is looked up on its own queue, because the list of voices can take
+    /// seconds to come (a call froze on it). Sentences never wait for it: until it's there, the
+    /// default voice reads.
     init(language: String?) {
         self.language = language
+        Self.lookUpVoice(for: language)
     }
 
     func audio(for text: String) -> AsyncThrowingStream<AVAudioPCMBuffer, any Error> {
         let (stream, continuation) = AsyncThrowingStream<AVAudioPCMBuffer, any Error>.makeStream()
         let language = language
-        let synthesizer = synthesizer
-        let task = Task.detached(priority: .userInitiated) {
+        // Written to on the queue and stopped from the stream's termination: both are calls
+        // AVSpeechSynthesizer takes from any thread.
+        nonisolated(unsafe) let synthesizer = synthesizer
+        // For the log: how much audio came, and when the synthesizer was asked for it.
+        let count = OSAllocatedUnfairLock(initialState: 0)
+        let asked = OSAllocatedUnfairLock<Duration?>(initialState: nil)
+        let started = ContinuousClock.now
+        let work = DispatchWorkItem { @Sendable in
             let utterance = AVSpeechUtterance(string: text)
-            utterance.voice = Self.bestVoice(for: language)
+            utterance.voice = Self.readyVoice(for: language)
             utterance.prefersAssistiveTechnologySettings = true
-            guard !Task.isCancelled else {
-                continuation.finish()
-                return
-            }
-            synthesizer.write(utterance) { buffer in
+            asked.withLock { $0 = ContinuousClock.now - started }
+            synthesizer.write(utterance) { @Sendable buffer in
                 guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 else {
                     // A zero-length buffer ends the utterance.
                     continuation.finish()
                     return
                 }
+                count.withLock { $0 += 1 }
                 continuation.yield(pcm)
             }
         }
-        continuation.onTermination = { _ in task.cancel() }
+        continuation.onTermination = { reason in
+            work.cancel()
+            let ended = if case .finished = reason { "ended" } else { "given up on" }
+            let buffers = count.withLock { $0 }
+            let written = asked.withLock { $0 }.map(Self.milliseconds) ?? -1
+            Self.logger.debug("device voice: \(buffers) buffers, \(ended, privacy: .public) after \(Self.milliseconds(ContinuousClock.now - started)) ms, asked at \(written) ms")
+            // Given up on (a stop, or the sentence's deadline): the synthesizer stops too, or it
+            // keeps writing into a stream nobody reads and the next sentence waits behind it.
+            if case .cancelled = reason { synthesizer.stopSpeaking(at: .immediate) }
+        }
+        queue.async(execute: work)
         return stream
     }
 
-    /// Voices found, by language: the lookup is slow, the answer doesn't change in a session.
-    private static let found = OSAllocatedUnfairLock<[String: AVSpeechSynthesisVoice?]>(initialState: [:])
+    private static func milliseconds(_ duration: Duration) -> Int64 {
+        let parts = duration.components
+        return parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000
+    }
 
-    /// The best installed voice for a language: Premium, then Enhanced, then the default; the
-    /// person's region first. Slow the first time: never call it on the main thread.
-    static func bestVoice(for language: String?) -> AVSpeechSynthesisVoice? {
-        let current = AVSpeechSynthesisVoice.currentLanguageCode()
-        let code = language ?? String(current.prefix(2))
-        if let known = found.withLock({ $0[code] }) { return known }
-        let candidates = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix(code) }
-        let best = candidates.max { lhs, rhs in
-            if lhs.quality != rhs.quality { return lhs.quality.rawValue < rhs.quality.rawValue }
-            return (lhs.language == current ? 1 : 0) < (rhs.language == current ? 1 : 0)
+    /// Voices found, by language code: the lookup is slow, the answer doesn't change in a session.
+    private static let found = OSAllocatedUnfairLock<[String: AVSpeechSynthesisVoice?]>(initialState: [:])
+    /// The lookup's speech calls run here, never on the main thread or Swift's own threads: the
+    /// list of voices can take seconds to come.
+    private static let lookups = DispatchQueue(label: "co.caffeinatedcode.hermes.device-voice-lookup", qos: .utility)
+
+    /// The person's language ("en-US"), from Foundation: the speech service's own
+    /// `currentLanguageCode()` can wait on it for good (in the Simulator it never answered).
+    private static var current: String {
+        Locale.preferredLanguages.first ?? Locale.current.identifier(.bcp47)
+    }
+
+    private static func code(for language: String?) -> String {
+        language ?? String(current.prefix(2))
+    }
+
+    /// The best voice for a language if it has been found, otherwise nil (the default voice).
+    /// Called on the voice's queue.
+    private static func readyVoice(for language: String?) -> AVSpeechSynthesisVoice? {
+        let code = code(for: language)
+        return found.withLock { $0[code] } ?? nil
+    }
+
+    /// Finds the best installed voice for a language, once: Premium, then Enhanced, then the
+    /// default; the person's region first.
+    private static func lookUpVoice(for language: String?) {
+        lookups.async { @Sendable in
+            let started = ContinuousClock.now
+            let current = DeviceVoice.current
+            let code = language ?? String(current.prefix(2))
+            guard found.withLock({ $0[code] }) == nil else { return }
+            let candidates = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix(code) }
+            let best = candidates.max { lhs, rhs in
+                if lhs.quality != rhs.quality { return lhs.quality.rawValue < rhs.quality.rawValue }
+                return (lhs.language == current ? 1 : 0) < (rhs.language == current ? 1 : 0)
+            }
+            let voice = best ?? AVSpeechSynthesisVoice(language: current)
+            found.withLock { $0[code] = .some(voice) }
+            logger.debug("device voice: \(candidates.count) voices found after \(milliseconds(ContinuousClock.now - started)) ms")
         }
-        let voice = best ?? AVSpeechSynthesisVoice(language: current)
-        found.withLock { $0[code] = voice }
-        return voice
     }
 
     /// The language a reply is written in ("en", "hr"), for the device voice.
@@ -128,15 +179,17 @@ final class SpokenPlayer {
     @ObservationIgnored var onFellBack: ((String) -> Void)?
 
     @ObservationIgnored private var voice: any SentenceVoice
-    @ObservationIgnored private let fallback: (any SentenceVoice)?
+    /// The voice that takes over when `voice` fails, once: after that there's nothing behind it.
+    @ObservationIgnored private var fallback: (any SentenceVoice)?
     @ObservationIgnored private let graph: AudioGraph
     @ObservationIgnored private var chain: AudioPlayerChain?
     @ObservationIgnored private var fetching: Task<Void, Never>?
     @ObservationIgnored private var metering: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
-    /// Stops under way: what's queued while one fades out is forgotten with the rest.
-    @ObservationIgnored private var stopping = 0
-    @ObservationIgnored private var inputDone = false
+    /// Whether all is queued, and what's queued while a stop fades out, read once it has: a
+    /// barge-in's session has let go of the reply it talked over by then, so what still comes is
+    /// the next thing to say.
+    @ObservationIgnored private var hold = SpokenHold()
     @ObservationIgnored private let converter = PCMConverter()
     @ObservationIgnored private var ramp: Task<Void, Never>?
     /// About −14 dB: clearly yielding, still there if it was only the room.
@@ -153,17 +206,15 @@ final class SpokenPlayer {
 
     /// Adds sentences to read after the ones queued.
     func enqueue(_ sentences: [SpokenSentence]) {
-        // Words of a reply being talked over still come in during barge-in's fade: never read on.
-        guard !sentences.isEmpty, stopping == 0 else { return }
-        queue.append(sentences)
-        inputDone = false
+        let now = hold.enqueue(sentences)
+        guard !now.isEmpty else { return }
+        queue.append(now)
         pump()
     }
 
     /// Nothing more will be queued: finish when the last sentence has played.
     func finishInput() {
-        inputDone = true
-        finishIfDone()
+        if hold.finishInput() { finishIfDone() }
     }
 
     func pause() {
@@ -210,8 +261,8 @@ final class SpokenPlayer {
 
     /// Stops and forgets what's queued. `fade` is barge-in's 80 ms fade.
     func stop(fade: Bool = false) async {
-        stopping += 1
-        defer { stopping -= 1 }
+        hold.beginStop()
+        defer { readHeld() }
         generation += 1
         fetching?.cancel()
         fetching = nil
@@ -234,9 +285,30 @@ final class SpokenPlayer {
         startedAt = nil
     }
 
+    /// Stops from this moment, fading out: anything queued before the fade begins waits for it
+    /// rather than going into the queue the stop forgets (a barge-in, `docs/voice.md` §11).
+    func stopNow(fade: Bool) {
+        hold.beginStop()
+        Task {
+            await stop(fade: fade)
+            readHeld()
+        }
+    }
+
+    /// A stop is done: when it was the last, reads what was queued meanwhile.
+    private func readHeld() {
+        guard let released = hold.endStop() else { return }
+        if !released.sentences.isEmpty {
+            queue.append(released.sentences)
+            pump()
+        }
+        if released.inputDone { finishIfDone() }
+    }
+
     /// Lets the player go (the role ended).
     func tearDown() {
         generation += 1
+        hold.reset()
         fetching?.cancel()
         metering?.cancel()
         if let chain { graph.removePlayer(chain) }
@@ -253,11 +325,22 @@ final class SpokenPlayer {
             metering?.cancel()
             metering = nil
         }
-        guard let current else { return }
-        let remaining = Array(queued[current...])
+        guard let current else {
+            // Nothing being heard: what's scheduled next starts the player again (`scheduleBuffer`).
+            Self.logger.notice("engine restarted between sentences")
+            return
+        }
+        // Held until the stop below is done, ahead of anything queued meanwhile; and if Talk
+        // already said the reply is all queued, it still finishes (the phase waited for good).
+        // Ignored while a stop is already under way (a barge-in fade or an earlier restart).
+        guard hold.restart(remaining: Array(queued[current...])) else {
+            Self.logger.notice("engine restarted while stopping: ignored")
+            return
+        }
+        Self.logger.notice("engine restarted: reading again from the sentence that was playing")
         Task {
             await stop()
-            enqueue(remaining)
+            readHeld()
         }
     }
 
@@ -281,30 +364,86 @@ final class SpokenPlayer {
         let text = queued[index].text
         // The first sentence plays as its audio arrives: that's the latency people hear.
         let streams = index == 0 || current == nil
-        var buffers: [AVAudioPCMBuffer] = []
-        do {
-            for try await buffer in voice.audio(for: text) {
-                guard generation == self.generation else { return }
-                if streams {
-                    schedule([buffer], sentence: index, last: false, generation: generation)
-                } else {
-                    buffers.append(buffer)
-                }
-            }
-        } catch {
-            let failure = error as NSError
-            Self.logger.error("voice failed for a sentence: \(failure.domain, privacy: .public) \(failure.code)")
-            // The gateway voice failed: this sentence and the rest use the device's voice.
-            guard let fallback, generation == self.generation else { return }
-            voice = fallback
-            onFellBack?(Self.failureSentence(error))
-            buffers = []
-            do {
-                for try await buffer in fallback.audio(for: text) { buffers.append(buffer) }
-            } catch {}
-        }
+        var read = await listen(to: voice, saying: text, sentence: index, streams: streams, generation: generation)
         guard generation == self.generation else { return }
-        schedule(buffers, sentence: index, last: true, generation: generation)
+        switch SpokenFetch.after(buffers: read.count, heardAny: read.heardAny, failed: read.failure != nil, text: text, canFallBack: fallback != nil) {
+        case .play:
+            break
+        case .fallBack(let readAgain):
+            Self.log("voice failed for a sentence, the device's voice takes over", read.failure ?? SpokenVoiceFailure.noAudio)
+            // The gateway voice failed: this sentence and the rest of the call use the device's
+            // voice. It's the last voice there is: trying it twice for a sentence kept the reply
+            // waiting twice as long.
+            guard let fallback else { break }
+            voice = fallback
+            self.fallback = nil
+            onFellBack?(Self.failureSentence(read.failure ?? SpokenVoiceFailure.noAudio))
+            guard readAgain else {
+                read.buffers = []
+                break
+            }
+            let again = await listen(to: fallback, saying: text, sentence: index, streams: false, generation: generation)
+            guard generation == self.generation else { return }
+            read.buffers = again.buffers
+            if let failure = again.failure {
+                Self.log("the device's voice failed too, sentence skipped", failure)
+            } else if again.count == 0, SpokenFetch.isSpeakable(text) {
+                Self.log("the device's voice failed too, sentence skipped", SpokenVoiceFailure.noAudio)
+            }
+        case .skip:
+            Self.log("voice failed for a sentence, sentence skipped", read.failure ?? SpokenVoiceFailure.noAudio)
+        }
+        // Always ends the sentence, with a frame of silence when nothing came: a sentence that
+        // never ended held the queue, and nothing more of the call was read.
+        schedule(read.buffers, sentence: index, last: true, generation: generation)
+    }
+
+    /// Reads one sentence from a voice, within its deadline (`SpokenDeadline`): a voice that
+    /// stops answering is given up on, and counts as failed.
+    private func listen(to voice: any SentenceVoice, saying text: String, sentence: Int, streams: Bool, generation: Int) async -> VoiceRead {
+        let box = VoiceReadBox()
+        let watch = DeadlineWatch(due: ContinuousClock.now.advanced(by: SpokenDeadline.firstAudio(characters: text.count)))
+        let reading = Task { [weak self] in
+            do {
+                for try await buffer in voice.audio(for: text) {
+                    watch.due = ContinuousClock.now.advanced(by: SpokenDeadline.betweenBuffers)
+                    guard let self, generation == self.generation else { return }
+                    box.read.count += 1
+                    if streams {
+                        self.schedule([buffer], sentence: sentence, last: false, generation: generation)
+                        box.read.heardAny = true
+                    } else {
+                        box.read.buffers.append(buffer)
+                    }
+                }
+            } catch {
+                box.read.failure = error
+            }
+        }
+        let watchdog = Task {
+            while !Task.isCancelled {
+                let due = watch.due
+                if ContinuousClock.now >= due {
+                    watch.expired = true
+                    reading.cancel()
+                    return
+                }
+                try? await Task.sleep(until: due, clock: .continuous)
+            }
+        }
+        await withTaskCancellationHandler {
+            await reading.value
+        } onCancel: {
+            reading.cancel()
+        }
+        watchdog.cancel()
+        if watch.expired, box.read.failure == nil { box.read.failure = SpokenVoiceFailure.timedOut }
+        return box.read
+    }
+
+    private static func log(_ what: String, _ error: any Error) {
+        let failure = error as NSError
+        logger.error("\(what, privacy: .public): \(failure.domain, privacy: .public) \(failure.code)")
     }
 
     /// Why the gateway's voice didn't speak, for the setup: the gateway's own words when it gave any.
@@ -318,7 +457,12 @@ final class SpokenPlayer {
     private func schedule(_ buffers: [AVAudioPCMBuffer], sentence: Int, last: Bool, generation: Int) {
         var converted = buffers.compactMap { converter.convert($0, to: Self.format) }
         if last, let tail = converter.flush() { converted.append(tail) }
-        guard let chain = ensureChain() else { return }
+        guard let chain = ensureChain() else {
+            // No player: nothing fetched can be heard. Move on, so later sentences (and replies)
+            // get their own try instead of waiting for this one to end.
+            dropUnplayable()
+            return
+        }
         if converted.isEmpty, last {
             // Nothing more to hear: a frame of silence marks where the sentence ends.
             let silence = AVAudioPCMBuffer(pcmFormat: Self.format, frameCapacity: 1)!
@@ -326,22 +470,60 @@ final class SpokenPlayer {
             converted = [silence]
         }
         for (offset, buffer) in converted.enumerated() {
-            scheduleBuffer(buffer, chain: chain, sentence: sentence, last: last && offset == converted.count - 1, generation: generation)
+            guard scheduleBuffer(buffer, chain: chain, sentence: sentence, last: last && offset == converted.count - 1, generation: generation) else {
+                return
+            }
         }
     }
 
-    private func scheduleBuffer(_ buffer: AVAudioPCMBuffer, chain: AudioPlayerChain, sentence: Int, last: Bool, generation: Int) {
+    @discardableResult
+    private func scheduleBuffer(_ buffer: AVAudioPCMBuffer, chain: AudioPlayerChain, sentence: Int, last: Bool, generation: Int) -> Bool {
         if current == nil { begin(sentence) }
         chain.schedule(buffer) { [weak self] in
             guard last else { return }
             Task { @MainActor in self?.sentenceEnded(sentence, generation: generation) }
         }
         if !chain.isPlaying, !isPaused {
-            try? chain.play()
+            do {
+                try chain.play()
+            } catch {
+                // The engine didn't start (a route change it couldn't take): what's scheduled
+                // never plays and never ends. Let this player go and move on.
+                Self.log("player didn't start", error)
+                dropUnplayable()
+                return false
+            }
             if startedAt == nil { startedAt = .now }
             startMetering()
         }
         isSpeaking = true
+        return true
+    }
+
+    /// Nothing fetched so far can be heard (no player, or it wouldn't start): forget the player
+    /// and count those sentences heard, so the next ones get a fresh player and the call goes on.
+    private func dropUnplayable() {
+        Self.logger.error("sentences dropped: the player can't play")
+        generation += 1
+        fetching?.cancel()
+        fetching = nil
+        metering?.cancel()
+        metering = nil
+        if let chain {
+            chain.stop()
+            graph.removePlayer(chain)
+        }
+        chain = nil
+        _ = converter.flush()
+        queue.skipFetched()
+        isSpeaking = false
+        level = 0
+        // Later in this turn, not inside the schedule that found it: the fetch loop that called
+        // it has to wind down first.
+        Task { [weak self] in
+            self?.pump()
+            self?.finishIfDone()
+        }
     }
 
     private func begin(_ sentence: Int) {
@@ -366,14 +548,14 @@ final class SpokenPlayer {
     }
 
     private func finishIfDone() {
-        guard inputDone, current == nil, fetching == nil, queue.isFetched else { return }
+        guard hold.inputDone, current == nil, fetching == nil, queue.isFetched else { return }
         isSpeaking = false
         level = 0
         metering?.cancel()
         metering = nil
         startedAt = nil
         let finished = onFinished
-        inputDone = false
+        hold.finished()
         finished?()
     }
 
@@ -445,5 +627,29 @@ nonisolated final class PCMConverter {
             return input
         }
         return status == .error || output.frameLength == 0 ? nil : output
+    }
+}
+
+/// What a voice gave for one sentence.
+private struct VoiceRead {
+    var buffers: [AVAudioPCMBuffer] = []
+    var count = 0
+    /// Some of it was scheduled as it came (the sentence streams).
+    var heardAny = false
+    var failure: (any Error)?
+}
+
+/// A sentence's reading, filled in as it goes.
+private final class VoiceReadBox {
+    var read = VoiceRead()
+}
+
+/// When a voice must have given its next audio by.
+private final class DeadlineWatch {
+    var due: ContinuousClock.Instant
+    var expired = false
+
+    init(due: ContinuousClock.Instant) {
+        self.due = due
     }
 }

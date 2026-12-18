@@ -2,6 +2,7 @@
 @preconcurrency import AVFoundation
 import Foundation
 import HermesKit
+import OSLog
 import Synchronization
 @preconcurrency import WebRTC
 
@@ -20,6 +21,7 @@ nonisolated final class GraphAudioDevice: NSObject, RTCAudioDevice, @unchecked S
     /// GPT-Live counts as speaking this long after its audio was last loud (between words).
     private static let speakingHangover: TimeInterval = 0.4
     private static let loudOutput: Float = 0.12
+    private static let logger = Logger(subsystem: "co.caffeinatedcode.hermes", category: "audio")
 
     private let graph: AudioGraph
     private let state = Mutex(State())
@@ -156,6 +158,9 @@ nonisolated final class GraphAudioDevice: NSObject, RTCAudioDevice, @unchecked S
         do {
             try graph.attachSource(node, format: Self.format)
         } catch {
+            // Without a log a call that never plays its voice looks like silence from the server.
+            let nsError = error as NSError
+            Self.logger.error("playout didn't attach: \(nsError.domain, privacy: .public) \(nsError.code, privacy: .public)")
             return false
         }
         state.withLock {

@@ -15,6 +15,7 @@ import os
 /// actor state.
 public final class AudioGraph: @unchecked Sendable {
     private let lock = NSRecursiveLock()
+    private static let logger = Logger(subsystem: "co.caffeinatedcode.hermes", category: "audio")
     private var engine = AVAudioEngine()
     private var voiceProcessing = false
     private var usesInput = false
@@ -94,8 +95,18 @@ public final class AudioGraph: @unchecked Sendable {
     func restartAfterConfigurationChange() {
         lock.withLock {
             removeTap()
-            if !consumers.withLock(\.isEmpty), usesInput, !Self.isSimulated { try? installTap() }
-            if !players.isEmpty || tapInstalled { try? startLocked() }
+            do {
+                if !consumers.withLock(\.isEmpty), usesInput, !Self.isSimulated { try installTap() }
+            } catch {
+                Self.log("the microphone didn't come back after a configuration change", error)
+            }
+            guard !players.isEmpty || !sources.isEmpty || tapInstalled else { return }
+            do {
+                try startLocked()
+            } catch {
+                // Players find out when they next play (`startPlayer` throws) and move on.
+                Self.log("the engine didn't start again after a configuration change", error)
+            }
         }
     }
 
@@ -327,7 +338,14 @@ public final class AudioGraph: @unchecked Sendable {
             engine.attach(node)
             engine.connect(node, to: engine.mainMixerNode, format: format)
             sources.append(node)
-            try startLocked()
+            do {
+                try startLocked()
+            } catch {
+                // Left attached, it rendered into nothing for the rest of the role.
+                sources.removeAll { $0 === node }
+                engine.detach(node)
+                throw error
+            }
         }
     }
 
@@ -352,13 +370,22 @@ public final class AudioGraph: @unchecked Sendable {
 
     func startPlayer(_ chain: AudioPlayerChain) throws {
         try lock.withLock {
-            guard players[chain.id] != nil else { return }
+            guard players[chain.id] != nil else {
+                // Gone with the engine (a media services reset): what was scheduled won't play.
+                Self.logger.notice("a player that left the engine was asked to play")
+                throw AudioGraphError.playerGone
+            }
             try startLocked()
             chain.player.play()
         }
     }
 
     public var isRunning: Bool { lock.withLock { engine.isRunning } }
+
+    private static func log(_ what: String, _ error: any Error) {
+        let failure = error as NSError
+        logger.error("\(what, privacy: .public): \(failure.domain, privacy: .public) \(failure.code)")
+    }
 
     private func startLocked() throws {
         guard !engine.isRunning else { return }
@@ -380,11 +407,14 @@ public enum AudioGraphError: LocalizedError, Equatable {
     /// The microphone is between two routes or sample rates (AirPods connecting, a call): the
     /// engine's next configuration change puts the tap back.
     case inputChanging
+    /// The player was dropped with the engine (a media services reset); its owner makes a new one.
+    case playerGone
 
     public var errorDescription: String? {
         switch self {
         case .noInput: String(localized: "The microphone isn't available.")
         case .inputChanging: String(localized: "The microphone is switching to another device. Try again in a moment.")
+        case .playerGone: String(localized: "The audio stopped. Try again.")
         }
     }
 }

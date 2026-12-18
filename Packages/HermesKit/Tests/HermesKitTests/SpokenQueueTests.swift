@@ -43,6 +43,42 @@ struct SpokenQueueTests {
         #expect(fetchAll(&queue) == [3])
     }
 
+    @Test func aLostSentenceIsSkippedAndReadingGoesOn() {
+        // The player lost its chain while sentence 0 played: 0, 1 and 2 were asked for and will
+        // never end. Skipping them frees the queue and the fetch window moves on.
+        var queue = SpokenQueue(lookahead: 2)
+        queue.append(sentences(6))
+        #expect(fetchAll(&queue) == [0, 1, 2])
+        _ = queue.begin(0)
+        #expect(fetchAll(&queue).isEmpty, "the window is full while 0 plays")
+        queue.skipFetched()
+        #expect(queue.current == nil)
+        #expect(queue.heard == 3)
+        #expect(readToTheEnd(&queue) == [3, 4, 5])
+    }
+
+    @Test func repliesAppendedAfterASkipAreAllRead() {
+        var queue = SpokenQueue()
+        queue.append(sentences(2))
+        #expect(fetchAll(&queue) == [0, 1])
+        _ = queue.begin(0)
+        queue.skipFetched()
+        queue.append(sentences(3, from: 2))
+        queue.append(sentences(2, from: 5))
+        #expect(readToTheEnd(&queue) == Array(2..<7))
+        #expect(queue.isFetched)
+    }
+
+    @Test func aSentenceThatEndsAfterASkipChangesNothing() {
+        var queue = SpokenQueue()
+        queue.append(sentences(3))
+        _ = fetchAll(&queue)
+        _ = queue.begin(1)
+        queue.skipFetched()
+        #expect(queue.ended(1) == nil)
+        #expect(queue.heard == 3)
+    }
+
     @Test func aSecondReplyIsReadAfterTheFirstWasHeardToItsEnd() {
         // A call reads every reply in one queue: the second starts at sentence 8.
         var queue = SpokenQueue()

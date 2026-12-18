@@ -453,6 +453,72 @@ class AudioRoutes(unittest.TestCase):
         ws.send({"text": "Hi."})
         self.assertEqual(ws.messages(), [{"type": "fallback"}])
 
+    def say(self, text="Hi there."):
+        ws = self.socket("/api/audio/speak-stream")
+        ws.send({"text": text})
+        ws.send({"done": True})
+        return ws
+
+    def test_fail_nth_falls_back_on_that_sentence_only(self):
+        state = self.switch(tts="fail-nth", n=2)
+        self.assertEqual((state["n"], state["tts_streams"]), (2, 0))
+        kinds = []
+        for _ in range(3):
+            messages = self.say().messages()
+            kinds.append([m["type"] for m in messages if isinstance(m, dict)])
+        self.assertEqual(kinds, [["start", "end"], ["fallback"], ["start", "end"]])
+
+    def test_stall_says_start_and_then_nothing_until_the_app_leaves(self):
+        self.switch(tts="stall")
+        ws = self.say()
+        ws.sock.settimeout(10)
+        self.assertEqual(ws.recv()["type"], "start")
+        ws.sock.settimeout(1.5)
+        waited = time.time()
+        # Nothing more while it holds the socket open: the read times out, no close frame.
+        self.assertIsNone(ws.recv())
+        self.assertGreater(time.time() - waited, 1.4)
+        self.assertIsNone(getattr(ws, "close_code", None))
+
+    def test_error_sends_an_error_frame_and_closes(self):
+        self.switch(tts="error")
+        ws = self.say()
+        self.assertEqual(ws.messages(), [{"type": "error", "message": "Speech synthesis failed"}])
+        self.assertEqual(ws.close_code, 1011)
+
+    def test_empty_says_start_and_end_with_no_audio(self):
+        self.switch(tts="empty")
+        messages = self.say("The backups finished at three.").messages()
+        self.assertEqual(messages, [{"type": "start", "sample_rate": 24000, "channels": 1}, {"type": "end"}])
+
+    def test_pcm_before_start_sends_audio_first_and_loses_none(self):
+        self.switch(tts="pcm-before-start")
+        messages = self.say("The backups finished at three.").messages()
+        self.assertIsInstance(messages[0], bytes)
+        self.assertEqual(messages[1]["type"], "start")
+        self.assertEqual(messages[-1], {"type": "end"})
+        pcm = b"".join(m for m in messages if isinstance(m, bytes))
+        self.assertAlmostEqual(len(pcm) / 2 / 24000, 0.065 * len("The backups finished at three."), delta=0.1)
+
+    def test_close_no_end_speaks_then_closes_without_end(self):
+        self.switch(tts="close-no-end")
+        ws = self.say()
+        messages = ws.messages()
+        self.assertEqual(messages[0]["type"], "start")
+        self.assertTrue(any(isinstance(m, bytes) for m in messages))
+        self.assertNotIn({"type": "end"}, messages)
+        self.assertEqual(ws.close_code, 1011)
+
+    def test_ogg_speak_falls_back_and_answers_ogg_that_does_not_decode(self):
+        self.switch(tts="ogg-speak")
+        self.assertEqual(self.say().messages(), [{"type": "fallback"}])
+        status, body = self.call("POST", "/api/audio/speak", {"text": "Hi."})
+        self.assertEqual((status, body["mime_type"]), (200, "audio/ogg"))
+        self.assertTrue(body["data_url"].startswith("data:audio/ogg;base64,"))
+
+    def test_an_unknown_tts_mode_is_ignored(self):
+        self.assertEqual(self.switch(tts="nonsense")["tts"], "stream")
+
     def test_sockets_without_the_token_are_closed(self):
         ws = self.socket("/api/audio/speak-stream", token=None)
         self.assertEqual(ws.messages(), [])
