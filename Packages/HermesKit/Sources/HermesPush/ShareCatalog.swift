@@ -19,6 +19,8 @@ public enum ShareUnavailableReason: Sendable, Equatable {
     case cantReadPhotos
     /// It can't take a file attached to the message.
     case cantTakeFiles
+    /// A Bot team: its messages carry text and links only, so photos and files can't go.
+    case textOnly
 }
 
 /// A Bot or recent chat the Share Extension can open in Hermes.
@@ -26,13 +28,18 @@ public struct ShareDestination: Codable, Sendable, Hashable, Identifiable {
     public enum Kind: Codable, Sendable, Hashable {
         case bot(profile: String, sessionID: String?)
         case chat(sessionKey: String)
+        /// A gateway without Bot Mode, offered as one Bot. Its handle is in `botHandle`.
+        case gateway
+        case newChat
+        case room(roomID: String)
     }
 
     public var id: String
     public var gatewayID: UUID
     public var gatewayName: String
-    /// The gateway's push installation id when known, used to match `INSendMessageIntent`
-    /// donations from `NotificationService`.
+    /// The gateway's push installation id when known. Suggestions name a Bot as
+    /// "<installationID>/<handle>" (older push donations) or "<gatewayID>/<handle>"
+    /// (`ShareSuggestionID`); `ShareCatalog` matches either.
     public var installationID: String?
     public var kind: Kind
     public var title: String
@@ -70,18 +77,36 @@ public struct ShareDestination: Codable, Sendable, Hashable, Identifiable {
             self.id = "\(gatewayID.uuidString)/bot/\(profile)"
         case .chat(let sessionKey):
             self.id = "\(gatewayID.uuidString)/chat/\(sessionKey)"
+        case .gateway:
+            self.id = "\(gatewayID.uuidString)/gateway"
+        case .newChat:
+            self.id = "\(gatewayID.uuidString)/new"
+        case .room(let roomID):
+            self.id = "\(gatewayID.uuidString)/room/\(roomID)"
         }
     }
 
     public var isBot: Bool {
-        if case .bot = kind { true } else { false }
+        switch kind {
+        case .bot, .gateway: true
+        case .chat, .newChat, .room: false
+        }
     }
 
     /// Whether this destination can accept all attachments in `requirements`.
     public func accepts(_ requirements: ShareContentRequirements) -> Bool {
-        if requirements.hasImages, !supportsImages { return false }
-        if requirements.hasBinaryFiles, !supportsBinaryFiles { return false }
-        return true
+        unavailableReason(for: requirements) == nil
+    }
+
+    func unavailableReason(for requirements: ShareContentRequirements) -> ShareUnavailableReason? {
+        if isRoom, requirements.hasImages || requirements.hasBinaryFiles || requirements.hasTextFiles { return .textOnly }
+        if requirements.hasImages, !supportsImages { return .cantReadPhotos }
+        if requirements.hasBinaryFiles, !supportsBinaryFiles { return .cantTakeFiles }
+        return nil
+    }
+
+    var isRoom: Bool {
+        if case .room = kind { true } else { false }
     }
 }
 
@@ -135,20 +160,47 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
                 guard case .chat(let key) = destination.kind, destination.accepts(requirements) else { return false }
                 return !botSessionIDs.contains("\(destination.gatewayID.uuidString)/\(key)")
             }
+            .sorted(by: newestThenPreferred)
+    }
+
+    /// Eligible New chats, one per Bot Mode gateway: the preferred gateway's first, then by
+    /// gateway name.
+    public func newChats(for requirements: ShareContentRequirements = .init()) -> [ShareDestination] {
+        destinations
+            .filter { destination in
+                guard case .newChat = destination.kind else { return false }
+                return destination.accepts(requirements)
+            }
             .sorted { lhs, rhs in
-                let lhsDate = lhs.updatedAt ?? .distantPast
-                let rhsDate = rhs.updatedAt ?? .distantPast
-                if lhsDate != rhsDate { return lhsDate > rhsDate }
                 let lhsPref = lhs.gatewayID == preferredGatewayID
                 let rhsPref = rhs.gatewayID == preferredGatewayID
                 if lhsPref != rhsPref { return lhsPref }
-                return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+                return lhs.gatewayName.localizedStandardCompare(rhs.gatewayName) == .orderedAscending
             }
     }
 
+    /// Eligible Bot teams, newest message first (no time last), then the preferred gateway's,
+    /// then by name.
+    public func rooms(for requirements: ShareContentRequirements = .init()) -> [ShareDestination] {
+        destinations
+            .filter { $0.isRoom && $0.accepts(requirements) }
+            .sorted(by: newestThenPreferred)
+    }
+
+    private func newestThenPreferred(_ lhs: ShareDestination, _ rhs: ShareDestination) -> Bool {
+        let lhsDate = lhs.updatedAt ?? .distantPast
+        let rhsDate = rhs.updatedAt ?? .distantPast
+        if lhsDate != rhsDate { return lhsDate > rhsDate }
+        let lhsPref = lhs.gatewayID == preferredGatewayID
+        let rhsPref = rhs.gatewayID == preferredGatewayID
+        if lhsPref != rhsPref { return lhsPref }
+        return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+    }
+
     /// Picks the initial destination for a share sheet: the chat the person tapped in the share
-    /// sheet's suggestions (`INSendMessageIntent`), then the last Bot or chat picked in the sheet,
-    /// then the Bot with the newest chat, then the newest chat.
+    /// sheet's suggestions (`INSendMessageIntent`), then the last Bot, chat, team or New chat
+    /// picked in the sheet, then the Bot with the newest chat, then the newest chat, then the first
+    /// New chat. A team is the default only when picked last.
     public func defaultDestination(
         for requirements: ShareContentRequirements = .init(),
         lastPickedID: String? = nil,
@@ -167,10 +219,13 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
         ) {
             return matched
         }
-        if let lastPickedID, let last = (eligibleBots + eligibleChats).first(where: { $0.id == lastPickedID }) {
+        let eligibleRooms = rooms(for: requirements)
+        let eligibleNewChats = newChats(for: requirements)
+        if let lastPickedID,
+           let last = (eligibleBots + eligibleChats + eligibleRooms + eligibleNewChats).first(where: { $0.id == lastPickedID }) {
             return last
         }
-        return eligibleBots.first ?? eligibleChats.first
+        return eligibleBots.first ?? eligibleChats.first ?? eligibleNewChats.first
     }
 
     /// The eligible destination an `INSendMessageIntent` suggestion names, if any.
@@ -189,7 +244,7 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
     }
 
     /// The faces in the sheet's To strip, before More: the suggested chat first, then every
-    /// eligible Bot, newest chat first, then the last chat picked here (`docs/composer.md` §8.2).
+    /// eligible Bot, newest chat first, then the last recent chat, team or New chat picked here.
     /// A destination that can't take what is shared never appears.
     public func strip(
         for requirements: ShareContentRequirements = .init(),
@@ -198,6 +253,7 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
     ) -> [ShareDestination] {
         let eligibleBots = bots(for: requirements)
         let eligibleChats = recentChats(for: requirements)
+        let eligibleRooms = rooms(for: requirements)
         var result: [ShareDestination] = []
         if let suggestedID, let suggested = (eligibleBots + eligibleChats).first(where: { $0.id == suggestedID }) {
             result.append(suggested)
@@ -205,7 +261,8 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
         for bot in eligibleBots where !result.contains(where: { $0.id == bot.id }) {
             result.append(bot)
         }
-        if let lastPickedID, let last = eligibleChats.first(where: { $0.id == lastPickedID }),
+        if let lastPickedID,
+           let last = (eligibleChats + eligibleRooms + newChats(for: requirements)).first(where: { $0.id == lastPickedID }),
            !result.contains(where: { $0.id == last.id }) {
             result.append(last)
         }
@@ -215,19 +272,18 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
     /// Why a destination can't take what is shared, or nil when it can. The picker dims these rows
     /// and says why instead of hiding them.
     public func unavailableReason(_ destination: ShareDestination, for requirements: ShareContentRequirements) -> ShareUnavailableReason? {
-        if requirements.hasImages, !destination.supportsImages { return .cantReadPhotos }
-        if requirements.hasBinaryFiles, !destination.supportsBinaryFiles { return .cantTakeFiles }
-        return nil
+        destination.unavailableReason(for: requirements)
     }
 
-    /// Every Bot and every recent chat for the picker, whether or not it can take what is shared,
-    /// narrowed to names containing `query` (case and accent insensitive).
-    public func pickerSections(matching query: String = "") -> (bots: [ShareDestination], chats: [ShareDestination]) {
+    /// Every Bot, team and chat for the picker, whether or not it can take what is shared, narrowed
+    /// to names containing `query` (case and accent insensitive). `chats` holds the New chats,
+    /// then the recent chats.
+    public func pickerSections(matching query: String = "") -> (bots: [ShareDestination], rooms: [ShareDestination], chats: [ShareDestination]) {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         func matches(_ destination: ShareDestination) -> Bool {
             term.isEmpty || destination.title.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) != nil
         }
-        return (bots().filter(matches), recentChats().filter(matches))
+        return (bots().filter(matches), rooms().filter(matches), (newChats() + recentChats()).filter(matches))
     }
 
     /// Whether anything at all can take what is shared.
@@ -241,19 +297,21 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
         intentCustomIdentifier: String?,
         conversationIdentifier: String?
     ) -> ShareDestination? {
-        // `NotificationService` sets `customIdentifier` to "<installationID>/<handle>".
-        if let custom = intentCustomIdentifier, let slash = custom.firstIndex(of: "/") {
-            let installation = String(custom[..<slash])
-            let handle = String(custom[custom.index(after: slash)...]).lowercased()
-            if !handle.isEmpty {
-                if !installation.isEmpty, let exact = candidates.first(where: {
-                    $0.installationID == installation && Self.matchesHandle($0, handle)
-                }) {
-                    return exact
-                }
-                if let byHandle = candidates.first(where: { Self.matchesHandle($0, handle) }) {
-                    return byHandle
-                }
+        // A suggestion names its Bot as "<gateway>/<handle>": the gateway is the app's id for it
+        // (`ShareSuggestionID`) or, from older push donations, its push installation id. A gateway
+        // this catalog knows scopes the match to it, so two gateways' "default" never cross. So
+        // does the app's id of a gateway that's gone: its Bot matches nothing rather than another's.
+        for (identifier, fallsBackToHandle) in [(intentCustomIdentifier, true), (conversationIdentifier, false)] {
+            guard let identifier, let slash = identifier.firstIndex(of: "/") else { continue }
+            let prefix = String(identifier[..<slash])
+            let handle = String(identifier[identifier.index(after: slash)...]).lowercased()
+            guard !handle.isEmpty else { continue }
+            if ShareSuggestionID.parse(identifier) != nil
+                || (!prefix.isEmpty && destinations.contains(where: { Self.isGateway($0, prefix) })) {
+                return candidates.first { Self.isGateway($0, prefix) && Self.matchesHandle($0, handle) }
+            }
+            if fallsBackToHandle, let byHandle = candidates.first(where: { Self.matchesHandle($0, handle) }) {
+                return byHandle
             }
         }
         if let handle = intentHandle?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !handle.isEmpty {
@@ -271,12 +329,19 @@ public struct ShareCatalog: Codable, Sendable, Equatable {
                 case .chat(let key):
                     guard !key.isEmpty else { return false }
                     return key == conversation || conversation.hasSuffix(":\(key)")
+                case .gateway, .newChat, .room:
+                    return false
                 }
             }) {
                 return bySession
             }
         }
         return nil
+    }
+
+    private static func isGateway(_ destination: ShareDestination, _ prefix: String) -> Bool {
+        destination.installationID == prefix
+            || destination.gatewayID.uuidString.caseInsensitiveCompare(prefix) == .orderedSame
     }
 
     private static func matchesHandle(_ destination: ShareDestination, _ handle: String) -> Bool {

@@ -178,9 +178,11 @@ nonisolated final class NotificationService: UNNotificationServiceExtension, @un
             // No face file yet (the app draws them) leaves the system's initials: nothing to report.
             image = INImage(imageData: data)
         }
+        // The same id the app donates, so each Bot is one suggestion.
+        let suggestionID = notice.kind == .reply ? gateway.map { ShareSuggestionID.conversation(gateway: $0.appID, handle: handle) } : nil
         let sender = INPerson(
             personHandle: INPersonHandle(value: handle, type: .unknown), nameComponents: nil, displayName: name,
-            image: image, contactIdentifier: nil, customIdentifier: "\(notice.gateway?.id ?? "")/\(handle)"
+            image: image, contactIdentifier: nil, customIdentifier: suggestionID ?? "\(notice.gateway?.id ?? "")/\(handle)"
         )
         let room = notice.kind == .message && !notice.subtitle.isEmpty ? notice.subtitle : nil
         var recipients: [INPerson]?
@@ -194,12 +196,22 @@ nonisolated final class NotificationService: UNNotificationServiceExtension, @un
         let intent = INSendMessageIntent(
             recipients: recipients, outgoingMessageType: .outgoingMessageText, content: content.body,
             speakableGroupName: room.map { INSpeakableString(spokenPhrase: $0) },
-            conversationIdentifier: content.threadIdentifier, serviceName: nil, sender: sender, attachments: nil
+            conversationIdentifier: suggestionID ?? content.threadIdentifier, serviceName: nil, sender: sender, attachments: nil
         )
         let interaction = INInteraction(intent: intent, response: nil)
         interaction.direction = .incoming
+        if let suggestionID, let gateway {
+            interaction.groupIdentifier = suggestionID
+            // Recorded first, so the app can delete it with the Bot or its gateway.
+            shared.shareSuggestions.record(gateway: gateway.appID, handle: handle)
+        }
         do {
             try await interaction.donate()
+            // Recorded again once donated: a cleanup in the app between the two can't leave a
+            // suggestion it no longer knows to delete.
+            if suggestionID != nil, let gateway {
+                shared.shareSuggestions.record(gateway: gateway.appID, handle: handle)
+            }
         } catch {
             // Siri suggestions miss this one; the notification itself still shows the Bot.
             let failure = error as NSError
