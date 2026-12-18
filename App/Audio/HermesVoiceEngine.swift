@@ -190,6 +190,45 @@ final class HermesVoiceEngine {
         return lease.graph
     }
 
+    /// Upgrades the active call lease to `.liveSocket` (AEC voice processing on iOS and macOS,
+    /// matching `.talk`'s session profile so the session stays up without a glitch) and returns the
+    /// engine for PCM16 capture and playout.
+    func runLiveSocket() async -> AudioGraph? {
+        guard let current = lease else { return nil }
+        if current.role == .liveSocket {
+            state = .running
+            return current.graph
+        }
+        let attempt = generation
+        do {
+            let liveLease = try await AudioCoordinator.shared.acquire(
+                .liveSocket,
+                owner: "talk-live-socket",
+                options: AudioRoleOptions(prefersSpeaker: prefersSpeaker)
+            )
+            guard attempt == generation else {
+                await AudioCoordinator.shared.release(liveLease)
+                return nil
+            }
+            self.lease = liveLease
+            await AudioCoordinator.shared.release(current)
+            guard attempt == generation, self.lease === liveLease else {
+                await AudioCoordinator.shared.release(liveLease)
+                return nil
+            }
+            listenForMutedSpeech()
+            tasks.append(Task { [weak self] in
+                for await event in liveLease.events { self?.handle(event) }
+            })
+            state = .running
+            return liveLease.graph
+        } catch {
+            guard attempt == generation else { return nil }
+            Self.logger.error("liveSocket audio acquire failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
+            return nil
+        }
+    }
+
     /// Asks for the microphone and takes the Talk role.
     private func acquire(speaker: Bool) async -> Bool {
         guard state == .idle || state == .denied || isFailed else { return false }
@@ -226,8 +265,31 @@ final class HermesVoiceEngine {
     /// Transcription and the Bot's voice, on the audio already taken: the call's start, or Hermes
     /// Voice taking over from Realtime mid-call.
     func listen(voice: any SentenceVoice, fallback: (any SentenceVoice)?, contextualStrings: [String], transcription: GatewayTranscription? = nil) async {
-        guard let lease, input == nil else { return }
+        guard let initialLease = lease, input == nil else { return }
         let attempt = generation
+        if initialLease.role == .liveSocket {
+            self.lease = nil
+            await AudioCoordinator.shared.release(initialLease)
+            guard attempt == generation else { return }
+            do {
+                let talkLease = try await AudioCoordinator.shared.acquire(.talk, owner: "talk", options: AudioRoleOptions(prefersSpeaker: prefersSpeaker))
+                guard attempt == generation else {
+                    await AudioCoordinator.shared.release(talkLease)
+                    return
+                }
+                self.lease = talkLease
+                listenForMutedSpeech()
+                tasks.append(Task { [weak self] in
+                    for await event in talkLease.events { self?.handle(event) }
+                })
+            } catch {
+                guard attempt == generation else { return }
+                await stop()
+                state = .failed(Problem.voiceCause(error, device: VoiceSetup.deviceKind))
+                return
+            }
+        }
+        guard let lease else { return }
         self.contextualStrings = contextualStrings
         if state != .running { state = .starting }
         do {

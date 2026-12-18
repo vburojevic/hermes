@@ -98,6 +98,22 @@ final class ConversationModel: Identifiable {
     /// When the turn running at the last attach started (`turn_started_at`), to tell a turn Hermes
     /// took for a lost send from an older one.
     @ObservationIgnored private var attachedTurnStartedAt: Date?
+    /// The running turn's `inflight.user` text reported on the last attach (`session.resume`),
+    /// used to require positive prompt ownership (never a time-only heuristic) before confirming
+    /// deferred voice Cancel/Steer after a lost submit receipt.
+    @ObservationIgnored private var attachedInflightUser: String?
+    /// The gateway's queued prompt head reported on the last attach (`session.resume`).
+    @ObservationIgnored private var attachedQueuedHead: String?
+    /// All non-hidden queued prompts reported on the last attach (`session.resume`), in execution order.
+    @ObservationIgnored private var attachedQueuedPrompts: [String] = []
+    /// Whether the last attach (`session.resume`) used session-authority `pending` entries.
+    @ObservationIgnored private var attachedUsesAuthorityPending = false
+    /// The `execution_generation` reported on the last attach (`session.resume`), used to detect
+    /// predecessor-to-successor generation transitions during lost-receipt recovery.
+    @ObservationIgnored private var attachedExecutionGeneration: Int?
+    /// An admitted delegated voice turn on an idle session-authority chat waiting for its first
+    /// turn event before correlating ownership against `session.resume`.
+    @ObservationIgnored private var pendingAuthorityVerification: (turnID: String, submittedPrompt: String, item: QueuedFollowUp, resumeSessionID: String)?
     /// This connection's hold on the chat's session under Hermes 1.0 (`subscription_id` from
     /// `session.resume`), which `session.detach` names.
     @ObservationIgnored private var attachedSubscriptionID: String?
@@ -582,7 +598,7 @@ final class ConversationModel: Identifiable {
     @ObservationIgnored private var armedSteers: [String] = []
     /// What the gateway is about to send as a turn of its own (a steer it carried over, a message
     /// it queued), so that turn shows the message as it starts.
-    @ObservationIgnored private var expectedFromGateway: [(text: String, caption: FollowUpCaption)] = []
+    @ObservationIgnored private var expectedFromGateway: [ExpectedGatewayTurn] = []
     @ObservationIgnored private var carryOverTimeout: Task<Void, Never>?
     /// The draft set aside while a queued message is edited in the field.
     @ObservationIgnored private var stashedDraft: (text: String, references: [MessageReference], quotes: QuotedReply.Draft)?
@@ -2707,12 +2723,14 @@ final class ConversationModel: Identifiable {
         ConnectionLog.logger.notice("chat: Hermes refused a message (\(String(describing: refusal.reason), privacy: .public))")
         switch refusal.action {
         case .waitsForChat:
+            dropDeferredRedirects(voiceTurnControl.clearLiveTurn())
             var hold: ChatHold?
             if case .chatHeld(let held) = refusal.reason { hold = held }
             waitForChat(sentItem(text: text, images: images, files: files, note: .refused(refusal)), hold: hold, holder: refusal.holder)
         case .settleOnGateway:
             // Only the gateway settles what blocks it: the message waits, held, and never goes by
             // itself (retrying every few minutes only repeated the refusal).
+            dropDeferredRedirects(voiceTurnControl.clearLiveTurn())
             endDelivery()
             pendingUser = nil
             live = nil
@@ -3398,13 +3416,16 @@ final class ConversationModel: Identifiable {
     /// running turn, a chat something else holds and what already waits there, never ahead of
     /// them, with its skills, mentions and attachments (`UpNext.goesNow`).
     private func sendOrQueue(_ item: QueuedFollowUp, voice: VoiceTurn? = nil) {
+        let resolvedVoice = voice ?? item.voice
         let goesNow = UpNext.goesNow(turnRunning: isWorking || isFinishing || isBotTurnOpen, waitsForChat: waitsForChat,
                                      othersWaiting: queue.contains { !$0.isHeld }, queuePaused: queuePaused)
         guard goesNow else {
-            animateRows { queue.append(item) }
+            var queued = item
+            queued.voice = resolvedVoice
+            animateRows { queue.append(queued) }
             return
         }
-        start(text: item.text, images: item.images, files: item.files, skills: item.skills, parts: item.parts, voice: voice)
+        start(id: item.id, text: item.text, images: item.images, files: item.files, skills: item.skills, parts: item.parts, voice: resolvedVoice)
     }
 
     func sendWhenLoaded(_ text: String) {
@@ -3511,7 +3532,7 @@ final class ConversationModel: Identifiable {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return true }
         if isWorking, !isStopping, !waitsForChat {
-            steer(text)
+            steer(text, aside: voice?.aside)
             return true
         }
         if isWorking || isFinishing || isBotTurnOpen || waitsForChat {
@@ -3525,6 +3546,243 @@ final class ConversationModel: Identifiable {
         }
         sendOrQueue(QueuedFollowUp(text: text), voice: voice)
         return true
+    }
+
+    /// Submits a live-voice delegation turn WITHOUT steering any unrelated running turn. If the
+    /// chat is busy, queues a tracked `QueuedFollowUp` carrying `voice` so `sendQueued` preserves
+    /// `surface: "voice-live"` and `voice_aside`.
+    func submitDelegatedTurn(_ text: String, voice: VoiceTurn) -> LiveDelegationBridge.SubmitOutcome {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return .rejected }
+        let reachable = isBotChat ? roster?.isConnected == true : usesGateway || workspace?.client != nil
+        guard reachable else { return .rejected }
+        let item = QueuedFollowUp(text: text, voice: voice)
+        let goesNow = UpNext.goesNow(turnRunning: isWorking || isFinishing || isBotTurnOpen, waitsForChat: waitsForChat,
+                                     othersWaiting: queue.contains { !$0.isHeld }, queuePaused: queuePaused)
+        guard goesNow else {
+            animateRows { queue.append(item) }
+            return .queued(queuedID: item.id)
+        }
+        start(id: item.id, text: text, images: [], files: [], voice: voice)
+        if let liveID = live?.turn.id { return .started(turnID: liveID) }
+        return .submittedWithoutID
+    }
+
+    /// Exact `QueuedFollowUp.id` promoted into the current `live?.turn.id` by `sendQueued`, so
+    /// `LiveDelegationBridge` never confuses an unrelated typed turn of equal text with a promoted
+    /// queued delegation.
+    private(set) var lastPromotedQueuedID: UUID?
+    private(set) var lastPromotedTurnID: String?
+    /// Explicit mapping from promoted `QueuedFollowUp.id` to the turn id it started, preserved
+    /// through settlement so promoted fast-settled turns match by UUID.
+    private(set) var promotedQueuedTurns: [UUID: String] = [:]
+    /// Queued item ids explicitly removed/withdrawn from Up Next without promotion.
+    private(set) var withdrawnQueuedIDs: Set<UUID> = []
+    /// Resolved outcomes for owned voice `session.redirect` calls, keyed strictly by each
+    /// redirect's unique `UUID` token. Typed redirects never receive a voice token and never
+    /// populate this dictionary, so `LiveDelegationBridge` never collides with typed follow-ups.
+    private(set) var redirectResolutions: [UUID: LiveDelegationBridge.RedirectResolution] = [:]
+    /// Explicit mapping from a gateway-held voice redirect token to the live turn id promoted by
+    /// `takeExpectedFromGateway`, preserving envelope boundaries when multiple held envelopes exist.
+    private(set) var promotedHeldTurns: [UUID: String] = [:]
+    /// Gateway-held voice redirect tokens purged without running (legacy Stop `giveBackClearedByStop`,
+    /// attach drop, or carry-over timeout) so `LiveDelegationBridge` terminates the consult cleanly.
+    private(set) var withdrawnHeldTokens: Set<UUID> = []
+    /// Provisional `"live-..."` turn ids from `submitDelegatedTurn` that `hermesTook` repurposed
+    /// (for example `.queuedBehindTurn` behind another device's running turn), so
+    /// `LiveDelegationBridge` retires ownership and tracks the correlated gateway-held ask instead.
+    private(set) var repurposedProvisionalTurns: [String: LiveDelegationBridge.RepurposedProvisionalTurn] = [:]
+    /// Provisional `"live-..."` turn ids where a deferred voice Cancel could not be confirmed
+    /// after a lost submit receipt (neither `inflightUser` nor `queuedHead` matched).
+    private(set) var unconfirmedCancelledTurnIDs: Set<String> = []
+    /// Live-to-stored row identity aliases handed over on settlement (`rowAliases`), exposed read-only
+    /// for `TalkSession.delegationSnapshot`.
+    var turnRowAliases: [String: String] { rowAliases }
+    /// In-flight `session.redirect` tasks keyed by their unique token so `stop()`,
+    /// `stopOwnedTurn(id:)`, and `cancelOwnedRedirects(forTurnID:delegationID:)` invalidate them
+    /// immediately before `correctionGeneration` or a late RPC can enqueue work or mutate a new turn.
+    @ObservationIgnored private var pendingRedirects: [UUID: (pending: LiveRedirectGuard.Pending, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var cancelledRedirectTokens: Set<UUID> = []
+    @ObservationIgnored private var activeVoiceDelegationID: String?
+    /// Production voice turn ownership and pre-receipt deferral gate (`VoiceTurnControl`).
+    @ObservationIgnored private var voiceTurnControl = VoiceTurnControl()
+    /// Proven head envelope reserved during a `hasLive == true` reconnect so catch-up replay can
+    /// settle the finished predecessor without dropping or withdrawing its voice control token.
+    @ObservationIgnored private var pendingAttachPromotion: VoiceHeldTurnCoordinator.PendingAttachPromotion<QueuedFollowUp>?
+    /// True after a reconnect or failed attach while `gatewayHeld` is non-empty, until a snapshot
+    /// positively identifies the running turn or reconciles the queue. Prevents event/approval
+    /// remote starts from blindly applying a stale voice Cancel/Steer to an unidentified turn.
+    @ObservationIgnored private var gatewayQueueUncertain = false
+
+    func consumeUnconfirmedCancel(turnID: String) {
+        unconfirmedCancelledTurnIDs.remove(turnID)
+    }
+
+    func clearUnconfirmedCancels() {
+        unconfirmedCancelledTurnIDs.removeAll()
+    }
+
+    private func dropDeferredRedirects(_ tokens: [UUID]) {
+        for token in tokens {
+            cancelledRedirectTokens.insert(token)
+            redirectResolutions[token] = .dropped
+        }
+    }
+
+    private func markHeldTokensWithdrawn(_ tokens: some Sequence<UUID>) {
+        var dropped: [UUID] = []
+        for token in tokens {
+            withdrawnHeldTokens.insert(token)
+            dropped.append(contentsOf: voiceTurnControl.withdrawHeldToken(token))
+        }
+        dropDeferredRedirects(dropped)
+    }
+
+    /// Persists voice cancellation intent for a gateway-held ask/correction token inside
+    /// `ConversationModel` so even after `TalkSession.end()` tears down `LiveDelegationBridge`,
+    /// promoting that held token stops the successor turn immediately instead of letting it run.
+    func markVoiceHeldTokenCancelled(_ token: UUID) {
+        dropDeferredRedirects(voiceTurnControl.markHeldTokenCancelled(token))
+        if let liveID = live?.turn.id, promotedHeldTurns[token] == liveID {
+            if voiceTurnControl.requestStop(
+                turnID: liveID,
+                currentLiveTurnID: live?.turn.id,
+                isRemoteTurn: isRemoteTurn,
+                promotedVoiceTurnIDs: Set(promotedHeldTurns.values)
+            ) == .stopNow {
+                stop(voiceOnlyRedirects: true)
+            }
+        }
+    }
+
+    private func applyConfirmedVoiceTurn(id: String) {
+        executeConfirmedVoiceActions(voiceTurnControl.confirmSubmit(turnID: id), turnID: id)
+    }
+
+    private func executeConfirmedVoiceActions(_ actions: VoiceTurnControl.ConfirmationActions, turnID id: String) {
+        if actions.shouldStop {
+            if live?.turn.id == id { stop(voiceOnlyRedirects: true) }
+            return
+        }
+        for deferred in actions.deferredRedirects {
+            guard !cancelledRedirectTokens.contains(deferred.token) else {
+                redirectResolutions[deferred.token] = .dropped
+                continue
+            }
+            redirect(deferred.text, aside: deferred.aside, delegationID: deferred.delegationID,
+                     isDelegatedVoice: true, redirectToken: deferred.token)
+        }
+    }
+
+    /// Redirects ONLY the delegated turn `id` with `voice_aside` (never an unrelated running turn),
+    /// bound to `delegationID` and a unique correlation token so cancelling the delegation
+    /// invalidates the in-flight redirect and typed redirects never share its resolution slot.
+    /// Defers dispatch while a provisional gateway submit awaits its `prompt.submit` receipt, and
+    /// permits steering a proven promoted voice successor even when `isRemoteTurn` is true.
+    func redirectOwnedTurn(id: String, delegationID: String?, text: String, aside: VoiceAside) -> LiveDelegationBridge.RedirectOutcome {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = UUID()
+        switch voiceTurnControl.requestRedirect(
+            turnID: id,
+            token: token,
+            text: text,
+            aside: aside,
+            delegationID: delegationID,
+            currentLiveTurnID: live?.turn.id,
+            isRemoteTurn: isRemoteTurn,
+            promotedVoiceTurnIDs: Set(promotedHeldTurns.values),
+            isWorking: isWorking,
+            isStopping: isStopping,
+            waitsForChat: waitsForChat
+        ) {
+        case .reject:
+            return .rejected
+        case .deferUntilConfirmed:
+            if let delegationID { activeVoiceDelegationID = delegationID }
+            return .redirected(token: token, successorID: nil)
+        case .dispatchNow:
+            redirect(text, aside: aside, delegationID: delegationID, isDelegatedVoice: true, redirectToken: token)
+            let successor = live?.turn.id
+            return .redirected(token: token, successorID: successor == id ? nil : successor)
+        }
+    }
+
+    /// Cancels and invalidates any in-flight voice `session.redirect` tasks matching `turnID`
+    /// and/or `delegationID` so neither a `CancellationError` nor a late RPC result can restart work
+    /// or mutate a subsequent live turn. Typed redirects are left untouched.
+    func cancelOwnedRedirects(forTurnID turnID: String?, delegationID: String?) {
+        cancelPendingRedirects(forTurnID: turnID, delegationID: delegationID, voiceOnly: true)
+    }
+
+    private func cancelPendingRedirects(forTurnID turnID: String?, delegationID: String?, voiceOnly: Bool) {
+        if let delegationID, activeVoiceDelegationID == delegationID {
+            activeVoiceDelegationID = nil
+        }
+        dropDeferredRedirects(voiceTurnControl.cancelDeferredRedirects(forTurnID: turnID, delegationID: delegationID))
+        let matching = pendingRedirects.compactMap { token, entry -> UUID? in
+            LiveRedirectGuard.shouldCancel(
+                pending: entry.pending,
+                forTurnID: turnID,
+                delegationID: delegationID,
+                voiceOnly: voiceOnly
+            ) ? token : nil
+        }
+        for token in matching {
+            cancelledRedirectTokens.insert(token)
+            if let entry = pendingRedirects.removeValue(forKey: token) {
+                entry.task.cancel()
+                if entry.pending.isDelegatedVoice {
+                    redirectResolutions[token] = .dropped
+                }
+            }
+        }
+    }
+
+    /// Updates an owned queued delegation item in place while it is still waiting in `queue`,
+    /// preserving its `QueuedFollowUp.id` and `VoiceTurn` metadata so a subsequent cancel withdraws
+    /// the whole ask cleanly without leaving an earlier queued entry behind.
+    func updateQueued(id: UUID, text: String, aside: VoiceAside) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let index = queue.firstIndex(where: { $0.id == id }) else { return false }
+        animateRows {
+            queue[index].text = trimmed
+            if var voice = queue[index].voice {
+                voice.aside = aside
+                queue[index].voice = voice
+            } else {
+                queue[index].voice = VoiceTurn(isVoiceTurn: false, context: "", aside: aside)
+            }
+        }
+        return true
+    }
+
+    /// Stops ONLY the delegated turn `id` (never an unrelated running turn) and invalidates ONLY
+    /// delegated voice redirects bound to `id` / the active delegation, leaving any concurrent
+    /// typed `Redirect` untouched so its text is preserved or reconciled cleanly. Defers stop while
+    /// a provisional gateway submit awaits its `prompt.submit` receipt so another device's turn is
+    /// never interrupted, and permits stopping a proven promoted voice successor.
+    func stopOwnedTurn(id: String) {
+        cancelOwnedRedirects(forTurnID: id, delegationID: activeVoiceDelegationID)
+        switch voiceTurnControl.requestStop(
+            turnID: id,
+            currentLiveTurnID: live?.turn.id,
+            isRemoteTurn: isRemoteTurn,
+            promotedVoiceTurnIDs: Set(promotedHeldTurns.values)
+        ) {
+        case .stopNow:
+            stop(voiceOnlyRedirects: true)
+        case .deferUntilConfirmed, .reject:
+            return
+        }
+    }
+
+    var queuedTurnIDs: Set<UUID> { Set(queue.map(\.id)) }
+
+    /// Removes ONLY the queued turn with `id` (live voice cancel).
+    func withdrawQueued(id: UUID) {
+        withdrawnQueuedIDs.insert(id)
+        guard queue.contains(where: { $0.id == id }) else { return }
+        animateRows { queue.removeAll { $0.id == id } }
     }
 
     /// A voice message (`docs/voice.md` §2): the transcript is what Hermes reads. Over the gateway
@@ -3662,7 +3920,7 @@ final class ConversationModel: Identifiable {
     /// Steer: Hermes reads the note after the step it's on and keeps going (`session.steer`). It
     /// only ever goes into the running turn; when that turn can't take it, it goes as the next
     /// message instead, in Up Next (`SteerOutcome`, `docs/chat.md` §4c).
-    private func steer(_ text: String, whileQuestionWaits: Bool = false) {
+    private func steer(_ text: String, whileQuestionWaits: Bool = false, aside: VoiceAside? = nil) {
         let record = addSteer(text, whileQuestionWaits: whileQuestionWaits)
         if turnUsesGateway, gatewayRoster != nil {
             Task { [weak self] in
@@ -3681,7 +3939,7 @@ final class ConversationModel: Identifiable {
                 var result: JSONValue?
                 var failure: (any Error)?
                 do {
-                    result = try await roster.correct("session.steer", sessionID: runtime, profile: gatewayProfile, text: text) {
+                    result = try await roster.correct("session.steer", sessionID: runtime, profile: gatewayProfile, text: text, aside: aside) {
                         try await self.correctionGeneration(for: turnID, runtime: runtime)
                     }
                 } catch {
@@ -3756,8 +4014,11 @@ final class ConversationModel: Identifiable {
     }
 
     @discardableResult
-    private func addSteer(_ text: String, wasRedirect: Bool = false, answerLost: Bool = false, whileQuestionWaits: Bool = false) -> String {
-        let record = FollowUpRecord(text: text, state: isWorking ? .steerWaiting : .steerMissed, turnID: live?.turn.id,
+    private func addSteer(_ text: String, turnID: String? = nil, state: FollowUpRecord.State? = nil,
+                          wasRedirect: Bool = false, answerLost: Bool = false, whileQuestionWaits: Bool = false) -> String {
+        let resolvedTurnID = turnID ?? live?.turn.id
+        let resolvedState = state ?? (isWorking ? .steerWaiting : .steerMissed)
+        let record = FollowUpRecord(text: text, state: resolvedState, turnID: resolvedTurnID,
                                     wasRedirect: wasRedirect, answerLost: answerLost, whileQuestionWaits: whileQuestionWaits)
         animateRows { followUps.append(record) }
         return record.id
@@ -3769,7 +4030,11 @@ final class ConversationModel: Identifiable {
         guard let live else { return }
         switch event {
         case .toolFinished:
-            for record in followUps where record.state == .steerWaiting && record.turnID == live.turn.id && !armedSteers.contains(record.id) {
+            for record in followUps where LiveRedirectGuard.canAttributeSteer(
+                isWaiting: record.state == .steerWaiting,
+                recordTurnID: record.turnID,
+                liveTurnID: live.turn.id
+            ) && !armedSteers.contains(record.id) {
                 armedSteers.append(record.id)
             }
         case .toolStarted, .textDelta, .reasoning, .subagentStarted:
@@ -3783,59 +4048,175 @@ final class ConversationModel: Identifiable {
 
     /// The armed steers move into the turn, read after the steps so far (`steerStep`).
     private func readArmedSteers() {
-        guard !armedSteers.isEmpty, live != nil else { return }
-        let read = armedSteers.compactMap { id in followUps.first { $0.id == id && $0.state == .steerWaiting } }
+        guard !armedSteers.isEmpty, let live else { return }
+        let read = armedSteers.compactMap { id in
+            followUps.first {
+                $0.id == id && LiveRedirectGuard.canAttributeSteer(
+                    isWaiting: $0.state == .steerWaiting,
+                    recordTurnID: $0.turnID,
+                    liveTurnID: live.turn.id
+                )
+            }
+        }
         armedSteers = []
         guard !read.isEmpty else { return }
-        let afterStep = live?.turn.steps.count ?? 0
+        let afterStep = live.turn.steps.count
         let ids = Set(read.map(\.id))
         animateRows {
             for record in read {
-                live?.turn.steers.append(SteerNote(id: record.id, text: record.text, afterStep: afterStep, timestamp: .now))
+                self.live?.turn.steers.append(SteerNote(id: record.id, text: record.text, afterStep: afterStep, timestamp: .now))
             }
             followUps.removeAll { ids.contains($0.id) }
         }
     }
 
     /// Redirect: stops what Hermes is doing and changes course (`session.redirect`).
-    private func redirect(_ text: String) {
+    /// Tracked and bound to `(turnID, runtime, delegationID)` via `LiveRedirectGuard` so a cancel
+    /// before `correctionGeneration` or a late RPC after another turn starts never restarts work or
+    /// mutates a later turn.
+    private func redirect(_ text: String, aside: VoiceAside? = nil, delegationID: String? = nil,
+                          isDelegatedVoice: Bool = false, redirectToken: UUID? = nil) {
+        let turnID = live?.turn.id
+        let capturedBaseline = turnBaseline?.turnID == turnID ? turnBaseline?.newest : newestBeforeTurn
+        let token = redirectToken ?? UUID()
         guard turnUsesGateway, let roster = gatewayRoster, let runtime = runtimeSessionID else {
-            steer(text)
+            steer(text, aside: aside)
+            if isDelegatedVoice { redirectResolutions[token] = .stayedOnSameTurn }
             return
         }
-        let turnID = live?.turn.id
-        Task {
+        let existingVoice = turnVoice
+        let pending = turnID.map {
+            LiveRedirectGuard.Pending(
+                id: token,
+                turnID: $0,
+                runtime: runtime,
+                delegationID: delegationID,
+                isDelegatedVoice: isDelegatedVoice
+            )
+        }
+        if isDelegatedVoice { activeVoiceDelegationID = delegationID }
+        let task = Task { [weak self] in
+            defer {
+                self?.pendingRedirects.removeValue(forKey: token)
+            }
             var result: JSONValue?
             var failure: (any Error)?
             do {
-                result = try await roster.correct("session.redirect", sessionID: runtime, profile: gatewayProfile, text: text) {
-                    try await self.correctionGeneration(for: turnID, runtime: runtime)
+                result = try await roster.correct(
+                    "session.redirect",
+                    sessionID: runtime,
+                    profile: self?.gatewayProfile,
+                    text: text,
+                    aside: aside,
+                    validateBeforeSend: { [weak self] in
+                        guard let self, !Task.isCancelled, !self.cancelledRedirectTokens.contains(token) else {
+                            return false
+                        }
+                        guard let pending else { return !self.isStopping && self.runtimeSessionID == runtime }
+                        if pending.isDelegatedVoice,
+                           !self.voiceTurnControl.canControl(
+                               turnID: pending.turnID,
+                               currentLiveTurnID: self.live?.turn.id,
+                               isRemoteTurn: self.isRemoteTurn,
+                               promotedVoiceTurnIDs: Set(self.promotedHeldTurns.values)
+                           ) {
+                            return false
+                        }
+                        return LiveRedirectGuard.canDispatch(
+                            wasCancelled: false,
+                            pending: pending,
+                            currentLiveTurnID: self.live?.turn.id,
+                            currentLiveIsFinished: self.live?.isFinished ?? true,
+                            currentRuntime: self.runtimeSessionID,
+                            activeDelegationID: self.activeVoiceDelegationID,
+                            isStopping: self.isStopping
+                        )
+                    }
+                ) {
+                    guard let self else { throw CancellationError() }
+                    return try await self.correctionGeneration(for: turnID, runtime: runtime)
                 }
             } catch {
                 failure = error
             }
-            switch SteerOutcome.redirect(result: result, error: failure) {
-            case .redirected, .accepted:
-                if live?.turn.steps.contains(where: { if case .tool(let tool) = $0 { tool.status == .running } else { false } }) == true {
-                    // Hermes never stops a tool for a redirect: it goes in with the tool's result.
-                    addSteer(text, wasRedirect: true)
-                } else {
-                    changeCourse(text)
-                }
-            case .heldByHermes:
-                // The agent was still starting, or the chat is being compacted: next turn.
-                animateRows { holdOnGateway(text) }
-            case .nextMessage:
-                // The reply ended first, or Hermes refused it: it goes as the next message.
-                let before = queue.prefix { $0.note?.sendsNext == true }.count
-                animateRows { queue.insert(QueuedFollowUp(text: text, note: .sendsNextInstead(sendsNextReason(for: failure))), at: before) }
-                drainQueueIfIdle()
-            case .unknown:
-                // The answer was lost: Hermes may have changed course with it, so it isn't given
-                // back to send again. It waits like a steer, and the stored turn says whether it
-                // was read (`settleSteers`).
-                addSteer(text, wasRedirect: true, answerLost: true)
+            guard let self else { return }
+            let outcome = SteerOutcome.redirect(result: result, error: failure)
+            let wasCancelled = Task.isCancelled || self.cancelledRedirectTokens.remove(token) != nil
+            let action: LiveRedirectGuard.Action
+            if let pending {
+                let hasRunningTool = self.live?.turn.steps.contains(where: {
+                    if case .tool(let tool) = $0 { tool.status == .running } else { false }
+                }) == true
+                action = LiveRedirectGuard.resolve(
+                    outcome: outcome,
+                    wasCancelled: wasCancelled,
+                    pending: pending,
+                    currentLiveTurnID: self.live?.turn.id,
+                    currentLiveIsFinished: self.live?.isFinished ?? true,
+                    currentRuntime: self.runtimeSessionID,
+                    activeDelegationID: self.activeVoiceDelegationID,
+                    isStopping: self.isStopping,
+                    hasRunningTool: hasRunningTool
+                )
+            } else {
+                action = wasCancelled ? .drop : .enqueueFallback
             }
+            let fallbackVoice = LiveRedirectGuard.fallbackVoice(
+                isDelegatedVoice: isDelegatedVoice,
+                existingVoice: existingVoice,
+                aside: aside
+            )
+            switch action {
+            case .drop:
+                if isDelegatedVoice { self.redirectResolutions[token] = .dropped }
+                return
+            case .addSteer(let answerLost, let targetTurnID):
+                let state: FollowUpRecord.State = (self.live?.turn.id == targetTurnID && self.isWorking) ? .steerWaiting : .steerMissed
+                self.addSteer(text, turnID: targetTurnID, state: state, wasRedirect: true, answerLost: answerLost)
+                if isDelegatedVoice { self.redirectResolutions[token] = .stayedOnSameTurn }
+            case .reconcileSupersededTurn(let capturedTurnID, let answerLost):
+                let storedSteers = Set(self.items.flatMap { item -> [String] in
+                    guard case .assistant(let turn) = item,
+                          turn.id == capturedTurnID || self.displayID(for: item) == capturedTurnID else { return [] }
+                    return turn.steers.map(\.text)
+                })
+                let storedSince = Set(self.rawMessages.filter { message in
+                    message.role == "user" && !message.isWaitingInQueue && (message.id ?? 0) > (capturedBaseline ?? Int.max)
+                }.map(\.content.text).dropFirst())
+                switch LiveRedirectGuard.reconcileSuperseded(
+                    text: text,
+                    capturedTurnID: capturedTurnID,
+                    currentLiveTurnID: self.live?.turn.id,
+                    storedSteersForCapturedTurn: storedSteers,
+                    storedUserMessagesAfterBaseline: storedSince
+                ) {
+                case .alreadyInTranscript:
+                    break
+                case .waitForCapturedTurn(let id):
+                    self.addSteer(text, turnID: id, state: .steerWaiting, wasRedirect: true, answerLost: answerLost)
+                case .recordMissed(let id):
+                    self.addSteer(text, turnID: id, state: .steerMissed, wasRedirect: true, answerLost: answerLost)
+                }
+                if isDelegatedVoice { self.redirectResolutions[token] = .dropped }
+            case .changeCourse:
+                let resolution = self.changeCourse(text, fallbackVoice: fallbackVoice)
+                if isDelegatedVoice { self.redirectResolutions[token] = resolution }
+            case .holdOnGateway:
+                self.animateRows {
+                    self.holdOnGateway(text, voiceRedirectToken: isDelegatedVoice ? token : nil)
+                }
+                if isDelegatedVoice { self.redirectResolutions[token] = .heldByHermes }
+            case .enqueueFallback:
+                // The reply ended first, or Hermes refused it: it goes as the next message.
+                let before = self.queue.prefix { $0.note?.sendsNext == true }.count
+                let fallback = QueuedFollowUp(text: text, note: .sendsNextInstead(self.sendsNextReason(for: failure)), voice: fallbackVoice)
+                self.animateRows { self.queue.insert(fallback, at: before) }
+                if isDelegatedVoice { self.redirectResolutions[token] = .queuedFallback(queuedID: fallback.id) }
+                self.drainQueueIfIdle()
+            }
+        }
+        if let pending {
+            pendingRedirects[token] = (pending, task)
         }
     }
 
@@ -3850,11 +4231,13 @@ final class ConversationModel: Identifiable {
 
     /// A redirect landed: the work so far stays as it was, a mark says where it changed course,
     /// then the redirect and the work that follows it (Hermes keeps them as these rows too).
-    private func changeCourse(_ text: String) {
+    @discardableResult
+    private func changeCourse(_ text: String, fallbackVoice: VoiceTurn? = nil) -> LiveDelegationBridge.RedirectResolution {
         guard let current = live, !current.isFinished else {
-            queue.insert(QueuedFollowUp(text: text), at: 0)
+            let fallback = QueuedFollowUp(text: text, voice: fallbackVoice)
+            queue.insert(fallback, at: 0)
             drainQueueIfIdle()
-            return
+            return .queuedFallback(queuedID: fallback.id)
         }
         let caption = FollowUpCaption.redirect(stoppedWhile: currentActivity)
         var part = current.snapshot
@@ -3876,6 +4259,8 @@ final class ConversationModel: Identifiable {
                 followUps[index].turnID = next.turn.id
             }
         }
+        voiceTurnControl.advanceConfirmedTurn(from: current.turn.id, to: next.turn.id)
+        return .succeeded(successorTurnID: next.turn.id)
     }
 
     /// Images, files and skills can't be steered: the gateway holds the message for the next turn
@@ -3980,13 +4365,13 @@ final class ConversationModel: Identifiable {
 
     /// A message the gateway holds: shown in the tray until its turn starts. `item` is the whole
     /// message, given back if Hermes drops it (Stop).
-    private func holdOnGateway(_ text: String, item: QueuedFollowUp? = nil) {
+    private func holdOnGateway(_ text: String, item: QueuedFollowUp? = nil, voiceRedirectToken: UUID? = nil) {
         // Words alone join Hermes's head envelope; photos, files and skills are envelopes of their own.
         // `after`: where the turn they wait behind starts, should Hermes drop them while away.
         gatewayHeld.hold(text, item: item, isTextOnly: item.map { !$0.hasAttachments && $0.skills.isEmpty } ?? true,
-                         after: turnBaseline?.newest ?? newestBeforeTurn)
+                         after: turnBaseline?.newest ?? newestBeforeTurn, voiceRedirectToken: voiceRedirectToken)
         captionsByText[text] = .fromQueue
-        expectedFromGateway.append((text, .fromQueue))
+        expectedFromGateway.append(ExpectedGatewayTurn(text: text, kind: .fromQueue, voiceRedirectToken: voiceRedirectToken))
     }
 
     /// Ask Aside: a side question answered while the turn keeps going (`prompt.btw`).
@@ -4093,7 +4478,7 @@ final class ConversationModel: Identifiable {
             } else {
                 followUps[index].state = .steerCarriedOver
                 captionsByText[followUps[index].text] = .steerAfterReply
-                expectedFromGateway.append((followUps[index].text, .steerAfterReply))
+                expectedFromGateway.append(ExpectedGatewayTurn(text: followUps[index].text, kind: .steerAfterReply, voiceRedirectToken: nil))
             }
         }
         guard !expectedFromGateway.isEmpty else { return }
@@ -4103,12 +4488,15 @@ final class ConversationModel: Identifiable {
             // A turn under way, or one held for its start, is the one carrying it (`takeExpectedFromGateway`).
             guard !Task.isCancelled, !isWorking, live == nil, !nextTurn.isHolding else { return }
             // Nothing came: the steer is missed, and what the gateway held has gone some other way.
+            let timedOutTokens = gatewayHeld.entries.compactMap(\.voiceRedirectToken)
+                + expectedFromGateway.compactMap(\.voiceRedirectToken)
             animateRows {
                 for index in followUps.indices where followUps[index].state == .steerCarriedOver {
                     followUps[index].state = .steerMissed
                 }
             }
             expectedFromGateway = []
+            if !timedOutTokens.isEmpty { markHeldTokensWithdrawn(timedOutTokens) }
             animateRows { gatewayHeld.removeAll() }
             drainQueueIfIdle()
         }
@@ -4118,22 +4506,38 @@ final class ConversationModel: Identifiable {
     /// sends one envelope of its queue per turn, the steers it couldn't deliver joined to the head
     /// (`GatewayHeldQueue`): this turn carries those and the head, and the rest stay held for the
     /// turns after it.
-    private func takeExpectedFromGateway() {
-        guard !expectedFromGateway.isEmpty else { return }
-        carryOverTimeout?.cancel()
-        let steers = expectedFromGateway.filter { $0.caption == .steerAfterReply }.map(\.text)
-        var held = gatewayHeld.taken().map(\.line)
-        if held.isEmpty, steers.isEmpty, let first = expectedFromGateway.first { held = [first.text] }
-        for line in held {
-            if let index = expectedFromGateway.firstIndex(where: { $0.caption == .fromQueue && $0.text == line }) {
-                expectedFromGateway.remove(at: index)
-            }
+    @discardableResult
+    private func takeExpectedFromGateway(promoteExpected: Bool = true, consumePendingAttach: Bool = true) -> [UUID] {
+        let result: VoiceHeldTurnCoordinator.PromotedExpectedResult
+        if consumePendingAttach, let pending = pendingAttachPromotion {
+            pendingAttachPromotion = nil
+            result = VoiceHeldTurnCoordinator.consumePendingAttachPromotion(
+                pending,
+                into: live?.turn.id,
+                promotedHeldTurns: &promotedHeldTurns,
+                withdrawnHeldTokens: &withdrawnHeldTokens
+            )
+        } else {
+            result = VoiceHeldTurnCoordinator.takeExpectedForRemoteTurn(
+                liveTurnID: live?.turn.id,
+                promoteExpected: promoteExpected,
+                gatewayHeld: &gatewayHeld,
+                expectedFromGateway: &expectedFromGateway,
+                promotedHeldTurns: &promotedHeldTurns,
+                withdrawnHeldTokens: &withdrawnHeldTokens
+            )
         }
-        expectedFromGateway.removeAll { $0.caption == .steerAfterReply }
+        applyPromotedExpectedUI(result)
+        return result.promotedTokens
+    }
+
+    private func applyPromotedExpectedUI(_ result: VoiceHeldTurnCoordinator.PromotedExpectedResult) {
+        guard result.didConsumeExpected else { return }
+        carryOverTimeout?.cancel()
         followUps.removeAll { $0.state == .steerCarriedOver }
-        let texts = steers + held
+        let texts = result.texts
         guard !texts.isEmpty else { return }
-        let caption: FollowUpCaption = steers.isEmpty ? .fromQueue : .steerAfterReply
+        let caption: FollowUpCaption = result.steers.isEmpty ? .fromQueue : .steerAfterReply
         let text = texts.joined(separator: "\n\n")
         let lastUser = items.last { if case .user = $0 { true } else { false } }
         if case .user(let entry)? = lastUser, texts.contains(entry.text) { return } // already stored (Hermes keeps it at once)
@@ -4141,6 +4545,30 @@ final class ConversationModel: Identifiable {
         userCaptions[entry.id] = caption
         captionsByText[text] = caption
         pendingUser = entry
+    }
+
+    private func reconcileAttachedQueue(
+        rawHead: String?,
+        displayHead: String?,
+        rawQueuedPrompts: [String]? = nil,
+        displayPrompts: [String]? = nil,
+        usesAuthorityPending: Bool = false
+    ) {
+        let result = VoiceHeldTurnCoordinator.reconcileAttachedQueue(
+            rawHead: rawHead,
+            displayHead: displayHead,
+            rawQueuedPrompts: rawQueuedPrompts,
+            displayPrompts: displayPrompts,
+            usesAuthorityPending: usesAuthorityPending,
+            gatewayHeld: &gatewayHeld,
+            expectedFromGateway: &expectedFromGateway
+        )
+        for captionText in result.addedCaptionTexts {
+            captionsByText[captionText] = .fromQueue
+        }
+        if let dropped = result.dropped {
+            giveBackDropped(dropped)
+        }
     }
 
     // The queue (Send Next)
@@ -4191,7 +4619,13 @@ final class ConversationModel: Identifiable {
         // The tray gives up the message as it appears in the chat, in one movement.
         animateRows {
             queue.removeAll { $0.id == item.id }
-            start(id: item.id, text: item.text, images: item.images, files: item.files, skills: item.skills, parts: item.parts)
+            start(id: item.id, text: item.text, images: item.images, files: item.files, skills: item.skills, parts: item.parts, voice: item.voice)
+            lastPromotedQueuedID = item.id
+            lastPromotedTurnID = live?.turn.id
+            if let turnID = live?.turn.id {
+                promotedQueuedTurns[item.id] = turnID
+            }
+            withdrawnQueuedIDs.remove(item.id)
             if let pendingUser { userCaptions[pendingUser.id] = .fromQueue }
         }
     }
@@ -4221,6 +4655,7 @@ final class ConversationModel: Identifiable {
         guard rowActions(for: item).remove else { return }
         var left = queue
         guard let removal = UpNextRemoval.remove(item.id, from: &left) else { return }
+        withdrawnQueuedIDs.insert(item.id)
         animateRows { queue = left }
         removedQueued = removal
         removedQueuedExpiry?.cancel()
@@ -4240,6 +4675,7 @@ final class ConversationModel: Identifiable {
             endRemovedQueued()
             return
         }
+        withdrawnQueuedIDs.remove(removal.item.id)
         endRemovedQueued()
         animateRows { queue = restored }
     }
@@ -4251,6 +4687,7 @@ final class ConversationModel: Identifiable {
     }
 
     func clearQueue() {
+        withdrawnQueuedIDs.formUnion(queue.map(\.id))
         if editingQueued != nil { cancelEditingQueued() }
         endRemovedQueued()
         queue = []
@@ -4413,6 +4850,8 @@ final class ConversationModel: Identifiable {
     /// has it (`PromptSubmitContract`).
     private func start(id: UUID = UUID(), text: String, images: [ImageAttachment], files: [FileAttachment], skills: [String] = [], prompt: String? = nil, parts: MessageParts? = nil, voice: VoiceTurn? = nil) {
         recoveryTask?.cancel() // a new turn: whatever an earlier one left uncertain shows with it
+        lastPromotedQueuedID = nil
+        lastPromotedTurnID = nil
         settleBackgroundRuns()
         hasUndoneMessage = false
         draftBeforeUndo = nil
@@ -4461,6 +4900,9 @@ final class ConversationModel: Identifiable {
             workspace?.rememberModelChoice(model, effort: reasoningEffort)
         }
         turnUsesGateway = usesGateway
+        if let liveID = live?.turn.id {
+            dropDeferredRedirects(voiceTurnControl.beginSubmit(turnID: liveID, requiresGatewayReceipt: turnUsesGateway))
+        }
         if turnUsesGateway {
             isBotTurnOpen = true
             turnTask = Task { await runGatewayTurn(text: text, images: images, files: files, messageID: id) }
@@ -5554,6 +5996,7 @@ final class ConversationModel: Identifiable {
     }
 
     private func restoreDraft(text: String, images: [ImageAttachment], files: [FileAttachment], error: any Error, place: Problem.Context.Place = .gateway) {
+        dropDeferredRedirects(voiceTurnControl.clearLiveTurn())
         endDelivery()
         pendingUser = nil
         live = nil
@@ -5629,7 +6072,12 @@ final class ConversationModel: Identifiable {
     // MARK: - Control
 
     func stop() {
+        stop(voiceOnlyRedirects: false)
+    }
+
+    private func stop(voiceOnlyRedirects: Bool) {
         guard let live, !live.isFinished, !isStopping else { return }
+        cancelPendingRedirects(forTurnID: live.turn.id, delegationID: nil, voiceOnly: voiceOnlyRedirects)
         isStopping = true
         queuePaused = true
         sendsAfterStop = false
@@ -5638,7 +6086,7 @@ final class ConversationModel: Identifiable {
         // no longer says it waits. (Before it left, Stop gives the message back: `restoreDraft`.)
         if turnGate.sent || live.runID != nil { endDelivery() }
         if turnUsesGateway || isBotChat {
-            stopBotTurn()
+            stopBotTurn(voiceScoped: voiceOnlyRedirects)
             return
         }
         guard let runID = live.runID, let client = workspace?.client else {
@@ -5864,6 +6312,9 @@ final class ConversationModel: Identifiable {
         runStatusWatch?.cancel()
         stopGiveBack?.cancel()
         droppedGiveBack?.cancel()
+        pendingAttachPromotion = nil
+        pendingAuthorityVerification = nil
+        gatewayQueueUncertain = false
         removedQueuedExpiry?.cancel()
         steerNoWord.values.forEach { $0.cancel() }
         steerNoWord = [:]
@@ -6042,6 +6493,7 @@ extension ConversationModel {
                     }
                 }
                 if case .success(let snapshot) = resume { return snapshot }
+                if let self, !self.gatewayHeld.isEmpty { self.gatewayQueueUncertain = true }
                 return nil
             },
             apply: { [weak self] snapshot in
@@ -6084,29 +6536,128 @@ extension ConversationModel {
         // Only the time Hermes reports: without one, a lost send counts as taken (`LostPrompt`).
         attachedTurnStartedAt = running ? HermesDate.fromEpoch(raw["turn_started_at"]?.doubleValue) : nil
         let inflight = running ? InflightTurn(snapshot: raw) : nil
-        if running, live == nil {
-            // Stored partway (Hermes stores as it goes): the stored part is this turn's when
-            // its message is, and carries on live.
+        let runningPrompt = running ? GatewayQueue.runningPrompt(in: raw) : nil
+        let rawQueuedPrompts = GatewayQueue.queuedPrompts(in: raw)
+        let usesAuthorityPending = GatewayQueue.usesAuthorityPending(in: raw)
+        let rawQueuedHead = rawQueuedPrompts.first
+        let displayPrompts = rawQueuedPrompts.map { $0.isEmpty ? String(localized: "Photo") : $0 }
+        let displayHead = displayPrompts.first
+        let resumedGeneration = raw["execution_generation"]?.truncatedIntValue
+        attachedInflightUser = runningPrompt
+        attachedQueuedHead = rawQueuedHead
+        attachedQueuedPrompts = rawQueuedPrompts
+        attachedUsesAuthorityPending = usesAuthorityPending
+        attachedExecutionGeneration = resumedGeneration
+        // Reconcile the reported queue against `runningPrompt` (`inflight` or authority
+        // `pending`) before deciding whether a held voice ask actually promoted onto this
+        // running turn (`VoiceHeldTurnCoordinator`).
+        switch VoiceHeldTurnCoordinator.planAttach(
+            running: running,
+            hasLive: live != nil,
+            inflightUser: runningPrompt,
+            rawQueuedHead: rawQueuedHead,
+            rawQueuedPrompts: rawQueuedPrompts,
+            gatewayHeld: gatewayHeld
+        ) {
+        case .promoteAndBeginRemoteThenReconcile:
+            if let skipped = VoiceHeldTurnCoordinator.dropSkippedBeforePromotion(
+                inflightUser: runningPrompt,
+                rawQueuedHead: rawQueuedHead,
+                rawQueuedPrompts: rawQueuedPrompts,
+                gatewayHeld: &gatewayHeld,
+                expectedFromGateway: &expectedFromGateway
+            ) {
+                giveBackDropped(skipped)
+            }
             let startedAt = LiveTurn.joinedStart(reported: inflight?.startedAt ?? attachedTurnStartedAt, items: items)
-            beginRemoteTurn(startedAt: startedAt, continuingStored: inflight?.isStored(in: items) ?? true)
-        } else if !running, live == nil {
-            recoverStoredMidTurn()
+            beginRemoteTurn(
+                startedAt: startedAt,
+                continuingStored: inflight?.isStored(in: items) ?? true,
+                promoteExpected: true,
+                executionGeneration: resumedGeneration
+            )
+            reconcileAttachedQueue(
+                rawHead: rawQueuedHead,
+                displayHead: displayHead,
+                rawQueuedPrompts: rawQueuedPrompts,
+                displayPrompts: displayPrompts,
+                usesAuthorityPending: usesAuthorityPending
+            )
+            gatewayQueueUncertain = false
+        case .reconcileThenBeginRemoteWithoutPromotion:
+            reconcileAttachedQueue(
+                rawHead: rawQueuedHead,
+                displayHead: displayHead,
+                rawQueuedPrompts: rawQueuedPrompts,
+                displayPrompts: displayPrompts,
+                usesAuthorityPending: usesAuthorityPending
+            )
+            gatewayQueueUncertain = false
+            let startedAt = LiveTurn.joinedStart(reported: inflight?.startedAt ?? attachedTurnStartedAt, items: items)
+            beginRemoteTurn(
+                startedAt: startedAt,
+                continuingStored: inflight?.isStored(in: items) ?? true,
+                promoteExpected: false,
+                executionGeneration: resumedGeneration
+            )
+        case .preserveProvenHeadOnLiveAttach:
+            if let stale = pendingAttachPromotion {
+                pendingAttachPromotion = nil
+                giveBackDropped(stale.toDropped())
+            }
+            if let skipped = VoiceHeldTurnCoordinator.dropSkippedBeforePromotion(
+                inflightUser: runningPrompt,
+                rawQueuedHead: rawQueuedHead,
+                rawQueuedPrompts: rawQueuedPrompts,
+                gatewayHeld: &gatewayHeld,
+                expectedFromGateway: &expectedFromGateway
+            ) {
+                giveBackDropped(skipped)
+            }
+            pendingAttachPromotion = VoiceHeldTurnCoordinator.reserveProvenHeadForLiveAttach(
+                executionGeneration: resumedGeneration,
+                gatewayHeld: &gatewayHeld,
+                expectedFromGateway: &expectedFromGateway
+            )
+            reconcileAttachedQueue(
+                rawHead: rawQueuedHead,
+                displayHead: displayHead,
+                rawQueuedPrompts: rawQueuedPrompts,
+                displayPrompts: displayPrompts,
+                usesAuthorityPending: usesAuthorityPending
+            )
+            gatewayQueueUncertain = false
+        case .reconcileOnly:
+            if !running {
+                if let stale = pendingAttachPromotion {
+                    pendingAttachPromotion = nil
+                    giveBackDropped(stale.toDropped())
+                }
+                if live == nil {
+                    recoverStoredMidTurn()
+                }
+            }
+            reconcileAttachedQueue(
+                rawHead: rawQueuedHead,
+                displayHead: displayHead,
+                rawQueuedPrompts: rawQueuedPrompts,
+                displayPrompts: displayPrompts,
+                usesAuthorityPending: usesAuthorityPending
+            )
+            gatewayQueueUncertain = VoiceHeldTurnCoordinator.keepsQueueUncertainAfterAttach(
+                plan: .reconcileOnly,
+                running: running,
+                hasLive: live != nil,
+                hasHeld: !gatewayHeld.isEmpty
+            )
         }
         if let inflight { adopt(inflight) }
         if running {
-            executionFence.resumed(raw["execution_generation"]?.truncatedIntValue, turn: live?.turn.id)
+            executionFence.resumed(resumedGeneration, turn: live?.turn.id)
+            if catchUpBuffer == nil, pendingAttachPromotion != nil {
+                applyPendingAttachPromotionIfLive()
+            }
         }
-        // What Hermes holds for the next turn: the tray keeps this device's whole messages.
-        let head = snapshot.queuedPrompt.map { $0.isEmpty ? String(localized: "Photo") : $0 }
-        let heldNone = gatewayHeld.isEmpty
-        let dropped = gatewayHeld.attached(head: head)
-        if let head, heldNone {
-            captionsByText[head] = .fromQueue
-            expectedFromGateway.append((head, .fromQueue))
-        } else if head == nil, !heldNone {
-            expectedFromGateway.removeAll { $0.caption == .fromQueue }
-        }
-        if let dropped { giveBackDropped(dropped) }
         if let connection = snapshot.pendingConnection {
             receive(connection)
         }
@@ -6224,6 +6775,7 @@ extension ConversationModel {
         defer { transcription?.cancel() }
         var submitted: SentPrompt?
         var tries = 0
+        var submittedPrompt = text
         // Photos staged for this message and not taken back yet (`StagedImages`).
         var staged = StagedImages()
         var stagedOn: String?
@@ -6323,8 +6875,9 @@ extension ConversationModel {
                 await markForWidgets(runtime: runtime, roster: roster)
                 await announceClient(runtime: runtime, text: prompt, roster: roster)
                 await prepareInAppBrowser(.socket(sessionID: runtime))
+                submittedPrompt = prompt
                 turnGate.send()
-                submitted = SentPrompt(at: .now, knownNewestID: rawMessages.last?.id)
+                submitted = SentPrompt(at: .now, knownNewestID: rawMessages.last?.id, prompt: prompt)
                 waitingChatLeft()
                 // A new message never becomes a steer or a redirect of a turn this device hasn't
                 // seen yet (a process's notice, a held message Hermes sends as a turn ends, another
@@ -6364,7 +6917,7 @@ extension ConversationModel {
                 let outcome = SubmitAnswer(result: answer)
                 guard outcome.ownsTheNextTurn else {
                     hermesTook(outcome, item: QueuedFollowUp(
-                        id: messageID, text: text, parts: turnParts?.hasStructure == true ? turnParts : nil, skills: turnSkills, images: images, files: files
+                        id: messageID, text: text, parts: turnParts?.hasStructure == true ? turnParts : nil, skills: turnSkills, images: images, files: files, voice: turnVoice
                     ))
                     return
                 }
@@ -6374,6 +6927,40 @@ extension ConversationModel {
                 }
                 turnGate.take()
                 if live?.runID == nil { apply(.runStarted(runID: runtime)) }
+                if let liveID = live?.turn.id {
+                    if outcome.startedItsTurn {
+                        applyConfirmedVoiceTurn(id: liveID)
+                    } else if turnVoice?.aside != nil {
+                        let item = QueuedFollowUp(
+                            id: messageID,
+                            text: text,
+                            parts: turnParts?.hasStructure == true ? turnParts : nil,
+                            skills: turnSkills,
+                            images: images,
+                            files: files,
+                            voice: turnVoice
+                        )
+                        let resumeTarget = answer["ref"]?["session_id"]?.stringValue ?? sessionID ?? runtime
+                        switch await correlateAuthorityAdmission(
+                            liveID: liveID,
+                            submittedPrompt: prompt,
+                            item: item,
+                            resumeSessionID: resumeTarget
+                        ) {
+                        case .confirmed, .awaitingStart, .failedClosed:
+                            break
+                        case .repurposedBehindRemote:
+                            await waitForBotTurn()
+                            isRemoteTurn = false
+                            await finishBotTurn()
+                            return
+                        case .clearedIdleProvisional:
+                            return
+                        }
+                    } else {
+                        applyConfirmedVoiceTurn(id: liveID)
+                    }
+                }
                 break sending
             } catch {
                 // Photos staged for a prompt Hermes didn't take would ride on the next message.
@@ -6406,10 +6993,89 @@ extension ConversationModel {
                     endDelivery()
                     switch arrival {
                     case .running:
-                        // Attached again: the turn running is this message's.
+                        // Attached again: `LostPrompt.wasTaken` uses a 15 s window (or missing
+                        // start time) for delivery recovery, which can match another device's
+                        // recent turn while our voice ask is queued. Classify against
+                        // `attachedInflightUser` and `attachedQueuedHead` (`VoiceHeldTurnCoordinator`):
+                        // confirm only on positive running-turn ownership, correlate onto a held
+                        // token (preserving Cancel/Steer across promotion and hang-up) when
+                        // `attachedQueuedHead` positively matches, or fail closed otherwise.
                         turnGate.take()
                         if live?.runID == nil, let runtime = runtimeSessionID { apply(.runStarted(runID: runtime)) }
+                        var repurposedBehindRemote = false
+                        if let liveID = live?.turn.id {
+                            let item = QueuedFollowUp(
+                                id: messageID,
+                                text: text,
+                                parts: turnParts?.hasStructure == true ? turnParts : nil,
+                                skills: turnSkills,
+                                images: images,
+                                files: files,
+                                voice: turnVoice
+                            )
+                            switch VoiceHeldTurnCoordinator.reconcileLostReceiptRunning(
+                                liveID: liveID,
+                                liveIsFinished: live?.isFinished ?? true,
+                                turnGeneration: executionFence.generation(for: liveID),
+                                snapshotGeneration: attachedExecutionGeneration,
+                                submittedPrompt: submittedPrompt,
+                                itemLine: item.line,
+                                itemText: item.text,
+                                item: item,
+                                isTextOnly: !item.hasAttachments && item.skills.isEmpty,
+                                after: turnBaseline?.newest ?? newestBeforeTurn,
+                                isDelegatedVoice: turnVoice?.aside != nil,
+                                inflightUser: attachedInflightUser,
+                                queuedHead: attachedQueuedHead,
+                                queuedPrompts: attachedQueuedPrompts,
+                                displayPrompts: attachedQueuedPrompts.map { $0.isEmpty ? String(localized: "Photo") : $0 },
+                                usesAuthorityPending: attachedUsesAuthorityPending,
+                                gatewayHeld: &gatewayHeld,
+                                expectedFromGateway: &expectedFromGateway,
+                                repurposedProvisionalTurns: &repurposedProvisionalTurns,
+                                unconfirmedCancelledTurnIDs: &unconfirmedCancelledTurnIDs,
+                                voiceTurnControl: &voiceTurnControl
+                            ) {
+                            case .confirmOwnedRunning(let actions):
+                                executeConfirmedVoiceActions(actions, turnID: liveID)
+                            case .repurposedQueuedBehindOther(_, _, let droppedRedirects, let addedCaptions, let keepQueueUncertain):
+                                dropDeferredRedirects(droppedRedirects)
+                                cancelOwnedRedirects(forTurnID: liveID, delegationID: nil)
+                                for captionText in addedCaptions { captionsByText[captionText] = .fromQueue }
+                                animateRows { pendingUser = nil }
+                                isRemoteTurn = true
+                                repurposedBehindRemote = true
+                                gatewayQueueUncertain = keepQueueUncertain
+                                Task { await readRemoteTurn() }
+                            case .repurposedPendingPromotion(_, _, let pendingPromotion, let droppedRedirects, let addedCaptions, let dropped):
+                                dropDeferredRedirects(droppedRedirects)
+                                cancelOwnedRedirects(forTurnID: liveID, delegationID: nil)
+                                for captionText in addedCaptions { captionsByText[captionText] = .fromQueue }
+                                if let dropped { giveBackDropped(dropped) }
+                                if let stale = pendingAttachPromotion {
+                                    pendingAttachPromotion = nil
+                                    giveBackDropped(stale.toDropped())
+                                }
+                                pendingAttachPromotion = pendingPromotion
+                                gatewayQueueUncertain = false
+                                animateRows { pendingUser = nil }
+                                isRemoteTurn = true
+                                repurposedBehindRemote = true
+                                // `applyCatchUp` already ran inside `arrival(of:)`: on full replay
+                                // `turnHasEnded == true` and `finishBotTurn()` -> `releaseNextTurn()`
+                                // will consume `pendingAttachPromotion` on the successor's generation;
+                                // on truncated replay (`!turnHasEnded`), the surviving `live` turn
+                                // still holds the predecessor's stale generation, so promote it
+                                // immediately via `executionFence.promoted(snapshotGeneration, ...)`.
+                                if !turnHasEnded {
+                                    applyPendingAttachPromotionIfLive()
+                                }
+                            case .failedClosed(_, let droppedRedirects):
+                                dropDeferredRedirects(droppedRedirects)
+                            }
+                        }
                         await waitForBotTurn()
+                        if repurposedBehindRemote { isRemoteTurn = false }
                         await finishBotTurn()
                         return
                     case .answered:
@@ -6468,6 +7134,7 @@ extension ConversationModel {
                         isBotTurnOpen = false
                         turnUsesGateway = false
                         runtimeSessionID = nil
+                        if let liveID = live?.turn.id { applyConfirmedVoiceTurn(id: liveID) }
                         await runTurn(text: text, images: images, files: files, entryID: pendingUser?.id ?? "")
                         return
                     }
@@ -6486,16 +7153,155 @@ extension ConversationModel {
         await finishBotTurn()
     }
 
+    private enum AuthorityCorrelationOutcome {
+        case confirmed
+        case awaitingStart
+        case repurposedBehindRemote
+        case clearedIdleProvisional
+        case failedClosed
+    }
+
+    /// Correlates a session-authority `.admitted` delegated voice submit (`status: "queued"` for
+    /// both idle and busy chats) against `session.resume` before releasing deferred voice Cancel
+    /// or Steer onto `liveID`.
+    @discardableResult
+    private func correlateAuthorityAdmission(
+        liveID: String,
+        submittedPrompt: String,
+        item: QueuedFollowUp,
+        resumeSessionID: String
+    ) async -> AuthorityCorrelationOutcome {
+        guard let roster = gatewayRoster, live?.turn.id == liveID else {
+            return .failedClosed
+        }
+        let profile = gatewayProfile
+        for attempt in 0..<2 {
+            var params: [String: JSONValue] = [
+                "session_id": .string(resumeSessionID),
+                "omit_messages": .bool(true),
+            ]
+            if let profile { params["profile"] = .string(profile) }
+            let snapshot = await quietly("session.resume", {
+                try await roster.request(timeout: .seconds(20)) { authority in
+                    var callParams = params
+                    if !self.isBotChat { callParams["source"] = .string(SessionWire.chatSource(sessionAuthority: authority)) }
+                    return SessionCall(method: "session.resume", params: callParams)
+                }
+            })
+            guard live?.turn.id == liveID else { return .failedClosed }
+            let displayPrompts = snapshot.map {
+                GatewayQueue.queuedPrompts(in: $0).map { $0.isEmpty ? String(localized: "Photo") : $0 }
+            }
+            let action = VoiceHeldTurnCoordinator.reconcileAuthorityAdmission(
+                liveID: liveID,
+                liveIsFinished: live?.isFinished ?? true,
+                turnGeneration: executionFence.generation(for: liveID),
+                submittedPrompt: submittedPrompt,
+                itemLine: item.line,
+                itemText: item.text,
+                item: item,
+                isTextOnly: !item.hasAttachments && item.skills.isEmpty,
+                after: turnBaseline?.newest ?? newestBeforeTurn,
+                snapshot: snapshot,
+                displayPrompts: displayPrompts,
+                gatewayHeld: &gatewayHeld,
+                expectedFromGateway: &expectedFromGateway,
+                repurposedProvisionalTurns: &repurposedProvisionalTurns,
+                unconfirmedCancelledTurnIDs: &unconfirmedCancelledTurnIDs,
+                voiceTurnControl: &voiceTurnControl
+            )
+            switch action {
+            case .confirmOwnedRunning(let actions, let snapshotGeneration):
+                pendingAuthorityVerification = nil
+                if let snapshotGeneration {
+                    executionFence.resumed(snapshotGeneration, turn: liveID)
+                }
+                executeConfirmedVoiceActions(actions, turnID: liveID)
+                return .confirmed
+
+            case .repurposedQueuedBehindOther(let running, _, _, let droppedRedirects, let addedCaptions, let dropped, let keepQueueUncertain):
+                pendingAuthorityVerification = nil
+                dropDeferredRedirects(droppedRedirects)
+                cancelOwnedRedirects(forTurnID: liveID, delegationID: nil)
+                for captionText in addedCaptions { captionsByText[captionText] = .fromQueue }
+                if let dropped { giveBackDropped(dropped) }
+                gatewayQueueUncertain = keepQueueUncertain
+                if running {
+                    animateRows { pendingUser = nil }
+                    isRemoteTurn = true
+                    if !keepQueueUncertain, let snapshot, let inflight = InflightTurn(snapshot: snapshot) { adopt(inflight) }
+                    return .repurposedBehindRemote
+                }
+                isBotTurnOpen = false
+                isRemoteTurn = false
+                turnGate = TurnSettleGate()
+                animateRows {
+                    pendingUser = nil
+                    live = nil
+                }
+                return .clearedIdleProvisional
+
+            case .repurposedPendingPromotion(_, _, let pendingPromotion, let droppedRedirects, let addedCaptions, let dropped):
+                pendingAuthorityVerification = nil
+                dropDeferredRedirects(droppedRedirects)
+                cancelOwnedRedirects(forTurnID: liveID, delegationID: nil)
+                for captionText in addedCaptions { captionsByText[captionText] = .fromQueue }
+                if let dropped { giveBackDropped(dropped) }
+                if let stale = pendingAttachPromotion {
+                    pendingAttachPromotion = nil
+                    giveBackDropped(stale.toDropped())
+                }
+                pendingAttachPromotion = pendingPromotion
+                gatewayQueueUncertain = false
+                animateRows { pendingUser = nil }
+                isRemoteTurn = true
+                return .repurposedBehindRemote
+
+            case .awaitStartVerification:
+                if attempt == 0, executionFence.generation(for: liveID) != nil || live?.isFinished == true {
+                    continue
+                }
+                pendingAuthorityVerification = (liveID, submittedPrompt, item, resumeSessionID)
+                return .awaitingStart
+
+            case .failedClosed(_, let droppedRedirects):
+                pendingAuthorityVerification = nil
+                dropDeferredRedirects(droppedRedirects)
+                return .failedClosed
+            }
+        }
+        return .awaitingStart
+    }
+
     /// Hermes didn't start a turn for the message (`SubmitAnswer`, `docs/chat.md` §4c). It holds it
     /// behind a turn running in this chat, or in the gateway's own queue, and sends it as a turn of
     /// its own later; or it put it into the running turn. The turn on screen, if there is one, is
     /// Hermes's, never this message's: it carries on as a turn this device didn't start.
     private func hermesTook(_ outcome: SubmitAnswer, item: QueuedFollowUp) {
         ConnectionLog.logger.notice("chat: Hermes didn't start a turn for a message (\(String(describing: outcome), privacy: .public))")
+        pendingAuthorityVerification = nil
+        let provisionalLiveID = live?.turn.id
+        let isDelegatedVoice = item.voice?.aside != nil
+        let repurposed: LiveDelegationBridge.RepurposedProvisionalTurn? = isDelegatedVoice
+            ? LiveDelegationBridge.RepurposedProvisionalTurn.from(outcome: outcome, text: item.text, heldToken: UUID())
+            : nil
+        if let provisionalLiveID {
+            let result = voiceTurnControl.repurposeProvisional(
+                turnID: provisionalLiveID,
+                heldToken: repurposed?.heldToken
+            )
+            dropDeferredRedirects(result.droppedRedirects)
+            // Cancel any already-in-flight socket redirects bound to the provisional turn (any
+            // deferred steers carried onto `repurposed.heldToken` stay pending until promotion).
+            cancelOwnedRedirects(forTurnID: provisionalLiveID, delegationID: nil)
+        }
         animateRows {
             pendingUser = nil
             // In the tray until its turn starts; Hermes sends it after the one running.
-            if outcome.isQueued { holdOnGateway(item.line, item: item) }
+            if outcome.isQueued { holdOnGateway(item.line, item: item, voiceRedirectToken: repurposed?.heldToken) }
+        }
+        if let provisionalLiveID, let repurposed {
+            repurposedProvisionalTurns[provisionalLiveID] = repurposed
         }
         if outcome == .steered || outcome == .redirected {
             addSteer(item.text, wasRedirect: outcome == .redirected)
@@ -6680,6 +7486,8 @@ extension ConversationModel {
                 if live?.isFinished != false {
                     quietTurnWatch?.cancel()
                     quietTurnWatch = nil
+                    pendingAuthorityVerification = nil
+                    dropDeferredRedirects(voiceTurnControl.clearLiveTurn())
                 }
             }
         }
@@ -7019,18 +7827,24 @@ extension ConversationModel {
     /// handed over: they start that turn, in order, as if they came now. A carried-over steer or a
     /// message the gateway held shows as its message (`takeExpectedFromGateway`), never as missed.
     private func releaseNextTurn() {
-        guard nextTurn.isHolding, live == nil, !isFinishing else { return }
-        let held = nextTurn.release()
-        LoadTrace.mark(stableKey ?? "?", "next turn: \(held.count) events held while the last one finished")
-        for item in held {
-            switch item {
-            case .event(let event):
-                // A turn after that one, all inside the finish: it waits for that one's end in turn.
-                if nextTurn.holds(item, startsTurn: Self.turnEvents.contains(event.type), turnEnded: turnHasEnded) { continue }
-                applyTurnEvent(event)
-            case .approval(let approval):
-                receive(approval)
+        guard live == nil, !isFinishing else { return }
+        if nextTurn.isHolding {
+            let held = nextTurn.release()
+            LoadTrace.mark(stableKey ?? "?", "next turn: \(held.count) events held while the last one finished")
+            for item in held {
+                switch item {
+                case .event(let event):
+                    // A turn after that one, all inside the finish: it waits for that one's end in turn.
+                    if nextTurn.holds(item, startsTurn: Self.turnEvents.contains(event.type), turnEnded: turnHasEnded) { continue }
+                    applyTurnEvent(event)
+                case .approval(let approval):
+                    receive(approval)
+                }
             }
+        }
+        if live == nil, let pending = pendingAttachPromotion {
+            beginRemoteTurn(promoteExpected: true, executionGeneration: pending.executionGeneration)
+            Task { await readRemoteTurn() }
         }
     }
 
@@ -7040,7 +7854,7 @@ extension ConversationModel {
         for case .modelSwitch(.fallback(let route)) in decoded.map(\.event) { modelFollow.fellBack(to: route.fallback) }
         if live == nil {
             guard Self.turnEvents.contains(event.type), !isFinishing else { return }
-            beginRemoteTurn()
+            beginRemoteTurn(promoteExpected: !gatewayQueueUncertain, executionGeneration: event.executionGeneration)
             Task { await readRemoteTurn() }
         }
         if connectionNote != nil { connectionNote = nil }
@@ -7048,6 +7862,19 @@ extension ConversationModel {
             executionFence.event(event.executionGeneration, turn: live?.turn.id)
             turnGate.take()
             endDelivery()
+        }
+        if Self.turnEvents.contains(event.type),
+           let pending = pendingAuthorityVerification,
+           pending.turnID == live?.turn.id {
+            pendingAuthorityVerification = nil
+            Task { [weak self] in
+                await self?.correlateAuthorityAdmission(
+                    liveID: pending.turnID,
+                    submittedPrompt: pending.submittedPrompt,
+                    item: pending.item,
+                    resumeSessionID: pending.resumeSessionID
+                )
+            }
         }
         for item in decoded {
             switch item.event {
@@ -7091,7 +7918,10 @@ extension ConversationModel {
             releaseNextTurn()
             return
         }
-        if live == nil { beginRemoteTurn() }
+        if live == nil {
+            beginRemoteTurn(promoteExpected: !gatewayQueueUncertain)
+            Task { await readRemoteTurn() }
+        }
         // Parallel tool calls ask at once: keep the others waiting behind the card.
         if let current = pendingApproval, current.id != approval.id {
             if !waitingApprovals.contains(where: { $0.id == approval.id }) { waitingApprovals.append(approval) }
@@ -7714,7 +8544,12 @@ extension ConversationModel {
     ///   one writer per chat), so it carries on from them as one turn instead of settling them as
     ///   done and starting a second one below (`LiveTurn.joining`). Off when the attach says the
     ///   turn running answers another message than the one stored last.
-    private func beginRemoteTurn(startedAt: Date? = nil, continuingStored: Bool = true) {
+    private func beginRemoteTurn(
+        startedAt: Date? = nil,
+        continuingStored: Bool = true,
+        promoteExpected: Bool = true,
+        executionGeneration: Int? = nil
+    ) {
         // A turn running on the gateway answers "how did it end?" (and "did Hermes get it?").
         unconfirmed = nil
         if turnError?.canRetry == false { turnError = nil }
@@ -7722,14 +8557,26 @@ extension ConversationModel {
         midTurnWatch = nil
         if !continuingStored { settleStoredTurn() }
         reopenHeldTurn()
+        let canConsumePending = VoiceHeldTurnCoordinator.canConsumePendingAttachPromotion(
+            pendingAttachPromotion,
+            for: executionGeneration
+        )
+        let effectiveGeneration = executionGeneration ?? (canConsumePending ? pendingAttachPromotion?.executionGeneration : nil)
+        var promotedTokensForLive: [UUID] = []
         animateRows {
             let joined = LiveTurn.joining(items, sessionID: sessionID, startedAt: startedAt)
             if joined.rest.count != items.count { items = joined.rest }
             live = joined.live
             redirectedParts = []
-            takeExpectedFromGateway()
+            promotedTokensForLive = takeExpectedFromGateway(
+                promoteExpected: promoteExpected && (pendingAttachPromotion == nil || canConsumePending),
+                consumePendingAttach: canConsumePending
+            )
         }
         if let live { turnBaseline = (live.turn.id, newestBeforeTurn, Set(items.map(\.id))) }
+        if let effectiveGeneration {
+            executionFence.resumed(effectiveGeneration, turn: live?.turn.id)
+        }
         isRemoteTurn = true
         // Its events come over the socket, so a steer goes there too.
         turnUsesGateway = true
@@ -7738,10 +8585,53 @@ extension ConversationModel {
         if isBotTurnOpen { botTurnGeneration &+= 1 }
         isBotTurnOpen = true
         turnGate.take()
+        applyRemoteVoiceControl(liveID: live?.turn.id, promotedTokensForLive: promotedTokensForLive)
         // Its events come only over the socket, which can go quiet without closing (`QuietTurn`).
         heardAt = .now
         heldAtSend = nil
         watchQuietTurn()
+    }
+
+    private func applyRemoteVoiceControl(liveID: String?, promotedTokensForLive: [UUID]) {
+        let remoteControl = voiceTurnControl.beginRemoteTurn(
+            liveID: liveID,
+            promotedVoiceTurnIDs: Set(promotedHeldTurns.values),
+            promotedTokensForLive: promotedTokensForLive
+        )
+        dropDeferredRedirects(remoteControl.droppedRedirects)
+        if remoteControl.shouldStopImmediately {
+            stop(voiceOnlyRedirects: true)
+        } else {
+            for deferred in remoteControl.redirectsToDispatch {
+                guard !cancelledRedirectTokens.contains(deferred.token) else {
+                    redirectResolutions[deferred.token] = .dropped
+                    continue
+                }
+                redirect(deferred.text, aside: deferred.aside, delegationID: deferred.delegationID,
+                         isDelegatedVoice: true, redirectToken: deferred.token)
+            }
+        }
+    }
+
+    /// Binds a proven live-attach promotion directly onto the surviving `live` turn when catch-up
+    /// replay did not settle the finished predecessor into a new `beginRemoteTurn()` (e.g. a
+    /// runtime change or truncated replay), and immediately executes its pending Stop or Steer.
+    private func applyPendingAttachPromotionIfLive() {
+        guard let live, !turnHasEnded, let pending = pendingAttachPromotion else { return }
+        pendingAttachPromotion = nil
+        let result = VoiceHeldTurnCoordinator.consumePendingAttachPromotion(
+            pending,
+            into: live.turn.id,
+            promotedHeldTurns: &promotedHeldTurns,
+            withdrawnHeldTokens: &withdrawnHeldTokens
+        )
+        applyPromotedExpectedUI(result)
+        if let generation = pending.executionGeneration {
+            executionFence.promoted(generation, turn: live.turn.id)
+        }
+        turnUsesGateway = true
+        turnGate.take()
+        applyRemoteVoiceControl(liveID: live.turn.id, promotedTokensForLive: result.promotedTokens)
     }
 
     /// A turn started elsewhere while this chat was open: another device, a routine, another Bot.
@@ -7755,10 +8645,94 @@ extension ConversationModel {
                   try await roster.request(timeout: .seconds(20)) {
                       SessionWire.readLiveTurn(sessionID: runtime, profile: profile, sessionAuthority: $0)
                   }
-              }),
-              live?.turn.id == turnID, let inflight = InflightTurn(snapshot: snapshot)
+              })
         else { return }
-        adopt(inflight)
+        if snapshot["running"]?.boolValue == false,
+           live?.turn.id == turnID,
+           live?.isFinished == false,
+           !isFinishing,
+           !turnHasEnded,
+           let stale = pendingAttachPromotion {
+            pendingAttachPromotion = nil
+            giveBackDropped(stale.toDropped())
+        }
+        guard VoiceHeldTurnCoordinator.shouldApplyRemoteTurnRead(
+                  requestedTurnID: turnID,
+                  currentLiveTurnID: live?.turn.id,
+                  liveIsFinished: live?.isFinished ?? true,
+                  isFinishing: isFinishing,
+                  turnHasEnded: turnHasEnded,
+                  snapshotRunning: snapshot["running"]?.boolValue,
+                  snapshotGeneration: snapshot["execution_generation"]?.truncatedIntValue,
+                  turnGeneration: executionFence.generation(for: turnID)
+              )
+        else { return }
+        let inflight = InflightTurn(snapshot: snapshot)
+        let runningPrompt = GatewayQueue.runningPrompt(in: snapshot)
+        let rawQueuedPrompts = GatewayQueue.queuedPrompts(in: snapshot)
+        var promotedPendingAttach = false
+        if pendingAttachPromotion != nil {
+            switch VoiceHeldTurnCoordinator.reconcilePendingAttachPromotionOnRead(
+                pending: &pendingAttachPromotion,
+                liveTurnID: turnID,
+                inflightUser: runningPrompt,
+                rawQueuedPrompts: rawQueuedPrompts,
+                snapshotGeneration: snapshot["execution_generation"]?.truncatedIntValue,
+                promotedHeldTurns: &promotedHeldTurns,
+                withdrawnHeldTokens: &withdrawnHeldTokens
+            ) {
+            case .promoted(let result):
+                promotedPendingAttach = true
+                applyPromotedExpectedUI(result)
+                if let generation = snapshot["execution_generation"]?.truncatedIntValue {
+                    executionFence.resumed(generation, turn: turnID)
+                }
+                applyRemoteVoiceControl(liveID: turnID, promotedTokensForLive: result.promotedTokens)
+            case .dropped(let dropped):
+                giveBackDropped(dropped)
+            case .preserved:
+                break
+            }
+        }
+        if !promotedPendingAttach, gatewayQueueUncertain {
+            let hasQueueInfo = GatewayQueue.hasQueueInfo(in: snapshot)
+            let usesAuthorityPending = GatewayQueue.usesAuthorityPending(in: snapshot)
+            let displayPrompts = rawQueuedPrompts.map { $0.isEmpty ? String(localized: "Photo") : $0 }
+            switch VoiceHeldTurnCoordinator.reconcileRemoteTurnRead(
+                liveTurnID: turnID,
+                inflightUser: runningPrompt,
+                rawQueuedHead: rawQueuedPrompts.first,
+                displayHead: displayPrompts.first,
+                rawQueuedPrompts: rawQueuedPrompts,
+                displayPrompts: displayPrompts,
+                usesAuthorityPending: usesAuthorityPending,
+                hasQueueInfo: hasQueueInfo,
+                gatewayHeld: &gatewayHeld,
+                expectedFromGateway: &expectedFromGateway,
+                promotedHeldTurns: &promotedHeldTurns,
+                withdrawnHeldTokens: &withdrawnHeldTokens
+            ) {
+            case .promoted(let result, let keepQueueUncertain, let skippedDropped):
+                gatewayQueueUncertain = keepQueueUncertain
+                if let skippedDropped { giveBackDropped(skippedDropped) }
+                applyPromotedExpectedUI(result)
+                if let generation = snapshot["execution_generation"]?.truncatedIntValue {
+                    executionFence.resumed(generation, turn: turnID)
+                }
+                applyRemoteVoiceControl(liveID: turnID, promotedTokensForLive: result.promotedTokens)
+            case .reconciled(let attached):
+                gatewayQueueUncertain = false
+                for captionText in attached.addedCaptionTexts {
+                    captionsByText[captionText] = .fromQueue
+                }
+                if let dropped = attached.dropped {
+                    giveBackDropped(dropped)
+                }
+            case .preservedUncertain:
+                break
+            }
+        }
+        if let inflight { adopt(inflight) }
     }
 
     /// What the live session says of a turn this device didn't start: the message it answers (until
@@ -7989,7 +8963,7 @@ extension ConversationModel {
     }
     #endif
 
-    private func stopBotTurn() {
+    private func stopBotTurn(voiceScoped: Bool = false) {
         guard let roster = gatewayRoster, let runtime = runtimeSessionID, turnGate.sent else {
             turnTask?.cancel()
             return
@@ -8003,7 +8977,25 @@ extension ConversationModel {
         Task {
             let outcome: BotStopOutcome
             do {
-                outcome = try await roster.interruptPrompt(sessionID: runtime, profile: gatewayProfile) {
+                outcome = try await roster.interruptPrompt(
+                    sessionID: runtime,
+                    profile: gatewayProfile,
+                    validateBeforeSend: { [weak self] in
+                        guard let self else { return false }
+                        guard voiceScoped else { return true }
+                        return LiveInterruptDispatcher.canDispatchVoiceStop(
+                            turnID: turnID,
+                            currentLiveTurnID: self.live?.turn.id,
+                            currentLiveIsFinished: self.live?.isFinished ?? true,
+                            turnHasEnded: self.turnHasEnded,
+                            expectedRuntime: runtime,
+                            currentRuntime: self.runtimeSessionID,
+                            isRemoteTurn: self.isRemoteTurn,
+                            promotedVoiceTurnIDs: Set(self.promotedHeldTurns.values),
+                            voiceTurnControl: self.voiceTurnControl
+                        )
+                    }
+                ) {
                     guard let turnID else { return nil }
                     return try await stopGeneration(for: turnID, runtime: runtime)
                 }
@@ -8117,7 +9109,11 @@ extension ConversationModel {
                 // The chat couldn't be read: they come back held, for the person to decide.
                 cleared = self.gatewayHeld.purged()
             }
-            self.expectedFromGateway.removeAll { $0.caption == .fromQueue }
+            self.expectedFromGateway.removeAll { $0.kind == .fromQueue }
+            let clearedTokens = cleared.compactMap(\.voiceRedirectToken)
+            if !clearedTokens.isEmpty {
+                self.markHeldTokensWithdrawn(clearedTokens)
+            }
             guard !cleared.isEmpty else { return }
             ConnectionLog.logger.notice("chat: Stop cleared \(cleared.count) message(s) from the gateway's queue; back in Up Next")
             self.animateRows {
@@ -8141,10 +9137,32 @@ extension ConversationModel {
         droppedGiveBack = Task { [weak self] in
             await earlier?.value
             guard let self, !Task.isCancelled else { return }
-            var stored: [SessionMessage]?
-            if let id = self.sessionID { stored = try? await self.fetchLatest(id).messages }
+            var fetchedPage: SessionTranscript?
+            if let id = self.sessionID { fetchedPage = try? await self.fetchLatest(id) }
             guard !Task.isCancelled else { return }
-            let given = dropped.givenBack(stored: stored)
+            let reconciled = dropped.reconcile(stored: fetchedPage?.messages)
+            if !reconciled.promotedStoredTurns.isEmpty {
+                if let page = fetchedPage, let id = self.sessionID, !self.isWorking, !self.isFinishing {
+                    let missingTurn = reconciled.promotedStoredTurns.values.contains { turnID in
+                        !self.items.contains { if case .assistant(let turn) = $0 { turn.id == turnID } else { false } }
+                    }
+                    if missingTurn {
+                        let transcript = try? await self.latest(page, overKept: nil, id: id)
+                        if let transcript, !Task.isCancelled, !self.isWorking, !self.isFinishing {
+                            await self.applyLoaded(transcript)
+                        }
+                    }
+                }
+                for (token, turnID) in reconciled.promotedStoredTurns {
+                    self.promotedHeldTurns[token] = turnID
+                    self.withdrawnHeldTokens.remove(token)
+                    self.dropDeferredRedirects(self.voiceTurnControl.withdrawHeldToken(token))
+                }
+            }
+            if !reconciled.withdrawnTokens.isEmpty {
+                self.markHeldTokensWithdrawn(reconciled.withdrawnTokens)
+            }
+            let given = reconciled.givenBack
             guard !given.isEmpty else { return }
             ConnectionLog.logger.notice("chat: the gateway dropped \(given.count) held message(s); back in Up Next")
             self.animateRows {
@@ -8322,6 +9340,7 @@ extension ConversationModel {
         // turn's events say how it ends (`stopBotTurn`).
         reconnectGeneration &+= 1
         isStopping = false
+        if !gatewayHeld.isEmpty { gatewayQueueUncertain = true }
         // A send still on its way attaches the chat itself once the Bots are back (`runGatewayTurn`).
         guard !confirmingSend, delivery == nil else { return }
         switch loadState {
@@ -8369,6 +9388,9 @@ extension ConversationModel {
                 return
             }
             applyCatchUp(replay, held: held)
+            if running == true, !turnHasEnded, pendingAttachPromotion != nil {
+                applyPendingAttachPromotionIfLive()
+            }
             if running == nil, isWorking {
                 // Half a minute of refusals: the turn's outcome is on the gateway. Sending the
                 // message again could run it twice, so the card offers a reload, not a retry, and
@@ -8472,6 +9494,9 @@ extension ConversationModel {
         let at: Date
         /// The newest stored message the chat knew when it was sent.
         let knownNewestID: Int?
+        /// The exact prompt string submitted over `prompt.submit`, used to match positive queued or
+        /// running evidence in `session.resume` independently of `LostPrompt`'s 15 s clock window.
+        let prompt: String
     }
 
     enum Arrival {
@@ -8520,12 +9545,18 @@ extension ConversationModel {
             }
             // One attach per look: the looks themselves are the retries.
             if let attached = await attachGatewayChat() { running = attached }
+            let positiveRunningMatch = VoiceHeldTurnCoordinator.hasPositiveRecoveredRunningMatch(
+                running: running,
+                submittedPrompt: sent.prompt,
+                inflightUser: attachedInflightUser,
+                queuedPrompts: attachedQueuedPrompts
+            )
             var messages: [SessionMessage]?
-            if !key.wasTaken(running: running == true, turnStartedAt: attachedTurnStartedAt), let stored = sessionID {
+            if !positiveRunningMatch, !key.wasTaken(running: running == true, turnStartedAt: attachedTurnStartedAt), let stored = sessionID {
                 messages = (try? await fetchLatest(stored))?.messages
             }
             finding = key.finding(running: running == true, turnStartedAt: attachedTurnStartedAt, messages: messages)
-            guard finding == .nothingYet, Date.now < deadline, !Task.isCancelled else { break }
+            guard !positiveRunningMatch, finding == .nothingYet, Date.now < deadline, !Task.isCancelled else { break }
             try? await Task.sleep(for: .seconds(3))
         }
         var replay: EventReplay?
@@ -8538,10 +9569,17 @@ extension ConversationModel {
         applyCatchUp(replay, held: held)
         // Not attached on this socket: the next reload attaches (`botChatReconnected` stood aside).
         if running == nil { runtimeSessionID = nil }
-        switch finding {
-        case .taken: return .running
-        case .stored: return running == false ? .answered : .unfollowed
-        case .nothingYet: return .unknown
+        switch VoiceHeldTurnCoordinator.resolveLostReceiptArrival(
+            finding: finding,
+            running: running,
+            submittedPrompt: sent.prompt,
+            inflightUser: attachedInflightUser,
+            queuedPrompts: attachedQueuedPrompts
+        ) {
+        case .running: return .running
+        case .answered: return .answered
+        case .unfollowed: return .unfollowed
+        case .unknown: return .unknown
         }
     }
 

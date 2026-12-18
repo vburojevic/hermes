@@ -305,7 +305,7 @@ struct VoiceSetupRulesTests {
                                keysSet: ["ELEVENLABS_API_KEY", "OPENAI_API_KEY"], realtimeAvailable: true)
         let ready = VoiceSetupRules.statuses(drawn, device: "iPhone")
         #expect(ready.map(\.title) == ["Talk", "Listen", "Voice messages"])
-        #expect(ready.map(\.detail) == ["Realtime · Marin", "ElevenLabs · Adam", "On this iPhone, with OpenAI on the gateway as a backup"])
+        #expect(ready.map(\.detail) == ["Realtime · Cedar", "ElevenLabs · Adam", "On this iPhone, with OpenAI on the gateway as a backup"])
 
         // voiceRealtimeUnavailable: Hermes Voice answers in the gateway's voice; the fix is Realtime's key.
         var noRealtime = drawn

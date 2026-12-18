@@ -702,6 +702,20 @@ public struct ApprovalRequest: Decodable, Sendable, Hashable, Identifiable {
 
     public var id: String { requestID ?? gatewayRequestID ?? (command ?? "") + (description ?? "") }
 
+    /// Non-empty wire identifier (`request_id`/`prompt_id` on `/v1/runs`, or JSON-RPC
+    /// `gatewayRequestID` on Bot Mode), or `nil` when neither raw transport ID is present.
+    /// Voice approval gating requires a non-empty `transportRequestID` so spoken answers target one
+    /// exact pending request and identical commands never collide (`docs/voice.md` §4.1a).
+    public var transportRequestID: String? {
+        if let raw = requestID?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return raw
+        }
+        if let raw = gatewayRequestID?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return raw
+        }
+        return nil
+    }
+
     enum CodingKeys: String, CodingKey {
         case command, description, choices
         case requestID = "request_id"

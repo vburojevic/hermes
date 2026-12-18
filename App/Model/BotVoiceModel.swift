@@ -43,13 +43,33 @@ final class BotVoiceModel {
         Provider(id: "piper", title: "Piper", voiceKey: nil, voices: []),
     ]
 
-    /// Realtime's voices, hard-coded on the gateway too (`tools/voice_live.py`).
+    /// GPT-Live's voices on an API key or Nous credits, Cedar first (official default).
     static let realtimeVoices: [Voice] = [
-        Voice(id: "marin", name: "Marin", detail: String(localized: "Warm and unhurried")),
         Voice(id: "cedar", name: "Cedar", detail: String(localized: "Low and steady")),
+        Voice(id: "marin", name: "Marin", detail: String(localized: "Warm and unhurried")),
         Voice(id: "quartz", name: "Quartz", detail: String(localized: "Clear and bright")),
     ] + ["ripple", "vesper", "willow", "stone", "gleam", "meridian", "bossa", "tempo", "beacon", "delta", "cinder"]
         .map { Voice(id: $0, name: $0.capitalized) }
+
+    /// GPT-Live's voices on a ChatGPT sign-in (`gpt-live-1.1-codex`).
+    static let chatGPTVoices: [Voice] = VoiceLiveEngine.chatGPTVoices.map {
+        Voice(id: $0, name: $0.capitalized)
+    }
+
+    func liveVoices(for engine: VoiceLiveEngine, usesChatGPT: Bool) -> [Voice] {
+        switch engine {
+        case .gptLive:
+            return usesChatGPT ? Self.chatGPTVoices : Self.realtimeVoices
+        case .grokLive:
+            return VoiceLiveEngine.grokLive.voices.map { Voice(id: $0, name: $0.capitalized) }
+        case .geminiLive:
+            return VoiceLiveEngine.geminiLive.voices.map { Voice(id: $0, name: $0) }
+        case .elevenLabsLive:
+            return elevenLabsVoices.isEmpty
+                ? VoiceLiveEngine.elevenLabsLive.voices.map { Voice(id: $0, name: $0.capitalized) }
+                : elevenLabsVoices
+        }
+    }
 
     let profile: String?
     let title: String
@@ -57,7 +77,7 @@ final class BotVoiceModel {
 
     private(set) var isLoading = true
     private(set) var failure: String?
-    private(set) var realtimeVoice = "marin"
+    private(set) var realtimeVoice = VoiceLiveEngine.gptLive.defaultVoice
     private(set) var providerID = "edge"
     /// The provider's voice: a name, or ElevenLabs' id.
     private(set) var voice: String?
@@ -105,7 +125,7 @@ final class BotVoiceModel {
         defer { isLoading = false }
         do {
             let config = try await backend.config(profile: profile)
-            realtimeVoice = config["voice"]?["gpt_live"]?["voice"]?.stringValue ?? "marin"
+            realtimeVoice = config["voice"]?["gpt_live"]?["voice"]?.stringValue ?? VoiceLiveEngine.gptLive.defaultVoice
             let tts = config["tts"]
             providerID = tts?["provider"]?.stringValue?.lowercased() ?? "edge"
             if let key = provider.voiceKey { voice = tts?[providerID]?[key]?.stringValue }
@@ -120,6 +140,11 @@ final class BotVoiceModel {
             canPreview = direct != nil
         }
         if providerID == "elevenlabs" { await loadElevenLabs() }
+    }
+
+    func loadElevenLabsIfNeeded() async {
+        guard elevenLabsVoices.isEmpty else { return }
+        await loadElevenLabs()
     }
 
     private func loadElevenLabs() async {

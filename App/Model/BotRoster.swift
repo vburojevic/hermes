@@ -1903,13 +1903,27 @@ final class BotRoster {
     /// Stops a Bot Chat's running turn and says how Hermes took it (`BotStopOutcome`). `generation`
     /// names the turn's execution, asked only of the session authority; it throws
     /// `CancellationError` when the turn ended before it was named, and so does this.
-    func interruptPrompt(sessionID: String, profile: String?, generation: () async throws -> Int?) async throws -> BotStopOutcome {
+    /// `validateBeforeSend` is rechecked before/after socket acquisition (on both authority and
+    /// legacy sockets), after `generation`, and immediately before writing so a deferred voice
+    /// Cancel whose turn already ended never interrupts a subsequent turn.
+    func interruptPrompt(sessionID: String, profile: String?,
+                         validateBeforeSend: () -> Bool = { true },
+                         generation: () async throws -> Int?) async throws -> BotStopOutcome {
         var authority = false
         do {
-            let socket = try await liveSocket()
-            authority = await socket.sessionAuthority
-            let target = authority ? try await generation() : nil
-            authority = try await socket.interrupt(sessionID: sessionID, profile: profile, generation: target)
+            authority = try await LiveInterruptDispatcher.dispatch(
+                acquireSocket: { try await self.liveSocket() },
+                sessionAuthority: { socket in
+                    let isAuthority = await socket.sessionAuthority
+                    authority = isAuthority
+                    return isAuthority
+                },
+                generation: generation,
+                validateBeforeSend: validateBeforeSend,
+                send: { socket, target in
+                    try await socket.interrupt(sessionID: sessionID, profile: profile, generation: target)
+                }
+            )
             return BotStopOutcome(authority: authority, error: nil)
         } catch is CancellationError {
             throw CancellationError()
@@ -1923,14 +1937,27 @@ final class BotRoster {
     /// Steers or redirects a Bot Chat's running turn (`method`: `session.steer` or
     /// `session.redirect`, `SessionWire.correction`). `generation` names the turn's execution,
     /// asked only of the session authority; it throws when the turn can't be named, and so does this.
+    /// `validateBeforeSend` is rechecked before/after socket acquisition, after `generation`, and
+    /// immediately before writing so a cancelled or superseded redirect never emits a stale frame.
     func correct(_ method: String, sessionID: String, profile: String?, text: String,
+                 aside: VoiceAside? = nil,
+                 validateBeforeSend: () -> Bool = { true },
                  generation: () async throws -> Int?) async throws -> JSONValue {
-        let socket = try await liveSocket()
-        let authority = await socket.sessionAuthority
-        let params = try SessionWire.correction(sessionID: sessionID, text: text, profile: profile,
-                                                generation: authority ? try await generation() : nil,
-                                                sessionAuthority: authority)
-        return try await socket.request(method, params)
+        try await LiveRedirectDispatcher.dispatch(
+            acquireSocket: { try await self.liveSocket() },
+            sessionAuthority: { await $0.sessionAuthority },
+            generation: generation,
+            validateBeforeSend: validateBeforeSend,
+            buildParams: { gen, authority in
+                var params = try SessionWire.correction(sessionID: sessionID, text: text, profile: profile,
+                                                        generation: gen, sessionAuthority: authority)
+                if let aside { params = VoiceTurn.correctionParams(params, aside: aside) }
+                return params
+            },
+            send: { socket, params in
+                try await socket.request(method, params)
+            }
+        )
     }
 
     /// Changes to a stored chat (branch, rewind, move, compact) when the socket's gateway has the
@@ -1983,7 +2010,7 @@ final class BotRoster {
     }
 
     /// A new worktree on a new branch, for a chat that keeps its edits off the main checkout.
-    func startProviderSignIn(provider: String, profile: String?) async throws -> (sessionID: String, url: URL, userCode: String, interval: Int) {
+    func startProviderSignIn(provider: String, profile: String?) async throws -> (sessionID: String, url: URL, userCode: String, interval: Int, expiresIn: Int?) {
         try await client.startProviderSignIn(provider: provider, profile: profile)
     }
 

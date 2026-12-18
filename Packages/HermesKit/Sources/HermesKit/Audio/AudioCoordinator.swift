@@ -161,7 +161,7 @@ public actor AudioCoordinator {
                 return
             }
             // A call carries on after a phone call; Listen and playback only when the system says so.
-            if shouldResume || active.role == .talk {
+            if shouldResume || active.role.isCall {
                 active.send(.resumed)
             }
         case .routeChanged(let change):
@@ -282,7 +282,7 @@ extension AudioRole {
     /// Who holds the audio, as the start of a sentence: "A call is using the microphone."
     public var holderName: String {
         switch self {
-        case .talk: String(localized: "A call")
+        case .talk, .liveSocket: String(localized: "A call")
         case .recording: String(localized: "A voice message recording")
         case .dictation: String(localized: "Dictation")
         case .wake: String(localized: "“Hey Hermes”")
@@ -294,7 +294,7 @@ extension AudioRole {
     /// Who holds the audio, inside a sentence: "Paused while a call uses the microphone."
     public var holderPhrase: String {
         switch self {
-        case .talk: String(localized: "a call")
+        case .talk, .liveSocket: String(localized: "a call")
         case .recording: String(localized: "a voice message recording")
         case .dictation: String(localized: "dictation")
         case .wake: String(localized: "“Hey Hermes”")

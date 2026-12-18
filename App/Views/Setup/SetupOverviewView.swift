@@ -195,6 +195,8 @@ struct SetupOverviewView: View {
         #endif
         case SetupCenter.widgetsID:
             AppPluginSetupPage(workspace: workspace, plugin: .widgets)
+        case VoiceSetupRules.id("talk", profile: nil):
+            LiveVoiceSetupPage(workspace: workspace)
         case let id where id.hasPrefix(VoiceSetupRules.prefix):
             VoiceSettingsView(workspace: workspace)
         default:
@@ -225,7 +227,7 @@ struct SetupOverviewView: View {
         case GatewaySetup.ID.skills: "power"
         case SetupCenter.notificationsID: "bell.badge"
         case SetupCenter.widgetsID: "square.grid.2x2"
-        case VoiceSetupRules.id("talk", profile: nil): "waveform"
+        case VoiceSetupRules.id("talk", profile: nil): "waveform.circle.fill"
         case VoiceSetupRules.id("listen", profile: nil): "speaker.wave.2"
         case VoiceSetupRules.id("messages", profile: nil): "waveform.and.mic"
         case VoiceSetupRules.id("transcription", profile: nil): "captions.bubble"
@@ -392,6 +394,323 @@ struct SetupFixes {
             default: return nil
             }
         }
+    }
+}
+
+/// Settings → Setup → Talk (`setupLiveVoicePage`, `ipadSetupLiveVoice`, `macSetupLiveVoice`;
+/// `docs/setup.md` §4.16): summary, Open Voice & Audio, Check Again, Learn More, then prerequisite
+/// checks (Bot Mode, Hermes version, Live voice mode, each live engine in Auto order, Microphone).
+private struct LiveVoiceSetupPage: View {
+    let workspace: BotWorkspace
+    @State private var keyEntry: VoiceKeyEntry?
+    @State private var editing: BotConfiguration?
+    @State private var device = DeviceSetup.shared
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var voiceSetup: VoiceSetup { workspace.voiceSetup }
+    private var live: VoiceLiveStatus? { voiceSetup.liveStatus(for: nil) }
+    private var config: LiveVoiceConfig { voiceSetup.liveConfig(for: nil) }
+    private var talkStatus: SetupStatus? { voiceSetup.status("talk", profile: nil) }
+
+    var body: some View {
+        Form {
+            summarySection
+            prerequisitesSection
+            enginesSection
+            microphoneSection
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Talk")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .voiceSetup(voiceSetup, profile: nil, keyEntry: $keyEntry, showsSignIn: true)
+        .sheet(item: $editing) { bot in
+            NavigationStack {
+                BotEditorView(mode: .edit(bot)) { editing = nil }
+            }
+            #if os(macOS)
+            .frame(width: 520).frame(minHeight: 420, idealHeight: 540)
+            #endif
+        }
+        .task(id: workspace.roster?.isConnected) {
+            device.refresh()
+            await voiceSetup.checkSetup()
+        }
+    }
+
+    @ViewBuilder private var summarySection: some View {
+        Section {
+            if let status = talkStatus {
+                VStack(alignment: .leading, spacing: 6) {
+                    SetupStateLabel(state: status.state)
+                    if let detail = status.detail {
+                        Text(detail)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.primaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let fallback = status.fallback {
+                        Text(fallback)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 2)
+                .accessibilityElement(children: .combine)
+            }
+            #if os(macOS)
+            Button("Open Voice & Audio") {
+                UserDefaults.standard.set("voice", forKey: MacSettingsView.paneKey)
+            }
+            #else
+            NavigationLink {
+                VoiceSettingsView(workspace: workspace)
+                    .settingsPage(back: String(localized: "Talk"))
+            } label: {
+                Label("Open Voice & Audio", systemImage: "waveform")
+            }
+            #endif
+            SetupCheckButton {
+                device.refresh()
+                await voiceSetup.recheck(profile: nil)
+            }
+            SetupDocsLink(url: VoiceSetupRules.talkDocs)
+        }
+    }
+
+    @ViewBuilder private var prerequisitesSection: some View {
+        let botModeConnected = workspace.roster?.isConnected == true
+        let hasLiveStatus = live != nil
+        let statusError = voiceSetup.liveStatusError(for: nil)
+        let routeMissing = voiceSetup.isLiveRouteMissing(for: nil)
+        let botModeRowState: SetupStatus.State = {
+            if !botModeConnected { return .notSetUp }
+            if hasLiveStatus { return .ready }
+            if routeMissing { return .notSetUp }
+            return .unknown
+        }()
+        let botModeRowDetail: String = {
+            if !botModeConnected {
+                return String(localized: "Live voice calls run through Bot Mode. Talk uses Hermes Voice without it.")
+            }
+            if hasLiveStatus {
+                return String(localized: "Connected; live voice status answered.")
+            }
+            if routeMissing {
+                return String(localized: "This gateway didn’t answer live voice status. Update Hermes Agent.")
+            }
+            if let statusError {
+                return String(localized: "Couldn’t check live voice status: \(statusError)")
+            }
+            return String(localized: "Checking live voice status…")
+        }()
+        Section("Prerequisites") {
+            // Bot Mode (`person.2`)
+            SetupCheckRow(
+                symbol: "person.2",
+                title: String(localized: "Bot Mode"),
+                state: botModeRowState,
+                detail: botModeRowDetail
+            ) {
+                if !botModeConnected {
+                    Button("Set Up Bot Mode…") { editing = workspace.bot }
+                } else if routeMissing {
+                    SetupSteps(steps: [.updateHermes, .restartGateway])
+                } else if statusError != nil {
+                    SetupCheckButton { await voiceSetup.recheck(profile: nil) }
+                }
+            }
+
+            // Hermes version / release support (`server.rack`)
+            if let live {
+                let observedNoRelease = live.engines[.gptLive]?.runsOnNous == true
+                    && voiceSetup.liveReleaseSupport(for: nil) == false
+                let versionState: SetupStatus.State = (live.listsEngines && !observedNoRelease) ? .ready : .limited
+                let versionDetail: String = if !live.listsEngines {
+                    String(localized: "Update Hermes for more voices (Grok Voice, Gemini Live, ElevenLabs) and hang-up release.")
+                } else if observedNoRelease {
+                    String(localized: "Calls work, but Nous-credit calls need Hermes 1.0.4 or later to end sessions on hang-up.")
+                } else {
+                    String(localized: "Supports all four live voice engines.")
+                }
+                SetupCheckRow(
+                    symbol: "server.rack",
+                    title: String(localized: "Hermes version"),
+                    state: versionState,
+                    detail: versionDetail
+                ) {
+                    if versionState != .ready {
+                        SetupSteps(steps: [.updateHermes, .restartGateway])
+                    }
+                }
+            }
+
+            // Live voice mode (`slider.horizontal.3`)
+            if let live {
+                let modeState: SetupStatus.State = {
+                    if live.selected == "chained" || (!live.listsEngines && live.mode == "chained") || (live.engine == nil && live.available) { return .notSetUp }
+                    if live.isLive { return .ready }
+                    return .limited
+                }()
+                let modeDetail: String = {
+                    if live.selected == "chained" || (!live.listsEngines && live.mode == "chained") {
+                        return String(localized: "Set to Hermes Voice (chained).")
+                    }
+                    if live.listsEngines, live.selected == "auto" {
+                        return live.isLive
+                            ? String(localized: "Auto · \(live.engine?.title ?? "")")
+                            : String(localized: "Auto, with no engine ready yet. Falls back to Hermes Voice.")
+                    }
+                    return live.engine?.title ?? live.mode
+                }()
+                SetupCheckRow(
+                    symbol: "slider.horizontal.3",
+                    title: String(localized: "Live voice mode"),
+                    state: modeState,
+                    detail: modeDetail
+                ) {
+                    Picker("Mode", selection: Binding(
+                        get: {
+                            live.listsEngines
+                                ? config.voiceChatMode
+                                : (config.voiceChatMode == "chained" ? "chained" : VoiceLiveEngine.gptLive.rawValue)
+                        },
+                        set: { value in Task { await voiceSetup.setVoiceChatMode(value, profile: nil) } }
+                    )) {
+                        if live.listsEngines {
+                            Text("Auto").tag("auto")
+                        }
+                        Text("GPT-Live").tag(VoiceLiveEngine.gptLive.rawValue)
+                        if live.listsEngines {
+                            Text("Grok Voice").tag(VoiceLiveEngine.grokLive.rawValue)
+                            Text("Gemini Live").tag(VoiceLiveEngine.geminiLive.rawValue)
+                            Text("ElevenLabs").tag(VoiceLiveEngine.elevenLabsLive.rawValue)
+                        }
+                        Text("Hermes Voice").tag("chained")
+                    }
+                    if modeState != .ready {
+                        SetupCommand(command: live.listsEngines
+                                     ? "hermes config set voice.voice_chat_mode auto"
+                                     : "hermes config set voice.voice_chat_mode gpt-live")
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var enginesSection: some View {
+        let infos = voiceSetup.liveEngineInfos(for: nil)
+        if !infos.isEmpty {
+            Section("Engines") {
+                ForEach(infos) { info in
+                    SetupCheckRow(
+                        symbol: "waveform",
+                        title: info.engine.title,
+                        state: info.state,
+                        detail: info.detail ?? info.summaryLine
+                    ) {
+                        if info.supportsSignIn, let provider = info.engine.signInProvider, let signInTitle = info.engine.signInButtonTitle {
+                            let busy = voiceSetup.signingInProvider == provider
+                            Button {
+                                Task { await voiceSetup.signIn(provider: provider, profile: nil) }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if busy { Spinner() }
+                                    Text(busy ? String(localized: "Signing In…") : signInTitle)
+                                }
+                                .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, alignment: .leading)
+                            }
+                            .disabled(voiceSetup.signingInProvider != nil)
+                        }
+                        let keyName = info.rejectedKey ?? info.engine.primaryEnvKey
+                        let keyTitle = info.rejectedKey != nil
+                            ? String(localized: "Replace \(keyName)…")
+                            : info.engine.addKeyButtonTitle
+                        Button {
+                            keyEntry = VoiceKeyEntry(
+                                name: keyName,
+                                profile: nil,
+                                engine: info.engine,
+                                destination: voiceSetup.destination(for: nil)
+                            )
+                        } label: {
+                            Text(keyTitle)
+                                .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, alignment: .leading)
+                        }
+                        if info.state != .ready {
+                            SetupSteps(steps: info.steps)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var microphoneSection: some View {
+        let mic = device.microphoneStatus
+        Section("On This \(VoiceSetup.device)") {
+            SetupCheckRow(
+                symbol: "mic",
+                title: mic.title,
+                state: mic.state,
+                detail: mic.detail ?? ""
+            ) {
+                if mic.state != .ready {
+                    Button("Open Settings") { DeviceSetup.openSettings(.microphone) }
+                }
+            }
+        }
+    }
+}
+
+/// One prerequisite or engine check row on `LiveVoiceSetupPage` (`setupRowLiveEngine` /
+/// `setupRowLiveEngineMac`).
+private struct SetupCheckRow<Actions: View>: View {
+    let symbol: String
+    let title: String
+    let state: SetupStatus.State
+    let detail: String
+    @ViewBuilder var actions: Actions
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Image(systemName: symbol)
+                            .foregroundStyle(Theme.secondaryText)
+                            .accessibilityHidden(true)
+                        Text(title)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(Theme.primaryText)
+                    }
+                    SetupStateLabel(state: state)
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: symbol)
+                        .foregroundStyle(Theme.secondaryText)
+                        .frame(width: 20)
+                        .accessibilityHidden(true)
+                    Text(title)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Theme.primaryText)
+                    Spacer(minLength: 8)
+                    SetupStateLabel(state: state)
+                }
+            }
+            if !detail.isEmpty {
+                Text(detail)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            actions
+        }
+        .padding(.vertical, 2)
     }
 }
 

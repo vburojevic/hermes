@@ -1647,6 +1647,34 @@ draft and how often the draft was written over the field; `-HERMES_IME_LOG <path
 With `-HERMES_SEND "marathon please"`, `nihao>你好 shijie>世界 |2 dajia>大家` ends at 你好大家世界,
 caret 4, while the reply runs (docs/composer.md §5).
 
+Live voice calls (Hermes v1.0.4): `GET /api/audio/voice-live/status` lists every engine (GPT-Live,
+Grok, Gemini Live, ElevenLabs) with its state, and Auto takes the first ready one of GPT-Live, Grok
+and Gemini. The mock's key makes GPT-Live ready; `{"xai_oauth": true}` or an `XAI_API_KEY` makes
+Grok ready, and a `GEMINI_API_KEY` or `ELEVENLABS_API_KEY` (`PUT /api/env`) the other two. `POST
+/api/mock/voice-live` switches the rest: `mode` (auto, chained or an engine), `engines`
+(`{"grok-live": {"available": true, "auth": "subscription", "reason": "…"}}`), `greeting`,
+`protocol: "frameless_bidi"`, `release_id` (`true` mints one) and `release_outcome` (confirmed,
+handed_off, unconfirmed, unknown), `auth_fallback` (`{"reason": "quota", "from": "subscription",
+"to": "api_key"}` or `"refused"` / `"nous"`), `session_error` per engine (`missing`, `rejected` or
+`failed`), `status_fail`, `gemini_models: "fail"`, `heard` (what the vendor hears after 1.5 s of
+audio), and `vendor_close` with `close_after` (`closed`, `drop`, `session_limit` or `go_away` after
+that many seconds); `{"legacy": true}` answers as v1.0.2, GPT-Live only. A Grok, ElevenLabs or
+Gemini session points the app at the mock's own vendor socket (`/api/mock/voice-vendor/<engine>`),
+which checks the token the session handed out, calls `ask_hermes` for a request, `steer_hermes` for
+"steer" or "instead" and `cancel_hermes` for "cancel", says what Hermes sends back, stops when cut
+off, and ends the call when it hears "hang up", "drop the call", "time limit" or "go away". Nothing
+reaches a vendor. In Bot chats, "approve plain" asks for a short one-line command, "approve
+multiline" a five-line rsync preview, and "approve flagged" a `smart_denied` command (`once` and
+`deny` only). `config.set` keeps the `voice.*` settings per profile, so Settings round-trips;
+`voice_aside` on `prompt.submit`, `session.redirect` and `session.steer` is checked with Hermes's
+words. `GET /api/mock/voice-live` shows the switches, releases, vendor calls and asides.
+`backend.py --voice-live <mode>` starts on a mode and `--voice-live-legacy` as v1.0.2; a reset goes
+back to them. Debug launch flags for live voice screens: `-HERMES_OPEN_VOICE YES` starts Talk in
+the first open chat, `-HERMES_SETTINGS_SETUP voice.talk` opens Settings → Setup → Talk (on iPhone
+and iPad with `-HERMES_OPEN settings`), `-HERMES_SETTINGS_SETUP voice.listen` opens Settings →
+Voice & Audio on iPhone and iPad, and `-macSettings.pane voice` selects Voice & Audio in Mac
+Settings.
+
 Voice without a microphone (simulators, UI tests, a Mac build started from a shell, which TCC stops
 at the real microphone): `-HERMES_VOICE_INPUT <path>@<seconds>,…` plays spoken clips as if heard by
 the microphone, each at its second from when listening starts (overlapping clips mix: a TV with
@@ -1656,26 +1684,29 @@ Listening starts when a call reaches Listening, dictation listens, a voice messa
 wake word listens; until then the microphone hears a quiet room, so a call slow to get there plays
 its clips late rather than to no one. With the clips the audio session only plays, so the system
 never asks for the real microphone; its alert would cover the app in UI tests. The clips and their
-words keep one clock:
-`-HERMES_ENGINE_START_DELAY <seconds>` holds the audio engine's first start back that long, as a
-busy Mac can, to check that nothing counts on a quick start.
-Voice activity, endpointing and barge-in run on that audio. `-HERMES_SPEAKER_ECHO 25` adds a
-loudspeaker's echo that got past the echo canceller: what the call plays comes back into the
-simulated microphone that many dB quieter, its words heard by the transcriber as they're said, so
-Talk's echo handling can be checked (the Bot's words must never come back as your turn). `-HERMES_REALTIME_LOOPBACK YES`
-(iPhone and iPad, with `{"realtime": true}` on the mock) answers Realtime's WebRTC offer with a
-peer in the app instead of OpenAI: it speaks in bursts (four seconds on, four off) and logs how
-loud what it hears is ("loopback heard -81 dB at 11.5 s, speaking", category `talk`), so the gate
-can be checked with clips: a TV across the room is 40 dB down while it speaks, a near voice whole.
-Nothing reaches a provider. Simulators can't run the speech model,
-so there the words come from the `.txt` beside each clip, appearing as it plays. The clips in
+words keep one clock: `-HERMES_ENGINE_START_DELAY <seconds>` holds the audio engine's first start
+back that long, as a busy Mac can, to check that nothing counts on a quick start. Voice activity,
+endpointing and barge-in run on that audio. `-HERMES_SPEAKER_ECHO 25` adds a loudspeaker's echo
+that got past the echo canceller: what the call plays comes back into the simulated microphone that
+many dB quieter, its words heard by the transcriber as they're said, so Talk's echo handling can be
+checked (the Bot's words must never come back as your turn). `-HERMES_REALTIME_LOOPBACK YES`
+(iPhone, iPad and Mac) answers GPT-Live's WebRTC offer with an in-app peer with zero backend
+network calls (`VoiceLiveLoopbackPolicy.isolatedLocalOnly`), speaking in four-second bursts and
+logging how loud what it hears is ("loopback heard -81 dB at 11.5 s, speaking", category `talk`) so
+the gate can be checked with clips without ever sending chat history or starting a billable session.
+Add `-HERMES_REALTIME_LOOPBACK_MOCK_HANDSHAKE YES` to opt into calling `POST
+/api/audio/voice-live/session` against a verified local loopback mock (`127.0.0.1`, `localhost` or
+`::1`; non-local hosts are refused and errors propagate) before answering WebRTC locally, and
+`-HERMES_REALTIME_LOOPBACK_CLOSE_AFTER <seconds>` to close the loopback peer after that delay for
+ended-call summary checks. Nothing reaches a provider. Simulators can't run the speech model, so
+there the words come from the `.txt` beside each clip, appearing as it plays. The clips in
 `Tools/mock-hermes/voice/` were made with `say` and `afconvert -f m4af -d aac -b 32000 -c 1`;
 `loud-tv` is three `say` voices mixed with `ffmpeg` at about the level of the others, with an empty
 `.txt` (noise has no words).
 
-The mock's audio routes (REST, both sockets, the voice fields of `prompt.submit`, the wake word)
-have tests that start their own mock on free ports: `python3 -I -m unittest discover -s
-Tools/mock-hermes/tests`.
+The mock's audio routes (REST, both sockets, the voice fields of `prompt.submit`, the wake word,
+live voice calls and the vendor sockets) have tests that start their own mock on free ports:
+`python3 -I -m unittest discover -s Tools/mock-hermes/tests`.
 
 ### Hangs
 
