@@ -10,6 +10,7 @@ struct BotRosterSections: View {
 
     @State private var showsHidden = false
     @State private var actionError: HermesError?
+    @State private var arrivalStore = PairingArrivalStore.shared
 
     private var query: String {
         workspace.searchText.trimmingCharacters(in: .whitespaces)
@@ -28,6 +29,21 @@ struct BotRosterSections: View {
             // Bots already listed stay; one quiet line above them says why they may be old.
             if let problem = roster.staleProblem {
                 BotRefreshLine(roster: roster, problem: problem)
+            }
+            if !arrivalStore.isBotsHomeVisible,
+               case .offscreenBanner(let target, _) = arrivalStore.outcome(for: workspace.id) {
+                PairingArrivalOffscreenBanner(
+                    bot: target,
+                    appearance: .forArrivalBot(target, in: roster),
+                    gatewayName: arrivalStore.activeGatewayName.isEmpty ? workspace.bot.name : arrivalStore.activeGatewayName,
+                    showBot: {
+                        arrivalStore.skip(gatewayID: workspace.id)
+                        workspace.sidebarMode = .bots
+                        workspace.pick(.bot(target.id))
+                    }
+                )
+                .padding(.vertical, 4)
+                .modifier(SidebarRowInsets())
             }
             ForEach(groups, id: \.section.foldKey) { group in
                 section(group, filter: filter)
@@ -176,6 +192,8 @@ private struct BotRowItem: View {
         let isSelected = workspace.selected.isSelected(item)
         let isUnread = row.badge.isUnread
         let muted = row.isMuted
+        let isArrivalHighlighted = !PairingArrivalStore.shared.isBotsHomeVisible
+            && PairingArrivalStore.shared.isHighlighted(bot.id, in: workspace.id)
         Group {
             if workspace.botInboxFilter == .needsYou {
                 // Under Needs You a row opens what the Bot is asking (`docs/inbox.md` §5a).
@@ -185,10 +203,20 @@ private struct BotRowItem: View {
                 }
             } else {
                 SidebarRow(isSelected: isSelected, height: InboxMetrics.botRowHeight) {
+                    if isArrivalHighlighted {
+                        PairingArrivalStore.shared.skip(gatewayID: workspace.id)
+                    }
                     workspace.pick(item)
                 } label: {
                     BotInboxRow(roster: roster, bot: bot, workspace: workspace)
                 }
+            }
+        }
+        .overlay {
+            if isArrivalHighlighted {
+                RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
+                    .strokeBorder(Theme.ink, lineWidth: 1.5)
+                    .allowsHitTesting(false)
             }
         }
         .contextMenu { BotActions(roster: roster, bot: bot, onError: { actionError = $0 }) }

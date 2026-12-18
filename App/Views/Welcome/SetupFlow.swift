@@ -308,19 +308,22 @@ final class SetupModel {
                 workspace.sidebarMode = .chats
                 workspace.selection = .project(project.id)
                 WelcomeProgress.shared.mark(.meetBots)
+                PairingArrivalStore.shared.skip(gatewayID: workspace.id)
             } catch {
                 message = error.localizedDescription
                 return false
             }
         case .bots:
             workspace.sidebarMode = .bots
-            workspace.selection = nil
+            workspace.pick(nil)
         case .briefing:
             workspace.sidebarMode = .chats
             workspace.selection = .tasks
             workspace.pendingNewTask = .morningBriefing
+            PairingArrivalStore.shared.skip(gatewayID: workspace.id)
         case .question:
             workspace.startChat(typing: StartingPoint.firstQuestion)
+            PairingArrivalStore.shared.skip(gatewayID: workspace.id)
         }
         return true
     }
@@ -710,7 +713,10 @@ private struct SetupReadyStep: View {
                     .padding(.top, 20)
             }
         } buttons: {
-            Button(action: onFinish) {
+            Button {
+                PairingArrivalStore.shared.skip(gatewayID: model.workspace.id)
+                onFinish()
+            } label: {
                 Text("Start Chatting").frame(maxWidth: .infinity, minHeight: 50)
             }
             .prominentGlassButton()
@@ -759,8 +765,12 @@ struct StartCard: View {
 
 /// Setup over the window once the first gateway is paired: full screen on iPhone and iPad, a
 /// sheet on the Mac. `-HERMES_SETUP model|you|ready` opens it on that step (screenshots).
+/// Also hosts Wave 1E pairing arrival staging and non-roster arrival cards (gateway-only, failure).
 struct SetupPresentation: ViewModifier {
     @Environment(AppModel.self) private var app
+    @Environment(WindowRouter.self) private var router: WindowRouter?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pausesDecorativeMotion) private var motionPaused
 
     private struct Target: Identifiable {
         let id: UUID
@@ -768,12 +778,20 @@ struct SetupPresentation: ViewModifier {
     }
 
     @State private var debugStep: SetupModel.Step?
+    @State private var arrivalStore = PairingArrivalStore.shared
+    #if DEBUG
+    @State private var liveMotionPaused = false
+    #endif
 
     private var target: Binding<Target?> {
         Binding(
             get: { app.setupGatewayID.map { Target(id: $0, step: debugStep) } },
             set: { if $0 == nil { app.setupGatewayID = nil } }
         )
+    }
+
+    private var activeWorkspace: BotWorkspace? {
+        app.currentWorkspace
     }
 
     func body(content: Content) -> some View {
@@ -786,15 +804,91 @@ struct SetupPresentation: ViewModifier {
                     .frame(width: 560, height: 680)
             }
             #endif
+            .overlay(alignment: .bottom) {
+                if app.setupGatewayID == nil, let workspace = activeWorkspace {
+                    PairingArrivalGlobalOverlay(workspace: workspace, store: arrivalStore) {
+                        router?.sheet = .addGateway
+                    } retry: {
+                        Task { await workspace.connect() }
+                    }
+                }
+            }
+            .onChange(of: app.setupGatewayID) { _, setupID in
+                guard setupID == nil, let workspace = activeWorkspace else { return }
+                evaluateGatewayOnlyIfPending(for: workspace)
+            }
+            .onChange(of: arrivalStore.pending?.gatewayID) { _, pendingID in
+                guard pendingID != nil, app.setupGatewayID == nil, let workspace = activeWorkspace else { return }
+                evaluateGatewayOnlyIfPending(for: workspace)
+            }
             #if DEBUG
+            .onChange(of: motionPaused, initial: true) { _, paused in
+                liveMotionPaused = paused
+            }
             .task {
                 guard let raw = UserDefaults.standard.string(forKey: "HERMES_SETUP") else { return }
                 try? await Task.sleep(for: .seconds(2))
                 debugStep = ["model": .model, "you": .you, "ready": .ready][raw] ?? .model
                 app.setupGatewayID = app.selectedBotID
             }
+            .task {
+                await stageDebugArrivalIfRequested()
+            }
             #endif
     }
+
+    private func evaluateGatewayOnlyIfPending(for workspace: BotWorkspace) {
+        guard let pending = arrivalStore.pending, pending.gatewayID == workspace.id, !pending.hasBotMode else { return }
+        arrivalStore.evaluatePending(
+            for: workspace,
+            discoveredBots: [],
+            visibleBotIDs: [],
+            reduceMotion: reduceMotion,
+            lowPowerMode: PowerState.shared.isLowPower,
+            pausesDecorativeMotion: motionPaused
+        )
+    }
+
+    #if DEBUG
+    private func stageDebugArrivalIfRequested() async {
+        guard let raw = LaunchFlags.take("HERMES_PAIRING_ARRIVAL") else { return }
+        for _ in 0..<60 where app.currentWorkspace == nil {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        guard let workspace = app.currentWorkspace else { return }
+        let mode = raw.lowercased()
+        let needsRoster = mode != "gateway-only" && mode != "failure"
+        if needsRoster, let roster = workspace.roster {
+            workspace.sidebarMode = .bots
+            workspace.pick(nil)
+            for _ in 0..<60 where !roster.hasLoaded {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            // Let the grid lay out once before staging the arrival overlay.
+            try? await Task.sleep(for: .milliseconds(350))
+        } else {
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        #if os(macOS)
+        if mode != "paused" && mode != "reduce-motion" && mode != "static" && mode != "low-power" {
+            // A Mac window launched from the terminal can take a moment to activate; wait briefly
+            // so `liveMotionPaused` reflects the live active window state before staging.
+            for _ in 0..<25 where liveMotionPaused {
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+        #endif
+        guard !Task.isCancelled else { return }
+        let forceStatic = UserDefaults.standard.bool(forKey: "HERMES_PAIRING_ARRIVAL_STATIC")
+        arrivalStore.stageDebug(
+            raw,
+            in: workspace,
+            reduceMotion: reduceMotion || forceStatic,
+            lowPowerMode: PowerState.shared.isLowPower,
+            pausesDecorativeMotion: liveMotionPaused
+        )
+    }
+    #endif
 
     @ViewBuilder
     private func flow(_ target: Target) -> some View {
@@ -803,5 +897,1007 @@ struct SetupPresentation: ViewModifier {
                 app.setupGatewayID = nil
             }
         }
+    }
+}
+
+// MARK: - Pairing Bot Arrival Encore (Wave 1E · docs/onboarding.md §3.1)
+
+/// Coordinates `PairingBotArrival` across pairing, Setup, `BotsHomeView`, and `BotRosterSections`.
+/// Persists consumed gateway IDs in `UserDefaults` so reconnects, foregrounding, and roster
+/// refreshes never replay a first-pairing arrival.
+@MainActor
+@Observable
+final class PairingArrivalStore {
+    static let shared = PairingArrivalStore()
+
+    struct PendingPairing: Equatable {
+        let gatewayID: UUID
+        let gatewayName: String
+        let hasBotMode: Bool
+    }
+
+    struct ScrollRequest: Equatable {
+        let id = UUID()
+        let gatewayID: UUID
+        let botID: String
+        let animated: Bool
+    }
+
+    enum StaticReason: Equatable {
+        case reduceMotion
+        case lowPower
+        case paused
+
+        var subtitle: String {
+            switch self {
+            case .reduceMotion: String(localized: "Reduce Motion · Static arrival · Ready immediately")
+            case .lowPower: String(localized: "Low Power Mode · Static arrival · Ready immediately")
+            case .paused: String(localized: "Static arrival · Ready immediately")
+            }
+        }
+    }
+
+    private let defaults: UserDefaults
+    private(set) var arrival: PairingBotArrival
+    private(set) var pending: PendingPairing?
+    private(set) var activeGatewayName = ""
+    private(set) var activeStaticReason = StaticReason.reduceMotion
+    private(set) var isBotsHomeVisible = false
+    private(set) var hapticTrigger = 0
+    private(set) var scrollRequest: ScrollRequest?
+    #if DEBUG
+    private var isDebugStaged = false
+    /// Keeps `-HERMES_PAIRING_ARRIVAL` debug staging deterministic against live scroll visibility
+    /// changes (including AX5 where tall cards sit above the fold) until the user taps `Show`,
+    /// `Skip`, or dismisses.
+    private var debugLocksVisibility = false
+    #endif
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let stored = defaults.stringArray(forKey: PairingBotArrival.consumedGatewaysKey) ?? []
+        self.arrival = PairingBotArrival(consumedGatewayIDStrings: stored)
+    }
+
+    var activeOutcome: PairingBotArrival.Outcome { arrival.activeOutcome }
+    var activeGatewayID: UUID? { arrival.activeGatewayID }
+
+    func outcome(for gatewayID: UUID) -> PairingBotArrival.Outcome {
+        arrival.activeGatewayID == gatewayID ? arrival.activeOutcome : .none
+    }
+
+    func isHighlighted(_ botID: String, in gatewayID: UUID) -> Bool {
+        outcome(for: gatewayID).highlightedBotIDs.contains(botID)
+    }
+
+    func showsAuraPulse(for botID: String, in gatewayID: UUID) -> Bool {
+        guard case .singleVisible(let bot, motion: .encore) = outcome(for: gatewayID) else { return false }
+        return bot.id == botID
+    }
+
+    func setBotsHomeVisible(_ visible: Bool) {
+        if isBotsHomeVisible != visible { isBotsHomeVisible = visible }
+    }
+
+    func markConsumed(_ gatewayID: UUID) {
+        guard !arrival.hasConsumed(gatewayID) else { return }
+        arrival.markConsumed(gatewayID)
+        persistConsumed()
+    }
+
+    func markConsumed(_ gatewayIDs: some Sequence<UUID>) {
+        let before = arrival.consumedGateways.count
+        arrival.markConsumed(gatewayIDs)
+        if arrival.consumedGateways.count != before { persistConsumed() }
+    }
+
+    func forget(gatewayID: UUID) {
+        if pending?.gatewayID == gatewayID { pending = nil }
+        arrival.forget(gatewayID: gatewayID)
+        persistConsumed()
+    }
+
+    /// Arms the first-pairing arrival for a newly saved gateway. Already-consumed gateways are
+    /// ignored so updates and reconnects never replay.
+    func noteFirstPairing(gateway: BotConfiguration) {
+        guard !arrival.hasConsumed(gateway.id) else { return }
+        pending = PendingPairing(gatewayID: gateway.id, gatewayName: gateway.name, hasBotMode: gateway.backend != nil)
+    }
+
+    /// Resolves a pending first-pairing arrival once the roster or workspace is ready.
+    func evaluatePending(
+        for workspace: BotWorkspace,
+        discoveredBots: [PairingBotArrival.Bot],
+        visibleBotIDs: Set<String>,
+        reduceMotion: Bool,
+        lowPowerMode: Bool,
+        pausesDecorativeMotion: Bool
+    ) {
+        guard let pending, pending.gatewayID == workspace.id else { return }
+        self.pending = nil
+        activeGatewayName = workspace.bot.name
+        activeStaticReason = staticReason(reduceMotion: reduceMotion, lowPowerMode: lowPowerMode)
+        let outcome = arrival.present(
+            PairingBotArrival.Input(
+                gatewayID: workspace.id,
+                isFirstPairing: true,
+                discoveredBots: discoveredBots,
+                visibleBotIDs: visibleBotIDs,
+                reduceMotion: reduceMotion,
+                lowPowerMode: lowPowerMode,
+                pausesDecorativeMotion: pausesDecorativeMotion
+            )
+        )
+        persistConsumed()
+        if outcome.playsSuccessHaptic {
+            hapticTrigger += 1
+        }
+        announce(outcome, gatewayName: activeGatewayName)
+    }
+
+    func updateVisibleBots(_ visibleBotIDs: Set<String>, for gatewayID: UUID) {
+        #if DEBUG
+        if debugLocksVisibility { return }
+        #endif
+        arrival.updateVisibleBots(visibleBotIDs, for: gatewayID)
+    }
+
+    func settleEncore() {
+        arrival.settleEncore()
+    }
+
+    /// Skips or enters a chat immediately (0 ms) and marks the gateway consumed.
+    func skip(gatewayID: UUID) {
+        if pending?.gatewayID == gatewayID { pending = nil }
+        #if DEBUG
+        debugLocksVisibility = false
+        #endif
+        arrival.skip(gatewayID: gatewayID)
+        persistConsumed()
+    }
+
+    func dismiss() {
+        #if DEBUG
+        debugLocksVisibility = false
+        #endif
+        arrival.dismiss()
+        persistConsumed()
+    }
+
+    func requestScrollToBot(_ botID: String, in gatewayID: UUID, animated: Bool) {
+        #if DEBUG
+        debugLocksVisibility = false
+        #endif
+        scrollRequest = ScrollRequest(gatewayID: gatewayID, botID: botID, animated: animated)
+    }
+
+    func clearScrollRequest(_ id: UUID) {
+        if scrollRequest?.id == id { scrollRequest = nil }
+    }
+
+    private func staticReason(reduceMotion: Bool, lowPowerMode: Bool) -> StaticReason {
+        if reduceMotion { return .reduceMotion }
+        if lowPowerMode { return .lowPower }
+        return .paused
+    }
+
+    private func persistConsumed() {
+        #if DEBUG
+        if isDebugStaged { return }
+        #endif
+        defaults.set(arrival.consumedGatewayIDStrings, forKey: PairingBotArrival.consumedGatewaysKey)
+    }
+
+    private func announce(_ outcome: PairingBotArrival.Outcome, gatewayName: String) {
+        let message: String? = switch outcome {
+        case .singleVisible(let bot, _):
+            String(localized: "Connected to \(gatewayName). \(bot.name) is ready.")
+        case .offscreenBanner(let bot, _):
+            String(localized: "\(bot.name) added below in Your Bots.")
+        case .multiBots(let bots, _, _):
+            String(localized: "\(bots.count) Bots ready on \(gatewayName).")
+        case .gatewayOnly:
+            String(localized: "Connected to \(gatewayName). Chats and tasks are ready.")
+        case .failure(let detail):
+            detail
+        case .none:
+            nil
+        }
+        if let message {
+            AccessibilityNotification.Announcement(message).post()
+        }
+    }
+
+    #if DEBUG
+    /// Stages a deterministic Wave 1E arrival state for `-HERMES_PAIRING_ARRIVAL` screenshots.
+    func stageDebug(
+        _ raw: String,
+        in workspace: BotWorkspace,
+        reduceMotion: Bool,
+        lowPowerMode: Bool,
+        pausesDecorativeMotion: Bool
+    ) {
+        let parts = raw.split(separator: ":", maxSplits: 1).map(String.init)
+        let mode = parts[0].lowercased()
+        let explicitBotID = parts.count > 1 ? parts[1] : nil
+        let discovered = (workspace.roster?.visibleBots ?? []).map(PairingBotArrival.Bot.init)
+        let targetBot: PairingBotArrival.Bot = {
+            if let explicitBotID, let match = discovered.first(where: { $0.id == explicitBotID || $0.handle == explicitBotID }) {
+                return match
+            }
+            if let researcher = discovered.first(where: { $0.id == "researcher" || $0.handle == "researcher" }) {
+                return researcher
+            }
+            if let secondary = discovered.first(where: { $0.id != "default" }) {
+                return secondary
+            }
+            return discovered.first ?? PairingBotArrival.Bot(id: "researcher", name: "Research Buddy", handle: "researcher")
+        }()
+
+        isDebugStaged = true
+        debugLocksVisibility = true
+        pending = nil
+        activeGatewayName = workspace.bot.name
+        arrival.forget(gatewayID: workspace.id)
+
+        let effectiveReduceMotion = reduceMotion || mode == "reduce-motion" || mode == "static"
+        let effectiveLowPower = lowPowerMode || mode == "low-power"
+        let effectivePaused = pausesDecorativeMotion || mode == "paused"
+        activeStaticReason = staticReason(reduceMotion: effectiveReduceMotion, lowPowerMode: effectiveLowPower)
+
+        switch mode {
+        case "offscreen":
+            _ = arrival.present(
+                PairingBotArrival.Input(
+                    gatewayID: workspace.id,
+                    isFirstPairing: true,
+                    discoveredBots: [targetBot],
+                    visibleBotIDs: [],
+                    reduceMotion: effectiveReduceMotion,
+                    lowPowerMode: effectiveLowPower,
+                    pausesDecorativeMotion: effectivePaused
+                )
+            )
+        case "multi":
+            let bots = discovered.count >= 2 ? discovered : [
+                PairingBotArrival.Bot(id: "default", name: "Hermes", handle: "hermes"),
+                targetBot,
+            ]
+            _ = arrival.present(
+                PairingBotArrival.Input(
+                    gatewayID: workspace.id,
+                    isFirstPairing: true,
+                    discoveredBots: bots,
+                    visibleBotIDs: Set(bots.map(\.id)),
+                    reduceMotion: effectiveReduceMotion,
+                    lowPowerMode: effectiveLowPower,
+                    pausesDecorativeMotion: effectivePaused
+                )
+            )
+        case "gateway-only":
+            _ = arrival.present(
+                PairingBotArrival.Input(
+                    gatewayID: workspace.id,
+                    isFirstPairing: true,
+                    discoveredBots: [],
+                    visibleBotIDs: [],
+                    reduceMotion: effectiveReduceMotion,
+                    lowPowerMode: effectiveLowPower,
+                    pausesDecorativeMotion: effectivePaused
+                )
+            )
+        case "failure":
+            _ = arrival.present(
+                PairingBotArrival.Input(
+                    gatewayID: workspace.id,
+                    isFirstPairing: true,
+                    connectionError: "Gateway didn’t answer within 10s (NSURLErrorDomain -1001). Check Tailscale or local address."
+                )
+            )
+        default:
+            let outcome = arrival.present(
+                PairingBotArrival.Input(
+                    gatewayID: workspace.id,
+                    isFirstPairing: true,
+                    discoveredBots: [targetBot],
+                    visibleBotIDs: [targetBot.id],
+                    reduceMotion: effectiveReduceMotion,
+                    lowPowerMode: effectiveLowPower,
+                    pausesDecorativeMotion: effectivePaused
+                )
+            )
+            if outcome.playsSuccessHaptic { hapticTrigger += 1 }
+        }
+    }
+    #endif
+}
+
+// MARK: - Wave 1E Arrival Overlay & Cards
+
+/// Anchored arrival surface on `BotsHomeView` (iPhone, iPad landscape, Mac).
+/// Renders the active `PairingBotArrival.Outcome` over real Bot tiles without ever fabricating
+/// dummy cells or attaching per-row shaders.
+struct PairingArrivalBotsOverlay: View {
+    let workspace: BotWorkspace
+    let roster: BotRoster
+    let store: PairingArrivalStore
+    let scrollToBot: (String, Bool) -> Void
+
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var outcome: PairingBotArrival.Outcome { store.outcome(for: workspace.id) }
+    private var gatewayName: String { store.activeGatewayName.isEmpty ? workspace.bot.name : store.activeGatewayName }
+    private var isWideLayout: Bool {
+        #if os(macOS)
+        true
+        #else
+        horizontalSizeClass == .regular && !dynamicTypeSize.isAccessibilitySize
+        #endif
+    }
+
+    var body: some View {
+        Group {
+            switch outcome {
+            case .none:
+                EmptyView()
+            case .singleVisible(let bot, _):
+                if outcome.usesStaticPresentation {
+                    PairingArrivalReduceMotionCard(
+                        headline: String(localized: "Connected to \(gatewayName). \(bot.name) is ready."),
+                        subtitle: store.activeStaticReason.subtitle,
+                        buttonTitle: String(localized: "Open \(bot.name)"),
+                        action: { openBot(bot.id) }
+                    )
+                } else if isWideLayout {
+                    PairingArrivalWideBanner(
+                        bot: bot,
+                        appearance: .forArrivalBot(bot, in: roster),
+                        gatewayName: gatewayName,
+                        showsAuraPulse: outcome.showsAuraPulse,
+                        onAuraSettled: { store.settleEncore() },
+                        openChat: { openBot(bot.id) },
+                        skip: { store.skip(gatewayID: workspace.id) }
+                    )
+                } else {
+                    PairingArrivalSingleBotCard(
+                        bot: bot,
+                        appearance: .forArrivalBot(bot, in: roster),
+                        gatewayName: gatewayName,
+                        showsAuraPulse: outcome.showsAuraPulse,
+                        onAuraSettled: { store.settleEncore() },
+                        openChat: { openBot(bot.id) },
+                        yourBots: { store.dismiss() },
+                        skip: { store.skip(gatewayID: workspace.id) }
+                    )
+                }
+            case .offscreenBanner(let bot, _):
+                PairingArrivalOffscreenBanner(
+                    bot: bot,
+                    appearance: .forArrivalBot(bot, in: roster),
+                    gatewayName: gatewayName,
+                    showBot: { scrollToBot(bot.id, !outcome.usesStaticPresentation && !reduceMotion) }
+                )
+            case .multiBots(let bots, _, _):
+                VStack(spacing: 10) {
+                    if let offscreen = outcome.offscreenJumpTarget {
+                        PairingArrivalOffscreenBanner(
+                            bot: offscreen,
+                            appearance: .forArrivalBot(offscreen, in: roster),
+                            gatewayName: gatewayName,
+                            showBot: { scrollToBot(offscreen.id, !outcome.usesStaticPresentation && !reduceMotion) }
+                        )
+                    }
+                    if outcome.usesStaticPresentation {
+                        PairingArrivalReduceMotionCard(
+                            headline: String(localized: "Connected to \(gatewayName). \(bots.count) Bots are ready."),
+                            subtitle: store.activeStaticReason.subtitle,
+                            buttonTitle: String(localized: "Open Your Bots"),
+                            action: { store.dismiss() }
+                        )
+                    } else {
+                        PairingArrivalMultiBotsCard(
+                            bots: bots,
+                            roster: roster,
+                            gatewayName: gatewayName,
+                            openYourBots: { store.dismiss() }
+                        )
+                    }
+                }
+            case .gatewayOnly, .failure:
+                // Gateway-only and failure cards render in `PairingArrivalGlobalOverlay` so they
+                // appear consistently whether `BotsHomeView` is visible or not.
+                EmptyView()
+            }
+        }
+        #if os(macOS)
+        .frame(maxWidth: 920)
+        .padding(.horizontal, 40)
+        .padding(.bottom, 24)
+        #else
+        .frame(maxWidth: isWideLayout ? 790 : 390)
+        .padding(.horizontal, 16)
+        .padding(.bottom, isWideLayout ? 24 : 12)
+        #endif
+        .frame(maxWidth: .infinity)
+        .transition(outcome.usesStaticPresentation || reduceMotion ? .identity : .opacity.combined(with: .move(edge: .bottom)))
+        .animation(outcome.usesStaticPresentation || reduceMotion ? nil : Theme.cardMotion, value: outcome)
+    }
+
+    private func openBot(_ botID: String) {
+        store.skip(gatewayID: workspace.id)
+        workspace.sidebarMode = .bots
+        workspace.pick(.bot(botID))
+    }
+}
+
+/// Global overlay for arrival states that happen outside `BotsHomeView` (gateway-only pairing
+/// without Bot Mode, or staged failure/multi previews when the grid isn't on screen).
+struct PairingArrivalGlobalOverlay: View {
+    let workspace: BotWorkspace
+    let store: PairingArrivalStore
+    let editAddress: () -> Void
+    let retry: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var outcome: PairingBotArrival.Outcome { store.outcome(for: workspace.id) }
+    private var gatewayName: String { store.activeGatewayName.isEmpty ? workspace.bot.name : store.activeGatewayName }
+
+    var body: some View {
+        Group {
+            switch outcome {
+            case .gatewayOnly:
+                if outcome.usesStaticPresentation {
+                    PairingArrivalReduceMotionCard(
+                        headline: String(localized: "Connected to \(gatewayName). Chats and tasks are ready."),
+                        subtitle: store.activeStaticReason.subtitle,
+                        buttonTitle: String(localized: "Start Chatting"),
+                        action: { store.dismiss() }
+                    )
+                } else {
+                    PairingArrivalGatewayOnlyCard(
+                        gateway: workspace.bot,
+                        gatewayName: gatewayName,
+                        startChatting: { store.dismiss() }
+                    )
+                }
+            case .failure(let message):
+                PairingArrivalFailureCard(
+                    gatewayName: gatewayName,
+                    message: message,
+                    editAddress: {
+                        store.dismiss()
+                        editAddress()
+                    },
+                    tryAgain: {
+                        store.dismiss()
+                        retry()
+                    }
+                )
+            default:
+                EmptyView()
+            }
+        }
+        .frame(maxWidth: 420)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 24)
+        .transition(outcome.usesStaticPresentation || reduceMotion ? .identity : .opacity.combined(with: .move(edge: .bottom)))
+        .animation(outcome.usesStaticPresentation || reduceMotion ? nil : Theme.cardMotion, value: outcome)
+    }
+}
+
+/// `arrivalSingleBotCard` (Elyx `blocks/polish-pairing-arrival.elyx`, `iphoneArrivalSingleBot`,
+/// `iphoneArrivalAx5`): floating Liquid Glass arrival confirmation on iPhone, switching to an
+/// opaque full-width stacked card at accessibility text sizes.
+struct PairingArrivalSingleBotCard: View {
+    let bot: PairingBotArrival.Bot
+    let appearance: BotAppearance
+    let gatewayName: String
+    let showsAuraPulse: Bool
+    let onAuraSettled: () -> Void
+    let openChat: () -> Void
+    let yourBots: () -> Void
+    let skip: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            ax5Card
+        } else {
+            standardCard
+        }
+    }
+
+    private var standardCard: some View {
+        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+        return VStack(spacing: 12) {
+            ZStack {
+                PairingArrivalAuraPulse(size: 84, playsPulse: showsAuraPulse, onSettled: onAuraSettled)
+                BotFace(appearance: appearance, size: 52, mood: .idle)
+                    .equatable()
+            }
+            .frame(width: 84, height: 84)
+
+            Text("\(bot.name) joined")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(Theme.primaryText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text("Connected to \(gatewayName) · Ready in Your Bots")
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                PairingArrivalButton(title: String(localized: "Open Chat"), role: .primary, action: openChat)
+                    .accessibilityIdentifier("pairing.arrival.open")
+                PairingArrivalButton(title: String(localized: "Your Bots"), role: .secondary, action: yourBots)
+                    .accessibilityIdentifier("pairing.arrival.yourBots")
+            }
+
+            Button(action: skip) {
+                Text("Skip for now · Never replays on reconnect")
+                    .font(.caption)
+                    .foregroundStyle(Theme.tertiaryText)
+                    .multilineTextAlignment(.center)
+                    .padding(.vertical, 2)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("pairing.arrival.skip")
+        }
+        .padding(.top, 18)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity)
+        .glassEffect(.regular, in: shape)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pairing.arrival.single")
+    }
+
+    /// `iphoneArrivalAx5`: opaque card, flat face, stacked full-width wrapping actions.
+    private var ax5Card: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+        return VStack(spacing: 12) {
+            BotFace(appearance: appearance, size: 52, mood: .idle)
+                .equatable()
+
+            Text("\(bot.name) ready")
+                .font(.title2.weight(.bold))
+                .foregroundStyle(Theme.primaryText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text("Connected to \(gatewayName) · Ready in Your Bots")
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            PairingArrivalButton(title: String(localized: "Open Chat"), role: .primary, action: openChat)
+                .accessibilityIdentifier("pairing.arrival.open")
+
+            PairingArrivalButton(title: String(localized: "Skip for Now"), role: .secondary, action: skip)
+                .accessibilityIdentifier("pairing.arrival.skip")
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity)
+        .background(Theme.surface, in: shape)
+        .overlay(shape.strokeBorder(Theme.hairline, lineWidth: 0.5))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pairing.arrival.single")
+    }
+}
+
+/// Wide-layout (iPad landscape & Mac) compact arrival confirmation anchored cleanly below the
+/// Bots grid (`ipadArrivalLandscape`, `macArrival`), matching the wide layout proportions while
+/// keeping a single subtle aura stage for normal motion.
+private struct PairingArrivalWideBanner: View {
+    let bot: PairingBotArrival.Bot
+    let appearance: BotAppearance
+    let gatewayName: String
+    let showsAuraPulse: Bool
+    let onAuraSettled: () -> Void
+    let openChat: () -> Void
+    let skip: () -> Void
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                ZStack {
+                    PairingArrivalAuraPulse(size: 40, playsPulse: showsAuraPulse, onSettled: onAuraSettled)
+                    BotFace(appearance: appearance, size: 26, mood: .idle)
+                        .equatable()
+                }
+                .frame(width: 40, height: 40)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Connected to \(gatewayName). \(bot.name) is ready.")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Ready in Your Bots · Never replays on reconnect")
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button("Skip", action: skip)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Theme.secondaryText)
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("pairing.arrival.skip")
+            }
+
+            PairingArrivalButton(
+                title: String(localized: "Open \(bot.name)"),
+                role: .primary,
+                focusRing: true,
+                action: openChat
+            )
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("pairing.arrival.open")
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.surface, in: shape)
+        .overlay(shape.strokeBorder(Theme.hairline, lineWidth: 0.5))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pairing.arrival.single")
+    }
+}
+
+/// `arrivalMultiBotsCard` (Elyx `blocks/polish-pairing-arrival.elyx`): shows all discovered flat
+/// `BotFace`s together with zero per-row shaders.
+struct PairingArrivalMultiBotsCard: View {
+    let bots: [PairingBotArrival.Bot]
+    let roster: BotRoster
+    let gatewayName: String
+    let openYourBots: () -> Void
+
+    private var namesLine: String {
+        let names = bots.map(\.name)
+        let list = names.formatted(.list(type: .and))
+        return String(localized: "\(list) are live in Your Bots.")
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+        VStack(spacing: 12) {
+            HStack(spacing: 14) {
+                ForEach(bots.prefix(4)) { bot in
+                    BotFace(appearance: .forArrivalBot(bot, in: roster), size: 38, mood: .idle)
+                        .equatable()
+                }
+            }
+
+            Text("\(bots.count) Bots ready on \(gatewayName)")
+                .font(.headline.weight(.bold))
+                .foregroundStyle(Theme.primaryText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text(namesLine)
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            PairingArrivalButton(title: String(localized: "Open Your Bots"), role: .primary, action: openYourBots)
+                .accessibilityIdentifier("pairing.arrival.yourBots")
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity)
+        .background(Theme.surface, in: shape)
+        .overlay(shape.strokeBorder(Theme.hairline, lineWidth: 0.5))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pairing.arrival.multi")
+    }
+}
+
+/// `arrivalGatewayOnlyCard` (Elyx `blocks/polish-pairing-arrival.elyx`): honest gateway-only
+/// confirmation using `BotAvatar` when Bot Mode is not enabled.
+struct PairingArrivalGatewayOnlyCard: View {
+    let gateway: BotConfiguration
+    let gatewayName: String
+    let startChatting: () -> Void
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+        VStack(spacing: 10) {
+            BotAvatar(bot: gateway, size: 48)
+
+            Text("Connected to \(gatewayName)")
+                .font(.headline.weight(.bold))
+                .foregroundStyle(Theme.primaryText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text("Chats and tasks are ready. Turn on Bot Mode on your gateway anytime to add Bots.")
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            PairingArrivalButton(title: String(localized: "Start Chatting"), role: .primary, action: startChatting)
+                .accessibilityIdentifier("pairing.arrival.startChatting")
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity)
+        .background(Theme.surface, in: shape)
+        .overlay(shape.strokeBorder(Theme.hairline, lineWidth: 0.5))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pairing.arrival.gatewayOnly")
+    }
+}
+
+/// `arrivalOffscreenBanner` (Elyx `blocks/polish-pairing-arrival.elyx`, `iphoneArrivalAx5`):
+/// crisp `1.5 pt ink` bordered named destination banner when a newly paired Bot sits offscreen.
+/// Never creates a dummy cell; tapping `Show` scrolls cleanly to the real tile.
+struct PairingArrivalOffscreenBanner: View {
+    let bot: PairingBotArrival.Bot
+    let appearance: BotAppearance
+    let gatewayName: String
+    let showBot: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Added below in Your Bots")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text("No dummy cell created · Tap to jump")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                PairingArrivalButton(
+                    title: String(localized: "Show \(bot.name)"),
+                    role: .primary,
+                    action: showBot
+                )
+                .accessibilityIdentifier("pairing.arrival.show")
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.surface, in: shape)
+            .overlay(shape.strokeBorder(Theme.ink, lineWidth: 1.5))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("pairing.arrival.offscreen")
+        } else {
+            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            HStack(spacing: 10) {
+                BotFace(appearance: appearance, size: 28, mood: .idle)
+                    .equatable()
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(bot.name) added below")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.primaryText)
+                        .lineLimit(1)
+                    Text("\(gatewayName) · Offscreen in Your Bots")
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                PairingArrivalButton(
+                    title: String(localized: "Show"),
+                    role: .primary,
+                    compact: true,
+                    action: showBot
+                )
+                .accessibilityLabel(Text("Show \(bot.name)"))
+                .accessibilityIdentifier("pairing.arrival.show")
+            }
+            .padding(.vertical, 10)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.surface, in: shape)
+            .overlay(shape.strokeBorder(Theme.ink, lineWidth: 1.5))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("pairing.arrival.offscreen")
+        }
+    }
+}
+
+/// `arrivalFailureCard` (Elyx `blocks/polish-pairing-arrival.elyx`): clear error domain/code with
+/// `Edit Address` and `Try Again`; never plays an arrival flourish on failure.
+struct PairingArrivalFailureCard: View {
+    let gatewayName: String
+    let message: String
+    let editAddress: () -> Void
+    let tryAgain: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Theme.danger)
+                    .accessibilityHidden(true)
+                Text("Couldn’t connect to \(gatewayName)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 8) {
+                    PairingArrivalButton(title: String(localized: "Try Again"), role: .primary, action: tryAgain)
+                        .accessibilityIdentifier("pairing.arrival.retry")
+                    PairingArrivalButton(title: String(localized: "Edit Address"), role: .secondary, action: editAddress)
+                        .accessibilityIdentifier("pairing.arrival.editAddress")
+                }
+            } else {
+                HStack(spacing: 8) {
+                    PairingArrivalButton(title: String(localized: "Edit Address"), role: .secondary, minHeight: 36, action: editAddress)
+                        .accessibilityIdentifier("pairing.arrival.editAddress")
+                    PairingArrivalButton(title: String(localized: "Try Again"), role: .primary, minHeight: 36, action: tryAgain)
+                        .accessibilityIdentifier("pairing.arrival.retry")
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            ZStack {
+                shape.fill(Theme.surface)
+                shape.fill(Theme.dangerWash)
+            }
+        }
+        .overlay(shape.strokeBorder(Theme.dangerBorder, lineWidth: 0.5))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pairing.arrival.failure")
+    }
+}
+
+/// `arrivalReduceMotionCard` (Elyx `blocks/polish-pairing-arrival.elyx`, `iphoneArrivalReduceMotion`,
+/// `ipadArrivalLandscape`, `macArrival`): static success sentence with zero aura or flight motion
+/// and a `2 pt` `focus-ring` primary action.
+struct PairingArrivalReduceMotionCard: View {
+    let headline: String
+    let subtitle: String
+    let buttonTitle: String
+    let action: () -> Void
+
+    @AccessibilityFocusState private var primaryFocused: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+        let isAX = dynamicTypeSize.isAccessibilitySize
+        VStack(alignment: .leading, spacing: isAX ? 8 : 10) {
+            if isAX {
+                VStack(alignment: .leading, spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(Theme.success)
+                        .accessibilityHidden(true)
+
+                    Text(headline)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Theme.success)
+                        .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(headline)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.primaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            PairingArrivalButton(
+                title: buttonTitle,
+                role: .primary,
+                focusRing: true,
+                compact: isAX,
+                action: action
+            )
+            .keyboardShortcut(.defaultAction)
+            .accessibilityFocused($primaryFocused)
+            .accessibilityIdentifier("pairing.arrival.open")
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.surface, in: shape)
+        .overlay(shape.strokeBorder(Theme.hairline, lineWidth: 0.5))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pairing.arrival.reduceMotion")
+        .onAppear { primaryFocused = true }
+    }
+}
+
+/// Opaque capsule/rounded-rect action button used inside Wave 1E arrival surfaces (zero glass on
+/// glass; full-width wrapping 22 pt rounded rect at AX5; optional 2 pt outside `focus-ring`).
+private struct PairingArrivalButton: View {
+    enum Role { case primary, secondary }
+
+    let title: String
+    let role: Role
+    var focusRing = false
+    var compact = false
+    var minHeight: CGFloat = 40
+    let action: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let isAX = dynamicTypeSize.isAccessibilitySize
+        let fill: Color = role == .primary ? Theme.ink : Theme.surfaceRaised
+        let foreground: Color = role == .primary ? Theme.inkForeground : Theme.primaryText
+        Button(action: action) {
+            Text(title)
+                .font(isAX ? (compact ? .subheadline.weight(.semibold) : .headline.weight(.semibold)) : (compact ? .footnote.weight(.semibold) : .subheadline.weight(.semibold)))
+                .foregroundStyle(foreground)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, isAX ? (compact ? 10 : 14) : (compact ? 6 : 9))
+                .padding(.horizontal, compact ? 14 : 16)
+                .frame(maxWidth: compact && !isAX ? nil : .infinity, minHeight: isAX ? nil : (compact ? 32 : minHeight))
+                .background {
+                    if isAX {
+                        RoundedRectangle(cornerRadius: 22, style: .continuous).fill(fill)
+                    } else {
+                        Capsule().fill(fill)
+                    }
+                }
+                .overlay {
+                    if focusRing {
+                        if isAX {
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .stroke(Palette.focusRing, lineWidth: 2)
+                                .padding(-2)
+                        } else {
+                            Capsule()
+                                .stroke(Palette.focusRing, lineWidth: 2)
+                                .padding(-2)
+                        }
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
     }
 }

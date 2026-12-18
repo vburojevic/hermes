@@ -552,7 +552,12 @@ struct BotsHomeView: View {
     @Bindable var workspace: BotWorkspace
 
     @State private var appeared = false
+    @State private var arrivalStore = PairingArrivalStore.shared
+    @State private var visibleBotIDs: Set<String> = []
+    @State private var arrivalEvalTask: Task<Void, Never>?
+    @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pausesDecorativeMotion) private var motionPaused
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(WindowRouter.self) private var router: WindowRouter?
     /// A narrow Mac window halves the margins, so two tiles still share a row (`docs/chat.md` §4).
@@ -604,43 +609,95 @@ struct BotsHomeView: View {
             if !roster.hasLoaded {
                 notLoaded
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if let problem = roster.staleProblem {
-                            BotRefreshLine(roster: roster, problem: problem)
-                        }
-                        header
-                        // The sections the Bots are in, each over its own grid; they never fold
-                        // here (`docs/bots-groups-skills.md` §1.2a).
-                        let groups = roster.sections.groups(rooms: [GroupRoom](), bots: roster.visibleBots, meta: \.meta)
-                        ForEach(Array(groups.enumerated()), id: \.element.section.foldKey) { place, group in
-                            VStack(alignment: .leading, spacing: 8) {
-                                if group.section != .yourBots {
-                                    sectionHeading(group)
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if let problem = roster.staleProblem {
+                                BotRefreshLine(roster: roster, problem: problem)
+                            }
+                            header
+                            // The sections the Bots are in, each over its own grid; they never fold
+                            // here (`docs/bots-groups-skills.md` §1.2a).
+                            let groups = roster.sections.groups(rooms: [GroupRoom](), bots: roster.visibleBots, meta: \.meta)
+                            ForEach(Array(groups.enumerated()), id: \.element.section.foldKey) { place, group in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    if group.section != .yourBots {
+                                        sectionHeading(group)
+                                    }
+                                    grid(group.bots, from: groups[..<place].reduce(0) { $0 + $1.bots.count }, last: place == groups.count - 1)
                                 }
-                                grid(group.bots, from: groups[..<place].reduce(0) { $0 + $1.bots.count }, last: place == groups.count - 1)
+                            }
+                            if groups.isEmpty {
+                                grid([], from: 0, last: true)
                             }
                         }
-                        if groups.isEmpty {
-                            grid([], from: 0, last: true)
+                        #if os(macOS)
+                        .padding(.horizontal, windowIsNarrow ? 20 : 40)
+                        .padding(.vertical, 28)
+                        .padding(.bottom, arrivalStore.outcome(for: workspace.id) != .none ? 140 : 0)
+                        .frame(maxWidth: 1000, alignment: .leading)
+                        #else
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .padding(.bottom, arrivalStore.outcome(for: workspace.id) != .none ? 220 : 32)
+                        .frame(maxWidth: 820, alignment: .leading)
+                        #endif
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .overlay(alignment: .bottom) {
+                        if arrivalStore.outcome(for: workspace.id) != .none {
+                            PairingArrivalBotsOverlay(
+                                workspace: workspace,
+                                roster: roster,
+                                store: arrivalStore,
+                                scrollToBot: { botID, animated in
+                                    arrivalStore.requestScrollToBot(botID, in: workspace.id, animated: animated)
+                                }
+                            )
                         }
                     }
-                    #if os(macOS)
-                    .padding(.horizontal, windowIsNarrow ? 20 : 40)
-                    .padding(.vertical, 28)
-                    .frame(maxWidth: 1000, alignment: .leading)
-                    #else
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 32)
-                    .frame(maxWidth: 820, alignment: .leading)
-                    #endif
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onChange(of: arrivalStore.scrollRequest) { _, request in
+                        guard let request, request.gatewayID == workspace.id else { return }
+                        if request.animated && !reduceMotion && !motionPaused && !PowerState.shared.isLowPower {
+                            withAnimation(Theme.spring) {
+                                scrollProxy.scrollTo(request.botID, anchor: .center)
+                            }
+                        } else {
+                            scrollProxy.scrollTo(request.botID, anchor: .center)
+                        }
+                        arrivalStore.updateVisibleBots(visibleBotIDs.union([request.botID]), for: workspace.id)
+                        arrivalStore.clearScrollRequest(request.id)
+                    }
+                    .onAppear {
+                        appeared = true
+                        arrivalStore.setBotsHomeVisible(true)
+                        evaluateArrivalIfReady()
+                    }
+                    .onDisappear {
+                        arrivalEvalTask?.cancel()
+                        arrivalEvalTask = nil
+                        arrivalStore.setBotsHomeVisible(false)
+                    }
                 }
-                .onAppear { appeared = true }
             }
         }
         .animation(reduceMotion ? nil : Theme.spring, value: roster.visibleBots.map(\.name))
+        .onChange(of: roster.hasLoaded) { _, loaded in
+            if loaded { evaluateArrivalIfReady() }
+        }
+        .onChange(of: visibleBotIDs) {
+            evaluateArrivalIfReady()
+            arrivalStore.updateVisibleBots(visibleBotIDs, for: workspace.id)
+        }
+        .onChange(of: arrivalStore.pending?.gatewayID) {
+            evaluateArrivalIfReady()
+        }
+        .onChange(of: app.setupGatewayID) { _, setupID in
+            if setupID == nil { evaluateArrivalIfReady() }
+        }
+        #if os(iOS)
+        .sensoryFeedback(.success, trigger: arrivalStore.hapticTrigger)
+        #endif
         .navigationTitle("Bots")
         #if os(iOS)
         .toolbarTitleDisplayMode(.large)
@@ -665,13 +722,32 @@ struct BotsHomeView: View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
             ForEach(Array(bots.enumerated()), id: \.element.id) { offset, bot in
                 let index = start + offset
+                let isHighlighted = arrivalStore.isHighlighted(bot.id, in: workspace.id)
+                let showsAura = arrivalStore.showsAuraPulse(for: bot.id, in: workspace.id)
                 Button {
+                    if arrivalStore.outcome(for: workspace.id) != .none {
+                        arrivalStore.skip(gatewayID: workspace.id)
+                    }
                     workspace.selection = .bot(bot.name)
                 } label: {
-                    BotTile(roster: roster, bot: bot)
+                    BotTile(
+                        roster: roster,
+                        bot: bot,
+                        isArrivalHighlighted: isHighlighted,
+                        showsArrivalAura: showsAura,
+                        onAuraSettled: { arrivalStore.settleEncore() }
+                    )
                 }
+                .id(bot.id)
                 .buttonStyle(PressableStyle())
                 .contextMenu { BotActions(roster: roster, bot: bot) }
+                .onScrollVisibilityChange(threshold: 0.25) { isVisible in
+                    if isVisible {
+                        if !visibleBotIDs.contains(bot.id) { visibleBotIDs.insert(bot.id) }
+                    } else if visibleBotIDs.contains(bot.id) {
+                        visibleBotIDs.remove(bot.id)
+                    }
+                }
                 .opacity(appeared || reduceMotion ? 1 : 0)
                 .offset(y: appeared || reduceMotion ? 0 : 14)
                 .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.78).delay(Double(index) * 0.045), value: appeared)
@@ -720,12 +796,54 @@ struct BotsHomeView: View {
         .padding(.horizontal, 4)
         .padding(.bottom, 4)
     }
+
+    /// Evaluates a pending first-pairing arrival once Setup has closed and the real roster has
+    /// loaded, passing the live visible tile IDs so offscreen Bots use the named banner.
+    private func evaluateArrivalIfReady() {
+        guard app.setupGatewayID == nil, roster.hasLoaded,
+              let pending = arrivalStore.pending, pending.gatewayID == workspace.id
+        else { return }
+        let discovered = roster.visibleBots.map(PairingBotArrival.Bot.init)
+        if !discovered.isEmpty && visibleBotIDs.isEmpty {
+            // Wait briefly for LazyVGrid's initial `.onScrollVisibilityChange` callback so a
+            // newly paired visible Bot isn't misclassified as offscreen on frame 0.
+            guard arrivalEvalTask == nil else { return }
+            arrivalEvalTask = Task {
+                try? await Task.sleep(for: .milliseconds(120))
+                arrivalEvalTask = nil
+                guard !Task.isCancelled else { return }
+                commitPendingArrival()
+            }
+            return
+        }
+        arrivalEvalTask?.cancel()
+        arrivalEvalTask = nil
+        commitPendingArrival()
+    }
+
+    private func commitPendingArrival() {
+        guard app.setupGatewayID == nil, roster.hasLoaded,
+              let pending = arrivalStore.pending, pending.gatewayID == workspace.id
+        else { return }
+        let discovered = roster.visibleBots.map(PairingBotArrival.Bot.init)
+        arrivalStore.evaluatePending(
+            for: workspace,
+            discoveredBots: discovered,
+            visibleBotIDs: visibleBotIDs,
+            reduceMotion: reduceMotion,
+            lowPowerMode: PowerState.shared.isLowPower,
+            pausesDecorativeMotion: motionPaused
+        )
+    }
 }
 
 /// A Bot on the home grid: face, name, @handle, role, and a line on what it's doing.
 private struct BotTile: View {
     let roster: BotRoster
     let bot: BotProfile
+    var isArrivalHighlighted = false
+    var showsArrivalAura = false
+    var onAuraSettled: () -> Void = {}
 
     @State private var isHovered = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -769,6 +887,16 @@ private struct BotTile: View {
             HStack(alignment: .top) {
                 BotFace(appearance: roster.appearance(for: bot), size: 56, mood: mood, boopable: true)
                     .equatable()
+                    .background {
+                        if showsArrivalAura {
+                            PairingArrivalAuraPulse(
+                                size: 68,
+                                playsPulse: true,
+                                showsBaseStage: false,
+                                onSettled: onAuraSettled
+                            )
+                        }
+                    }
                 Spacer(minLength: 4)
                 HStack(spacing: 6) {
                     if bot.meta.isPinned {
@@ -813,7 +941,11 @@ private struct BotTile: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(isHovered ? Theme.surfaceRaised : Theme.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(isArrivalHighlighted ? Theme.ink : Theme.hairline, lineWidth: isArrivalHighlighted ? 1.5 : 0.5)
+        )
+        .accessibilityIdentifier("bots.tile.\(bot.id)")
         .onHover { hovering in
             withAnimation(Theme.snappy) { isHovered = hovering }
         }
