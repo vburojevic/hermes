@@ -314,24 +314,32 @@ public actor SpeakStream {
                 let samples = assembler.append(data)
                 if !samples.isEmpty { continuation.yield(.pcm(samples)) }
             case .string(let string):
-                guard let json = JSONValue.parse(Data(string.utf8)) else { continue }
-                switch json["type"]?.stringValue {
-                case "start":
-                    continuation.yield(.start(sampleRate: json["sample_rate"]?.doubleValue ?? 24_000))
-                case "end":
-                    continuation.yield(.end)
+                guard let event = try Self.event(string) else { continue }
+                continuation.yield(event)
+                if event == .end || event == .fallback {
                     task.cancel(with: .normalClosure, reason: nil)
                     return
-                case "fallback":
-                    continuation.yield(.fallback)
-                    task.cancel(with: .normalClosure, reason: nil)
-                    return
-                default:
-                    continue
                 }
             @unknown default:
                 continue
             }
+        }
+    }
+
+    /// A text frame from the server: `nil` for one the app doesn't know. An `error` frame throws
+    /// with its words, so the player falls back instead of hearing a clean end with no audio.
+    /// Hermes doesn't send one today (its speak-stream sends `fallback` or closes), but a sentence
+    /// must never end silently if it starts to.
+    public static func event(_ text: String) throws -> Event? {
+        guard let json = JSONValue.parse(Data(text.utf8)) else { return nil }
+        switch json["type"]?.stringValue {
+        case "start": return .start(sampleRate: json["sample_rate"]?.doubleValue ?? 24_000)
+        case "end": return .end
+        case "fallback": return .fallback
+        case "error":
+            let message = json["message"]?.stringValue ?? json["detail"]?.stringValue
+            throw BackendClient.Failure.http(500, message)
+        default: return nil
         }
     }
 }
@@ -433,6 +441,40 @@ public enum WAVFile {
         append(UInt32(pcm.count))
         data.append(pcm)
         return data
+    }
+}
+
+/// A speak-stream's audio in the order it's played: PCM that arrives before `start` is held and
+/// played at the rate `start` names, or at 24 kHz when `end` comes first. It used to be dropped,
+/// and a sentence could end with no audio and no error.
+public struct SpeakStreamAudio: Sendable {
+    public static let defaultSampleRate: Double = 24_000
+    /// The rate the PCM plays at, once known.
+    public private(set) var sampleRate: Double?
+    private var held: [Data] = []
+
+    public init() {}
+
+    /// The PCM ready to play at `sampleRate` after this event.
+    public mutating func take(_ event: SpeakStream.Event) -> [Data] {
+        switch event {
+        case .start(let rate):
+            if sampleRate == nil { sampleRate = rate }
+            defer { held = [] }
+            return held
+        case .pcm(let data):
+            guard sampleRate != nil else {
+                held.append(data)
+                return []
+            }
+            return [data]
+        case .end:
+            if sampleRate == nil { sampleRate = Self.defaultSampleRate }
+            defer { held = [] }
+            return held
+        case .fallback:
+            return []
+        }
     }
 }
 

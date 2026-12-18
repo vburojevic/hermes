@@ -91,3 +91,70 @@ struct SettledReplyTests {
         #expect(tracker.isDone)
     }
 }
+
+@Suite("A reply read across a change of course")
+struct RedirectedReplyTests {
+    @Test func aRedirectedTurnIsReadFromItsFirstSentence() {
+        // A spoken follow-up while the turn ran: Hermes redirected it, and live-B replaces live-A.
+        var tracker = SpokenReplyTracker(earlierTurnIDs: ["t1"])
+        #expect(tracker.update(turnID: "live-A", answer: "Checking the disks. Still", isFinished: false).map(\.text) == ["Checking the disks."])
+        let moved = tracker.redirect(to: "live-B")
+        #expect(moved)
+        #expect(tracker.trackedTurnID == "live-B")
+        let said = tracker.update(turnID: "live-B", answer: "Switching to the NAS. It is at 61%.", isFinished: true)
+        #expect(said.map(\.text) == ["Switching to the NAS.", "It is at 61%."])
+        #expect(tracker.isDone)
+    }
+
+    @Test func theRedirectedTurnSettlesAndIsReadOn() {
+        var tracker = SpokenReplyTracker(earlierTurnIDs: [])
+        _ = tracker.update(turnID: "live-A", answer: "", isFinished: false)
+        let moved = tracker.redirect(to: "live-B")
+        #expect(moved)
+        #expect(tracker.update(turnID: "live-B", answer: "Done.", isFinished: false).isEmpty)
+        let said = tracker.update(turnID: "t3", answer: "Done. Freed 14 GB.", isFinished: true, settled: true)
+        #expect(said.map(\.text) == ["Done.", "Freed 14 GB."])
+    }
+
+    @Test func aRedirectBeforeAnythingWasTrackedJustWaits() {
+        var tracker = SpokenReplyTracker(earlierTurnIDs: [])
+        let moved = tracker.redirect(to: "live-B")
+        #expect(moved)
+        #expect(tracker.trackedTurnID == nil)
+        #expect(tracker.update(turnID: "live-B", answer: "Hi.", isFinished: true).map(\.text) == ["Hi."])
+    }
+
+    @Test func aRedirectToTheSameTurnKeepsWhatWasRead() {
+        var tracker = SpokenReplyTracker(earlierTurnIDs: [])
+        _ = tracker.update(turnID: "live-A", answer: "One. Two", isFinished: false)
+        let moved = tracker.redirect(to: "live-A")
+        #expect(moved)
+        #expect(tracker.update(turnID: "live-A", answer: "One. Two.", isFinished: true).map(\.text) == ["Two."])
+    }
+
+    @Test func noRedirectOnceDoneToAnEarlierTurnOrFromAStoredRow() {
+        var done = SpokenReplyTracker(earlierTurnIDs: [])
+        _ = done.update(turnID: "live-A", answer: "Done.", isFinished: true)
+        #expect(done.isDone)
+        let movedOnceDone = done.redirect(to: "live-B")
+        #expect(!movedOnceDone)
+
+        var earlier = SpokenReplyTracker(earlierTurnIDs: ["live-old"])
+        let movedBack = earlier.redirect(to: "live-old")
+        #expect(!movedBack)
+
+        var stored = SpokenReplyTracker(earlierTurnIDs: [])
+        _ = stored.update(turnID: "t2", answer: "Checking. Still", isFinished: false)
+        let movedFromStored = stored.redirect(to: "live-B")
+        #expect(!movedFromStored)
+        #expect(stored.trackedTurnID == "t2")
+    }
+
+    @Test func withoutARedirectANewLiveTurnStillEndsReading() {
+        // A message queued behind the turn starts its own turn: that one is not this reply.
+        var tracker = SpokenReplyTracker(earlierTurnIDs: [])
+        _ = tracker.update(turnID: "live-A", answer: "Checking. Still", isFinished: false)
+        #expect(tracker.update(turnID: "live-B", answer: "Queued answer.", isFinished: true).isEmpty)
+        #expect(tracker.isDone)
+    }
+}

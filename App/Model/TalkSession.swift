@@ -91,13 +91,8 @@ final class TalkSession: Identifiable, TalkDisplay {
     private(set) var realtime: RealtimeTalk?
 
     @ObservationIgnored private var watchers: [Task<Void, Never>] = []
-    /// The reply being read, by turn id (`docs/voice.md` §11).
-    @ObservationIgnored private var reply: SpokenReplyTracker?
-    /// Turns sent during the call whose replies haven't started being read.
-    @ObservationIgnored private var expectedReplies = 0
-    @ObservationIgnored private var lastSentTurns = 0
-    /// Every assistant turn known when its reply would have been read, so none is read twice.
-    @ObservationIgnored private var knownTurns: Set<String> = []
+    /// Which reply is read, by turn id, and which are still to come (`docs/voice.md` §11).
+    @ObservationIgnored private var follower = SpokenReplyFollower()
     @ObservationIgnored private var interruptedReply = false
     /// The reply being followed has started to be read (barging in then stops it).
     @ObservationIgnored private var replyStarted = false
@@ -112,6 +107,8 @@ final class TalkSession: Identifiable, TalkDisplay {
     @ObservationIgnored private var ended = false
     /// Realtime's delegation being worked on, and how much of its reply has gone back.
     @ObservationIgnored private var delegation: (id: String, turnID: String?, sent: Int, lastTool: String?)?
+    /// The chat as last followed, so a result the data channel refused can go again once it opens.
+    @ObservationIgnored private var lastConversation: ConversationSnapshot?
     /// The quiet working sound's timing, and the loop that drives it while Hermes works.
     @ObservationIgnored private var workingCue = WorkingCue()
     @ObservationIgnored private var workingLoop: Task<Void, Never>?
@@ -379,14 +376,15 @@ final class TalkSession: Identifiable, TalkDisplay {
         beganAt = ProcessInfo.processInfo.systemUptime
         // What voice the gateway has, so the call can say why if it falls back.
         Task { [workspace, conversation] in await VoiceSetup.of(workspace).checkIfStale(profile: conversation.botName) }
-        lastSentTurns = conversation.sentTurns
-        knownTurns = Set(conversation.rows.compactMap { item -> String? in
-            if case .assistant(let turn) = item { return turn.id }
-            return nil
-        })
-        if let live = conversation.liveTurn, live.state != .streaming, live.state != .waitingForApproval { knownTurns.insert(live.id) }
-        knownAtStart = knownTurns
-        if conversation.isWorking { expectedReplies = 1 }
+        follower = SpokenReplyFollower(
+            knownTurns: Set(conversation.rows.compactMap { item -> String? in
+                if case .assistant(let turn) = item { return turn.id }
+                return nil
+            }),
+            live: conversation.liveTurn, isWorking: conversation.isWorking,
+            sentTurns: conversation.sentTurns, redirects: conversation.redirects
+        )
+        knownAtStart = follower.knownTurns
         voice.onTurn = { [weak self] words, endedAt in self?.deliver(words, endedAt: endedAt) }
         voice.onBargeIn = { [weak self] in self?.bargedIn() }
         voice.onFirstAudio = { [weak self] at in self?.firstAudio(at: at) }
@@ -413,7 +411,9 @@ final class TalkSession: Identifiable, TalkDisplay {
                     ConversationSnapshot(
                         live: conversation.liveTurn, latest: conversation.latestAssistantTurn,
                         approval: conversation.pendingApproval?.id, requests: conversation.requests.map(\.id),
-                        isWorking: conversation.isWorking, sentTurns: conversation.sentTurns, status: conversation.liveStatus
+                        isWorking: conversation.isWorking, sentTurns: conversation.sentTurns,
+                        redirects: conversation.redirects, latestBeforeSent: conversation.latestBeforeSent,
+                        status: conversation.liveStatus
                     )
                 }
                 for await snapshot in changes {
@@ -441,6 +441,7 @@ final class TalkSession: Identifiable, TalkDisplay {
                 for await _ in changes {
                     guard let self, !self.ended else { return }
                     self.updatePhase()
+                    self.resendDelegation()
                 }
             },
         ]
@@ -458,7 +459,7 @@ final class TalkSession: Identifiable, TalkDisplay {
         voice.stopWorking()
         stepNote?.cancel()
         announcement?.cancel()
-        reply = nil
+        follower.end()
         realtime?.close()
         let backend = conversation.audioBackend
         Task {
@@ -678,17 +679,16 @@ final class TalkSession: Identifiable, TalkDisplay {
         // The live turn, or the stored row it became when it finished.
         guard let turn = snapshot.live ?? (snapshot.isWorking ? nil : snapshot.latest) else { return }
         if let tracked = current.turnID, tracked != turn.id {
-            guard snapshot.live == nil, tracked.hasPrefix("live-"), !knownTurns.contains(turn.id) else { return }
-        } else if current.turnID == nil, knownTurns.contains(turn.id) {
+            guard snapshot.live == nil, tracked.hasPrefix("live-"), !follower.isKnown(turn.id) else { return }
+        } else if current.turnID == nil, follower.isKnown(turn.id) {
             return
         }
         current.turnID = current.turnID ?? turn.id
         for step in turn.steps.reversed() {
             if case .tool(let tool) = step, tool.status == .running {
                 let title = ToolDescriptor.describe(tool.name).activeTitle
-                if title != current.lastTool {
+                if title != current.lastTool, realtime.think(current.id, "Hermes is working: \(title). Not done yet.") {
                     current.lastTool = title
-                    realtime.think(current.id, "Hermes is working: \(title). Not done yet.")
                 }
                 break
             }
@@ -700,21 +700,34 @@ final class TalkSession: Identifiable, TalkDisplay {
             if let boundary = spoken.range(of: ". ", options: .backwards)?.upperBound {
                 let cut = spoken.distance(from: spoken.startIndex, to: boundary)
                 if cut > current.sent {
-                    realtime.speak(current.id, String(spoken.dropFirst(current.sent).prefix(cut - current.sent)))
-                    current.sent = cut
+                    current.sent += realtime.speak(current.id, String(spoken.dropFirst(current.sent).prefix(cut - current.sent)))
                 }
             }
             delegation = current
             return
         }
         if spoken.count > current.sent {
-            realtime.speak(current.id, String(spoken.dropFirst(current.sent)))
-        } else if current.sent == 0 {
-            realtime.think(current.id, "Hermes finished that request without a spoken result.")
+            current.sent += realtime.speak(current.id, String(spoken.dropFirst(current.sent)))
+        } else if current.sent == 0, !realtime.think(current.id, "Hermes finished that request without a spoken result.") {
+            delegation = current
+            return
         }
-        knownTurns.insert(turn.id)
-        if let tracked = current.turnID { knownTurns.insert(tracked) }
+        // What the channel refused goes again on the next change or when it opens
+        // (`resendDelegation`), so the voice never misses the end of a result.
+        guard current.sent >= spoken.count else {
+            delegation = current
+            return
+        }
+        follower.markKnown(turn.id)
+        if let tracked = current.turnID { follower.markKnown(tracked) }
         delegation = nil
+    }
+
+    /// The data channel opened with part of a result still unsent: send the rest now rather than
+    /// waiting for the chat to change again.
+    private func resendDelegation() {
+        guard delegation != nil, realtime?.state == .live, let lastConversation else { return }
+        followDelegation(lastConversation)
     }
 
     /// Bot names, projects and skills, so the transcriber spells them right.
@@ -798,8 +811,7 @@ final class TalkSession: Identifiable, TalkDisplay {
             updatePhase()
             return
         }
-        if let tracked = reply?.trackedTurnID { knownTurns.insert(tracked) }
-        reply = nil
+        follower.bargedIn()
         replyStarted = false
         interruptedReply = true
         if conversation.isWorking, conversation.pendingApproval == nil { conversation.stop() }
@@ -922,14 +934,12 @@ final class TalkSession: Identifiable, TalkDisplay {
     // MARK: Following the chat
 
     private func follow(_ snapshot: ConversationSnapshot) {
-        if snapshot.sentTurns > lastSentTurns {
-            // A turn was sent during the call (spoken, or typed into the call): read its reply.
-            expectedReplies += snapshot.sentTurns - lastSentTurns
-            lastSentTurns = snapshot.sentTurns
-        }
+        lastConversation = snapshot
+        // A turn sent during the call (spoken, or typed into the call): its reply is read.
+        follower.countSends(snapshot.look)
         if realtime != nil {
             followDelegation(snapshot)
-            expectedReplies = 0
+            follower.forgetExpected()
         } else {
             followReply(snapshot)
             followSteps(snapshot)
@@ -939,27 +949,14 @@ final class TalkSession: Identifiable, TalkDisplay {
     }
 
     private func followReply(_ snapshot: ConversationSnapshot) {
-        if reply == nil, expectedReplies > 0, let live = snapshot.live, !knownTurns.contains(live.id) {
-            expectedReplies -= 1
-            reply = SpokenReplyTracker(earlierTurnIDs: knownTurns, detail: TalkPreferences.codeAndTables, descriptions: .app)
-            replyStarted = false
-        }
-        guard var tracker = reply else { return }
-        guard let turn = snapshot.live ?? (snapshot.isWorking ? nil : snapshot.latest) else { return }
-        let finished = turn.state != .streaming && turn.state != .waitingForApproval
-        var failure: String?
-        if case .failed(let message) = turn.state { failure = message }
-        // A finished turn leaves `live` and comes back as a stored row with its own id: the same
-        // reply, read on from where it was.
-        let sentences = tracker.update(turnID: turn.id, answer: turn.answer, isFinished: finished, failure: failure, settled: snapshot.live == nil)
-        if let tracked = tracker.trackedTurnID { knownTurns.insert(tracked) }
-        reply = tracker.isDone ? nil : tracker
+        let step = follower.follow(snapshot.look, detail: TalkPreferences.codeAndTables, descriptions: .app)
+        if step.adopted { replyStarted = false }
         #if os(macOS)
         guard prefersSpeaker else { return }
         #endif
-        if !sentences.isEmpty { replyStarted = true }
-        voice.speak(sentences)
-        if tracker.isDone {
+        if !step.sentences.isEmpty { replyStarted = true }
+        voice.speak(step.sentences)
+        if step.finished {
             voice.finishSpeaking()
             replyStarted = false
         }
@@ -1169,7 +1166,7 @@ final class TalkSession: Identifiable, TalkDisplay {
                 next = .question
             } else if conversation.requests.contains(where: { !Self.canAnswerByVoice($0) }) {
                 next = .needsTyping
-            } else if conversation.isWorking || reply != nil || expectedReplies > 0 || delegation != nil {
+            } else if conversation.isWorking || follower.isAwaiting || delegation != nil {
                 next = .working
             } else {
                 next = .listening
@@ -1199,7 +1196,14 @@ private struct ConversationSnapshot: Equatable {
     var requests: [String]
     var isWorking: Bool
     var sentTurns: Int
+    var redirects: Int
+    var latestBeforeSent: String?
     var status: String?
+
+    var look: SpokenReplyFollower.Look {
+        SpokenReplyFollower.Look(live: live, latest: latest, isWorking: isWorking, sentTurns: sentTurns,
+                                 redirects: redirects, latestBeforeSent: latestBeforeSent)
+    }
 }
 
 private struct ActivitySnapshot: Equatable {

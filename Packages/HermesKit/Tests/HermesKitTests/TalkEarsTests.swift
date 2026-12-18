@@ -341,6 +341,74 @@ struct TalkEarsTests {
         #expect(ceiling(answered: true) < -50)
     }
 
+    /// The Bot reads sentences 1 to 4; `heard` arrives over the 4th, loud enough to be near.
+    static func overALaterSentence(_ heard: String, ring: Bool = true) -> Replay {
+        var replay = Replay()
+        replay.botSpeaks("The backups finished at three and nothing failed.")
+        if ring {
+            for sentence in ["Disk usage is fine.", "Two jobs are queued for tonight.", "Your calendar is clear tomorrow."] {
+                replay.ears.botSaying(sentence)
+            }
+        }
+        let start = replay.time + 1
+        replay.run(until: start + 3, level: Self.syllables(-25, from: start, to: start + 1.5, quiet: -58), bot: { _ in -10 },
+                   words: [(start + 1.9, HeardWords(volatile: heard, runs: [Self.run(heard, start, start + 1.5)]))])
+        return replay
+    }
+
+    @Test func aLateEchoOfAnEarlierSentenceIsNoInterruption() {
+        // The echo of sentence 1 lags behind the voice: it is heard while sentence 4 plays.
+        #expect(Self.overALaterSentence("backups finished at three").count(.bargeIn) == 0)
+    }
+
+    @Test func overALaterSentenceTheStopWordAndRealWordsStillStopIt() throws {
+        let stop = try #require(Self.overALaterSentence("stop").first(.bargeIn))
+        #expect(stop.reason == "stop word")
+        let words = try #require(Self.overALaterSentence("No, the other one").first(.bargeIn))
+        #expect(words.reason == "words")
+    }
+
+    @Test func onlyTheLastSixSentencesCountAsEcho() throws {
+        var replay = Replay()
+        replay.botSpeaks("The backups finished at three and nothing failed.")
+        for index in 1...TalkEars.echoSentences { replay.ears.botSaying("Sentence number \(index) is here.") }
+        let start = replay.time + 1
+        replay.run(until: start + 3, level: Self.syllables(-25, from: start, to: start + 1.5, quiet: -58), bot: { _ in -10 },
+                   words: [(start + 1.9, HeardWords(volatile: "backups finished at three", runs: [Self.run("backups finished at three", start, start + 1.5)]))])
+        // Seven sentences back, those words are the person's again.
+        #expect(try #require(replay.first(.bargeIn)).reason == "words")
+    }
+
+    @Test func aSentTurnClearsWhatTheBotSaid() throws {
+        var replay = Replay()
+        replay.botSpeaks("The backups finished at three and nothing failed.")
+        replay.run(until: replay.time + 0.5, level: { _ in -60 }, bot: { _ in -20 })
+        _ = replay.ears.botStopped(at: replay.time)
+        replay.ears.turnEnded(at: replay.time, sent: true)
+        // The next reply says other things: last reply's words are no echo of it.
+        replay.botSpeaks("Disk usage is fine.")
+        let start = replay.time + 1
+        replay.run(until: start + 3, level: Self.syllables(-25, from: start, to: start + 1.5, quiet: -58), bot: { _ in -10 },
+                   words: [(start + 1.9, HeardWords(volatile: "backups finished at three", runs: [Self.run("backups finished at three", start, start + 1.5)]))])
+        #expect(try #require(replay.first(.bargeIn)).reason == "words")
+    }
+
+    /// Half a second of the person's voice, then the gateway's words, which carry no timing.
+    static func halfASecondOfUntimedWords(replyIsWritten: Bool) -> Replay {
+        var replay = Replay()
+        replay.botSpeaks("Disk usage is fine.")
+        replay.ears.replyIsWritten = replyIsWritten
+        let start = replay.time + 1
+        replay.run(until: start + 3, level: { time in time >= start && time < start + 0.52 ? -24 : -58 }, bot: { _ in -20 },
+                   words: [(start + 0.6, HeardWords(volatile: "No, the other one", runs: [Self.run("No, the other one", start, start + 0.5, confidence: nil)]))])
+        return replay
+    }
+
+    @Test func onceTheReplyIsWrittenUntimedWordsNeedMoreVoice() throws {
+        #expect(try #require(Self.halfASecondOfUntimedWords(replyIsWritten: false).first(.bargeIn)).reason == "words")
+        #expect(Self.halfASecondOfUntimedWords(replyIsWritten: true).count(.bargeIn) == 0)
+    }
+
     @Test func stopPhrases() {
         #expect(TalkEars.isStopPhrase("stop"))
         #expect(TalkEars.isStopPhrase("Wait!"))

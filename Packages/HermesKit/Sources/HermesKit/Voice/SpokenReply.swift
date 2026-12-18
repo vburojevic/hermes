@@ -17,6 +17,21 @@ public struct SpokenReplyTracker: Sendable {
         stream = SpokenStream(detail: detail, descriptions: descriptions)
     }
 
+    /// A spoken follow-up redirected the turn being read (the gateway answered `redirected`): the
+    /// reply to it comes as a new live turn, read from its start. Without this the new id read as
+    /// a newer turn, and that reply was never heard (`docs/voice.md` §4.2).
+    /// - Returns: false when the reply being read can't continue there (it's over, or it isn't a
+    ///   live turn).
+    public mutating func redirect(to turnID: String) -> Bool {
+        guard !isDone, !earlier.contains(turnID) else { return false }
+        guard let trackedTurnID else { return true }
+        guard trackedTurnID != turnID else { return true }
+        guard trackedTurnID.hasPrefix("live-"), turnID.hasPrefix("live-") else { return false }
+        self.trackedTurnID = turnID
+        stream = SpokenStream(detail: stream.detail, descriptions: stream.descriptions)
+        return true
+    }
+
     /// The chat's newest assistant turn changed. Returns the sentences now ready to be spoken.
     /// - Parameter failure: the turn's error, read when it failed without an answer.
     /// - Parameter settled: the turn being read finished and left the live view: `turnID` is

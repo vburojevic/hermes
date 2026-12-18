@@ -157,6 +157,12 @@ final class ConversationModel: Identifiable {
     /// Increments whenever a turn completes, for haptics and scroll anchoring.
     private(set) var completedTurns = 0
     private(set) var sentTurns = 0
+    /// The newest reply as the latest turn was sent. Talk never reads it as that turn's reply,
+    /// even when it settles after the send (a reply talked over, `docs/voice.md` §11).
+    private(set) var latestBeforeSent: String?
+    /// Increments whenever a follow-up redirected the running turn: its reply comes as a new live
+    /// turn, which Talk reads in place of the one stopped (`docs/voice.md` §4.2).
+    private(set) var redirects = 0
 
     var draft = "" {
         didSet {
@@ -3864,6 +3870,7 @@ final class ConversationModel: Identifiable {
         if let baseline = turnBaseline { turnBaseline = (next.turn.id, baseline.newest, baseline.rows) }
         animateRows {
             redirectedParts += [.assistant(part), .user(entry)]
+            redirects += 1
             live = next
             for index in followUps.indices where followUps[index].turnID == current.turn.id {
                 followUps[index].turnID = next.turn.id
@@ -4440,6 +4447,7 @@ final class ConversationModel: Identifiable {
             settleHeldTurn()
         }
         animateRows {
+            latestBeforeSent = latestAssistantTurn?.id
             pendingUser = entry
             redirectedParts = []
             live = LiveTurn(id: "live-\(UUID().uuidString)", sessionID: sessionID)

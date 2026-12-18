@@ -59,6 +59,14 @@ public struct SpokenQueue: Sendable {
         return nil
     }
 
+    /// Everything asked for so far will never be heard (the player was lost, or couldn't start):
+    /// count it heard, so reading goes on with the sentences after it. Without this a lost
+    /// sentence held `current` forever and nothing more of the call was read.
+    public mutating func skipFetched() {
+        heard = max(heard, nextToFetch)
+        current = nil
+    }
+
     /// Forgets everything queued (a stop).
     public mutating func reset() {
         self = SpokenQueue(lookahead: lookahead)

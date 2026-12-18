@@ -144,8 +144,11 @@ another stops it.
 
 **The voice:** the Bot's own, from the gateway (`WS /api/audio/speak-stream?profile=`, one sentence
 a socket, `POST /api/audio/speak` when the provider can't stream), with `POST /api/audio/tts-lease
-{lease: "app:listen"}` held while it reads. Offline, without a gateway voice, or when a sentence
-fails, the device's best voice for the reply's language reads on (`DeviceVoice`).
+{lease: "app:listen"}` held while it reads. A stream that sends `fallback` goes to
+`POST /api/audio/speak` for that sentence; audio sent before `start` is kept and played at the rate
+`start` gives (24 kHz when none comes). Offline, without a gateway voice, or when a sentence fails
+(an error frame, a stream that closes with no audio, or a timeout), the device's best voice for the
+reply's language reads on (`DeviceVoice`).
 
 **While it plays:**
 
@@ -182,7 +185,7 @@ A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (t
 
 | Engine | When | How |
 |---|---|---|
-| **Realtime** | Settings → Voice & Audio → Talk engine is Realtime (the default) and the gateway reports it (`GET /api/audio/voice-live/status` → `mode: "gpt-live", available: true`) | WebRTC to OpenAI's GPT-Live (`stasel/WebRTC`). The app makes the SDP offer (with the `oai-events` data channel in it) and `POST /api/audio/voice-live/session {sdp, history}` returns the answer (the gateway holds the key). `history` is the recent chat as GPT-Live items (24 messages, 6000 characters, each cut to 1200). Each `session.delegation.created` becomes `prompt.submit {surface: "voice-live", voice_context}` with what was said last; tool progress goes back as `session.thinking.append` ("Hermes is working: … Not done yet."), the reply as `session.commentary.append` in sentences of up to 1400 characters. Captions come from `session.input_transcript.delta` / `output_transcript.delta`. A newer request stops the turn still running |
+| **Realtime** | Settings → Voice & Audio → Talk engine is Realtime (the default) and the gateway reports it (`GET /api/audio/voice-live/status` → `mode: "gpt-live", available: true`) | WebRTC to OpenAI's GPT-Live (`stasel/WebRTC`). The app makes the SDP offer (with the `oai-events` data channel in it) and `POST /api/audio/voice-live/session {sdp, history}` returns the answer (the gateway holds the key). `history` is the recent chat as GPT-Live items (24 messages, 6000 characters, each cut to 1200). Each `session.delegation.created` becomes `prompt.submit {surface: "voice-live", voice_context}` with what was said last; tool progress goes back as `session.thinking.append` ("Hermes is working: … Not done yet."), the reply as `session.commentary.append` in pieces of up to 1400 characters, cut after a sentence or a space and never losing a word (`RealtimeChunks`). A piece the data channel refuses isn't counted as said: the delegation stays open and goes again when the channel is live. Captions come from `session.input_transcript.delta` / `output_transcript.delta`. A newer request stops the turn still running |
 | **Hermes Voice** | Otherwise | On-device transcription and endpointing (§4.2). Each turn is `prompt.submit {text, voice_turn: true, surface: "voice-live", voice_context, interrupted?}`. The reply is read as it streams in the Bot's voice: one `WS /api/audio/speak-stream?profile=<bot>` per sentence (`{text, done}` in; `start {sample_rate}`, int16 PCM and `end` back; `fallback` → `POST /api/audio/speak`), played through the call's engine. `POST /api/audio/tts-lease {lease: "app:talk"}` keeps the voice warm for the call |
 
 - The header says which engine runs ("2:14 · Realtime").
@@ -254,9 +257,12 @@ A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (t
   300 ms of each stretch of the Bot's speech) lowers the Bot to 20% within 60 ms, so it yields as
   you start. It stops (an 80 ms fade) only on the person's words: a stop phrase ("stop", "wait",
   "hold on", "one sec"…) with 100 ms of near voice, or two words that aren't backchannels ("mm-hm",
-  "yeah", "okay"), hums or the Bot's own (its echo), with 250 ms of near voice (400 ms when the
-  words are still being heard, untimed). Words quieter than near, less sure than 0.3, or still
-  being heard from before the person's voice began don't count. Without words within 0.9 s of the
+  "yeah", "okay"), hums or the Bot's own (its echo: the words of the last 6 sentences it read in
+  this reply, since the echo of a sentence can arrive while a later one plays), with 250 ms of near
+  voice (400 ms when the words are still being heard, untimed; 600 ms once the whole reply is
+  written and only its voice is still to come). A sent turn clears what the Bot said. Words
+  quieter than near, less sure than 0.3, or still being heard from before the person's voice
+  began don't count. Without words within 0.9 s of the
   voice stopping (2.5 s at most) the Bot comes back up; a room that keeps doing that has to be
   6 dB louder each time (up to 12) for 30 s. When it was reading the reply, stopping it also stops
   the turn if it's still running (`session.interrupt`); the next turn carries `interrupted: true`.
@@ -290,8 +296,22 @@ A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (t
   Bot's echo by. A player that runs out (the reply still coming, the person's turn) keeps its
   clock going, so the silence goes on the level's timeline too (`AudioPlayerChain`); otherwise,
   after the first pause in a call, the level read as nothing, the Bot's echo on the loudspeaker
-  counted as the person, and its own words came back as their turns. While listening, the rings follow the
-  input level.
+  counted as the person, and its own words came back as their turns. While listening, the rings
+  follow the input level.
+- **The player keeps going** (`SpokenPlayer`, `SpokenFetch`): each sentence must bring its first
+  audio within 8 s (0.12 s a character for long ones, 30 s at most) and the next buffer within
+  8 s. A stream that sends `fallback` uses `POST /api/audio/speak` for that sentence; a sentence
+  that times out, brings no audio or fails (an error frame, a closed stream or a bad response)
+  hands over to the device's voice, which reads the rest of the call; once it reads, a sentence it
+  fails is skipped, never tried twice. The device's voice never waits for its best voice to be found
+  (the list of voices can take seconds): the default voice reads until it is. One with nothing to
+  say (no letters or digits) is skipped. A sentence the player can't play (it was detached,
+  `AudioGraphError.playerGone`) is skipped, so the queue never waits on it, and reading goes on
+  with the next. When the engine restarts (a route or
+  configuration change) it restarts with any player, source or tap still attached and logs what
+  failed; the sentence being read starts again, ahead of anything queued meanwhile. Sentences
+  that arrive from the moment a barge-in stops the Bot until its fade is done wait and are read
+  after it (`SpokenHold`).
 - **Sounds** (`HermesVoiceEngine.cue`): a soft rise on start and after a phone call, a tick when
   a turn is sent, a fall on end. Off with Sounds and haptics off.
 - **The working sound** (`WorkingCue` in HermesKit decides, `TalkWorkingSound` plays): while
@@ -341,7 +361,9 @@ A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (t
   later turn never takes over, and a turn that finishes and comes back as a stored row is read to
   its end. Every reply in the call is read, one after another, however fast it came: the call's
   player reads them all from one queue and, between two replies, carries on from the first
-  sentence not yet heard (`SpokenQueue`).
+  sentence not yet heard (`SpokenQueue`). A change of course (a message sent into the running
+  turn, which Hermes answers in a new turn) moves the read to that new live turn from its first
+  sentence, so the redirected reply is read too.
 - **Minimised** (the chevron, or swipe down; `talkMinimised`): the pill at the top of the chat
   (`callPill`) with Mute and End; the field says "Type into the call", and a typed message is a
   turn of the call (its reply is read). Spoken messages are marked Spoken.
@@ -695,6 +717,14 @@ one-time `?ticket=`; a Bot is `?profile=`.
 - Every reply in a call is read, not only the first: after a reply was heard to its end the
   player asked for the next sentence only near the start of its queue, so the next reply waited
   there unread.
+- The Bot's voice no longer goes missing while its reply shows. A sentence whose stream stalled
+  held the queue for good; a stream that ended with no audio, an error frame or a close before
+  `end` played nothing instead of falling back; a player lost to an engine restart dropped the
+  sentence and everything after it; a redirected turn's reply wasn't followed; a reply that
+  finished before Talk saw it streaming wasn't read (`SpokenReplyFollower` takes the newest reply
+  once the turn is done, never the one there when the turn was sent); the Bot's echo of an
+  earlier sentence stopped it once the reply was written; and a Realtime result the data channel
+  dropped was taken as said.
 - Mute stops only the microphone, and unmuting doesn't restart anything.
 - Clarify questions are answered by voice; secrets, sudo and sign-ins ask to be typed.
 - Dictation shows its failures (with Try Again) and the model download's progress.
@@ -704,8 +734,18 @@ one-time `?ticket=`; a Bot is `?profile=`.
   with noise, echo, backchannels and untimed words, a loud room, a voice Realtime answered),
   `NearGateTests` (what the transcriber hears over the Bot, Realtime's shorter lookahead),
   `AnalyzerClockTests` (word times across gaps in the microphone),
-  `AudioCoordinatorTests` (role changes, interruptions, routes, resets), `SpokenReplyTests`,
-  `SpokenQueueTests` (replies one after another in one queue).
+  `AudioCoordinatorTests` (role changes, interruptions, routes, resets), `SpokenReplyTests`
+  (with redirected turns), `SpokenReplyFollowerTests` (which reply a call reads: fast replies,
+  redirects, barge-ins), `SpokenQueueTests` (replies one after another in one queue, a lost
+  sentence skipped), `SpokenHoldTests` (what's queued while a stop fades or the engine
+  restarts), `SpokenFetchTests` (play, fall back or skip; the sentence deadline),
+  `GatewayAudioTests` (speak-stream frames, audio before `start`, error frames),
+  `RealtimeChunksTests` (long results cut without losing a word).
+- The mock's voice can fail on purpose (`POST /api/mock/audio {"tts": <mode>}`, with `"n"` for
+  `fail-nth`): `fallback`, `broken`, `slow`, `fail-nth` (the nth stream sends `fallback`), `stall`
+  (`start`, then nothing), `error` (an error frame and close 1011), `empty` (`start` and `end`
+  with no audio), `pcm-before-start`, `close-no-end` and `ogg-speak` (`POST /api/audio/speak`
+  answers Ogg the app can't decode, so the device's voice reads).
 
 ## 12. Acceptance checks
 

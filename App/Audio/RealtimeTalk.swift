@@ -165,23 +165,41 @@ final class RealtimeTalk: NSObject {
     // MARK: The conversation
 
     /// Quiet progress for the voice ("Hermes is working: running a command. Not done yet.").
-    func think(_ delegation: String?, _ text: String) {
+    /// Whether all of it went: the caller tries again when the channel is open.
+    @discardableResult
+    func think(_ delegation: String?, _ text: String) -> Bool {
         let content = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard !content.isEmpty else { return }
-        send(.object([
-            "type": .string("session.thinking.append"), "delegation_id": delegation.map(JSONValue.string) ?? .null,
-            "event_id": .string(nextEventID("think")), "content": .string(String(content.prefix(Self.appendLimit))),
-        ]))
+        guard !content.isEmpty else { return true }
+        for chunk in RealtimeChunks.split(content, limit: Self.appendLimit) {
+            let sent = send(.object([
+                "type": .string("session.thinking.append"), "delegation_id": delegation.map(JSONValue.string) ?? .null,
+                "event_id": .string(nextEventID("think")), "content": .string(chunk.trimmingCharacters(in: .whitespaces)),
+            ]))
+            guard sent else { return false }
+        }
+        return true
     }
 
-    /// A result for the voice to say (it paraphrases).
-    func speak(_ delegation: String, _ text: String) {
-        for chunk in Self.chunks(text) {
-            send(.object([
-                "type": .string("session.commentary.append"), "delegation_id": .string(delegation),
-                "event_id": .string(nextEventID("say")), "content": .string(chunk),
-            ]))
+    /// A result for the voice to say (it paraphrases). Answers how many characters of `text`
+    /// went, so what the channel refused is sent again rather than lost.
+    @discardableResult
+    func speak(_ delegation: String, _ text: String) -> Int {
+        var delivered = 0
+        for chunk in RealtimeChunks.split(text, limit: Self.appendLimit) {
+            let content = chunk.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !content.isEmpty {
+                let sent = send(.object([
+                    "type": .string("session.commentary.append"), "delegation_id": .string(delegation),
+                    "event_id": .string(nextEventID("say")), "content": .string(content),
+                ]))
+                guard sent else {
+                    Self.logger.notice("a result didn't reach the voice; it goes again when the channel is open")
+                    return delivered
+                }
+            }
+            delivered += chunk.count
         }
+        return delivered
     }
 
     func setMuted(_ muted: Bool) {
@@ -196,23 +214,6 @@ final class RealtimeTalk: NSObject {
         #if os(iOS)
         device?.engineRestarted()
         #endif
-    }
-
-    /// Sentences, cut to the append limit.
-    static func chunks(_ text: String) -> [String] {
-        var chunks: [String] = []
-        var current = ""
-        for sentence in text.components(separatedBy: ". ") {
-            let piece = current.isEmpty ? sentence : current + ". " + sentence
-            if piece.count > appendLimit, !current.isEmpty {
-                chunks.append(current + ".")
-                current = sentence
-            } else {
-                current = piece
-            }
-        }
-        if !current.trimmingCharacters(in: .whitespaces).isEmpty { chunks.append(String(current.prefix(appendLimit))) }
-        return chunks
     }
 
     // MARK: Internals

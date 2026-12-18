@@ -358,11 +358,14 @@ final class HermesVoiceEngine {
 
     /// Reads these sentences after what's being read.
     func speak(_ sentences: [SpokenSentence]) {
+        guard !sentences.isEmpty else { return }
+        ears.replyIsWritten = false
         player?.enqueue(sentences)
     }
 
     /// The reply is complete: finish once it's all been heard.
     func finishSpeaking() {
+        ears.replyIsWritten = true
         player?.finishInput()
     }
 
@@ -554,10 +557,11 @@ final class HermesVoiceEngine {
         #if DEBUG
         if let input = input as? SpeechInput { Task { await input.stopEcho() } }
         #endif
-        Task {
-            await player?.stop(fade: true)
-            onBargeIn?()
-        }
+        // The stop holds from here, before the session lets go of the reply: what's queued
+        // after this is the next thing to say, and is read once the fade is done rather than
+        // wiped with the reply talked over.
+        player?.stopNow(fade: true)
+        onBargeIn?()
     }
 
     private func endTurn() async {
