@@ -62,6 +62,65 @@ public struct LiveTurn: Sendable, Equatable {
         }
     }
 
+    /// Reply prose is currently streaming in, so the turn header holds still (`docs/chat.md` §4a).
+    public var isStreamingProse: Bool {
+        guard turn.state == .streaming else { return false }
+        if pendingMayHoldMedia {
+            let media = AgentAudio.split(pendingText)
+            return !TranscriptBuilder.cleanAssistantText(media.text).isEmpty
+        }
+        return !pendingText.allSatisfy(\.isWhitespace)
+    }
+
+    /// Pure turn-header motion and title state for this live turn (`docs/chat.md` §4a).
+    public func headerState(
+        statusWaits: Bool = false,
+        waitsForAnswer: Bool = false,
+        isStopping: Bool = false,
+        runningHelpersCount: Int = 0,
+        finishedHelpersCount: Int = 0,
+        reduceMotion: Bool = false,
+        lowPowerMode: Bool = false,
+        now: Date = .now
+    ) -> TurnHeaderState {
+        TurnHeaderState.resolve(
+            turn: snapshot,
+            status: status,
+            statusWaits: statusWaits,
+            waitsForAnswer: waitsForAnswer,
+            isStopping: isStopping,
+            runningHelpersCount: runningHelpersCount,
+            finishedHelpersCount: finishedHelpersCount,
+            reduceMotion: reduceMotion,
+            lowPowerMode: lowPowerMode,
+            now: now
+        )
+    }
+
+    /// Outcome-first collapsed work summary for this live turn, including its pending approval if any.
+    public func outcomeSummary(
+        waitingItems: [WaitingItem] = [],
+        helpers: [Helper] = [],
+        refusals: [OutcomeWorkSummary.Refusal] = [],
+        selectedWaitingID: String? = nil,
+        inlineFit: OutcomeWorkSummary.InlineFit = .unverified,
+        now: Date = .now
+    ) -> OutcomeWorkSummary {
+        var combinedWaiting = waitingItems
+        if let approval, !combinedWaiting.contains(.approval(approval)) {
+            combinedWaiting.insert(.approval(approval), at: 0)
+        }
+        return OutcomeWorkSummary.resolve(
+            turn: snapshot,
+            waitingItems: combinedWaiting,
+            helpers: helpers,
+            refusals: refusals,
+            selectedWaitingID: selectedWaitingID,
+            inlineFit: inlineFit,
+            now: now
+        )
+    }
+
     public var isFinished: Bool {
         switch turn.state {
         case .streaming, .waitingForApproval: false

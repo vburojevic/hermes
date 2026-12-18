@@ -1,5 +1,10 @@
 import HermesKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// Hermes' reply, top to bottom (`docs/chat.md` §1): the turn header, the plan, the steps
 /// with their attachments, the answer, its sources, the actions, then quiet notes.
@@ -64,6 +69,7 @@ struct AssistantTurnView: View, Equatable {
     /// Who reads this chat's replies aloud, and in which voice (`docs/voice.md` §3).
     @Environment(\.listenContext) private var listenContext
     @Environment(\.widgetHost) private var widgetHost
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var steerSpace
 
     /// What the turn's fold is remembered by: its first call's id (`AssistantTurn.foldKey`), else
@@ -123,19 +129,98 @@ struct AssistantTurnView: View, Equatable {
         }
     }
 
+    /// Deterministic list of helpers from `teams`, plus a map from helper id to its team id.
+    private static func helperDetails(from slots: [TurnTeams.Slot]) -> (helpers: [Helper], teamIDs: [String: String], primaryTeamID: String?) {
+        var helpers: [Helper] = []
+        var seen: Set<String> = []
+        var teamIDs: [String: String] = [:]
+        var primaryTeamID: String?
+        for slot in slots {
+            guard case .team(let team) = slot else { continue }
+            if primaryTeamID == nil { primaryTeamID = team.id }
+            let ordered = team.topLevel + team.order.compactMap { team.helpers[$0] }
+            for helper in ordered where seen.insert(helper.id).inserted {
+                helpers.append(helper)
+                teamIDs[helper.id] = team.id
+            }
+        }
+        return (helpers, teamIDs, primaryTeamID)
+    }
+
+    /// Operational warning paragraphs excluding policy refusals already rendered neutrally by
+    /// `OutcomeFirstCollapsedBlock` (`neutralRefusalBlock`, never red or amber warning). Uses
+    /// `OutcomeWorkSummary.resolve` on a zero-step warning turn so non-zero exit-code lines are
+    /// never dropped while genuine refusals are not duplicated.
+    private func operationalWarning(finishedOutcome: OutcomeWorkSummary?) -> String? {
+        guard let warning = turn.warning, !warning.isEmpty else { return nil }
+        guard !isExpanded else { return warning }
+        if let finishedOutcome, finishedOutcome.refusals.isEmpty { return warning }
+        let kept = warning
+            .components(separatedBy: "\n\n")
+            .filter { paragraph in
+                let trimmed = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return false }
+                var warningTurn = AssistantTurn(id: turn.id)
+                warningTurn.warning = trimmed
+                let resolved = OutcomeWorkSummary.resolve(turn: warningTurn)
+                return resolved.refusals.isEmpty
+            }
+        return kept.isEmpty ? nil : kept.joined(separator: "\n\n")
+    }
+
     var body: some View {
         let teams = delegates ? helperStore.map { TurnTeams.slots(for: turn, extra: extraTeamIDs, store: $0) } ?? [] : []
+        let helperInfo = Self.helperDetails(from: teams)
+        // Resolve collapsed outcome summary once here ONLY for finished, collapsed turns so
+        // streaming answer tokens never re-parse tool payloads or TurnChanges.of(turn) per token,
+        // and pass it into WorkSummaryView to avoid resolving twice.
+        let finishedOutcome: OutcomeWorkSummary? = (!turn.isWorking && !isExpanded)
+            ? OutcomeWorkSummary.resolve(turn: turn, helpers: helperInfo.helpers)
+            : nil
+        let visibleFailures = finishedOutcome?.failures.filter { failure in
+            if failureBelow, case .turn = failure.source { return false }
+            return true
+        } ?? []
+        let hasFinishedCollapsedOutcome = finishedOutcome.map { summary in
+            !visibleFailures.isEmpty || !summary.refusals.isEmpty || summary.fileChanges != nil
+        } ?? false
+        let allTeamsFinished = !teams.isEmpty && teams.allSatisfy { slot in
+            if case .team(let team) = slot { return team.isFinished }
+            return false
+        }
+        let suppressesCollapsedTeamSummary = !turn.isWorking && hasFinishedCollapsedOutcome && allTeamsFinished
+        // Suppress the footer failure only when OutcomeFirstCollapsedBlock renders the turn-level
+        // failure or turn-level refusal itself (not merely an earlier tool/helper failure).
+        let suppressesFooterFailure = !isExpanded && (
+            visibleFailures.contains { if case .turn = $0.source { return true }; return false }
+            || (finishedOutcome?.refusals.contains { $0.id == "turn:\(turn.id)" } ?? false)
+        )
+
         VStack(alignment: .leading, spacing: 12) {
-            // Hermes warns as the agent starts (a compression setting, a refusal): above the work.
-            if let warning = turn.warning {
+            // Operational warnings Hermes raised (model fallback, compression): refusals render
+            // neutrally inside the outcome-first work block (`neutralRefusalBlock`).
+            if let warning = operationalWarning(finishedOutcome: finishedOutcome) {
                 TurnWarnings(text: warning)
                     // Its own animation: one on the whole turn animated whatever else changed with it.
-                    .transition(.opacity.combined(with: .offset(y: -6)).animation(.smooth(duration: 0.32)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -6)).animation(Theme.gentle))
             }
-            if showsWork {
-                WorkSummaryView(turn: turn, status: status, statusWaits: statusWaits, waitsForAnswer: waitsForAnswer, isStopping: isStopping, helpers: HelperHeadline(teams), isExpanded: isExpanded) {
+            if showsWork || hasFinishedCollapsedOutcome {
+                WorkSummaryView(
+                    turn: turn,
+                    status: status,
+                    statusWaits: statusWaits,
+                    waitsForAnswer: waitsForAnswer,
+                    isStopping: isStopping,
+                    helpers: HelperHeadline(teams),
+                    turnHelpers: helperInfo.helpers,
+                    preResolvedOutcome: finishedOutcome,
+                    failureBelow: failureBelow,
+                    teamIDForHelper: helperInfo.teamIDs,
+                    primaryTeamID: helperInfo.primaryTeamID,
+                    isExpanded: isExpanded
+                ) {
                     setExpanded(!isExpanded)
-                    if turn.usage != nil { withAnimation(Theme.spring) { showsUsage.toggle() } }
+                    if turn.usage != nil { withAnimation(Theme.Motion.release(reduceMotion: reduceMotion)) { showsUsage.toggle() } }
                 }
                 .equatable()
                 .environment(\.voiceOverLandingEnds, landingEnd == .header)
@@ -143,8 +228,9 @@ struct AssistantTurnView: View, Equatable {
             if let models = turn.models {
                 ModelsCard(progress: models, isWorking: turn.isWorking)
             }
-            // The team where the delegation happened, after what Hermes said before it.
-            if let helperStore, !teams.isEmpty {
+            // Live helper fork cards (`helperForkCard`, `TeamCard`) stay visible while running or
+            // expanded; finished teams fold into the outcome-first block when collapsed.
+            if let helperStore, !teams.isEmpty, !suppressesCollapsedTeamSummary {
                 TurnTeams(slots: teams, turnIsWorking: turn.isWorking, store: helperStore)
             }
             // Steers Hermes read come before what it went on to say. With the steps folded, the
@@ -178,7 +264,7 @@ struct AssistantTurnView: View, Equatable {
                 ListenLitReply(turnID: turn.id, text: turn.isWorking ? StreamingMarkdown.displayed(shown.text) : replyText(shown.text),
                                streaming: turn.isWorking)
                     // Only the tone eases; the words switch at once, never drawn over each other.
-                    .animation(.smooth(duration: 0.3)) { $0.opacity(shown.isInterim ? 0.55 : 1) }
+                    .animation(Theme.Motion.replace(reduceMotion: reduceMotion)) { $0.opacity(shown.isInterim ? 0.55 : 1) }
                     .contextMenu { replyMenu }
                     // Its last paragraph, heading or list item is where VoiceOver lands only when
                     // nothing is drawn below the text (`docs/chat.md` §1).
@@ -195,7 +281,7 @@ struct AssistantTurnView: View, Equatable {
                     // A reply that arrives whole (Bots answer that way) fades in under the
                     // message instead of appearing in a frame. Only within a turn already shown:
                     // rows that come in carry their own transition.
-                    .transition(.opacity.animation(.easeOut(duration: 0.3)))
+                    .transition(reduceMotion ? .identity : .opacity.animation(Theme.gentle))
             }
             // One still waiting sits at the end, where it was sent; read, it glides into place.
             ForEach(steerBubbles.filter(\.isPending)) { bubble in
@@ -208,17 +294,22 @@ struct AssistantTurnView: View, Equatable {
             if !turn.isWorking, !turn.answer.isEmpty, !sources.isEmpty {
                 SourcesRow(results: sources)
             }
-            footer
+            footer(suppressesFailure: suppressesFooterFailure)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(.smooth(duration: 0.32), value: steerBubbles)
+        .motionContract(.release, value: steerBubbles)
     }
 
     private func steerBubble(_ bubble: SteerBubbleItem) -> some View {
-        FollowUpBubble(text: bubble.text, caption: bubble.caption, isPending: bubble.isPending)
+        FollowUpBubble(
+            text: bubble.text,
+            caption: bubble.caption,
+            isPending: bubble.isPending,
+            indicator: SteerIndicatorState(phase: bubble.isPending ? .unreadWaiting : .read)
+        )
             .matchedGeometryEffect(id: bubble.id, in: steerSpace)
             // One leaves only to show after the transcript (carried over, missed): no fade over the reply.
-            .transition(.asymmetric(insertion: .offset(y: 14).combined(with: .opacity), removal: .identity))
+            .transition(reduceMotion ? .identity : .asymmetric(insertion: .offset(y: 14).combined(with: .opacity), removal: .identity))
     }
 
     struct SteerBubbleItem: Identifiable, Equatable {
@@ -347,7 +438,7 @@ struct AssistantTurnView: View, Equatable {
     }
 
     @ViewBuilder
-    private var footer: some View {
+    private func footer(suppressesFailure: Bool) -> some View {
         switch turn.state {
         case .stopped:
             Text("Stopped")
@@ -360,8 +451,8 @@ struct AssistantTurnView: View, Equatable {
                 MessageActions(text: turn.copyableText, listen: listenReading, onBranch: onBranch) { replyMenu }
                     .environment(\.voiceOverLandingEnds, landingEnd == .actions)
             }
-        case .failed where turn.lostTrack || failureBelow:
-            // Its header says it, with Reload (`turnHeaderLost`), or the failure row under it does.
+        case .failed where turn.lostTrack || failureBelow || suppressesFailure:
+            // Its header (`turnHeaderLost`), the outcome-first block, or the failure row under it says so once.
             EmptyView()
         case .failed(let message):
             Label(message, systemImage: "exclamationmark.triangle")
@@ -528,8 +619,12 @@ private struct MessageActions<More: View>: View {
 
 // MARK: - Work summary
 
-/// The turn header and, unfolded, the plan and the steps. Folded, only what the turn changed or
-/// warned about stays in view (diffs, risk notes); everything else is a tap away in its step.
+/// The turn header and, unfolded, the plan and the steps. Folded, outcome-first collapsed work
+/// (`outcomeFirstCollapsed`, `OutcomeWorkSummary`) surfaces failures and neutral refusals,
+/// verified file changes (`N files changed · Review`), and a compact count for finished helpers and
+/// routine work one tap away; active pending decisions are owned by `ChatScreen`'s request dock
+/// (`ApprovalCard` / `NeedsYouDock`) above the composer so Allow buttons are never duplicated
+/// (`docs/chat.md` §1, §4a).
 struct WorkSummaryView: View, Equatable {
     let turn: AssistantTurn
     var status: String?
@@ -538,81 +633,101 @@ struct WorkSummaryView: View, Equatable {
     var isStopping = false
     /// The turn's helpers: they keep it working after its reply (background delegation).
     var helpers: HelperHeadline?
+    /// Full helper records for `OutcomeWorkSummary` ranking and tap-to-inspect failure navigation.
+    var turnHelpers: [Helper] = []
+    /// Pre-resolved summary passed by `AssistantTurnView` for finished collapsed turns so
+    /// `OutcomeWorkSummary.resolve` runs once instead of twice; `nil` while streaming.
+    var preResolvedOutcome: OutcomeWorkSummary?
+    var failureBelow = false
+    var teamIDForHelper: [String: String] = [:]
+    var primaryTeamID: String?
     /// Whether the steps show; the reply owns it, as what it shows below depends on it.
     let isExpanded: Bool
     /// The header was tapped: open or close the steps.
     var onToggle: () -> Void = {}
 
-    /// The header shows whether the answer has begun, never its words: while they stream in it
+    /// The header shows whether reply prose has begun, never its words: while they stream in it
     /// holds still (`.equatable()` in the reply). What `onToggle` acts on is compared here too.
     static func == (lhs: Self, rhs: Self) -> Bool {
+        let lhsHasProse = !lhs.turn.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let rhsHasProse = !rhs.turn.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard lhs.status == rhs.status, lhs.statusWaits == rhs.statusWaits, lhs.waitsForAnswer == rhs.waitsForAnswer,
               lhs.isStopping == rhs.isStopping, lhs.helpers == rhs.helpers,
-              lhs.isExpanded == rhs.isExpanded, lhs.turn.answer.isEmpty == rhs.turn.answer.isEmpty else { return false }
+              lhs.turnHelpers == rhs.turnHelpers, lhs.preResolvedOutcome == rhs.preResolvedOutcome,
+              lhs.failureBelow == rhs.failureBelow,
+              lhs.teamIDForHelper == rhs.teamIDForHelper, lhs.primaryTeamID == rhs.primaryTeamID,
+              lhs.isExpanded == rhs.isExpanded, lhsHasProse == rhsHasProse else { return false }
         var left = lhs.turn, right = rhs.turn
         left.answer = ""
         right.answer = ""
         return left == right
     }
-    /// The title on screen: each status stays at least `titleHold`, so the words change at most 4
-    /// times a second (`docs/chat.md` §4a).
-    @State private var shownTitle: String?
-    @State private var titleShownAt = Date.distantPast
+    /// Turn-header label hysteresis: holds transient working labels for at least `0.6 s` so rapid
+    /// step transitions never flicker (`TurnHeaderHysteresis`, `docs/chat.md` §2, §4a).
+    @State private var hysteresis = TurnHeaderHysteresis(minimumHold: Theme.Motion.turnHeaderHold)
     @State private var pendingTitle: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.disclosureWillToggle) private var willToggle
     @Environment(\.chatInspector) private var inspector
 
-    private static let titleHold: TimeInterval = 0.25
-
-    private var isWaiting: Bool { turn.state == .waitingForApproval || (waitsForAnswer && turn.isWorking && !isStopping) }
-
-    private var helpersWorking: Bool { helpers?.isWorking == true }
-
-    private var title: String {
-        if turn.state == .waitingForApproval { return String(localized: "Waiting for your approval") }
-        if isWaiting { return String(localized: "Waiting for your answer") }
-        if turn.isWorking, !turn.answer.isEmpty, !isStopping, status == nil { return streamingTitle }
-        return turn.isWorking || helpersWorking ? workingTitle : doneTitle
+    private var headerState: TurnHeaderState {
+        let runningFromRecords = turnHelpers.filter(\.status.isLive).count
+        let finishedFromRecords = turnHelpers.filter { $0.status.isFinished }.count
+        let runningCount = runningFromRecords > 0 ? runningFromRecords : (helpers?.isWorking == true ? (helpers?.count ?? 0) : 0)
+        let finishedCount = finishedFromRecords > 0 ? finishedFromRecords : (helpers?.isWorking == false ? (helpers?.count ?? 0) : 0)
+        return TurnHeaderState.resolve(
+            turn: turn,
+            status: status,
+            statusWaits: statusWaits,
+            waitsForAnswer: waitsForAnswer,
+            isStopping: isStopping,
+            runningHelpersCount: runningCount,
+            finishedHelpersCount: finishedCount,
+            reduceMotion: reduceMotion,
+            lowPowerMode: PowerState.shared.isLowPower
+        )
     }
 
-    /// The header's one live line moves until the reply's words arrive; then they are the sign,
-    /// and it holds still (`docs/chat.md` §4a).
-    private var shimmers: Bool {
-        guard !isWaiting, !(statusWaits && status != nil) else { return false }
-        if turn.isWorking { return turn.answer.isEmpty || status != nil || isStopping }
-        return helpersWorking
+    private var isWaiting: Bool { headerState.tone == .warning }
+    private var title: String { headerState.title }
+    private var shimmers: Bool { headerState.shimmers }
+
+    private var headerTint: Color {
+        if isWaiting { return Theme.warning }
+        if headerState.phase == .streamingProse || (headerState.phase == .working && !shimmers) {
+            return Theme.secondaryText
+        }
+        return Theme.tertiaryText
     }
 
     /// What the live words count from, shown past 10 s (`turnHeaderRunning`): the running step's own
     /// start ("Running the tests… · 12s"), or the turn's while it thinks ("Thinking… · 12s").
     private var countsFrom: Date? {
-        guard turn.isWorking, turn.answer.isEmpty, status == nil, !isStopping, !isWaiting, !helpersWorking,
-              let shownTitle, shownTitle == workingTitle else { return nil }
+        guard headerState.phase == .working, status == nil,
+              helpers?.isWorking != true, !turnHelpers.contains(where: \.status.isLive),
+              let shown = hysteresis.displayedLabel, shown == title else { return nil }
         if let step = turn.runningStepStart { return step }
-        return shownTitle == String(localized: "Thinking…") ? turn.startedAt : nil
+        return shown == String(localized: "Thinking…") ? turn.startedAt : nil
     }
 
     static func counting(_ title: String, since started: Date, now: Date) -> String {
         let elapsed = now.timeIntervalSince(started)
         guard elapsed >= 10 else { return title }
-        return "\(title) · \(Formatting.duration(elapsed))"
+        return "\(title) · \(WorkLine.tabularDuration(elapsed, style: .livePadded))"
     }
 
-    private func show(_ new: String) {
+    private func proposeTitle(_ new: String, immediate: Bool) {
         pendingTitle?.cancel()
-        let wait = Self.titleHold - Date.now.timeIntervalSince(titleShownAt)
-        // The first title, the end of the turn and an approval show at once.
-        guard shownTitle != nil, wait > 0, turn.isWorking, !isWaiting else {
-            shownTitle = new
-            titleShownAt = .now
-            return
-        }
+        let update = hysteresis.propose(new, at: .now, immediate: immediate)
+        guard let wait = update.pendingWait, wait > 0 else { return }
         pendingTitle = Task {
-            try? await Task.sleep(for: .seconds(wait))
-            guard !Task.isCancelled else { return }
-            shownTitle = title
-            titleShownAt = .now
+            var remaining = wait
+            while remaining > 0 {
+                try? await Task.sleep(for: .seconds(remaining + 0.005))
+                guard !Task.isCancelled else { return }
+                guard let nextWait = hysteresis.flush(at: .now)?.pendingWait, nextWait > 0 else { return }
+                remaining = nextWait
+            }
         }
     }
 
@@ -626,12 +741,16 @@ struct WorkSummaryView: View, Equatable {
         }
     }
 
+    private var outcomeSummary: OutcomeWorkSummary {
+        preResolvedOutcome ?? OutcomeWorkSummary.resolve(turn: turn, helpers: turnHelpers)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            header
-            // What the turn did to files: one row, the diffs a tap away (`turnChanges`).
-            TurnChangesRow(turn: turn)
             if isExpanded {
+                header
+                // What the turn did to files: one row, the diffs a tap away (`turnChanges`).
+                TurnChangesRow(turn: turn)
                 VStack(alignment: .leading, spacing: 14) {
                     if !turn.plan.isEmpty {
                         PlanCard(plan: turn.plan)
@@ -641,21 +760,47 @@ struct WorkSummaryView: View, Equatable {
                     }
                 }
                 .transition(Disclosure.transition(reduceMotion: reduceMotion))
-            } else if !turn.isWorking {
-                // Only steps with something to keep in view: an empty one would still take the
-                // stack's spacing, and a turn of a hundred tool calls left a screen of blank space.
-                // Risk notes from after a steer show after it, in the reply (`foldedAttachmentGroups`).
-                ForEach(turn.foldedAttachmentGroups[0]) { tool in
-                    ToolAttachments(tool: tool)
+            } else {
+                let summary = outcomeSummary
+                let visibleFailures = summary.failures.filter { failure in
+                    if failureBelow, case .turn = failure.source { return false }
+                    return true
                 }
-                // The processes it started stay on their rail, folded or not (`processStep`).
-                let started = processSteps
-                if !started.isEmpty {
-                    VStack(alignment: .leading, spacing: 0) {
-                        // The rail runs down every step, the last one's too (`processStep`).
-                        ForEach(started, id: \.tool.id) { step in
-                            ProcessStepLine(tool: step.tool, processID: step.id, isLast: false)
-                        }
+                let hasOutcomeBlock = !visibleFailures.isEmpty || !summary.refusals.isEmpty || summary.fileChanges != nil
+                // Background helpers keep a turn live even after turn.isWorking turns false.
+                let isLive = turn.isWorking || headerState.phase == .working
+                if hasOutcomeBlock {
+                    if turn.lostTrack {
+                        lostHeader
+                    } else if isLive {
+                        // While live (or while background helpers still run), keep the turn header
+                        // visible on top (still orange when waiting, still text-secondary when prose
+                        // streams, shimmering while working).
+                        liveHeader
+                    }
+                    OutcomeFirstCollapsedBlock(
+                        turn: turn,
+                        summary: summary,
+                        visibleFailures: visibleFailures,
+                        showRoutineRow: !isLive && !turn.lostTrack,
+                        opensSteps: opens,
+                        isExpanded: isExpanded,
+                        teamIDForHelper: teamIDForHelper,
+                        primaryTeamID: primaryTeamID,
+                        onToggleSteps: {
+                            guard opens else { return }
+                            willToggle()
+                            onToggle()
+                        },
+                        onFallbackHeader: { liveHeader }
+                    )
+                    if !turn.isWorking {
+                        foldedAccessories
+                    }
+                } else {
+                    header
+                    if !turn.isWorking {
+                        foldedAccessories
                     }
                 }
             }
@@ -664,6 +809,27 @@ struct WorkSummaryView: View, Equatable {
         // and the plan animates inside its card: animated here, every change that came with them
         // (a reply's text growing, a reload) animated too, and heights moved while it streamed.
         .animation(Disclosure.animation(reduceMotion: reduceMotion), value: isExpanded)
+        .onDisappear { pendingTitle?.cancel() }
+    }
+
+    @ViewBuilder
+    private var foldedAccessories: some View {
+        // Only steps with something to keep in view: an empty one would still take the
+        // stack's spacing, and a turn of a hundred tool calls left a screen of blank space.
+        // Risk notes from after a steer show after it, in the reply (`foldedAttachmentGroups`).
+        ForEach(turn.foldedAttachmentGroups[0]) { tool in
+            ToolAttachments(tool: tool)
+        }
+        // The processes it started stay on their rail, folded or not (`processStep`).
+        let started = processSteps
+        if !started.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                // The rail runs down every step, the last one's too (`processStep`).
+                ForEach(started, id: \.tool.id) { step in
+                    ProcessStepLine(tool: step.tool, processID: step.id, isLast: false)
+                }
+            }
+        }
     }
 
     /// Steps or usage to show: a tap opens them.
@@ -710,95 +876,367 @@ struct WorkSummaryView: View, Equatable {
     }
 
     private var liveHeader: some View {
-        Button {
+        let shown = hysteresis.displayedLabel ?? title
+        let from = countsFrom
+        return Button {
             guard opens else { return }
             willToggle()
             onToggle()
         } label: {
-            HStack(spacing: 6) {
-                TurnGlyph(isWaiting: isWaiting)
-                let shown = shownTitle ?? title
-                let from = countsFrom
-                // One title throughout, so its words cross-fade; it ticks each second only while
-                // "Thinking…" or the running step counts.
-                TimelineView(.periodic(from: from ?? .now, by: from != nil ? 1 : 86_400)) { context in
+            TimelineView(.periodic(from: from ?? .now, by: from != nil ? 1 : 86_400)) { context in
+                let displayText = from.map { Self.counting(shown, since: $0, now: context.date) } ?? shown
+                HStack(spacing: 6) {
+                    TurnGlyph(isWaiting: isWaiting)
+                    // One title throughout, so its words cross-fade; it ticks each second only while
+                    // "Thinking…" or the running step counts.
                     TickerTitle(
-                        id: shown, text: from.map { Self.counting(shown, since: $0, now: context.date) } ?? shown,
-                        shimmers: shimmers, tint: isWaiting ? Theme.warning : Theme.tertiaryText
+                        id: shown, text: displayText,
+                        shimmers: shimmers, tint: headerTint
                     )
+                    if hasSteps, !isWaiting {
+                        DisclosureChevron(isOpen: isExpanded)
+                            .transition(.semanticReplacement(reduceMotion: reduceMotion))
+                    }
+                    Spacer(minLength: 8)
                 }
-                if hasSteps, !isWaiting {
-                    DisclosureChevron(isOpen: isExpanded)
-                        .transition(.opacity)
-                }
-                Spacer(minLength: 8)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+                .accessibilityLabel(displayText)
             }
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
-            .animation(.smooth(duration: 0.32), value: turn.isWorking)
-            .animation(.smooth(duration: 0.32), value: isWaiting)
-            .animation(.smooth(duration: 0.25), value: hasSteps)
-            .onChange(of: title, initial: true) { _, new in show(new) }
+            .motionContract(.replace, value: turn.isWorking)
+            .motionContract(.replace, value: isWaiting)
+            .motionContract(.replace, value: hasSteps)
+            .onChange(of: title, initial: true) { _, new in
+                proposeTitle(new, immediate: headerState.bypassesHold)
+            }
         }
         .buttonStyle(.plain)
         // Not `.disabled`: that dims the live line ("Thinking…" before any step) below its colour.
         .accessibilityRemoveTraits(opens ? [] : .isButton)
-        .accessibilityLabel(title)
         .accessibilityHint(!hasSteps ? "" : (isExpanded ? "Hides the steps" : "Shows the steps"))
         // Where VoiceOver lands reading back when the turn has no reply (`docs/chat.md` §1).
         .modifier(VoiceOverLandingTarget())
     }
+}
 
-    private var workingTitle: String {
-        if isStopping { return String(localized: "Stopping…") }
-        if turn.state == .waitingForApproval { return String(localized: "Waiting for your approval") }
-        if let status { return status }
-        if let helpers, helpers.isWorking {
-            return helpers.count == 1 ? String(localized: "Working with 1 helper…") : String(localized: "Working with \(helpers.count) helpers…")
-        }
-        if let current = turn.steps.last {
-            switch current {
-            case .tool(let tool) where tool.status == .running:
-                return ToolDescriptor.describe(tool.name).activeTitle + "…"
-            case .subagent(let agent) where agent.status == .running:
-                return String(localized: "Working with subagents…")
-            default:
-                break
+// MARK: - Outcome-first collapsed work (`outcomeFirstCollapsed`)
+
+/// Collapsed work block ranked strictly by outcome (`blocks/polish-continuity.elyx#outcomeFirstCollapsed`,
+/// `#neutralRefusalBlock`, `docs/chat.md` §1):
+/// - Priority 1 (pending decisions) is owned by `ChatScreen`'s request dock (`ApprovalCard` /
+///   `NeedsYouDock` + `outcomeCompactReviewCard`) above the composer so Allow buttons are never duplicated.
+/// - Priority 2: Failures (`danger`), neutral refusals (`hand.raised` + `surface`, never red), and
+///   verified file changes (`N files changed · Review`).
+/// - Priority 3: Compact count for finished helpers and routine steps one tap away.
+private struct OutcomeFirstCollapsedBlock<FallbackHeader: View>: View {
+    let turn: AssistantTurn
+    let summary: OutcomeWorkSummary
+    let visibleFailures: [OutcomeWorkSummary.Failure]
+    let showRoutineRow: Bool
+    let opensSteps: Bool
+    let isExpanded: Bool
+    let teamIDForHelper: [String: String]
+    let primaryTeamID: String?
+    let onToggleSteps: () -> Void
+    @ViewBuilder let onFallbackHeader: () -> FallbackHeader
+
+    @Environment(\.chatInspector) private var inspector
+    @Environment(\.checkpoints) private var checkpoints
+    @Environment(\.helperNavigator) private var helperNavigator
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var localChangesSheet: TurnChangesTarget?
+
+    private var isAccessibilitySize: Bool { dynamicTypeSize.isAccessibilitySize }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(visibleFailures) { failure in
+                failureRow(failure)
+            }
+            ForEach(summary.refusals) { refusal in
+                neutralRefusalBlock(refusal)
+                    .transition(.neutralRefusal(reduceMotion: reduceMotion))
+            }
+            if let changes = summary.fileChanges {
+                fileChangesRow(changes)
+            }
+            if showRoutineRow {
+                if let routine = summary.routine {
+                    routineSummaryRow(routine)
+                } else if opensSteps {
+                    onFallbackHeader()
+                }
             }
         }
-        return String(localized: "Thinking…")
-    }
-
-    /// While the reply streams: still words, what it took so far ("Working · 3 tools").
-    private var streamingTitle: String {
-        if let helpers, helpers.count > 0 {
-            return helpers.count == 1 ? String(localized: "Working · 1 helper") : String(localized: "Working · \(helpers.count) helpers")
-        }
-        switch turn.toolCount {
-        case 0: return String(localized: "Working")
-        case 1: return String(localized: "Working · 1 tool")
-        case let count: return String(localized: "Working · \(count) tools")
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("outcomeFirstCollapsed")
+        .sheet(item: $localChangesSheet) { target in
+            TurnChangesSheet(target: target, changes: { _ in TurnChanges.of(turn) }, onOpenFile: nil)
         }
     }
 
-    private var doneTitle: String {
-        let duration = turn.finishedAt.flatMap { end in turn.startedAt.map { end.timeIntervalSince($0) } }
-        let tools = turn.toolCount
-        let time = duration.map { Formatting.duration($0) }
-        if let helpers, helpers.count > 0 {
-            let team = helpers.count == 1 ? String(localized: "1 helper") : String(localized: "\(helpers.count) helpers")
-            return time.map { String(localized: "Worked for \($0) · \(team)") } ?? String(localized: "Worked with \(team)")
+    // MARK: Priority 2 — Failures, neutral refusals, verified file changes
+
+    private func failureRow(_ failure: OutcomeWorkSummary.Failure) -> some View {
+        let canInspect: Bool = {
+            if case .helper(let helperID) = failure.source, teamIDForHelper[helperID] != nil, helperNavigator != nil {
+                return true
+            }
+            return opensSteps
+        }()
+        return Button {
+            if case .helper(let helperID) = failure.source,
+               let teamID = teamIDForHelper[helperID],
+               let helperNavigator {
+                helperNavigator.openHelper(helperID, teamID)
+            } else if opensSteps {
+                onToggleSteps()
+            }
+        } label: {
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: failure.symbol)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.danger)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(failure.title)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.primaryText)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(failure.detail)
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if canInspect {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.tertiaryText)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.vertical, 9)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.dangerWash, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Theme.dangerBorder, lineWidth: 0.5)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        // Tools and no reply: what it did, never a bare count that reads as a reply gone missing.
-        if let line = WorkLine.text(for: turn) { return line }
-        switch (tools, time) {
-        case (0, let time?): return String(localized: "Thought for \(time)")
-        case (0, nil): return String(localized: "Thoughts")
-        case (let count, let time?): return count == 1
-            ? String(localized: "Worked for \(time) · 1 tool")
-            : String(localized: "Worked for \(time) · \(count) tools")
-        case (let count, nil): return count == 1 ? String(localized: "Used 1 tool") : String(localized: "Used \(count) tools")
+        .buttonStyle(PressableStyle())
+        .disabled(!canInspect)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(verbatim: "\(failure.title). \(failure.detail)"))
+        .accessibilityHint(canInspect ? "Inspects the failure" : "")
+        .accessibilityIdentifier("outcomeFailureRow")
+    }
+
+    /// `neutralRefusalBlock`: strictly neutral (`hand.raised` + `surface`), never red error styling.
+    private func neutralRefusalBlock(_ refusal: OutcomeWorkSummary.Refusal) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: refusal.symbol)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Theme.secondaryText)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(refusal.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(refusal.message)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                .strokeBorder(Theme.hairline, lineWidth: 0.5)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(verbatim: "\(refusal.title). \(refusal.message)"))
+        .accessibilityIdentifier("neutralRefusalBlock")
+    }
+
+    private func fileChangesRow(_ changes: OutcomeWorkSummary.FileChanges) -> some View {
+        let hasUndo = checkpoints?.checkpoint(beforeTurn: turn.id) != nil && checkpoints?.refusal == nil
+        let mainButton = Button(action: openChanges) {
+            Group {
+                if isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: changes.symbol)
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(Theme.secondaryText)
+                                .accessibilityHidden(true)
+                            Text(changes.title)
+                                .font(.footnote.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(Theme.primaryText)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        }
+                        if !changes.subtitle.isEmpty {
+                            Text(changes.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondaryText)
+                                .lineLimit(2)
+                        }
+                        Text(changes.actionTitle)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.primaryText)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    HStack(alignment: .center, spacing: 8) {
+                        Image(systemName: changes.symbol)
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(Theme.secondaryText)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(changes.title)
+                                .font(.footnote.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(Theme.primaryText)
+                                .lineLimit(1)
+                            if !changes.subtitle.isEmpty {
+                                Text(changes.subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondaryText)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(changes.actionTitle)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.primaryText)
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel(changes.turnChanges.spokenSummary)
+        .accessibilityHint("Shows the changed files for review")
+
+        return Group {
+            if isAccessibilitySize, hasUndo, let checkpoints {
+                VStack(alignment: .leading, spacing: 8) {
+                    mainButton
+                    undoButton(checkpoints)
+                }
+            } else {
+                HStack(alignment: .center, spacing: 10) {
+                    mainButton
+                    if hasUndo, let checkpoints {
+                        undoButton(checkpoints)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 9)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Theme.hairline, lineWidth: 0.5)
+        }
+        // Counts follow verified edits as they land, without moving (`docs/chat.md` §4a).
+        .transaction { $0.animation = nil }
+        .contextMenu {
+            Button("Show Changes", systemImage: "plus.forwardslash.minus", action: openChanges)
+            if let inspector {
+                ForEach(changes.turnChanges.files.filter { $0.change != .deleted }.prefix(8)) { file in
+                    Button("Open \(file.name)", systemImage: "doc") { inspector.model.openFile(file.path) }
+                }
+            }
+        }
+        .accessibilityIdentifier("outcomeFileChangesRow")
+    }
+
+    private func undoButton(_ checkpoints: CheckpointsModel) -> some View {
+        Button {
+            checkpoints.undo(turnID: turn.id)
+        } label: {
+            Label("Undo", systemImage: "arrow.uturn.backward")
+        }
+        .font(.footnote.weight(.medium))
+        .cardButton()
+        .controlSize(.small)
+        .disabled(checkpoints.chatIsWorking || !checkpoints.isOnline)
+        .accessibilityHint(checkpoints.chatIsWorking ? "Undo is available when Hermes stops" : "Puts these files back and removes the turn")
+        .hermesTip(UndoTip(), arrowEdge: .bottom)
+        .task { await UndoTip.filesChanged.donate() }
+    }
+
+    private func openChanges() {
+        if let inspector {
+            inspector.model.showChanges(turn: turn.changesKey)
+        } else {
+            localChangesSheet = TurnChangesTarget(turnKey: turn.changesKey)
+        }
+    }
+
+    // MARK: Priority 3 — Compact routine summary
+
+    private func routineSummaryRow(_ routine: OutcomeWorkSummary.RoutineSummary) -> some View {
+        let opensTeamOnly = !opensSteps && primaryTeamID != nil && helperNavigator != nil
+        let canTap = opensSteps || opensTeamOnly
+        return Button {
+            if opensSteps {
+                onToggleSteps()
+            } else if let primaryTeamID, let helperNavigator {
+                helperNavigator.openTeam(primaryTeamID)
+            }
+        } label: {
+            HStack(alignment: .center, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: routine.symbol)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.tertiaryText)
+                        .accessibilityHidden(true)
+                    Text(routine.line)
+                        .font(.footnote.weight(.medium).monospacedDigit())
+                        .foregroundStyle(Theme.tertiaryText)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 8)
+                if canTap {
+                    DisclosureChevron(isOpen: isExpanded)
+                }
+            }
+            .padding(4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityRemoveTraits(canTap ? [] : .isButton)
+        .accessibilityLabel(routine.line)
+        .accessibilityHint(opensTeamOnly ? "Opens the helper team" : (opensSteps ? (isExpanded ? "Hides the steps" : "Shows the steps") : ""))
+        .accessibilityActions {
+            if let primaryTeamID, let helperNavigator, opensSteps {
+                Button("Open Team") { helperNavigator.openTeam(primaryTeamID) }
+            }
+        }
+        .contextMenu {
+            if let primaryTeamID, let helperNavigator {
+                Button("Open Team", systemImage: "person.2") { helperNavigator.openTeam(primaryTeamID) }
+            }
+        }
+        .modifier(VoiceOverLandingTarget())
+        .accessibilityIdentifier("outcomeRoutineSummaryRow")
     }
 }
 
@@ -807,34 +1245,40 @@ struct WorkSummaryView: View, Equatable {
 private struct TurnGlyph: View {
     let isWaiting: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         ZStack {
             if isWaiting {
                 Image(systemName: "hand.raised.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.warning)
-                    .transition(.opacity.combined(with: .scale(scale: 0.6)))
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.6)))
             } else {
                 Image(systemName: "sparkle")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Theme.tertiaryText)
-                    .transition(.opacity.combined(with: .scale(scale: 0.6)))
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.6)))
             }
         }
         .frame(width: 14, height: 14)
-        .animation(.smooth(duration: 0.32), value: isWaiting)
+        .motionContract(.replace, value: isWaiting)
         .accessibilityHidden(true)
     }
 }
 
-/// The header's words, cross-fading to the next (`docs/chat.md` §4a). They shimmer while the
-/// turn works and nothing streams yet. `id` is the words without what counts up, so "Thinking… ·
-/// 12s" ticking to 13s changes in place rather than fading.
+/// The header's words, cross-fading to the next (`Theme.Motion.replace`, `0.24 s`, atomic under
+/// Reduce Motion; `docs/chat.md` §4a). They shimmer while the turn works and nothing streams yet,
+/// and go still (`text-secondary`) the instant reply prose streams. `id` is the words without what
+/// counts up, so "Thinking… · 12s" ticking to 13s changes in place with tabular digits rather than
+/// fading.
 private struct TickerTitle: View {
     let id: String
     let text: String
     let shimmers: Bool
     let tint: Color
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .leading) {
@@ -845,15 +1289,16 @@ private struct TickerTitle: View {
                     // Still words may take a second line: a finished turn's line says what it did.
                     Text(text)
                         .font(.subheadline.weight(.medium))
+                        .monospacedDigit()
                         .foregroundStyle(tint)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .id(id)
-            .transition(.opacity.animation(.easeInOut(duration: 0.2)))
+            .transition(.semanticReplacement(reduceMotion: reduceMotion))
         }
-        .animation(.easeInOut(duration: 0.2), value: id)
+        .motionContract(.replace, value: id)
     }
 }
 

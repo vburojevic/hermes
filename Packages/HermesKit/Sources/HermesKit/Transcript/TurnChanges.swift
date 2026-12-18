@@ -51,6 +51,37 @@ public struct TurnChanges: Hashable, Sendable {
         return (names + (rest > 0 ? ["+\(rest)"] : [])).joined(separator: " · ")
     }
 
+    /// True when at least one file has a verified net change (excludes failed-only edits).
+    public var hasVerifiedChanges: Bool { !changedFiles.isEmpty }
+
+    /// "2 files changed" when verified file changes exist; nil when only failed or empty edits exist.
+    public var verifiedTitle: String? {
+        let count = changedFiles.count
+        guard count > 0 else { return nil }
+        return count == 1 ? String(localized: "1 file changed") : String(localized: "\(count) files changed")
+    }
+
+    /// "2 files changed · +84 −12" for outcome-first collapsed work (`outcomeFirstCollapsed`).
+    public var verifiedSummaryLine: String? {
+        guard let title = verifiedTitle else { return nil }
+        guard added > 0 || removed > 0 else { return title }
+        return "\(title) · +\(added) \u{2212}\(removed)"
+    }
+
+    /// "2 files changed · Review" compact action summary for verified file changes.
+    public var verifiedReviewSummary: String? {
+        guard let title = verifiedTitle else { return nil }
+        return String(localized: "\(title) · Review")
+    }
+
+    /// Comma-separated file names for outcome-first collapsed work ("ComposerView.swift, FollowUpComposer.swift").
+    public func commaSeparatedNames(limit: Int = 3) -> String {
+        let shown = changedFiles.isEmpty ? files : changedFiles
+        let names = shown.prefix(limit).map(\.name)
+        let rest = shown.count - names.count
+        return (names + (rest > 0 ? ["+\(rest)"] : [])).joined(separator: ", ")
+    }
+
     public func file(_ path: String) -> ChangedFile? {
         files.first { $0.path == path }
     }
@@ -176,8 +207,23 @@ extension TurnChanges {
 
     public init(steps: [AssistantStep]) {
         var builder = TurnChangesBuilder()
+        // Mirror `AssistantTurn.relateRewrites()`'s baseline tracking so a synthetic rewrite diff
+        // computed against a refused (`.succeeded`) `write_file` is discarded before folding.
+        var lastRelatedWrite: [String: (content: String, wasRefused: Bool)] = [:]
         for step in steps {
-            guard case .tool(let tool) = step, tool.status != .running, TurnFileEdits.edits(tool) else { continue }
+            guard case .tool(var tool) = step else { continue }
+            let isRefused = tool.status != .running && OutcomeWorkSummary.isRefusedTool(tool)
+            if tool.name == "write_file", tool.status != .failed,
+               let path = tool.filePath, let content = tool.arguments?["content"]?.stringValue {
+                if !isRefused,
+                   let previous = lastRelatedWrite[path], previous.wasRefused,
+                   let diff = tool.diff,
+                   diff == ToolActivity.rewriteDiff(path: path, from: previous.content, to: content) {
+                    tool.diff = nil
+                }
+                lastRelatedWrite[path] = (content: content, wasRefused: isRefused)
+            }
+            guard tool.status != .running, TurnFileEdits.edits(tool), !isRefused else { continue }
             builder.add(tool)
         }
         self.init(files: builder.files())
@@ -248,6 +294,7 @@ struct TurnChangesBuilder {
     private var states: [FileState] = []
 
     mutating func add(_ tool: ToolActivity) {
+        guard !OutcomeWorkSummary.isRefusedTool(tool) else { return }
         let failure = Self.failure(tool)
         let operations = Self.operations(tool)
         for (path, operation) in operations {
@@ -268,6 +315,11 @@ struct TurnChangesBuilder {
         if let error { return error.components(separatedBy: "\n").first ?? error }
         if json?["success"]?.boolValue == false || tool.status == .failed { return "" }
         return nil
+    }
+
+    /// The file paths `add(_:)` records edits or failures under for `tool`.
+    static func paths(_ tool: ToolActivity) -> [String] {
+        operations(tool).map(\.0)
     }
 
     /// The files an edit changed and how, from the best source it carries: the `patch` result's
