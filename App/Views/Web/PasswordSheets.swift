@@ -392,38 +392,39 @@ struct VaultUnlockSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            RequestHeader(symbol: "lock.shield.fill", title: String(localized: "Unlock \(source.displayName)"),
-                          subtitle: String(localized: "Hermes · \(model.gatewayName)"))
-            Text("Hermes can use your \(source.displayName) logins, each only on its own site, until it locks: after 30 minutes idle, or when you lock it.")
-                .font(.subheadline)
-                .foregroundStyle(Theme.primaryText)
-                .fixedSize(horizontal: false, vertical: true)
-            MaskedField(placeholder: String(localized: "Master password"), text: $password, symbol: "lock", isPassword: true, allowsPaste: false, onSubmit: unlock)
-                .privacySensitive()
-                .disabled(isUnlocking)
-            if isUnlocking {
-                HStack(spacing: 8) {
-                    Spinner()
-                    Text("Unlocking \(source.displayName) on \(model.gatewayName)…")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.secondaryText)
-                }
-            } else if let error {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.danger)
+        FittedSheet {
+            VStack(alignment: .leading, spacing: 14) {
+                RequestHeader(symbol: "lock.shield.fill", title: String(localized: "Unlock \(source.displayName)"),
+                              subtitle: String(localized: "Hermes · \(model.gatewayName)"))
+                Text("Hermes can use your \(source.displayName) logins, each only on its own site, until it locks: after 30 minutes idle, or when you lock it.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.primaryText)
                     .fixedSize(horizontal: false, vertical: true)
+                MaskedField(placeholder: String(localized: "Master password"), text: $password, symbol: "lock", isPassword: true, allowsPaste: false, onSubmit: unlock)
+                    .privacySensitive()
+                    .disabled(isUnlocking)
+                if isUnlocking {
+                    HStack(spacing: 8) {
+                        Spinner()
+                        Text("Unlocking \(source.displayName) on \(model.gatewayName)…")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                } else if let error {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                FinePrint(text: String(localized: "Goes straight to \(source.displayName) on \(model.gatewayName). Only a session token stays there, until it locks."))
             }
-            FinePrint(text: String(localized: "Goes straight to \(source.displayName) on \(model.gatewayName). Only a session token stays there, until it locks."))
+        } footer: {
             CardFooter(secondary: String(localized: "Keep Locked"), onSecondary: { dismiss() },
                        primary: String(localized: "Unlock"), primaryEnabled: !password.isEmpty && !isUnlocking, onPrimary: unlock)
         }
-        .padding(20)
         // A sheet is its own window: its Esc is its own, whatever is over the chat behind it.
         .environment(\.panelOverChat, false)
         #if os(iOS)
-        .presentationDetents([.height(400), .large])
         .presentationDragIndicator(.visible)
         #else
         .frame(width: 420)

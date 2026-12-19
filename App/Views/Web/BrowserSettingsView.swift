@@ -335,32 +335,33 @@ struct BrowserProfileConsentSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "person.badge.key.fill")
-                .font(.system(size: 28))
-                .foregroundStyle(Theme.primaryText)
-                .accessibilityHidden(true)
-            Text("Stay signed in to your sites.")
-                .font(.title3.weight(.bold))
-                .foregroundStyle(Theme.primaryText)
-                .multilineTextAlignment(.center)
-                .accessibilityAddTraits(.isHeader)
-            VStack(alignment: .leading, spacing: 12) {
-                line("doc.on.doc", String(localized: "Your cookies and logins are copied into a snapshot on \(gateway)."))
-                line("eye.slash", String(localized: "Your own Chrome profile is never opened."))
-                line("lock.shield", String(localized: "Nothing leaves \(gateway). Turning this off deletes the copy."))
-                line("info.circle", String(localized: "Needs Chrome, Edge, Brave or Chromium as the default browser on \(gateway). Firefox and beta versions can't be used."))
+        FittedSheet(padding: 22, spacing: 16) {
+            VStack(spacing: 16) {
+                Image(systemName: "person.badge.key.fill")
+                    .font(.system(size: 28))
+                    .foregroundStyle(Theme.primaryText)
+                    .accessibilityHidden(true)
+                Text("Stay signed in to your sites.")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(Theme.primaryText)
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+                VStack(alignment: .leading, spacing: 12) {
+                    line("doc.on.doc", String(localized: "Your cookies and logins are copied into a snapshot on \(gateway)."))
+                    line("eye.slash", String(localized: "Your own Chrome profile is never opened."))
+                    line("lock.shield", String(localized: "Nothing leaves \(gateway). Turning this off deletes the copy."))
+                    line("info.circle", String(localized: "Needs Chrome, Edge, Brave or Chromium as the default browser on \(gateway). Firefox and beta versions can't be used."))
+                }
             }
+        } footer: {
             CardFooter(secondary: String(localized: "Not Now"), onSecondary: { dismiss() }, primary: String(localized: "Use My Profile")) {
                 dismiss()
                 onUse()
             }
         }
-        .padding(22)
         // A sheet is its own window: its Esc is its own, whatever is over the chat behind it.
         .environment(\.panelOverChat, false)
         #if os(iOS)
-        .presentationDetents([.height(440), .large])
         .presentationDragIndicator(.visible)
         #else
         .frame(width: 420)

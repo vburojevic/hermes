@@ -348,7 +348,7 @@ struct RootView: View {
         switch sheet {
         case .addGateway:
             NavigationStack {
-                BotEditorView(mode: .add, onAdded: pairAfterAdding) { router.sheet = nil }
+                BotEditorView(mode: .add, onAdded: pairAfterAdding) { router.closeSheet() }
             }
             #if os(macOS)
             .frame(width: 520)
@@ -356,7 +356,7 @@ struct RootView: View {
             #endif
         case .editGateway(let bot):
             NavigationStack {
-                BotEditorView(mode: .edit(bot)) { router.sheet = nil }
+                BotEditorView(mode: .edit(bot)) { router.closeSheet() }
             }
             #if os(macOS)
             .frame(width: 520)
@@ -367,6 +367,11 @@ struct RootView: View {
                 #if os(iOS)
                 // Page-sized on iPad: Apps and Tools splits into two columns in landscape.
                 .presentationSizing(.page)
+                // Edit Gateway, pairing and the like, asked for from a Settings page, open over it.
+                .sheet(item: $router.overSettings) { sheet in
+                    AnyView(sheetContent(sheet))
+                        .modifier(FoldSheetPlacement(placement: sheetPlacement))
+                }
                 #endif
         case .pairing(let botID):
             PairingSheet(botID: botID)
@@ -533,7 +538,7 @@ struct RootView: View {
             return
         }
         #endif
-        router.sheet = nil
+        router.closeSheet()
     }
 
     #if DEBUG

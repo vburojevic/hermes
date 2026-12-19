@@ -386,6 +386,7 @@ struct SettingsRowLabel: View {
 /// Hermes Gateways: a row per gateway (Edit on tap), Add Gateway… and the Keychain footer.
 private struct GatewaysSection: View {
     @Environment(AppModel.self) private var app
+    @Environment(WindowRouter.self) private var router: WindowRouter?
     @Binding var editing: BotConfiguration?
     @Binding var isAddingBot: Bool
     var inSidebar = false
@@ -394,20 +395,33 @@ private struct GatewaysSection: View {
         Section {
             ForEach(app.bots) { bot in
                 Button {
-                    editing = bot
+                    open(.editGateway(bot)) { editing = bot }
                 } label: {
                     GatewayRow(bot: bot, workspace: app.workspaces[bot.id], inSidebar: inSidebar)
                 }
                 .buttonStyle(.plain)
             }
             Button("Add Gateway…", systemImage: "plus") {
-                isAddingBot = true
+                open(.addGateway) { isAddingBot = true }
             }
         } header: {
             Text("Hermes Gateways")
         } footer: {
             Text("API keys are stored in the Keychain on this device.")
         }
+    }
+
+    /// On iPhone and iPad the editor opens through the window's router, over Settings, so Scan
+    /// Pairing Code and pairing swap into the same sheet: Settings can't show a second one over
+    /// its own.
+    private func open(_ sheet: WindowSheet, otherwise: () -> Void) {
+        #if os(iOS)
+        if let router {
+            router.sheet = sheet
+            return
+        }
+        #endif
+        otherwise()
     }
 }
 
