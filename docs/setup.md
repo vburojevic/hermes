@@ -153,6 +153,16 @@ later) takes its token from `webapp/session-token` in its Hermes folder (usually
 its computer, signed in with Session token. Docs: `user-guide/bot-mode`,
 `user-guide/features/web-dashboard`.
 
+**Edit Gateway fills in the address.** Turning Bot Mode on with the address empty fills in the
+usual one (`BackendLink.suggestedURL`, HermesKit): the gateway's host on port 9119 for an http
+gateway; for an https gateway its own origin, or port 9119 when the gateway has a port of its own
+(Tailscale Serve's `https://mac.tailnet.ts.net:8642` is the gateway there, never the backend).
+When that address doesn't answer as a backend, the first of the others that does takes its place
+(`BackendLink.candidateURLs`): the host's https root, where Tailscale Serve often shares the
+dashboard behind a proxy that gives `hermes serve` its own Host header, then port 9119, then the
+gateway's own origin (a proxy on a port of its own may share it with the backend). Nothing changes
+once the address is edited.
+
 **Edit Gateway checks the address.** When Bot Mode turns on, 0.6 s after the address stops
 changing, on Check Again and on Save, it reads `GET /api/status` (no sign-in, through the Access
 settings on screen) and offers only the sign-ins the answer allows (`BackendCheck`, HermesKit):

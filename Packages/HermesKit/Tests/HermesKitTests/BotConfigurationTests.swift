@@ -477,6 +477,14 @@ struct BotConfigurationTests {
         #expect(BackendLink.normalizedURL(from: "127.0.0.1")?.absoluteString == "http://127.0.0.1:9119")
         #expect(BackendLink.normalizedURL(from: "https://hermes.example.com/")?.absoluteString == "https://hermes.example.com")
         #expect(BackendLink.suggestedURL(forGateway: URL(string: "http://mac-mini.local:8642")!)?.absoluteString == "http://mac-mini.local:9119")
+        // An https gateway on its own port is the gateway there, never the backend.
+        #expect(BackendLink.suggestedURL(forGateway: URL(string: "https://mac.tail0.ts.net:8642")!)?.absoluteString == "https://mac.tail0.ts.net:9119")
+        #expect(BackendLink.suggestedURL(forGateway: URL(string: "https://hermes.example.com/v1")!)?.absoluteString == "https://hermes.example.com")
+        #expect(BackendLink.candidateURLs(forGateway: URL(string: "https://mac.tail0.ts.net:8642")!).map(\.absoluteString)
+            == ["https://mac.tail0.ts.net:9119", "https://mac.tail0.ts.net", "https://mac.tail0.ts.net:8642"])
+        #expect(BackendLink.candidateURLs(forGateway: URL(string: "https://hermes.example.com")!).map(\.absoluteString)
+            == ["https://hermes.example.com", "https://hermes.example.com:9119"])
+        #expect(BackendLink.candidateURLs(forGateway: URL(string: "http://mac-mini.local:8642")!).map(\.absoluteString) == ["http://mac-mini.local:9119"])
         #expect(BackendLink(url: URL(string: "http://127.0.0.1:9119")!, signIn: .automatic).isLoopback)
         #expect(!BackendLink(url: URL(string: "http://mac-mini.local:9119")!, signIn: .token).isLoopback)
 

@@ -36,6 +36,9 @@ struct BotEditorView: View {
     @State private var checkingBackend: URL?
     /// Bumped by every check, so one that wakes to a newer address or a toggle gives up.
     @State private var backendCheckGeneration = 0
+    /// The usual backend address filled in when Bot Mode was turned on, while the other usual
+    /// addresses are tried in case the backend answers at one of them instead.
+    @State private var suggestedBackend: URL?
     /// Access settings on screen (`docs/connecting-and-voice.md` §11.1), and what checking them found.
     @State private var access = GatewayAccessDraft()
     @State private var importsCertificate = false
@@ -368,9 +371,11 @@ struct BotEditorView: View {
             // The sign-in waits for the check: a password only where the backend has one.
             backendAddress = Self.shortAddress(suggested)
             signIn = .automatic
+            suggestedBackend = suggested
         }
         // On the toggle and on every new address, a moment after typing stops.
         .task(id: botMode ? backendURL : nil) { await checkBackend(debounce: true) }
+        .task(id: suggestedBackend) { await findBackend() }
     }
 
     /// The sign-ins on offer: every one until the address answered, then only those it takes.
@@ -530,6 +535,22 @@ struct BotEditorView: View {
             apply(result)
         }
         if generation == backendCheckGeneration { checkingBackend = nil }
+    }
+
+    /// Tailscale Serve often shares the backend at the Mac's https root rather than on port 9119:
+    /// when the filled-in address isn't a backend, the first other usual address that is takes its
+    /// place (`docs/setup.md` §4.1). Nothing changes once the address is edited.
+    private func findBackend() async {
+        guard let suggested = suggestedBackend, let gateway = normalizedURL else { return }
+        defer { if suggestedBackend == suggested { suggestedBackend = nil } }
+        if case .backend? = await readBackend(suggested) { return }
+        for candidate in BackendLink.candidateURLs(forGateway: gateway) where candidate != suggested {
+            guard !Task.isCancelled, botMode, backendURL == suggested else { return }
+            if case .backend? = await readBackend(candidate), !Task.isCancelled, botMode, backendURL == suggested {
+                backendAddress = Self.shortAddress(candidate)
+                return
+            }
+        }
     }
 
     /// The check itself, nil when cancelled.

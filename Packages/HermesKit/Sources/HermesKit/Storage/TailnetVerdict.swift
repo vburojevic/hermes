@@ -31,4 +31,23 @@ public enum TailnetVerdict: Equatable, Sendable {
         guard let status else { return false }
         return (200..<300).contains(status) || status == 401
     }
+
+    /// Where Tailscale Serve shares a Bot Mode backend at the Mac's tailnet name.
+    public enum BackendPlace: Equatable, Sendable {
+        /// On the backend's own port (`tailscale serve --https=9119 …`).
+        case ownPort
+        /// At the name's https root (`https://mac.tailnet.ts.net`), where people often share the
+        /// dashboard, behind a proxy that gives `hermes serve` its own Host header.
+        case servedRoot
+    }
+
+    /// Which of the two Serve checks of a backend another device can pair Bot Mode at. On its own
+    /// port any answer from Hermes will do (`backendAnswers`). The root can be anything Serve
+    /// shares there, so it counts only as a backend's `GET /api/status` with the same `version` as
+    /// the backend on this Mac.
+    public static func servedBackend(ownPort: Int?, root: Int?, rootVersion: String?, localVersion: String?) -> BackendPlace? {
+        if backendAnswers(ownPort) { return .ownPort }
+        if let root, (200..<300).contains(root), let localVersion, rootVersion == localVersion { return .servedRoot }
+        return nil
+    }
 }

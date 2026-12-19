@@ -73,16 +73,16 @@ struct PairingLinkTests {
             backend: BackendLink(url: try #require(URL(string: "http://127.0.0.1:9119")), signIn: .automatic)
         )
         // The gateway moves; the backend stays behind unless it answers there too.
-        let gatewayOnly = local.at(host: "100.101.102.103", includingBackend: false)
+        let gatewayOnly = local.at(host: "100.101.102.103")
         #expect(gatewayOnly.gateway.absoluteString == "http://100.101.102.103:8642")
         #expect(gatewayOnly.isReachableFromOtherDevices)
         #expect(gatewayOnly.forOtherDevices.backend == nil)
         #expect(gatewayOnly.apiKey == "k" && gatewayOnly.name == "This Mac")
-        let both = local.at(host: "100.101.102.103", includingBackend: true)
+        let both = local.at(host: "100.101.102.103", backend: try #require(URL(string: "http://100.101.102.103:9119")))
         #expect(both.forOtherDevices.backend?.url.absoluteString == "http://100.101.102.103:9119")
         #expect(PairingLink(url: both.url) == both)
         // An IPv6 tailnet address goes in brackets.
-        let v6 = local.at(host: "fd7a:115c:a1e0::1", includingBackend: false)
+        let v6 = local.at(host: "fd7a:115c:a1e0::1")
         #expect(v6.gateway.absoluteString == "http://[fd7a:115c:a1e0::1]:8642")
         #expect(PairingLink(url: v6.url)?.gateway == v6.gateway)
     }
@@ -93,10 +93,37 @@ struct PairingLinkTests {
             backend: BackendLink(url: try #require(URL(string: "http://127.0.0.1:9119")), signIn: .automatic)
         )
         // Serve answers at the Mac's tailnet name over https, on the gateway's own port.
-        let served = local.at(host: "mac.tail0.ts.net", scheme: "https", includingBackend: false)
+        let served = local.at(host: "mac.tail0.ts.net", scheme: "https")
         #expect(served.gateway.absoluteString == "https://mac.tail0.ts.net:8642")
         #expect(served.isReachableFromOtherDevices)
         #expect(served.forOtherDevices.backend == nil)
         #expect(PairingLink(url: served.url)?.gateway == served.gateway)
+    }
+
+    @Test func botModeServedAtTheTailnetNamesRootTravelsWithTheSessionToken() throws {
+        let local = PairingLink(
+            name: "This Mac", gateway: try #require(URL(string: "http://127.0.0.1:8642")), apiKey: "k",
+            backend: BackendLink(url: try #require(URL(string: "http://127.0.0.1:9119")), signIn: .automatic)
+        )
+        let root = try #require(PairingLink.httpsRoot(at: "mac.tail0.ts.net"))
+        #expect(root.absoluteString == "https://mac.tail0.ts.net")
+        // Hermes 1.0 keeps the token out of its start page, so the automatic sign-in travels as
+        // the token the backend has now.
+        let paired = local.at(host: "mac.tail0.ts.net", scheme: "https", backend: root, sessionToken: "tok-now")
+        let other = try #require(PairingLink(url: paired.forOtherDevices.url))
+        #expect(other.gateway.absoluteString == "https://mac.tail0.ts.net:8642")
+        #expect(other.backend == BackendLink(url: root, signIn: .token))
+        #expect(other.backendToken == "tok-now")
+        // Without a token (an older Hermes puts it in the page) the sign-in stays automatic.
+        let older = local.at(host: "mac.tail0.ts.net", scheme: "https", backend: root)
+        #expect(older.backend == BackendLink(url: root, signIn: .automatic))
+        #expect(older.backendToken == nil)
+        // A password sign-in never turns into a token.
+        let gated = PairingLink(
+            name: "This Mac", gateway: local.gateway, apiKey: "k",
+            backend: BackendLink(url: try #require(URL(string: "http://127.0.0.1:9119")), signIn: .password, username: "admin")
+        ).at(host: "mac.tail0.ts.net", scheme: "https", backend: root, sessionToken: "tok-now")
+        #expect(gated.backend == BackendLink(url: root, signIn: .password, username: "admin"))
+        #expect(gated.backendToken == nil)
     }
 }

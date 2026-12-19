@@ -106,17 +106,35 @@ public struct PairingLink: Equatable, Sendable {
         return PairingLink(name: name, gateway: gateway, apiKey: apiKey)
     }
 
-    /// The same link with the gateway at `host`, keeping its scheme and port, and the backend too
-    /// when `includingBackend`: a gateway on this machine's loopback address, paired at its
-    /// Tailscale address once the gateway answers there (`docs/connecting-and-voice.md` §2.1).
-    /// `scheme` replaces the scheme too: Tailscale Serve answers over https at the Mac's tailnet
-    /// name, on the gateway's own port.
-    public func at(host: String, scheme: String? = nil, includingBackend: Bool) -> PairingLink {
+    /// The same link with the gateway at `host`, keeping its scheme and port, and the backend at
+    /// `backendURL` when another device reaches it there: a gateway on this machine's loopback
+    /// address, paired at its Tailscale address once the gateway answers there
+    /// (`docs/connecting-and-voice.md` §2.1). `scheme` replaces the scheme too: Tailscale Serve
+    /// answers over https at the Mac's tailnet name, on the gateway's own port.
+    ///
+    /// An automatic sign-in travels as `sessionToken`, the token the backend has now, when there
+    /// is one: Hermes 1.0 keeps it out of its start page, so only this machine can find it.
+    public func at(host: String, scheme: String? = nil, backend backendURL: URL? = nil, sessionToken: String? = nil) -> PairingLink {
         var backend = backend
-        if includingBackend, let current = backend {
-            backend = BackendLink(url: Self.url(current.url, at: host, scheme: scheme), signIn: current.signIn, username: current.username)
+        var token = backendToken
+        if let backendURL, let current = backend {
+            if current.signIn == .automatic, let sessionToken, !sessionToken.isEmpty {
+                backend = BackendLink(url: backendURL, signIn: .token)
+                token = sessionToken
+            } else {
+                backend = BackendLink(url: backendURL, signIn: current.signIn, username: current.username)
+            }
         }
-        return PairingLink(name: name, gateway: Self.url(gateway, at: host, scheme: scheme), apiKey: apiKey, backend: backend, backendToken: backendToken)
+        return PairingLink(name: name, gateway: Self.url(gateway, at: host, scheme: scheme), apiKey: apiKey, backend: backend, backendToken: token)
+    }
+
+    /// The https root at `host` (`https://mac.tailnet.ts.net`), where Tailscale Serve shares
+    /// whatever its default port forwards to.
+    public static func httpsRoot(at host: String) -> URL? {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = host
+        return components.url
     }
 
     /// `url` with its host replaced (an IPv6 address goes in brackets), and its scheme when given.
