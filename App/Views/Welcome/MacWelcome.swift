@@ -330,10 +330,12 @@ struct MacWelcomeView: View {
     /// while Tailscale is off here.
     private var tailnetNote: String? {
         switch local.tailnet {
-        case .reachable(let address, _):
+        case .reachable(let address, _, _):
             String(localized: "Your iPhone can reach it over Tailscale (\(address)).")
         case .listensLocally:
             String(localized: "Tailscale is on, but Hermes listens on this Mac only. Pair a Device shows the fix.")
+        case .notAnswering:
+            nil
         case .noTailscale, nil:
             nil
         }

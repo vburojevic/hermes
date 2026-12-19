@@ -86,4 +86,17 @@ struct PairingLinkTests {
         #expect(v6.gateway.absoluteString == "http://[fd7a:115c:a1e0::1]:8642")
         #expect(PairingLink(url: v6.url)?.gateway == v6.gateway)
     }
+
+    @Test func aLoopbackGatewayPairsThroughTailscaleServeOverHTTPS() throws {
+        let local = PairingLink(
+            name: "This Mac", gateway: try #require(URL(string: "http://127.0.0.1:8642")), apiKey: "k",
+            backend: BackendLink(url: try #require(URL(string: "http://127.0.0.1:9119")), signIn: .automatic)
+        )
+        // Serve answers at the Mac's tailnet name over https, on the gateway's own port.
+        let served = local.at(host: "mac.tail0.ts.net", scheme: "https", includingBackend: false)
+        #expect(served.gateway.absoluteString == "https://mac.tail0.ts.net:8642")
+        #expect(served.isReachableFromOtherDevices)
+        #expect(served.forOtherDevices.backend == nil)
+        #expect(PairingLink(url: served.url)?.gateway == served.gateway)
+    }
 }

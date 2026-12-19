@@ -109,18 +109,21 @@ public struct PairingLink: Equatable, Sendable {
     /// The same link with the gateway at `host`, keeping its scheme and port, and the backend too
     /// when `includingBackend`: a gateway on this machine's loopback address, paired at its
     /// Tailscale address once the gateway answers there (`docs/connecting-and-voice.md` §2.1).
-    public func at(host: String, includingBackend: Bool) -> PairingLink {
+    /// `scheme` replaces the scheme too: Tailscale Serve answers over https at the Mac's tailnet
+    /// name, on the gateway's own port.
+    public func at(host: String, scheme: String? = nil, includingBackend: Bool) -> PairingLink {
         var backend = backend
         if includingBackend, let current = backend {
-            backend = BackendLink(url: Self.url(current.url, at: host), signIn: current.signIn, username: current.username)
+            backend = BackendLink(url: Self.url(current.url, at: host, scheme: scheme), signIn: current.signIn, username: current.username)
         }
-        return PairingLink(name: name, gateway: Self.url(gateway, at: host), apiKey: apiKey, backend: backend, backendToken: backendToken)
+        return PairingLink(name: name, gateway: Self.url(gateway, at: host, scheme: scheme), apiKey: apiKey, backend: backend, backendToken: backendToken)
     }
 
-    /// `url` with its host replaced; an IPv6 address goes in brackets.
-    public static func url(_ url: URL, at host: String) -> URL {
+    /// `url` with its host replaced (an IPv6 address goes in brackets), and its scheme when given.
+    public static func url(_ url: URL, at host: String, scheme: String? = nil) -> URL {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
         components.percentEncodedHost = host.contains(":") ? "[\(host)]" : host
+        if let scheme { components.scheme = scheme }
         return components.url ?? url
     }
 

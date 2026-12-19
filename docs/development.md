@@ -428,9 +428,11 @@ morning briefing). Debug flags: `-HERMES_WELCOME_PAGE 0…3|get`, `-HERMES_HAS_C
 camera variant on a simulator), `-HERMES_SETUP model|you|ready`, `-HERMES_TIPS reset|show`.
 Pairing over Tailscale ([connecting-and-voice.md](connecting-and-voice.md) §2.1):
 `-HERMES_TAILNET_ADDRESS <address>` stands in for this Mac's tailnet address and `none` for no
-Tailscale. Start the mock with `--host 0.0.0.0` and the address of a Mac interface to see the code
-carry it; with the mock on `127.0.0.1` and any made-up 100.x address, Pair a Device shows "Hermes
-only listens on this Mac".
+Tailscale; `-HERMES_TAILNET_NAME <name>|none` does the same for its MagicDNS name (Tailscale
+Serve, tried first over https). Start the mock with `--host 0.0.0.0` and the address of a Mac
+interface to see the code carry it; with the mock on `127.0.0.1` and any made-up 100.x address,
+Pair a Device shows "Hermes only listens on this Mac", and with the mock stopped, "Hermes isn't
+answering on this Mac".
 What's New and Version History ([onboarding.md](onboarding.md) §5): `-HERMES_WHATS_NEW YES`
 shows the running build (a Debug build shows the newest in CHANGELOG.md), `multi` the newest
 four, with the earlier row, and `NO` never shows it; `-HERMES_CHANGELOG YES` opens Version

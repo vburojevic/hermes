@@ -50,6 +50,10 @@ struct PairingSheet: View {
                         header(instructions: false)
                             .padding(.bottom, 12)
                         listensLocally(tailnetAddress: address)
+                    } else if case .notAnswering(_, let behindServe) = content.reach {
+                        header(instructions: false)
+                            .padding(.bottom, 12)
+                        notAnswering(behindServe: behindServe)
                     } else {
                         header(instructions: false)
                             .padding(.bottom, 12)
@@ -114,14 +118,17 @@ struct PairingSheet: View {
             let backend = loopback.backend.flatMap { PairingLink.isLoopback($0.url) ? $0.url : nil }
             let result = await TailnetReach.check(gateway: loopback.gateway, backend: backend)
             reach = result
-            if case .reachable(let address, let backendAnswers) = result {
-                full = loopback.at(host: address, includingBackend: backendAnswers)
+            if case .reachable(let address, let secure, let backendAnswers) = result {
+                full = loopback.at(host: address, scheme: secure ? "https" : nil, includingBackend: backendAnswers)
             }
         }
         let link = full?.forOtherDevices
         let text = link.flatMap { $0.isReachableFromOtherDevices ? $0.url.absoluteString : nil }
         let matrix = await Task.detached(priority: .userInitiated) { text.flatMap(QRMatrix.init) }.value
         let localBackend = full?.backend != nil && link?.backend == nil ? full?.backend : nil
+        // Check Again started a newer check: this one's requests were cut short, so its answer
+        // isn't Hermes's.
+        guard !Task.isCancelled else { return }
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
             content = Content(link: matrix == nil ? nil : link, matrix: matrix, localBackend: localBackend, reach: reach)
         }
@@ -271,17 +278,27 @@ struct PairingSheet: View {
                 .font(.headline)
                 .foregroundStyle(Theme.primaryText)
                 .multilineTextAlignment(.center)
-            Text("Tailscale is on (\(tailnetAddress)), but the gateway at \(bot?.displayAddress ?? "127.0.0.1") accepts connections from this Mac only. Run this on the Mac, then Check Again:")
+            Text("Tailscale is on (\(tailnetAddress)), but the gateway at \(bot?.displayAddress ?? "127.0.0.1") accepts connections from this Mac only. Share it on your tailnet with Tailscale Serve, then Check Again:")
                 .font(.subheadline)
                 .foregroundStyle(Theme.secondaryText)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+            SetupCommand(command: Self.serveCommand(for: bot?.baseURL))
+                .padding(.top, 2)
+            Text("Only devices on your tailnet reach it, over HTTPS, and your API key still guards it. If the tailscale command is missing, turn on its command-line tool in Tailscale's settings.")
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Without Tailscale Serve:")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.primaryText)
+                .padding(.top, 8)
             VStack(spacing: 6) {
                 SetupCommand(command: "hermes config set API_SERVER_HOST 0.0.0.0")
                 SetupCommand(command: "hermes gateway restart")
             }
-            .padding(.top, 2)
-            Text("The gateway then listens on every network this Mac joins. Your API key still guards it.")
+            Text("The gateway then listens on every network this Mac joins. Don't use this with Tailscale Serve on the same port.")
                 .font(.caption)
                 .foregroundStyle(Theme.secondaryText)
                 .multilineTextAlignment(.center)
@@ -292,9 +309,54 @@ struct PairingSheet: View {
         .padding(.vertical, 12)
     }
 
+    /// Tailscale is up, but the gateway doesn't answer on this Mac either: it's stopped, or still
+    /// starting after a restart or an update. Starting it comes first; the code follows once it
+    /// answers. Behind Tailscale Serve it has to listen on loopback: a 0.0.0.0 bind on Serve's port
+    /// fails ("address already in use"), which a restart alone repeats.
+    private func notAnswering(behindServe: Bool) -> some View {
+        let address = bot?.displayAddress ?? "127.0.0.1"
+        let port = bot?.baseURL.port ?? 8642
+        return VStack(spacing: 12) {
+            Image(systemName: "bolt.horizontal.circle")
+                .font(.system(.largeTitle, weight: .light))
+                .foregroundStyle(Theme.secondaryText)
+                .padding(.bottom, 4)
+            Text(behindServe ? "Hermes isn't answering behind Tailscale Serve" : "Hermes isn't answering on this Mac")
+                .font(.headline)
+                .foregroundStyle(Theme.primaryText)
+                .multilineTextAlignment(.center)
+            Text(behindServe
+                 ? "Tailscale Serve shares port \(String(port)) on your tailnet, but nothing answers at \(address). Keep the gateway on this Mac only, then Check Again:"
+                 : "Nothing answers at \(address). After a restart or an update it can take a minute to come back. If it doesn't, start it, then Check Again:")
+                .font(.subheadline)
+                .foregroundStyle(Theme.secondaryText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 6) {
+                if behindServe {
+                    SetupCommand(command: "hermes config set API_SERVER_HOST 127.0.0.1")
+                }
+                SetupCommand(command: "hermes gateway restart")
+            }
+            .padding(.top, 2)
+            checkAgain
+                .padding(.top, 6)
+        }
+        .padding(.vertical, 12)
+    }
+
     private var checkAgain: some View {
         Button("Check Again") { attempt += 1 }
             .glassButton()
+    }
+
+    /// Tailscale Serve for the gateway's port: https at this Mac's tailnet name, proxied to
+    /// loopback. Leaves API_SERVER_HOST alone, which a 0.0.0.0 bind would collide with.
+    static func serveCommand(for gateway: URL?) -> String {
+        let port = gateway?.port ?? 8642
+        let host = gateway.map { PairingLink.isLoopback($0) ? ($0.host(percentEncoded: true) ?? "127.0.0.1") : "127.0.0.1" } ?? "127.0.0.1"
+        let target = host.contains(":") ? "[\(host)]" : host
+        return "tailscale serve --bg --https=\(port) http://\(target):\(port)"
     }
 
     /// "100.101.102.103:8642", or "[fd7a:…]:8642".
