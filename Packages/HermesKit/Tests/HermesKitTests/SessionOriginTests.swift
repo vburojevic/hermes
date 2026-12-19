@@ -12,6 +12,52 @@ struct SessionOriginTests {
         #expect(SessionOrigin(source: source) == .thisApp)
     }
 
+    /// Hermes Agent 1.0 stores an interactive chat as `source='local'` with the surface it was
+    /// created on in `created_source` (`session_rules/surfaces.py` `STORED_AS_LOCAL`), and the
+    /// peer refresh relabels `source` to `local` again. The creation surface decides where it
+    /// lands, so a chat from this app or Desktop stays under This App.
+    @Test(arguments: ["desktop", "gui", "hermes_app", "api_server", " API_SERVER "])
+    func localChatsFromThisAppOrDesktop(createdSource: String) {
+        #expect(SessionOrigin(source: "local", createdSource: createdSource) == .thisApp)
+    }
+
+    @Test(arguments: ["cli", "tui", "acp", nil, "", "  ", "telegram", "kanban"])
+    func localChatsFromOtherSurfaces(createdSource: String?) {
+        #expect(SessionOrigin(source: "local", createdSource: createdSource) == .otherPlatform)
+    }
+
+    /// A row whose `source` already names a platform is read by it, whatever `created_source` says.
+    @Test func aRealSourceWinsOverCreatedSource() {
+        #expect(SessionOrigin(source: "telegram", createdSource: "desktop") == .otherPlatform)
+        #expect(SessionOrigin(source: "cli", createdSource: "desktop") == .otherPlatform)
+        #expect(SessionOrigin(source: "gui", createdSource: "cli") == .thisApp)
+        #expect(SessionOrigin(source: "cron", createdSource: "cron") == .scheduled)
+    }
+
+    @Test func aLocalChatIsReadByItsCreatedSource() {
+        let desktop = HermesSession(id: "local-d", source: "local", createdSource: "desktop")
+        #expect(desktop.origin == .thisApp)
+        #expect(InboxShow.thisApp.shows(desktop))
+        let terminal = HermesSession(id: "local-c", source: "local", createdSource: "cli")
+        #expect(terminal.origin == .otherPlatform)
+        #expect(!InboxShow.thisApp.shows(terminal))
+    }
+
+    @Test func createdSourceDecodesFromTheRow() throws {
+        let json = #"{"id": "local-a", "source": "local", "created_source": "desktop", "pinned": true}"#
+        let row = try JSONDecoder().decode(HermesSession.self, from: Data(json.utf8))
+        #expect(row.createdSource == "desktop")
+        #expect(row.origin == .thisApp)
+        // A gateway that doesn't send it decodes as nil, and the row stays where its source says.
+        let plain = try JSONDecoder().decode(HermesSession.self, from: Data(#"{"id": "x", "source": "local"}"#.utf8))
+        #expect(plain.createdSource == nil)
+        #expect(plain.origin == .otherPlatform)
+        // The device's chat list keeps the field across its cache read.
+        let again = try JSONDecoder().decode(HermesSession.self, from: JSONEncoder().encode(row))
+        #expect(again == row)
+        #expect(again.createdSource == "desktop")
+    }
+
     /// A chat this app opens on Hermes Agent 1.0 names `gui` (`SessionWire.chatSource`), so it
     /// stays in the default list and out of Other Platforms.
     @Test func aChatOpenedHereStaysUnderThisApp() {

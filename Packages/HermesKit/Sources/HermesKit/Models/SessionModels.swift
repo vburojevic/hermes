@@ -7,6 +7,7 @@ import HermesPush
 public struct HermesSession: Codable, Sendable, Hashable, Identifiable {
     private struct MetadataValues: Hashable, Sendable {
         var source: String?
+        var createdSource: String?
         var model: String?
         var startedAt: Date?
         var endedAt: Date?
@@ -57,6 +58,13 @@ public struct HermesSession: Codable, Sendable, Hashable, Identifiable {
     public var source: String? {
         get { metadata.values.source }
         set { setMetadata { $0.source = newValue } }
+    }
+    /// The surface the chat was created on, when the gateway records it next to a relabelled
+    /// `source` (`created_source` on Hermes Agent 1.0: a chat opened here is stored `local` with
+    /// `desktop`). Nil on gateways that don't send it.
+    public var createdSource: String? {
+        get { metadata.values.createdSource }
+        set { setMetadata { $0.createdSource = newValue } }
     }
     public var model: String? {
         get { metadata.values.model }
@@ -111,6 +119,7 @@ public struct HermesSession: Codable, Sendable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, source, model, title, preview, pinned, archived
+        case createdSource = "created_source"
         case lastReadAt = "last_read_at"
         case startedAt = "started_at"
         case endedAt = "ended_at"
@@ -127,7 +136,7 @@ public struct HermesSession: Codable, Sendable, Hashable, Identifiable {
     }
 
     public init(
-        id: String, source: String? = "api_server", model: String? = nil, title: String? = nil,
+        id: String, source: String? = "api_server", createdSource: String? = nil, model: String? = nil, title: String? = nil,
         startedAt: Date? = .now, lastActive: Date? = .now, preview: String? = nil, messageCount: Int? = 0
     ) {
         self.id = id
@@ -137,7 +146,8 @@ public struct HermesSession: Codable, Sendable, Hashable, Identifiable {
         self.archived = false
         self.isInternalChild = false
         self.metadata = MetadataBox(MetadataValues(
-            source: source, model: model, startedAt: startedAt, messageCount: messageCount, preview: preview
+            source: source, createdSource: createdSource, model: model, startedAt: startedAt,
+            messageCount: messageCount, preview: preview
         ))
     }
 
@@ -151,6 +161,7 @@ public struct HermesSession: Codable, Sendable, Hashable, Identifiable {
         isInternalChild = (try? c.decodeIfPresent(Bool.self, forKey: .isInternalChild)) ?? false
         metadata = MetadataBox(MetadataValues(
             source: try? c.decodeIfPresent(String.self, forKey: .source),
+            createdSource: try? c.decodeIfPresent(String.self, forKey: .createdSource),
             model: try? c.decodeIfPresent(String.self, forKey: .model),
             startedAt: HermesDate.fromEpoch(try? c.decodeIfPresent(Double.self, forKey: .startedAt)),
             endedAt: HermesDate.fromEpoch(try? c.decodeIfPresent(Double.self, forKey: .endedAt)),
@@ -176,6 +187,7 @@ public struct HermesSession: Codable, Sendable, Hashable, Identifiable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
         try c.encodeIfPresent(source, forKey: .source)
+        try c.encodeIfPresent(createdSource, forKey: .createdSource)
         try c.encodeIfPresent(model, forKey: .model)
         try c.encodeIfPresent(title, forKey: .title)
         try c.encodeIfPresent(startedAt?.timeIntervalSince1970, forKey: .startedAt)

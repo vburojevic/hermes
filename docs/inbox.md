@@ -446,7 +446,12 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
   ([sessions-and-models.md](sessions-and-models.md) §1; `SessionOrigin`, `InboxShow`):
   - **This App**, the default: chats started here, in Hermes Desktop or another API client (no
     source, `api_server`, `desktop`, `hermes_app`, `gui`), plus any chat the person pinned,
-    wherever it came from. A new gateway starts here.
+    wherever it came from. A new gateway starts here. On Hermes Agent 1.0 an interactive chat is
+    stored as `source` `local` with the surface it was created on in `created_source`
+    (`desktop`, `cli`, `tui`, `acp`…), which the peer refresh leaves alone, so a `local` row is
+    read by its `created_source`: `desktop`/`gui`/`hermes_app`/`api_server` are this app's chats,
+    and `cli`/`tui`/`acp` are Other Platforms. A `local` row with no `created_source` stays under
+    Other Platforms.
   - **All Chats**: every chat, scheduled runs left out (below).
   - **Other Platforms**: the terminal, messaging platforms, editors and the Board's workers
     (`cli`, `tui`, `telegram`, `discord`, `acp`, `kanban`…).
