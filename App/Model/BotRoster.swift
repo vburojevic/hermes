@@ -61,7 +61,7 @@ final class BotRoster {
     var problemContext: Problem.Context {
         var context = Problem.Context(link.url, place: .backend, name: workspace?.bot.name, device: .current)
         context.signIn = link.signIn
-        context.vpnUp = route?.vpnUp ?? false
+        context.vpnUp = route?.vpnUp ?? TailscaleInterface.isUp()
         return context
     }
 

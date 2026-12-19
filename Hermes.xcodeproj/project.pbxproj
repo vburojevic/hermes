@@ -271,6 +271,7 @@
 		A15456F7B17E325EFB6FA50C /* NotificationSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9056EA027A87EF84EE487D10 /* NotificationSettingsView.swift */; };
 		A26E6D6ED4321326D67A4192 /* GenuiBoardSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF8E59EAD5A5F6F5824AAF2C /* GenuiBoardSession.swift */; };
 		A275110BA20BAC934B08D438 /* ProblemRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C72B3839CC392C397BBB4BD /* ProblemRow.swift */; };
+		A291722236075A716888E0D3 /* TailnetReach.swift in Sources */ = {isa = PBXBuildFile; fileRef = 643D87B21EC555EF178A36E0 /* TailnetReach.swift */; };
 		A37442CB11F0646DFDE70BE0 /* ModelPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DC4B53D1793821CF9E229CD /* ModelPicker.swift */; };
 		A56E932D8818CAC807BFD085 /* SlashMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EBCBF43CB09E699F6C87358 /* SlashMenu.swift */; };
 		A6EC4EFAEB0D91E7667A6B2F /* HermesPush in Frameworks */ = {isa = PBXBuildFile; productRef = E629BF17447269E02F4E055C /* HermesPush */; };
@@ -629,6 +630,7 @@
 		62249440A00899D4CBDCB679 /* SearchPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchPalette.swift; sourceTree = "<group>"; };
 		64008DDC964C1C69C8B394C9 /* MarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownView.swift; sourceTree = "<group>"; };
 		641683BC38CC6ED1D64A4640 /* PushCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushCenter.swift; sourceTree = "<group>"; };
+		643D87B21EC555EF178A36E0 /* TailnetReach.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TailnetReach.swift; sourceTree = "<group>"; };
 		6503D50FE251017B2F3A4A76 /* PairingScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingScanner.swift; sourceTree = "<group>"; };
 		65B9564D89AC2C89465B2578 /* InspectorPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectorPresentation.swift; sourceTree = "<group>"; };
 		66592D20F0F732438B09237A /* FileDocumentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileDocumentView.swift; sourceTree = "<group>"; };
@@ -977,6 +979,7 @@
 				8EDFB379F6CC50C506346CBD /* ShareInbox.swift */,
 				DE747DB99EB241BB0E0625DC /* SlashCatalog.swift */,
 				1C3EC43231CE0C77CA20F7BE /* SpokenMessages.swift */,
+				643D87B21EC555EF178A36E0 /* TailnetReach.swift */,
 				25C267B6930839E138267F12 /* TalkActivity.swift */,
 				69CB6124782192E27CA0BD71 /* TalkCenter.swift */,
 				482C95B9926E755A073D07C3 /* TalkPreferences.swift */,
@@ -2365,6 +2368,7 @@
 				4A086E91BF42966BA121E3CB /* SpokenMessages.swift in Sources */,
 				7DCFA2FD742A1FA0A195E71F /* SpokenPlayer.swift in Sources */,
 				F0A3477C00DA2A76F45FA06D /* StatusWidgets.swift in Sources */,
+				A291722236075A716888E0D3 /* TailnetReach.swift in Sources */,
 				0E5155F722C21D324EDFDFF9 /* TalkActivity.swift in Sources */,
 				4B85B339F947E71992F92CBB /* TalkCenter.swift in Sources */,
 				0D5062FCB43D4DE25813B313 /* TalkEntryIntents.swift in Sources */,

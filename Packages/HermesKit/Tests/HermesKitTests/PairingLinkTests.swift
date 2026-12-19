@@ -66,4 +66,24 @@ struct PairingLinkTests {
         )
         #expect(shared.forOtherDevices == shared)
     }
+
+    @Test func aLoopbackGatewayPairsAtThisMachinesTailnetAddress() throws {
+        let local = PairingLink(
+            name: "This Mac", gateway: try #require(URL(string: "http://127.0.0.1:8642")), apiKey: "k",
+            backend: BackendLink(url: try #require(URL(string: "http://127.0.0.1:9119")), signIn: .automatic)
+        )
+        // The gateway moves; the backend stays behind unless it answers there too.
+        let gatewayOnly = local.at(host: "100.101.102.103", includingBackend: false)
+        #expect(gatewayOnly.gateway.absoluteString == "http://100.101.102.103:8642")
+        #expect(gatewayOnly.isReachableFromOtherDevices)
+        #expect(gatewayOnly.forOtherDevices.backend == nil)
+        #expect(gatewayOnly.apiKey == "k" && gatewayOnly.name == "This Mac")
+        let both = local.at(host: "100.101.102.103", includingBackend: true)
+        #expect(both.forOtherDevices.backend?.url.absoluteString == "http://100.101.102.103:9119")
+        #expect(PairingLink(url: both.url) == both)
+        // An IPv6 tailnet address goes in brackets.
+        let v6 = local.at(host: "fd7a:115c:a1e0::1", includingBackend: false)
+        #expect(v6.gateway.absoluteString == "http://[fd7a:115c:a1e0::1]:8642")
+        #expect(PairingLink(url: v6.url)?.gateway == v6.gateway)
+    }
 }

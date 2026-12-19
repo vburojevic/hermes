@@ -115,6 +115,24 @@ struct ProblemTests {
         #expect(problem.actions == [.tryAgain, .copyDetails])
     }
 
+    @Test func aTailnetTimeoutWithTailscaleOffHereSaysSo() {
+        var context = Problem.Context(host: "100.100.1.2", port: 8642, device: .iphone)
+        let off = Problem.of(HermesError.unreachable(host: "", reason: .timedOut), in: context)
+        #expect(off.id == "conn.timeout")
+        #expect(off.headline == "Tailscale is off on this iPhone")
+        #expect(off.cause == "100.100.1.2 is a Tailscale address, and Tailscale isn't connected on this iPhone.")
+        #expect(off.fix == ["Open the Tailscale app, turn it on and sign in to the same tailnet as the computer running Hermes. Then Try Again."])
+        // With Tailscale up here, the computer may be asleep or off the tailnet.
+        context.vpnUp = true
+        let on = Problem.of(HermesError.unreachable(host: "", reason: .timedOut), in: context)
+        #expect(on.headline == "100.100.1.2 didn't answer in time")
+        #expect(on.fix.contains("Check Tailscale is on, on both devices."))
+        // A short name that timed out with Tailscale off was found on the local network.
+        let lan = Problem.of(HermesError.unreachable(host: "", reason: .timedOut),
+                             in: Problem.Context(host: "nas", port: 8642, device: .iphone))
+        #expect(lan.headline == "nas didn't answer in time")
+    }
+
     @Test func certificatesSayWhatIsWrongWithThem() {
         func problem(_ certificate: HermesError.Certificate) -> Problem {
             Self.gatewayProblem(HermesError.unreachable(host: "", reason: .certificate(certificate)))

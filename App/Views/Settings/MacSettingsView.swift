@@ -9,6 +9,9 @@ import SwiftUI
 struct MacSettingsView: View {
     let updater: Updater
     @State private var tabsFit = SettingsTabsFit(titles: MacSettingsView.tabTitles)
+    /// The Settings window's own sheets: adding, editing and pairing a gateway, and the Edit
+    /// Gateway fixes its panes offer (Bot Mode down in Passwords, Memory, Browser).
+    @State private var router = WindowRouter()
 
     /// The tabs' titles, in order, for `SettingsTabsFit`.
     static var tabTitles: [String] {
@@ -90,6 +93,10 @@ struct MacSettingsView: View {
         }
         .preferredColorScheme(appearance.colorScheme)
         .background(SettingsWindowProbe { tabsFit.check($0) })
+        .environment(router)
+        .sheet(item: Binding(get: { router.sheet.flatMap(Self.shown) }, set: { router.sheet = $0 })) { sheet in
+            sheetContent(sheet)
+        }
         .onAppear {
             if DebugFlags.appsAndTools != nil { pane = "apps" }
             if DebugFlags.memory != nil { pane = "memory" }
@@ -97,6 +104,35 @@ struct MacSettingsView: View {
             if DebugFlags.passwords != nil { pane = "passwords" }
             if DebugFlags.browser != nil { pane = "apps" }
             if DebugFlags.versionHistory == "settings" { pane = "general" }
+        }
+    }
+
+    /// The sheets this window can show; the rest (Settings itself, the scanner, Quick Open) belong
+    /// to a chats window.
+    private static func shown(_ sheet: WindowSheet) -> WindowSheet? {
+        switch sheet {
+        case .addGateway, .editGateway, .pairing: sheet
+        case .settings, .connect, .scanner, .quickOpen: nil
+        }
+    }
+
+    @ViewBuilder
+    private func sheetContent(_ sheet: WindowSheet) -> some View {
+        switch sheet {
+        case .addGateway:
+            NavigationStack {
+                BotEditorView(mode: .add) { router.sheet = nil }
+            }
+            .frame(width: 520).frame(minHeight: 420, idealHeight: 540)
+        case .editGateway(let bot):
+            NavigationStack {
+                BotEditorView(mode: .edit(bot)) { router.sheet = nil }
+            }
+            .frame(width: 520).frame(minHeight: 420, idealHeight: 540)
+        case .pairing(let botID):
+            PairingSheet(botID: botID)
+        case .settings, .connect, .scanner, .quickOpen:
+            EmptyView()
         }
     }
 }
@@ -273,17 +309,19 @@ private struct GeneralPane: View {
 /// right-click shows the menu.
 private struct GatewaysPane: View {
     @Environment(AppModel.self) private var app
+    @Environment(WindowRouter.self) private var router
     @State private var selection: UUID?
-    @State private var isAdding = false
-    @State private var editing: BotConfiguration?
-    @State private var pairing: UUID?
     @State private var removing: BotConfiguration?
     @State private var removeError: String?
-    /// The tallest row as drawn (40 pt at the default size), so the list is as tall as its rows.
+    /// The tallest row's content as drawn (40 pt at the default size), so the list is as tall as
+    /// its rows.
     @State private var rowHeight: CGFloat = 40
 
-    /// The rows shown before the list scrolls.
+    /// The rows the box always has room for, and those shown before the list scrolls.
+    private static let minimumRows = 3
     private static let visibleRows = 6
+    /// What the inset list adds around each row's content: its cell's padding.
+    private static let rowPadding: CGFloat = 12
 
     private var selected: BotConfiguration? {
         app.bots.first { $0.id == (selection ?? app.bots.first?.id) }
@@ -306,20 +344,20 @@ private struct GatewaysPane: View {
                 .scrollContentBackground(.hidden)
                 .contextMenu(forSelectionType: UUID.self) { ids in
                     if let bot = bot(in: ids) {
-                        Button("Edit…") { editing = bot }
-                        Button("Pair a Device…") { pairing = bot.id }
+                        Button("Edit…") { router.sheet = .editGateway(bot) }
+                        Button("Pair a Device…") { router.sheet = .pairing(bot.id) }
                         Divider()
                         Button("Remove…", role: .destructive) { removing = bot }
                     }
                 } primaryAction: { ids in
-                    editing = bot(in: ids)
+                    if let bot = bot(in: ids) { router.sheet = .editGateway(bot) }
                 }
                 .onDeleteCommand { removing = app.bots.first { $0.id == selection } }
-                .frame(height: CGFloat(min(max(app.bots.count, 1), Self.visibleRows)) * rowHeight + 10)
+                .frame(height: CGFloat(min(max(app.bots.count, Self.minimumRows), Self.visibleRows)) * (rowHeight + Self.rowPadding) + 10)
 
                 Divider()
                 HStack(spacing: 0) {
-                    Button { isAdding = true } label: {
+                    Button { router.sheet = .addGateway } label: {
                         Image(systemName: "plus").frame(width: 22, height: 22).contentShape(Rectangle())
                     }
                     .help("Add Gateway…")
@@ -343,9 +381,9 @@ private struct GatewaysPane: View {
 
             HStack(spacing: 8) {
                 Spacer()
-                Button("Pair a Device…") { pairing = selected?.id }
+                Button("Pair a Device…") { if let selected { router.sheet = .pairing(selected.id) } }
                     .disabled(selected == nil)
-                Button("Edit…") { editing = selected }
+                Button("Edit…") { if let selected { router.sheet = .editGateway(selected) } }
                     .disabled(selected == nil)
             }
             .buttonStyle(.bordered)
@@ -358,21 +396,6 @@ private struct GatewaysPane: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.sheetBackground)
         .onAppear { if selection == nil { selection = app.bots.first?.id } }
-        .sheet(isPresented: $isAdding) {
-            NavigationStack {
-                BotEditorView(mode: .add) { isAdding = false }
-            }
-            .frame(width: 520).frame(minHeight: 420, idealHeight: 540)
-        }
-        .sheet(item: $editing) { bot in
-            NavigationStack {
-                BotEditorView(mode: .edit(bot)) { editing = nil }
-            }
-            .frame(width: 520).frame(minHeight: 420, idealHeight: 540)
-        }
-        .sheet(item: Binding(get: { pairing.map(PairingTarget.init) }, set: { pairing = $0?.id })) { target in
-            PairingSheet(botID: target.id)
-        }
         .alert(
             "Remove “\(removing?.name ?? "")”?",
             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })
@@ -395,10 +418,6 @@ private struct GatewaysPane: View {
         } message: {
             Text(removeError ?? "")
         }
-    }
-
-    private struct PairingTarget: Identifiable {
-        let id: UUID
     }
 
     /// The gateway a right-click or a double-click is about (the list selects one at a time).

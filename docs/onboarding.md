@@ -55,9 +55,16 @@ welcome window (§6).
     (`onboardingNoCamera`);
   - "New to Hermes Agent? Get it".
 - **iPhone:** the brand at the top, the vignette (faded at its foot) above the words, the dots,
-  then the actions.
-- **iPad** (regular width): the vignette on a rounded card at the left, the words, dots and
-  actions at the right.
+  then the actions. On a short screen the vignette gives up height (down to 160 pt) before the
+  words do. Without a status bar above it (iPhone Duo closed, whose status bar is at the side) the
+  brand sits 24 pt from the top.
+- **iPhone on its side** (shorter than 560 pt and wider than tall: any iPhone in landscape,
+  iPhone Duo closed and turned): the vignette at the left, fading at its foot, and the brand,
+  words, dots and actions at the right, which scroll at large text sizes.
+- **iPad** (regular width, at least 700 pt wide): the vignette on a rounded card at the left, the
+  words, dots and actions at the right. Narrower regular-width windows (iPhone Duo open in
+  portrait, 669 pt; iPad Split View) page as on iPhone, since the card and the words squeeze each
+  other side by side.
 
 ## 2. Get Hermes Agent (`getHermes`)
 
@@ -265,6 +272,9 @@ Agent** (§2, as a sheet).
   has Check Again.
 - **Not running:** "Hermes Agent isn't running on this Mac", a line about `hermes gateway`, and
   **Look Again**.
+- **Tailscale.** Once it's running and Tailscale is up on the Mac, the card adds one line:
+  "Your iPhone can reach it over Tailscale (<address>)." or "Tailscale is on, but Hermes listens on
+  this Mac only. Pair a Device shows the fix." (`docs/connecting-and-voice.md` §2.1).
 
 ## 7. Accessibility
 

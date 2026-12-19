@@ -106,6 +106,24 @@ public struct PairingLink: Equatable, Sendable {
         return PairingLink(name: name, gateway: gateway, apiKey: apiKey)
     }
 
+    /// The same link with the gateway at `host`, keeping its scheme and port, and the backend too
+    /// when `includingBackend`: a gateway on this machine's loopback address, paired at its
+    /// Tailscale address once the gateway answers there (`docs/connecting-and-voice.md` §2.1).
+    public func at(host: String, includingBackend: Bool) -> PairingLink {
+        var backend = backend
+        if includingBackend, let current = backend {
+            backend = BackendLink(url: Self.url(current.url, at: host), signIn: current.signIn, username: current.username)
+        }
+        return PairingLink(name: name, gateway: Self.url(gateway, at: host), apiKey: apiKey, backend: backend, backendToken: backendToken)
+    }
+
+    /// `url` with its host replaced; an IPv6 address goes in brackets.
+    public static func url(_ url: URL, at host: String) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        components.percentEncodedHost = host.contains(":") ? "[\(host)]" : host
+        return components.url ?? url
+    }
+
     public static func isLoopback(_ url: URL) -> Bool {
         let host = (url.host() ?? "").lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         return host == "localhost" || host == "::1" || host.hasPrefix("127.")
