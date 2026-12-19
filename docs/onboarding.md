@@ -266,6 +266,10 @@ Agent** (§2, as a sheet).
 - **Not running:** "Hermes Agent isn't running on this Mac", a line about `hermes gateway`, and
   **Look Again**.
 
+- **Tailscale.** Once it's running and Tailscale is up on the Mac, the card adds one line:
+  "Your iPhone can reach it over Tailscale (<address>)." or "Tailscale is on, but Hermes listens on
+  this Mac only. Pair a Device shows the fix." (`docs/connecting-and-voice.md` §2.1).
+
 ## 7. Accessibility
 
 - Each tour page reads its title first, as a header, with the value "Page 2 of 4", then its words.

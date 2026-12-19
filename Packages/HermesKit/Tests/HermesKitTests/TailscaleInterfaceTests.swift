@@ -31,4 +31,17 @@ struct TailscaleInterfaceTests {
         // Carrier-grade NAT hands out 100.64/10 too, on Wi-Fi or cellular, not on a tunnel.
         #expect(!TailscaleInterface.isUp([(name: "pdp_ip0", address: "100.70.1.2")]))
     }
+
+    @Test func thisDevicesTailnetAddressPrefersIPv4() {
+        let mac = [
+            (name: "en0", address: "192.168.1.20"),
+            (name: "pdp_ip0", address: "100.70.1.2"),
+            (name: "utun0", address: "fe80::1%utun0"),
+            (name: "utun12", address: "fd7a:115c:a1e0::3701:4632"),
+            (name: "utun12", address: "100.101.102.103"),
+        ]
+        #expect(TailscaleInterface.ownAddress(mac) == "100.101.102.103")
+        #expect(TailscaleInterface.ownAddress([(name: "utun3", address: "fd7a:115c:a1e0::1")]) == "fd7a:115c:a1e0::1")
+        #expect(TailscaleInterface.ownAddress([(name: "en0", address: "192.168.1.20")]) == nil)
+    }
 }

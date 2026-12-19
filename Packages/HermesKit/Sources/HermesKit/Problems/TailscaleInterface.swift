@@ -14,6 +14,18 @@ public enum TailscaleInterface {
         addresses.contains { $0.name.hasPrefix("utun") && isTailnetAddress($0.address) }
     }
 
+    /// This device's own tailnet address, IPv4 first: what another device on the tailnet reaches
+    /// it at (`docs/connecting-and-voice.md` §2.1). Nil while Tailscale is off.
+    public static func ownAddress() -> String? {
+        ownAddress(addresses())
+    }
+
+    /// The decision, over each interface's name and numeric address.
+    public static func ownAddress(_ addresses: [(name: String, address: String)]) -> String? {
+        let tailnet = addresses.filter { $0.name.hasPrefix("utun") && isTailnetAddress($0.address) }.map(\.address)
+        return tailnet.first { !$0.contains(":") } ?? tailnet.first
+    }
+
     static func isTailnetAddress(_ address: String) -> Bool {
         var v4 = in_addr()
         if inet_pton(AF_INET, address, &v4) == 1 {

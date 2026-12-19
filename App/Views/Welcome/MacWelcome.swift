@@ -18,6 +18,8 @@ final class LocalGateway {
     }
 
     private(set) var state = State.looking
+    /// Whether an iPhone or iPad can reach it over Tailscale, once it's found running.
+    private(set) var tailnet: TailnetReach?
     private(set) var isConnecting = false
     /// Why Connect didn't, as its row from `docs/errors.md` §5.2.
     var problem: Problem?
@@ -63,6 +65,7 @@ final class LocalGateway {
     /// is there.
     func look() async {
         state = .looking
+        tailnet = nil
         guard let (data, response) = try? await Self.session.data(from: apiURL.appending(path: "v1/health")),
               (response as? HTTPURLResponse)?.statusCode == 200 else {
             state = .notRunning
@@ -78,6 +81,7 @@ final class LocalGateway {
             botMode = false
         }
         state = .running(version: version, botMode: botMode)
+        tailnet = await TailnetReach.check(gateway: apiURL, backend: botMode ? backendURL : nil)
     }
 
     /// Connects in one click: the key from Hermes's `.env` (`API_SERVER_KEY`), read only now that
@@ -278,6 +282,14 @@ struct MacWelcomeView: View {
                         Text(runningDetail(version: version, botMode: botMode))
                             .font(.system(size: 12))
                             .foregroundStyle(Theme.secondaryText)
+                        if let note = tailnetNote {
+                            Label(note, systemImage: "point.3.connected.trianglepath.dotted")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, 4)
+                                .transition(.opacity)
+                        }
                     }
                 }
                 Button {
@@ -311,6 +323,20 @@ struct MacWelcomeView: View {
         .background(Theme.sheetCell, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
         .animation(.smooth(duration: 0.25), value: local.state)
+        .animation(.smooth(duration: 0.25), value: local.tailnet)
+    }
+
+    /// Whether an iPhone can reach this Hermes over Tailscale (`docs/onboarding.md` §6): nothing
+    /// while Tailscale is off here.
+    private var tailnetNote: String? {
+        switch local.tailnet {
+        case .reachable(let address, _):
+            String(localized: "Your iPhone can reach it over Tailscale (\(address)).")
+        case .listensLocally:
+            String(localized: "Tailscale is on, but Hermes listens on this Mac only. Pair a Device shows the fix.")
+        case .noTailscale, nil:
+            nil
+        }
     }
 
     /// "Hermes 0.9.2 · 127.0.0.1:8642 · Bot Mode on".

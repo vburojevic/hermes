@@ -16,6 +16,8 @@ struct PairingSheet: View {
     /// 0 while hidden, animating to 1 as the code resolves from its centre.
     @State private var reveal = 0.0
     @State private var appeared = false
+    /// Check Again counts up, which loads the code once more.
+    @State private var attempt = 0
     @AccessibilityFocusState private var focusesCode: Bool
 
     private struct Content {
@@ -23,6 +25,13 @@ struct PairingSheet: View {
         let matrix: QRMatrix?
         /// The Bot Mode backend left out because only this machine can reach it.
         let localBackend: BackendLink?
+        /// For a gateway on this machine's loopback address: whether it answers over Tailscale.
+        let reach: TailnetReach?
+    }
+
+    private struct Attempt: Equatable {
+        let botID: UUID
+        let count: Int
     }
 
     private var bot: BotConfiguration? { app.bots.first { $0.id == botID } }
@@ -35,8 +44,12 @@ struct PairingSheet: View {
                         header(instructions: true)
                             .padding(.bottom, 24)
                         code(matrix)
-                        details(link, localBackend: content.localBackend)
+                        details(link, localBackend: content.localBackend, overTailscale: content.reach.map { if case .reachable = $0 { true } else { false } } ?? false)
                             .padding(.top, 22)
+                    } else if case .listensLocally(let address) = content.reach {
+                        header(instructions: false)
+                            .padding(.bottom, 12)
+                        listensLocally(tailnetAddress: address)
                     } else {
                         header(instructions: false)
                             .padding(.bottom, 12)
@@ -71,7 +84,7 @@ struct PairingSheet: View {
         // view has no height of its own, so without one the sheet shrank to its title and Done.
         .frame(width: 460, height: 620)
         #endif
-        .task(id: botID) { await load() }
+        .task(id: Attempt(botID: botID, count: attempt)) { await load() }
         // The code holds the API key: leaving the app (the switcher's snapshot, the Mac's
         // window behind others) hides it again.
         .onChange(of: scenePhase) { _, phase in
@@ -93,13 +106,24 @@ struct PairingSheet: View {
     }
 
     private func load() async {
-        let full = app.pairingLink(for: botID)
+        var full = app.pairingLink(for: botID)
+        // A gateway on this Mac's loopback address pairs at its Tailscale address, once Hermes
+        // answers there (`docs/connecting-and-voice.md` §2.1).
+        var reach: TailnetReach?
+        if let loopback = full, !loopback.isReachableFromOtherDevices {
+            let backend = loopback.backend.flatMap { PairingLink.isLoopback($0.url) ? $0.url : nil }
+            let result = await TailnetReach.check(gateway: loopback.gateway, backend: backend)
+            reach = result
+            if case .reachable(let address, let backendAnswers) = result {
+                full = loopback.at(host: address, includingBackend: backendAnswers)
+            }
+        }
         let link = full?.forOtherDevices
         let text = link.flatMap { $0.isReachableFromOtherDevices ? $0.url.absoluteString : nil }
         let matrix = await Task.detached(priority: .userInitiated) { text.flatMap(QRMatrix.init) }.value
         let localBackend = full?.backend != nil && link?.backend == nil ? full?.backend : nil
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
-            content = Content(link: matrix == nil ? nil : link, matrix: matrix, localBackend: localBackend)
+            content = Content(link: matrix == nil ? nil : link, matrix: matrix, localBackend: localBackend, reach: reach)
         }
     }
 
@@ -162,7 +186,7 @@ struct PairingSheet: View {
         focusesCode = true
     }
 
-    private func details(_ link: PairingLink, localBackend: BackendLink?) -> some View {
+    private func details(_ link: PairingLink, localBackend: BackendLink?, overTailscale: Bool) -> some View {
         VStack(spacing: 10) {
             if let bot {
                 HStack(spacing: 10) {
@@ -171,13 +195,20 @@ struct PairingSheet: View {
                         Text(bot.name)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.primaryText)
-                        Text(bot.displayAddress)
+                        Text(overTailscale ? Self.hostAndPort(link.gateway) : bot.displayAddress)
                             .font(.caption)
                             .foregroundStyle(Theme.secondaryText)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
                 }
+            }
+            if overTailscale {
+                Label("Over Tailscale. Turn on Tailscale on your iPhone or iPad, signed in to the same tailnet.", systemImage: "point.3.connected.trianglepath.dotted")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if link.backend != nil {
                 Label(link.backend?.signIn == .password ? "Bot Mode included · asks for the password" : "Bot Mode included", systemImage: "face.smiling")
@@ -209,19 +240,67 @@ struct PairingSheet: View {
                 .font(.headline)
                 .foregroundStyle(Theme.primaryText)
                 .multilineTextAlignment(.center)
-            Text("\(bot?.displayAddress ?? "This gateway") only works on this machine. Give the gateway an address your iPhone can reach, such as its Tailscale name or network address, then pair.")
+            Text("\(bot?.displayAddress ?? "This gateway") only works on this machine. Turn on Tailscale on this Mac and your iPhone to pair over it, or give the gateway an address your iPhone can reach.")
                 .font(.subheadline)
                 .foregroundStyle(Theme.secondaryText)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            if let bot, router != nil {
-                Button("Edit Gateway…") {
-                    router?.sheet = .editGateway(bot)
+            HStack(spacing: 10) {
+                if let bot, router != nil {
+                    Button("Edit Gateway…") {
+                        router?.sheet = .editGateway(bot)
+                    }
+                    .glassButton()
                 }
-                .glassButton()
-                .padding(.top, 6)
+                checkAgain
             }
+            .padding(.top, 6)
         }
         .padding(.vertical, 24)
+    }
+
+    /// Tailscale is up, but Hermes listens on 127.0.0.1 only (its default `API_SERVER_HOST`), so
+    /// nothing on the tailnet can reach it: the commands that change that.
+    private func listensLocally(tailnetAddress: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "network.slash")
+                .font(.system(.largeTitle, weight: .light))
+                .foregroundStyle(Theme.secondaryText)
+                .padding(.bottom, 4)
+            Text("Hermes only listens on this Mac")
+                .font(.headline)
+                .foregroundStyle(Theme.primaryText)
+                .multilineTextAlignment(.center)
+            Text("Tailscale is on (\(tailnetAddress)), but the gateway at \(bot?.displayAddress ?? "127.0.0.1") accepts connections from this Mac only. Run this on the Mac, then Check Again:")
+                .font(.subheadline)
+                .foregroundStyle(Theme.secondaryText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 6) {
+                SetupCommand(command: "hermes config set API_SERVER_HOST 0.0.0.0")
+                SetupCommand(command: "hermes gateway restart")
+            }
+            .padding(.top, 2)
+            Text("The gateway then listens on every network this Mac joins. Your API key still guards it.")
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            checkAgain
+                .padding(.top, 6)
+        }
+        .padding(.vertical, 12)
+    }
+
+    private var checkAgain: some View {
+        Button("Check Again") { attempt += 1 }
+            .glassButton()
+    }
+
+    /// "100.101.102.103:8642", or "[fd7a:…]:8642".
+    private static func hostAndPort(_ url: URL) -> String {
+        let bare = url.host(percentEncoded: true) ?? ""
+        let host = bare.contains(":") ? "[\(bare)]" : bare
+        return url.port.map { "\(host):\($0)" } ?? host
     }
 }

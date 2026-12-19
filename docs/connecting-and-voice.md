@@ -119,10 +119,11 @@ File menu and Settings → Gateways, and in Quick Open. The sheet (`macPairShown
   switcher's snapshot, another window in front on the Mac).
 - Below it: the gateway, "Bot Mode included" (and "asks for the password" for password sign-in),
   and "Anyone who scans this code can use your Hermes. Show it only to devices you own."
-- A gateway on a loopback address (`localhost`, `127.*`, `::1`) can't pair: the sheet says other
-  devices can't reach it and offers Edit Gateway… to give it a Tailscale or network address. A Bot
-  Mode backend on a loopback address is left out of the code; the gateway still pairs and the sheet
-  says Bot Mode stays on this device.
+- A gateway on a loopback address (`localhost`, `127.*`, `::1`) pairs over Tailscale when it can
+  (§2.1). Otherwise the sheet (`macPairLocal`) says it only works on this machine, to turn on
+  Tailscale on this Mac and the iPhone or give the gateway an address the iPhone can reach, and
+  offers Edit Gateway… and Check Again. A Bot Mode backend on a loopback address is left out of the
+  code; the gateway still pairs and the sheet says Bot Mode stays on this device.
 - The sheet is a fixed 460 × 620 pt on the Mac, from Settings as from a chat window: its content
   scrolls, and a scroll view has no height of its own to size a sheet by.
 
@@ -151,6 +152,32 @@ Hermes link says "That isn't a Hermes pairing code."; a `hermesapp` link that is
   what happened, why, the fix, and Check Again, which runs the step-by-step check against the
   code's address and key. A Bot Mode row adds "Chats work without Bot Mode.".
 - An update keeps the saved gateway's Bot Mode when the code has none.
+
+### 2.1 Pairing over Tailscale
+
+The Mac's own gateway usually listens on `127.0.0.1:8642`, which no other device can reach. When
+Tailscale is up on the Mac, Pair a Device (`TailnetReach`) finds the Mac's tailnet address (a
+`utun` interface holding 100.64.0.0/10 or fd7a:115c:a1e0::/48, IPv4 first) and asks
+`GET /v1/health` there, and the backend's `/api/status` when Bot Mode is linked, with a 2.5 s
+deadline:
+
+- **Hermes answers there** (`macPairTailscale`): the code carries the tailnet address in place of
+  the loopback one, same scheme, port and key, and the backend's too when it answered. Below the
+  code: "Over Tailscale. Turn on Tailscale on your iPhone or iPad, signed in to the same tailnet."
+- **Tailscale is up but Hermes listens on this Mac only** (`macPairListensLocally`): the API
+  server binds `127.0.0.1` unless `API_SERVER_HOST` says otherwise (`gateway/platforms/
+  api_server.py`, `DEFAULT_HOST`). The sheet shows the address and the two commands, each with
+  Copy, then Check Again: `hermes config set API_SERVER_HOST 0.0.0.0` (written to `.env`) and
+  `hermes gateway restart`. "The gateway then listens on every network this Mac joins. Your API
+  key still guards it."
+- **No Tailscale**: the loopback state in §2.
+
+The Mac's welcome card says the same in one line once its local gateway runs: "Your iPhone can
+reach it over Tailscale (<address>)." or "Tailscale is on, but Hermes listens on this Mac only.
+Pair a Device shows the fix." (`macWelcomeTailscale`, `macWelcomeListensLocally`).
+
+Debug builds take `-HERMES_TAILNET_ADDRESS <address>|none` to stand in for the Mac's tailnet
+address, so each state can be seen against the mocks (`docs/development.md`).
 
 Not built yet:
 
