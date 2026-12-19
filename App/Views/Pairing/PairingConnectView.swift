@@ -446,7 +446,7 @@ struct PairingConnectView: View {
     /// This gateway and this device, for the words of its problems.
     private var gatewayContext: Problem.Context {
         var context = Problem.Context(link.gateway, name: link.name, device: .current)
-        context.vpnUp = route?.vpnUp ?? false
+        context.vpnUp = route?.vpnUp ?? TailscaleInterface.isUp()
         return context
     }
 
@@ -488,7 +488,7 @@ struct PairingConnectView: View {
         case .botMode:
             var context = link.backend.map { Problem.Context($0.url, place: .backend, name: link.name, device: .current) }
                 ?? gatewayContext
-            context.vpnUp = route?.vpnUp ?? false
+            context.vpnUp = route?.vpnUp ?? TailscaleInterface.isUp()
             context.signIn = link.backend?.signIn
             return .failed(Problem.of(failure.underlying, in: context).inForm(botMode: true), botModeFailed: true)
         }

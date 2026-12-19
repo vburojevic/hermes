@@ -176,6 +176,12 @@ The Mac's welcome card says the same in one line once its local gateway runs: "Y
 reach it over Tailscale (<address>)." or "Tailscale is on, but Hermes listens on this Mac only.
 Pair a Device shows the fix." (`macWelcomeTailscale`, `macWelcomeListensLocally`).
 
+On the iPhone and iPad a tailnet gateway is plain `http`, which App Transport Security refuses for
+addresses that aren't local since iOS 17 (and `NSAllowsLocalNetworking` turns
+`NSAllowsArbitraryLoads` off). The app's ATS exceptions name Tailscale's two ranges and `ts.net`
+with its subdomains: the tailnet encrypts that traffic itself. A tailnet gateway that times out
+while Tailscale is off on the device says so (`conn.timeout`, `docs/errors.md` §5.2).
+
 Debug builds take `-HERMES_TAILNET_ADDRESS <address>|none` to stand in for the Mac's tailnet
 address, so each state can be seen against the mocks (`docs/development.md`).
 

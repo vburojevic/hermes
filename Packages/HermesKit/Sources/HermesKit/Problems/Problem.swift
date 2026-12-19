@@ -481,6 +481,17 @@ extension Problem {
                     : String(localized: "Join the same network as the gateway.")],
                 actions: [.checkAgain, .copyDetails], detail: detail)
         case .timedOut:
+            // A tailnet address with no tunnel up here goes out to the internet and never answers.
+            // Only a real tailnet address or name: a short name that answered DNS with Tailscale
+            // off is on the local network.
+            if context.resolvesToTailnet || context.host.map(HermesError.isTailnet) == true, !context.vpnUp {
+                return Problem(
+                    "conn.timeout", .connection, "§5.2", tone: .warning,
+                    headline: String(localized: "Tailscale is off on this \(device)"),
+                    cause: String(localized: "\(host) is a Tailscale address, and Tailscale isn't connected on this \(device)."),
+                    fix: [String(localized: "Open the Tailscale app, turn it on and sign in to the same tailnet as the computer running Hermes. Then Try Again.")],
+                    actions: [.tryAgain, .copyDetails], detail: detail)
+            }
             var fix = [String(localized: "Wake the computer running Hermes, and keep it from sleeping while you use the app.")]
             if context.isTailnet { fix.append(String(localized: "Check Tailscale is on, on both devices.")) }
             return Problem(

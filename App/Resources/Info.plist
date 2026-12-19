@@ -11,6 +11,31 @@
 		<true/>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
+		<!-- NSAllowsLocalNetworking makes ATS ignore NSAllowsArbitraryLoads, and since iOS 17 and
+		     macOS 14 it lets plain HTTP reach private addresses only. Tailscale's addresses
+		     (100.64.0.0/10, fd7a:115c:a1e0::/48) and MagicDNS names (*.ts.net) are private to the
+		     tailnet, which encrypts them, so a gateway there may use HTTP
+		     (docs/connecting-and-voice.md §2.1). -->
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>100.64.0.0/10</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+			<key>fd7a:115c:a1e0::/48</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+			<key>ts.net</key>
+			<dict>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
 	</dict>
 	<!-- Pairing codes: hermesapp://connect?… opens Hermes to connect to a gateway. -->
 	<key>CFBundleURLTypes</key>

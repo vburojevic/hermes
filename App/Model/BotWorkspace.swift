@@ -69,7 +69,7 @@ final class BotWorkspace: Identifiable {
     /// that can't be found into MagicDNS not answering.
     var problemContext: Problem.Context {
         var context = Problem.Context(bot.baseURL, name: bot.name, device: .current)
-        context.vpnUp = route?.vpnUp ?? false
+        context.vpnUp = route?.vpnUp ?? TailscaleInterface.isUp()
         return context
     }
 
