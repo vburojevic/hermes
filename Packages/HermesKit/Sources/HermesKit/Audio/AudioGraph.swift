@@ -70,6 +70,9 @@ public final class AudioGraph: @unchecked Sendable {
             let wasRunning = engine.isRunning
             engine.stop()
             removeTap()
+            // macOS 26: enabling voice processing on an engine whose mixer was never made resets
+            // the input format to 0 Hz / 0 ch, so Talk reports "The microphone isn't available."
+            _ = engine.mainMixerNode
             try engine.inputNode.setVoiceProcessingEnabled(voiceProcessing)
             self.voiceProcessing = voiceProcessing
             if voiceProcessing {
