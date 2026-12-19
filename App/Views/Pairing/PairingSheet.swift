@@ -66,6 +66,11 @@ struct PairingSheet: View {
                 .background(Theme.canvas)
         }
         .background(Theme.canvas)
+        #if os(macOS)
+        // Its own size wherever it's shown (a chats window, the shorter Settings window): a scroll
+        // view has no height of its own, so without one the sheet shrank to its title and Done.
+        .frame(width: 460, height: 620)
+        #endif
         .task(id: botID) { await load() }
         // The code holds the API key: leaving the app (the switcher's snapshot, the Mac's
         // window behind others) hides it again.

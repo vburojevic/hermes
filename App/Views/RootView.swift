@@ -370,10 +370,7 @@ struct RootView: View {
                 #endif
         case .pairing(let botID):
             PairingSheet(botID: botID)
-                #if os(macOS)
-                .frame(width: 460)
-                .frame(minHeight: 400, idealHeight: 620)
-                #else
+                #if os(iOS)
                 .presentationDetents([.large])
                 #endif
         case .connect(let link, let rightAway):

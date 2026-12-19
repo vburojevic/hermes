@@ -123,6 +123,8 @@ File menu and Settings → Gateways, and in Quick Open. The sheet (`macPairShown
   devices can't reach it and offers Edit Gateway… to give it a Tailscale or network address. A Bot
   Mode backend on a loopback address is left out of the code; the gateway still pairs and the sheet
   says Bot Mode stays on this device.
+- The sheet is a fixed 460 × 620 pt on the Mac, from Settings as from a chat window: its content
+  scrolls, and a scroll view has no height of its own to size a sheet by.
 
 **Scanning.** Scan Pairing Code uses VisionKit's `DataScannerViewController` where it's supported;
 elsewhere the sheet says to use the Camera app, which opens the link in Hermes. A code that isn't a
