@@ -31,6 +31,13 @@ The first public beta, for iPhone, iPad and Mac.
   notifications, pairing links only Hermes opens, and content that can't approve commands or reach
   your network.
 
+### Build 2612191042 (December 19, 2026)
+
+- **Performance:** reuse Bot session mappings when preparing unread badge lists
+- **Talk:** the Bot's voice plays for every reply, even when the gateway's voice stalls, sends nothing or fails
+- **Perf:** measure real 60/120 Hz presentation hitching and DEBUG send-to-settled signposts
+- **Pairing:** pair an iPhone over Tailscale, fix Pair a Device in Settings and the tour on iPhone Duo (#381)
+
 ### Build 2612172036 (December 17, 2026)
 
 - **Share:** the Mac release puts Hermes in the Share menu
