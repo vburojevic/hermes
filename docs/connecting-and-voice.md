@@ -148,6 +148,8 @@ Hermes link says "That isn't a Hermes pairing code."; a `hermesapp` link that is
   (iOS fails the first try while it asks for Local Network access). "Signing in to Bot Mode…" has
   20 s and reads the roster once. If only Bot Mode fails, **Connect Without Bot Mode** saves the
   gateway alone.
+- A link opened from elsewhere asks in a half-height sheet on iPhone, which grows to full height
+  when connecting fails or an access gateway refuses, so the card below is in view.
 - A failure shows its row from `docs/errors.md` (§5 for the gateway, §7 for Bot Mode) in a card:
   what happened, why, the fix, and Check Again, which runs the step-by-step check against the
   code's address and key. A Bot Mode row adds "Chats work without Bot Mode.".

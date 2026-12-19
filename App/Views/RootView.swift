@@ -374,12 +374,10 @@ struct RootView: View {
                 .presentationDetents([.large])
                 #endif
         case .connect(let link, let rightAway):
-            PairingConnectView(link: link, connectsRightAway: rightAway)
+            PairingConnectView(link: link, connectsRightAway: rightAway, sizesSheet: true)
                 #if os(macOS)
                 .frame(width: 440)
                 .frame(minHeight: 380, idealHeight: 520)
-                #else
-                .presentationDetents([.medium, .large])
                 #endif
         case .scanner:
             #if os(iOS)

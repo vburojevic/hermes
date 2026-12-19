@@ -6,6 +6,9 @@ import SwiftUI
 struct PairingConnectView: View {
     let link: PairingLink
     var connectsRightAway = false
+    /// Whether this view sets its sheet's height (a link opened from elsewhere): half height to ask,
+    /// full height once something goes wrong, so the cause and its fix aren't below the fold.
+    var sizesSheet = false
 
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -23,6 +26,9 @@ struct PairingConnectView: View {
     /// Whether a VPN is up, so a Tailscale name that can't be found says MagicDNS isn't answering.
     @State private var route: RouteWatcher?
     @FocusState private var focusesPassword: Bool
+    #if os(iOS)
+    @State private var detent = PresentationDetent.medium
+    #endif
 
     private enum Phase: Equatable {
         case idle
@@ -58,9 +64,10 @@ struct PairingConnectView: View {
         return app.bots.first { $0.name.localizedCaseInsensitiveCompare(link.name) == .orderedSame && $0.baseURL != link.gateway }
     }
 
-    init(link: PairingLink, connectsRightAway: Bool = false) {
+    init(link: PairingLink, connectsRightAway: Bool = false, sizesSheet: Bool = false) {
         self.link = link
         self.connectsRightAway = connectsRightAway
+        self.sizesSheet = sizesSheet
         // A code scanned in Hermes opens already connecting, so the title doesn't flash a question.
         let startsConnecting = connectsRightAway && link.backend?.signIn != .password && !Self.isInsecureOverInternet(link)
         _phase = State(initialValue: startsConnecting ? .connecting(.gateway) : .idle)
@@ -102,12 +109,21 @@ struct PairingConnectView: View {
         .sheet(isPresented: $showsAccess) {
             accessSheet
         }
+        #if os(iOS)
+        .modifier(SheetHeight(isOn: sizesSheet, detent: $detent))
+        #endif
         .onChange(of: phase) { _, new in
             switch new {
             case .failed(let problem, _):
                 AccessibilityNotification.Announcement(problem.message).post()
+                #if os(iOS)
+                detent = .large
+                #endif
             case .accessRefused(let refusal):
                 AccessibilityNotification.Announcement(refusal.title).post()
+                #if os(iOS)
+                detent = .large
+                #endif
             case .connected:
                 AccessibilityNotification.Announcement(String(localized: "Connected")).post()
             default:
@@ -494,3 +510,19 @@ struct PairingConnectView: View {
         }
     }
 }
+
+#if os(iOS)
+/// Half or full height for the sheet a link opens in; a scanned code's sheet keeps its own.
+private struct SheetHeight: ViewModifier {
+    let isOn: Bool
+    @Binding var detent: PresentationDetent
+
+    func body(content: Content) -> some View {
+        if isOn {
+            content.presentationDetents([.medium, .large], selection: $detent)
+        } else {
+            content
+        }
+    }
+}
+#endif
