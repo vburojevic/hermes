@@ -51,6 +51,10 @@ shows the status passes the action, so the feature's model makes the call. A fix
 - asks first when it restarts something or changes every profile, and says what it changed;
 - checks again afterwards, so the state shown is the gateway's, not the app's guess.
 
+A fix that opens a gateway's sheet from a Settings page (Link Bot Mode…, Sign In…, Pair a
+Device) opens it over Settings on iPhone and iPad (`WindowRouter.overSettings`), so closing it
+lands back on the page that asked, not on the chat behind Settings.
+
 ### 1.3 Steps elsewhere
 
 `SetupStatus.steps` are `SetupStep`s: a sentence that says what to do and where ("On the

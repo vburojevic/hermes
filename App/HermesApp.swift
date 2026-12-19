@@ -396,7 +396,8 @@ struct HermesCommands: Commands {
             let stopsProcess = !closesSettings && current?.isWorking != true && current?.inspectorIfLoaded?.selectedProcessID != nil
             Button(closesSettings ? "Close Settings" : stopsProcess ? "Stop Process…" : "Stop Responding") {
                 if closesSettings {
-                    router?.sheet = nil
+                    // A gateway's sheet over Settings closes first.
+                    router?.closeSheet()
                 } else if stopsProcess {
                     current?.inspector.confirmingStop = current?.inspector.selectedProcessID
                 } else {

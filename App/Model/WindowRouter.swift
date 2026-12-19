@@ -22,6 +22,15 @@ enum WindowSheet: Identifiable {
     /// ⌘K: jump to a chat, Bot, place or gateway.
     case quickOpen
 
+    /// Sheets about a gateway, which Settings' own pages ask for (Edit Gateway, pairing). On
+    /// iPhone and iPad they open over Settings instead of replacing it.
+    var opensOverSettings: Bool {
+        switch self {
+        case .addGateway, .editGateway, .pairing, .connect, .scanner: true
+        case .settings, .quickOpen: false
+        }
+    }
+
     var id: String {
         switch self {
         case .addGateway: "add"
@@ -36,13 +45,39 @@ enum WindowSheet: Identifiable {
 }
 
 /// Presents this window's sheets. Changing `sheet` while one is up swaps it: the scanner hands
-/// over to the connect sheet, Add Gateway to the pairing code.
+/// over to the connect sheet, Add Gateway to the pairing code. The one exception is Settings on
+/// iPhone and iPad, which stays under a gateway's sheet opened from it (`overSettings`), so
+/// closing that sheet goes back to the page that asked for it.
 @MainActor
 @Observable
 final class WindowRouter {
     /// Names this window to `AppModel`, which keeps the gateway each window shows.
     let windowID = UUID()
-    var sheet: WindowSheet?
+    var sheet: WindowSheet? {
+        get { shownSheet }
+        set {
+            #if os(iOS)
+            if case .settings = shownSheet, let newValue, newValue.opensOverSettings {
+                overSettings = newValue
+                return
+            }
+            #endif
+            overSettings = nil
+            shownSheet = newValue
+        }
+    }
+    private var shownSheet: WindowSheet?
+    /// A gateway's sheet over Settings (iPhone and iPad).
+    var overSettings: WindowSheet?
+
+    /// Closes the sheet on top: the one over Settings when there is one, else the window's.
+    func closeSheet() {
+        if overSettings != nil {
+            overSettings = nil
+        } else {
+            sheet = nil
+        }
+    }
     /// Runs once the current sheet has gone: for actions that bring up another of the
     /// window's sheets, which can't appear while this one is still leaving.
     @ObservationIgnored var afterDismiss: (() -> Void)?
