@@ -181,14 +181,37 @@ public struct BackendLink: Hashable, Codable, Sendable {
         return components.url
     }
 
-    /// The usual backend address for a gateway: same host, port 9119.
+    /// The usual backend address for a gateway: same host, port 9119. An https gateway behind a
+    /// reverse proxy often shares its origin with the backend; one on its own port (Tailscale
+    /// Serve's `https://mac.tailnet.ts.net:8642`) is the gateway itself there, never the backend.
     public static func suggestedURL(forGateway gateway: URL) -> URL? {
         guard var components = URLComponents(url: gateway, resolvingAgainstBaseURL: false), components.host != nil else { return nil }
-        if gateway.scheme == "http" {
+        if gateway.scheme == "http" || (components.port != nil && components.port != 443) {
             components.port = defaultPort
         }
         components.path = ""
         return components.url
+    }
+
+    /// Where an https gateway's backend may answer, in the order Bot Mode tries them: the usual
+    /// address (`suggestedURL`), the host's https root (where Tailscale Serve often shares the
+    /// dashboard), port 9119, and last the gateway's own origin, which a reverse proxy on a port of
+    /// its own may share with the backend. An http gateway has only the usual address.
+    public static func candidateURLs(forGateway gateway: URL) -> [URL] {
+        guard let suggested = suggestedURL(forGateway: gateway) else { return [] }
+        guard gateway.scheme == "https", let host = gateway.host() else { return [suggested] }
+        var candidates = [suggested]
+        var root = URLComponents()
+        root.scheme = "https"
+        root.host = host
+        var ownPort = root
+        ownPort.port = defaultPort
+        var origin = root
+        origin.port = URLComponents(url: gateway, resolvingAgainstBaseURL: false)?.port
+        for url in [root.url, ownPort.url, origin.url].compactMap({ $0 }) where !candidates.contains(url) {
+            candidates.append(url)
+        }
+        return candidates
     }
 
     /// Only loopback backends hand out their token without a sign-in.

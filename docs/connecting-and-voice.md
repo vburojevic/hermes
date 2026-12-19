@@ -172,10 +172,19 @@ its own health check slowly), and decides with `TailnetVerdict` (HermesKit, test
 3. on loopback, to tell the two failures below apart.
 
 The backend's `/api/status` is asked where the gateway answered, and counts on 2xx or 401: a
-loopback `hermes serve` answers 400 to a Host header that isn't its own.
+loopback `hermes serve` answers 400 to a Host header that isn't its own. Behind Serve it's asked
+on its own port and at the name's https root (`https://<name>`, where people often share the
+dashboard through a proxy that gives `hermes serve` its own Host header). The root counts only as
+a backend's 2xx status with the same `version` as the backend on this Mac, since Serve can share
+anything there (`TailnetVerdict.servedBackend`); another Hermes of that version would pass too, and
+its backend would refuse the token (`bot.refused`). An Automatic sign-in travels as Session token
+with the token the backend has now, read from its loopback rendezvous file: Hermes 1.0 keeps the
+token out of its start page, so no other device could find it. Hermes mints a new one when the
+backend restarts (unless `HERMES_DASHBOARD_SESSION_TOKEN` pins it), and the other device then
+reads `bot.refused` until the code is scanned again.
 
 - **Hermes answers there** (`macPairTailscale`): the code carries the name (https) or the address
-  in place of the loopback one, same port and key, and the backend's too when it answered. Below
+  in place of the loopback one, same port and key, and the backend where it answered. Below
   the code: "Over Tailscale. Turn on Tailscale on your iPhone or iPad, signed in to the same
   tailnet."
 - **Tailscale is up but Hermes listens on this Mac only** (`macPairListensLocally`): it answers on

@@ -9,9 +9,10 @@ import Synchronization
 enum TailnetReach: Equatable, Sendable {
     /// Tailscale is off on this Mac: no tunnel holds a tailnet address.
     case noTailscale
-    /// The gateway answers at this Mac's tailnet `address`; its Bot Mode backend too when `backend`.
-    /// `secure` when it's Tailscale Serve: https at the Mac's tailnet name.
-    case reachable(address: String, secure: Bool, backend: Bool)
+    /// The gateway answers at this Mac's tailnet `address`, and its Bot Mode backend at `backend`
+    /// when another device reaches that too. `secure` when it's Tailscale Serve: https at the Mac's
+    /// tailnet name.
+    case reachable(address: String, secure: Bool, backend: URL?)
     /// Tailscale is up at `address`, but the gateway only listens on this Mac's loopback address.
     case listensLocally(address: String)
     /// Tailscale is up at `address`, but the gateway doesn't answer on this Mac either: it isn't
@@ -22,6 +23,7 @@ enum TailnetReach: Equatable, Sendable {
     /// Asks the gateway's unauthenticated `GET /v1/health` (and the backend's `GET /api/status`)
     /// over https at this Mac's tailnet name (Tailscale Serve), over http at its tailnet address,
     /// and on loopback, all at once, so the slowest check sets the wait rather than their sum.
+    /// Behind Serve the backend may answer on its own port or at the name's https root.
     static func check(gateway: URL, backend: URL?) async -> TailnetReach {
         guard let address = ownAddress else { return .noTailscale }
         async let loopback = status(of: gateway.appending(path: "v1/health"))
@@ -34,11 +36,22 @@ enum TailnetReach: Equatable, Sendable {
         switch TailnetVerdict.of(serve: atName, address: await atAddress, loopback: await loopback) {
         case .serve:
             guard let name else { return .listensLocally(address: address) }
-            let answers = await backend.asyncMap { await status(of: PairingLink.url($0, at: name, scheme: "https").appending(path: "api/status")) }
-            return .reachable(address: name, secure: true, backend: TailnetVerdict.backendAnswers(answers ?? nil))
+            guard let backend, let root = PairingLink.httpsRoot(at: name) else {
+                return .reachable(address: name, secure: true, backend: nil)
+            }
+            let ownPort = PairingLink.url(backend, at: name, scheme: "https")
+            async let atOwnPort = status(of: ownPort.appending(path: "api/status"))
+            async let atRoot = backendStatus(of: root.appending(path: "api/status"))
+            async let local = backendStatus(of: backend.appending(path: "api/status"))
+            let rootAnswer = await atRoot
+            let place = TailnetVerdict.servedBackend(
+                ownPort: await atOwnPort, root: rootAnswer.status, rootVersion: rootAnswer.version, localVersion: await local.version
+            )
+            return .reachable(address: name, secure: true, backend: place.map { $0 == .ownPort ? ownPort : root })
         case .address:
-            let answers = await backend.asyncMap { await status(of: PairingLink.url($0, at: address).appending(path: "api/status")) }
-            return .reachable(address: address, secure: false, backend: TailnetVerdict.backendAnswers(answers ?? nil))
+            let url = backend.map { PairingLink.url($0, at: address) }
+            let answers = await url.asyncMap { await status(of: $0.appending(path: "api/status")) }
+            return .reachable(address: address, secure: false, backend: TailnetVerdict.backendAnswers(answers ?? nil) ? url : nil)
         case .listensLocally:
             return .listensLocally(address: address)
         case .notAnswering(let behindServe):
@@ -129,6 +142,15 @@ enum TailnetReach: Equatable, Sendable {
     private static func status(of url: URL) async -> Int? {
         guard let (_, response) = try? await session.data(from: url) else { return nil }
         return (response as? HTTPURLResponse)?.statusCode
+    }
+
+    /// A backend's `GET /api/status`: the HTTP status, and Hermes's version from a 2xx answer.
+    private static func backendStatus(of url: URL) async -> (status: Int?, version: String?) {
+        guard let (data, response) = try? await session.data(from: url) else { return (nil, nil) }
+        let status = (response as? HTTPURLResponse)?.statusCode
+        guard let status, (200..<300).contains(status) else { return (status, nil) }
+        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return (status, json?["version"] as? String)
     }
 }
 
