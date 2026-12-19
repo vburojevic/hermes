@@ -31,6 +31,11 @@ The first public beta, for iPhone, iPad and Mac.
   notifications, pairing links only Hermes opens, and content that can't approve commands or reach
   your network.
 
+### Build 2612191455 (December 19, 2026)
+
+- **Settings:** gateway sheets open over Settings, and two sheets fit the largest text (#382)
+- **Pairing:** Pair a Device finds a gateway shared with Tailscale Serve and says when Hermes isn't running (#384)
+
 ### Build 2612191042 (December 19, 2026)
 
 - **Performance:** reuse Bot session mappings when preparing unread badge lists
