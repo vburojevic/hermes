@@ -306,7 +306,16 @@ struct WelcomeTourView: View {
     @State private var page = WelcomePage.chat
     @State private var touched = false
     @State private var showsGetHermes = false
+    /// The window's size: which layout fits depends on both sides.
+    @State private var size: CGSize = .zero
     @Environment(\.horizontalSizeClass) private var sizeClass
+
+    /// Below this the card and the words side by side squeeze each other (iPhone Duo open in
+    /// portrait is 669 pt wide), so the tour pages as on iPhone (`docs/onboarding.md` §1).
+    private static let splitMinimumWidth: CGFloat = 700
+    /// Shorter than this and wider than tall (an iPhone turned, iPhone Duo closed and turned at
+    /// 678 × 466 pt), the card and the words stand side by side, or the words get cut off.
+    private static let shortMaximumHeight: CGFloat = 560
 
     init() {
         #if DEBUG
@@ -323,12 +332,16 @@ struct WelcomeTourView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if sizeClass == .regular {
+                if size.height < Self.shortMaximumHeight, size.width > size.height {
+                    short
+                } else if sizeClass == .regular, size.width >= Self.splitMinimumWidth {
                     split
                 } else {
                     paged
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
             .background(Theme.canvas.ignoresSafeArea())
             .navigationDestination(isPresented: $showsGetHermes) {
                 GetHermesView()
@@ -345,22 +358,28 @@ struct WelcomeTourView: View {
                 WelcomeBrand()
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20)
-                    .padding(.top, 8)
+                    // With no status bar above it (iPhone Duo's outer display has it at the side),
+                    // the brand keeps its distance from the screen's edge.
+                    .padding(.top, geometry.safeAreaInsets.top < 20 ? 24 : 8)
                 TabView(selection: $page) {
                     ForEach(WelcomePage.allCases) { item in
                         VStack(spacing: 16) {
+                            // The words come first: on a short screen (iPhone Duo closed, 678 pt)
+                            // the vignette gives up height and fades out sooner instead.
                             WelcomeVignette(page: item, isCurrent: item == page)
                                 .frame(maxWidth: 362)
-                                .frame(height: vignetteHeight, alignment: .top)
+                                .frame(minHeight: 160, maxHeight: vignetteHeight, alignment: .top)
                                 .clipped()
                                 .overlay(alignment: .bottom) {
                                     LinearGradient(colors: [Theme.canvas.opacity(0), Theme.canvas], startPoint: .top, endPoint: .bottom)
                                         .frame(height: 82)
                                         .padding(.horizontal, -20)
                                 }
+                                .layoutPriority(1)
                             WelcomeWords(page: item)
                                 .frame(maxWidth: 354)
                                 .padding(.top, 6)
+                                .layoutPriority(2)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 20)
@@ -379,6 +398,51 @@ struct WelcomeTourView: View {
             }
             .frame(maxHeight: .infinity)
         }
+    }
+
+    // An iPhone turned on its side: the card on the left, the words and buttons on the right, which
+    // scroll when Dynamic Type makes them taller than the screen (`docs/onboarding.md` §1).
+    private var short: some View {
+        HStack(spacing: 28) {
+            TabView(selection: $page) {
+                ForEach(WelcomePage.allCases) { item in
+                    WelcomeVignette(page: item, isCurrent: item == page)
+                        .frame(maxWidth: 340)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .tag(item)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            // The card fades out at the pager's own bottom edge, which its pages run past.
+            .mask {
+                VStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 64)
+                }
+            }
+            .welcomeAutoAdvance(page: $page, touched: $touched)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    WelcomeBrand()
+                        .padding(.bottom, 14)
+                    WelcomeWords(page: page, alignment: .leading)
+                        .id(page)
+                        .transition(.opacity)
+                        .animation(.smooth(duration: 0.3), value: page)
+                    WelcomePageDots(current: page)
+                        .padding(.vertical, 16)
+                    WelcomeActions(width: 300, alignment: .leading) { showsGetHermes = true }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .defaultScrollAnchor(.center, for: .alignment)
+            .frame(maxWidth: 320)
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // iPad (`ipadWelcome`).
