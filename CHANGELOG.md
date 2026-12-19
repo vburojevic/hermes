@@ -31,6 +31,10 @@ The first public beta, for iPhone, iPad and Mac.
   notifications, pairing links only Hermes opens, and content that can't approve commands or reach
   your network.
 
+### Build 2612191706 (December 19, 2026)
+
+- **Pairing:** Bot Mode pairs over Tailscale with its session token, and Edit Gateway finds the backend (#387)
+
 ### Build 2612191455 (December 19, 2026)
 
 - **Settings:** gateway sheets open over Settings, and two sheets fit the largest text (#382)
