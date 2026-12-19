@@ -527,3 +527,43 @@ struct CardFooter: View {
         }
     }
 }
+
+/// A short ask in a partial sheet: as tall as its words, up to 720 pt, with its buttons pinned
+/// below them. At the largest text sizes the words scroll and the buttons stay on screen, where a
+/// fixed height cut both off. On the Mac it's the plain stack; the caller sets the width.
+struct FittedSheet<Content: View, Footer: View>: View {
+    var padding: CGFloat = 20
+    var spacing: CGFloat = 14
+    @ViewBuilder let content: Content
+    @ViewBuilder let footer: Footer
+    @State private var contentHeight: CGFloat = 300
+    @State private var footerHeight: CGFloat = 76
+
+    var body: some View {
+        #if os(iOS)
+        ScrollView {
+            content
+                .padding([.horizontal, .top], padding)
+                .padding(.bottom, spacing / 2)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        // Words that scroll under the buttons fade out rather than showing through them.
+        .scrollEdgeEffectStyle(.hard, for: .bottom)
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            footer
+                .padding(.horizontal, padding)
+                .padding(.top, spacing / 2)
+                .padding(.bottom, padding / 2)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
+        }
+        .presentationDetents([.height(min(contentHeight + footerHeight + 34, 720)), .large])
+        #else
+        VStack(spacing: spacing) {
+            content
+            footer
+        }
+        .padding(padding)
+        #endif
+    }
+}
