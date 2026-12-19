@@ -159,19 +159,44 @@ Hermes link says "That isn't a Hermes pairing code."; a `hermesapp` link that is
 
 The Mac's own gateway usually listens on `127.0.0.1:8642`, which no other device can reach. When
 Tailscale is up on the Mac, Pair a Device (`TailnetReach`) finds the Mac's tailnet address (a
-`utun` interface holding 100.64.0.0/10 or fd7a:115c:a1e0::/48, IPv4 first) and asks
-`GET /v1/health` there, and the backend's `/api/status` when Bot Mode is linked, with a 2.5 s
-deadline:
+`utun` interface holding 100.64.0.0/10 or fd7a:115c:a1e0::/48, IPv4 first) and its MagicDNS name:
+the address's reverse lookup, within 3 s, kept only when it's a `.ts.net` name that resolves back
+to the address (another resolver could name any host, and the code would carry the API key
+there). It asks `GET /v1/health` at once, each request given 6 s (8 s in all; a busy Mac answers
+its own health check slowly), and decides with `TailnetVerdict` (HermesKit, tested):
 
-- **Hermes answers there** (`macPairTailscale`): the code carries the tailnet address in place of
-  the loopback one, same scheme, port and key, and the backend's too when it answered. Below the
-  code: "Over Tailscale. Turn on Tailscale on your iPhone or iPad, signed in to the same tailnet."
-- **Tailscale is up but Hermes listens on this Mac only** (`macPairListensLocally`): the API
-  server binds `127.0.0.1` unless `API_SERVER_HOST` says otherwise (`gateway/platforms/
-  api_server.py`, `DEFAULT_HOST`). The sheet shows the address and the two commands, each with
-  Copy, then Check Again: `hermes config set API_SERVER_HOST 0.0.0.0` (written to `.env`) and
-  `hermes gateway restart`. "The gateway then listens on every network this Mac joins. Your API
-  key still guards it."
+1. at `https://<name>:<port>`, the gateway's own port: **Tailscale Serve** (`tailscale serve --bg
+   --https=8642 http://127.0.0.1:8642`), Tailscale's certificate, the gateway still on loopback;
+2. at `http://<address>:<port>`: a gateway that binds every network (`API_SERVER_HOST=0.0.0.0`,
+   or `platforms.api_server.host` in config.yaml, which wins over it);
+3. on loopback, to tell the two failures below apart.
+
+The backend's `/api/status` is asked where the gateway answered, and counts on 2xx or 401: a
+loopback `hermes serve` answers 400 to a Host header that isn't its own.
+
+- **Hermes answers there** (`macPairTailscale`): the code carries the name (https) or the address
+  in place of the loopback one, same port and key, and the backend's too when it answered. Below
+  the code: "Over Tailscale. Turn on Tailscale on your iPhone or iPad, signed in to the same
+  tailnet."
+- **Tailscale is up but Hermes listens on this Mac only** (`macPairListensLocally`): it answers on
+  loopback alone. The sheet shows the Tailscale Serve command for the gateway's loopback host and
+  port, with Copy: "Only devices on your tailnet reach it, over HTTPS, and your API key still
+  guards it. If the tailscale command is missing, turn on its command-line tool in Tailscale's
+  settings." Serve also needs MagicDNS and HTTPS certificates on in the tailnet, which it asks
+  for. Below, "Without Tailscale Serve:" `hermes config set API_SERVER_HOST 0.0.0.0` and `hermes
+  gateway restart`: "The gateway then listens on every network this Mac joins. Don't use this with
+  Tailscale Serve on the same port." Serve listens on that port at the tailnet address, so a
+  gateway that also binds 0.0.0.0 on it fails with "address already in use" and parks its API
+  server. Then Check Again.
+- **Hermes isn't answering on this Mac** (`macPairNotAnswering`): nothing answers on loopback
+  either, so the gateway is stopped or still starting (a restart, `hermes update`). "Nothing
+  answers at <address>. After a restart or an update it can take a minute to come back. If it
+  doesn't, start it, then Check Again:" and `hermes gateway restart`.
+- **Behind Tailscale Serve** (`macPairServeGatewayDown`): as above, but Serve answered for the
+  port (a 502, nothing behind it): the gateway most likely binds 0.0.0.0 and collides with Serve.
+  "Tailscale Serve shares port <port> on your tailnet, but nothing answers at <address>. Keep the
+  gateway on this Mac only, then Check Again:" with `hermes config set API_SERVER_HOST 127.0.0.1`
+  and `hermes gateway restart`.
 - **No Tailscale**: the loopback state in §2.
 
 The Mac's welcome card says the same in one line once its local gateway runs: "Your iPhone can
@@ -184,8 +209,9 @@ addresses that aren't local since iOS 17 (and `NSAllowsLocalNetworking` turns
 with its subdomains: the tailnet encrypts that traffic itself. A tailnet gateway that times out
 while Tailscale is off on the device says so (`conn.timeout`, `docs/errors.md` §5.2).
 
-Debug builds take `-HERMES_TAILNET_ADDRESS <address>|none` to stand in for the Mac's tailnet
-address, so each state can be seen against the mocks (`docs/development.md`).
+Debug builds take `-HERMES_TAILNET_ADDRESS <address>|none` and `-HERMES_TAILNET_NAME <name>|none`
+to stand in for the Mac's tailnet address and name, so each state can be seen against the mocks
+(`docs/development.md`).
 
 Not built yet:
 

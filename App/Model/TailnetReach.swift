@@ -1,30 +1,49 @@
 import Foundation
 import HermesKit
+import Synchronization
 
 /// Whether another device can reach a gateway on this Mac's loopback address over Tailscale
-/// (`docs/connecting-and-voice.md` §2.1): this Mac's tailnet address, and whether Hermes answers
-/// there. Hermes binds 127.0.0.1 unless API_SERVER_HOST says otherwise, so often it doesn't.
+/// (`docs/connecting-and-voice.md` §2.1): Tailscale Serve at this Mac's tailnet name, the gateway
+/// at its tailnet address, or neither. Hermes binds 127.0.0.1 unless told otherwise, so often
+/// it's neither.
 enum TailnetReach: Equatable, Sendable {
     /// Tailscale is off on this Mac: no tunnel holds a tailnet address.
     case noTailscale
     /// The gateway answers at this Mac's tailnet `address`; its Bot Mode backend too when `backend`.
-    case reachable(address: String, backend: Bool)
+    /// `secure` when it's Tailscale Serve: https at the Mac's tailnet name.
+    case reachable(address: String, secure: Bool, backend: Bool)
     /// Tailscale is up at `address`, but the gateway only listens on this Mac's loopback address.
     case listensLocally(address: String)
+    /// Tailscale is up at `address`, but the gateway doesn't answer on this Mac either: it isn't
+    /// running, or it's still starting. `behindServe` when Tailscale Serve shares its port, so it
+    /// has to listen on loopback (a 0.0.0.0 bind collides with Serve there).
+    case notAnswering(address: String, behindServe: Bool)
 
     /// Asks the gateway's unauthenticated `GET /v1/health` (and the backend's `GET /api/status`)
-    /// at this Mac's tailnet address, the way the welcome window finds Hermes on loopback.
+    /// over https at this Mac's tailnet name (Tailscale Serve), over http at its tailnet address,
+    /// and on loopback, all at once, so the slowest check sets the wait rather than their sum.
     static func check(gateway: URL, backend: URL?) async -> TailnetReach {
         guard let address = ownAddress else { return .noTailscale }
-        let health = PairingLink.url(gateway, at: address).appending(path: "v1/health")
-        guard let code = await status(of: health), (200..<300).contains(code) else {
+        async let loopback = status(of: gateway.appending(path: "v1/health"))
+        async let atAddress = status(of: PairingLink.url(gateway, at: address).appending(path: "v1/health"))
+        let name = await tailnetName(of: address)
+        var atName: Int?
+        if let name {
+            atName = await status(of: PairingLink.url(gateway, at: name, scheme: "https").appending(path: "v1/health"))
+        }
+        switch TailnetVerdict.of(serve: atName, address: await atAddress, loopback: await loopback) {
+        case .serve:
+            guard let name else { return .listensLocally(address: address) }
+            let answers = await backend.asyncMap { await status(of: PairingLink.url($0, at: name, scheme: "https").appending(path: "api/status")) }
+            return .reachable(address: name, secure: true, backend: TailnetVerdict.backendAnswers(answers ?? nil))
+        case .address:
+            let answers = await backend.asyncMap { await status(of: PairingLink.url($0, at: address).appending(path: "api/status")) }
+            return .reachable(address: address, secure: false, backend: TailnetVerdict.backendAnswers(answers ?? nil))
+        case .listensLocally:
             return .listensLocally(address: address)
+        case .notAnswering(let behindServe):
+            return .notAnswering(address: address, behindServe: behindServe)
         }
-        var backendAnswers = false
-        if let backend, let code = await status(of: PairingLink.url(backend, at: address).appending(path: "api/status")) {
-            backendAnswers = code < 500
-        }
-        return .reachable(address: address, backend: backendAnswers)
     }
 
     /// This Mac's tailnet address. `-HERMES_TAILNET_ADDRESS <address>|none` (Debug) stands in for
@@ -38,15 +57,100 @@ enum TailnetReach: Equatable, Sendable {
         return TailscaleInterface.ownAddress()
     }
 
+    /// This Mac's MagicDNS name ("mac.tailnet.ts.net"), from the tailnet address's reverse lookup,
+    /// within 3 s. `-HERMES_TAILNET_NAME <name>|none` (Debug) stands in for it.
+    private static func tailnetName(of address: String) async -> String? {
+        #if DEBUG
+        if let value = UserDefaults.standard.string(forKey: "HERMES_TAILNET_NAME") {
+            return value == "none" ? nil : value
+        }
+        #endif
+        // A lookup can't be cancelled, and without MagicDNS it goes to the network's resolver,
+        // which may stall. So it isn't awaited: whichever of it and a 3 s timer ends first answers,
+        // and a late lookup finishes on its own. (A task group would wait for it all the same.)
+        return await withCheckedContinuation { continuation in
+            let answer = FirstAnswer(continuation)
+            Task.detached(priority: .userInitiated) { answer.resume(confirmedName(of: address)) }
+            Task.detached { try? await Task.sleep(for: .seconds(3)); answer.resume(nil) }
+        }
+    }
+
+    /// The `.ts.net` name the address's reverse lookup gives, kept only when that name resolves
+    /// back to the address: a resolver other than Tailscale's could name any host, and the code
+    /// would send the API key there.
+    nonisolated private static func confirmedName(of address: String) -> String? {
+        guard let name = reverseLookup(address), name.hasSuffix(".ts.net"),
+              addresses(of: name).contains(address) else { return nil }
+        return name
+    }
+
+    nonisolated private static func reverseLookup(_ address: String) -> String? {
+        var hints = addrinfo()
+        hints.ai_flags = AI_NUMERICHOST
+        var info: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(address, nil, &hints, &info) == 0, let first = info else { return nil }
+        defer { freeaddrinfo(info) }
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        guard getnameinfo(first.pointee.ai_addr, first.pointee.ai_addrlen, &host, socklen_t(host.count), nil, 0, NI_NAMEREQD) == 0 else {
+            return nil
+        }
+        return host.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+    }
+
+    /// The numeric addresses `name` resolves to.
+    nonisolated private static func addresses(of name: String) -> Set<String> {
+        var hints = addrinfo()
+        hints.ai_socktype = SOCK_STREAM
+        var info: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(name, nil, &hints, &info) == 0 else { return [] }
+        defer { freeaddrinfo(info) }
+        var found = Set<String>()
+        var next = info
+        while let entry = next {
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(entry.pointee.ai_addr, entry.pointee.ai_addrlen, &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                found.insert(host.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
+            }
+            next = entry.pointee.ai_next
+        }
+        return found
+    }
+
     private static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 2.5
-        configuration.timeoutIntervalForResource = 4
+        // A busy Mac (a build, `hermes update`) answers its own health check in seconds, not
+        // milliseconds; a shorter wait read a slow gateway as one that isn't there.
+        configuration.timeoutIntervalForRequest = 6
+        configuration.timeoutIntervalForResource = 8
         return URLSession(configuration: configuration, delegate: SameOriginRedirects.shared, delegateQueue: nil)
     }()
 
     private static func status(of url: URL) async -> Int? {
         guard let (_, response) = try? await session.data(from: url) else { return nil }
         return (response as? HTTPURLResponse)?.statusCode
+    }
+}
+
+/// Resumes a continuation with the first answer it's given and drops the rest.
+private nonisolated final class FirstAnswer: Sendable {
+    private let continuation: Mutex<CheckedContinuation<String?, Never>?>
+
+    init(_ continuation: CheckedContinuation<String?, Never>) {
+        self.continuation = Mutex(continuation)
+    }
+
+    func resume(_ value: String?) {
+        continuation.withLock { pending in
+            pending?.resume(returning: value)
+            pending = nil
+        }
+    }
+}
+
+private extension Optional {
+    func asyncMap<T>(_ transform: (Wrapped) async -> T) async -> T? {
+        guard let self else { return nil }
+        return await transform(self)
     }
 }
