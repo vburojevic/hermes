@@ -165,13 +165,17 @@ def session_gone(ids, reason):
 JOBS = {}
 
 
-def session_row(sid, title, source, started, last, preview, model="anthropic/claude-sonnet-4.6"):
+def session_row(sid, title, source, started, last, preview, model="anthropic/claude-sonnet-4.6", created_source=None):
     SESSIONS[sid] = {
         "id": sid, "source": source, "user_id": None, "model": model, "title": title,
         "started_at": started, "ended_at": None, "end_reason": None,
         "message_count": 0, "tool_call_count": 0, "input_tokens": 1200, "output_tokens": 340,
         "estimated_cost_usd": 0.012, "parent_session_id": None, "pinned": False, "archived": False,
         "hidden": False, "has_system_prompt": False, "has_model_config": False, "is_internal_child": False,
+        # Hermes 1.0 stores an interactive chat as source `local` and keeps the surface it was created
+        # on here (`session_rules/surfaces.py` STORED_AS_LOCAL; the row's `source` is relabelled on
+        # each peer refresh). The API server projects it next to `source`.
+        "created_source": created_source or source,
         "_last": last, "_preview": preview,
         # Hermes' read mark (docs/inbox.md §1): None = never tracked (read), 0 = marked unread, a time
         # = read until then. The API server's rows don't carry it; the dashboard's do (inbox.py).
@@ -590,7 +594,11 @@ final class FeedModel {
 
 
 def seed():
-    session_row("api_1760_welcome", "Swift 6 migration plan", "api_server", NOW - 2 * HOUR, NOW - 25 * 60, "Help me migrate my app to Swift 6")
+    # A Desktop chat after Hermes 1.0's peer refresh: stored `local`, created `desktop`
+    # (`session_rules/surfaces.py` STORED_AS_LOCAL). This app files it under This App by its
+    # `created_source` (`SessionOrigin`).
+    session_row("api_1760_welcome", "Swift 6 migration plan", "local", NOW - 2 * HOUR, NOW - 25 * 60,
+                "Help me migrate my app to Swift 6", created_source="desktop")
     t = NOW - 26 * 60
     add_message("api_1760_welcome", "user", "Help me migrate my app to Swift 6 concurrency. What changed recently?", timestamp=t)
     add_message("api_1760_welcome", "assistant", "Let me check the latest release notes first.", timestamp=t + 2,

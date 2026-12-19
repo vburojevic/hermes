@@ -15,17 +15,30 @@ public enum SessionOrigin: Sendable, Equatable {
 
     /// `gui` is the source this app's own chats carry on Hermes Agent 1.0 (`SessionWire.chatSource`),
     /// so a chat opened here stays in the default list instead of hiding under Other Platforms.
+    ///
+    /// Hermes Agent 1.0 also stores every interactive chat as `source='local'` and keeps the
+    /// surface it was created on in `created_source` (`desktop`, `cli`, `tui`, `acp` —
+    /// `session_rules/surfaces.py` `STORED_AS_LOCAL`), relabelling `source` on each peer refresh.
+    /// Such a row is read by its `created_source`; a `local` row without one stays Other Platforms.
     private static let thisAppSources: Set<String> = ["", "api_server", "desktop", "hermes_app", "gui"]
+    private static let localSource = "local"
 
-    public init(source: String?) {
-        let source = source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        if Self.thisAppSources.contains(source) {
+    public init(source: String?, createdSource: String? = nil) {
+        let source = Self.cleaned(source)
+        let surface = source == Self.localSource
+            ? (Self.cleaned(createdSource).isEmpty ? source : Self.cleaned(createdSource))
+            : source
+        if Self.thisAppSources.contains(surface) {
             self = .thisApp
-        } else if source == "cron" {
+        } else if surface == "cron" {
             self = .scheduled
         } else {
             self = .otherPlatform
         }
+    }
+
+    private static func cleaned(_ source: String?) -> String {
+        source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
     }
 }
 
@@ -63,5 +76,5 @@ public enum InboxShow: String, CaseIterable, Sendable {
 }
 
 extension HermesSession {
-    public var origin: SessionOrigin { SessionOrigin(source: source) }
+    public var origin: SessionOrigin { SessionOrigin(source: source, createdSource: createdSource) }
 }
