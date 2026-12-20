@@ -9,6 +9,7 @@ public struct SpokenReplyTracker: Sendable {
     private let earlier: Set<String>
     public private(set) var trackedTurnID: String?
     public private(set) var isDone = false
+    private(set) var awaitsStoredReply = false
     private var stream: SpokenStream
 
     /// - Parameter earlierTurnIDs: the assistant turns in the chat when the spoken message was sent.
@@ -28,6 +29,7 @@ public struct SpokenReplyTracker: Sendable {
         guard trackedTurnID != turnID else { return true }
         guard trackedTurnID.hasPrefix("live-"), turnID.hasPrefix("live-") else { return false }
         self.trackedTurnID = turnID
+        awaitsStoredReply = false
         stream = SpokenStream(detail: stream.detail, descriptions: stream.descriptions)
         return true
     }
@@ -36,7 +38,8 @@ public struct SpokenReplyTracker: Sendable {
     /// - Parameter failure: the turn's error, read when it failed without an answer.
     /// - Parameter settled: the turn being read finished and left the live view: `turnID` is
     ///   the stored row it became (a new id for the same reply), so reading goes on.
-    public mutating func update(turnID: String, answer: String, isFinished: Bool, failure: String? = nil, settled: Bool = false) -> [SpokenSentence] {
+    /// - Parameter awaitStoredReply: the live turn ended without text while the transcript is being recovered.
+    public mutating func update(turnID: String, answer: String, isFinished: Bool, failure: String? = nil, settled: Bool = false, awaitStoredReply: Bool = false) -> [SpokenSentence] {
         guard !isDone, !earlier.contains(turnID) else { return [] }
         if let trackedTurnID, trackedTurnID != turnID, settled, trackedTurnID.hasPrefix("live-") {
             self.trackedTurnID = turnID
@@ -46,6 +49,9 @@ public struct SpokenReplyTracker: Sendable {
             return []
         }
         trackedTurnID = turnID
+        awaitsStoredReply = awaitStoredReply
+        // Keep the text already queued so the saved reply only supplies the missing sentences.
+        guard !awaitStoredReply else { return [] }
         var ready = stream.update(answer, isFinished: isFinished)
         if isFinished {
             isDone = true

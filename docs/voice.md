@@ -725,6 +725,8 @@ one-time `?ticket=`; a Bot is `?profile=`.
   once the turn is done, never the one there when the turn was sent); the Bot's echo of an
   earlier sentence stopped it once the reply was written; and a Realtime result the data channel
   dropped was taken as said.
+- When an empty live reply finishes before its saved text arrives, Talk can still read the
+  saved reply once. Sentences already queued stay queued, and a new send can move on.
 - Mute stops only the microphone, and unmuting doesn't restart anything.
 - Clarify questions are answered by voice; secrets, sudo and sign-ins ask to be typed.
 - Dictation shows its failures (with Try Again) and the model download's progress.

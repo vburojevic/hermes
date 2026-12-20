@@ -62,8 +62,8 @@ public struct SpokenReplyFollower: Sendable {
         self.redirects = redirects
     }
 
-    /// A reply is being read or is still to come.
-    public var isAwaiting: Bool { reply != nil || expectedReplies > 0 }
+    /// A reply is being read or is still to come. Passive transcript recovery leaves Talk listening.
+    public var isAwaiting: Bool { reply?.awaitsStoredReply == false || expectedReplies > 0 }
 
     public func isKnown(_ turnID: String) -> Bool { knownTurns.contains(turnID) }
 
@@ -74,6 +74,8 @@ public struct SpokenReplyFollower: Sendable {
     /// known from then on.
     public mutating func countSends(_ look: Look) {
         guard look.sentTurns > sentTurns else { return }
+        // A new send supersedes a reply that never recovered from the transcript.
+        if reply?.awaitsStoredReply == true { reply = nil }
         expectedReplies += look.sentTurns - sentTurns
         sentTurns = look.sentTurns
         if let before = look.latestBeforeSent { knownTurns.insert(before) }
@@ -122,11 +124,17 @@ public struct SpokenReplyFollower: Sendable {
             step.adopted = true
         }
         guard var tracker = reply, let turn = unread else { return step }
+        // Recovery can briefly create another live row for the same send. Wait for the
+        // saved row so an unfamiliar live ID cannot end the pending reply.
+        if tracker.awaitsStoredReply, look.live != nil, tracker.trackedTurnID != turn.id { return step }
         var failure: String?
         if case .failed(let message) = turn.state { failure = message }
         // A finished turn leaves `live` and comes back as a stored row with its own id: the same
         // reply, read on from where it was.
-        step.sentences = tracker.update(turnID: turn.id, answer: turn.answer, isFinished: !Self.isRunning(turn), failure: failure, settled: look.live == nil)
+        let awaitStoredReply = look.live != nil && turn.state == .complete
+            && turn.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        step.sentences = tracker.update(turnID: turn.id, answer: turn.answer, isFinished: !Self.isRunning(turn),
+                                        failure: failure, settled: look.live == nil, awaitStoredReply: awaitStoredReply)
         if let tracked = tracker.trackedTurnID { knownTurns.insert(tracked) }
         reply = tracker.isDone ? nil : tracker
         step.finished = tracker.isDone
