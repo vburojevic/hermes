@@ -887,6 +887,31 @@ struct GatewayRelayTests {
         #expect(older.activeAgents == 0)
     }
 
+    /// Bot Mode waiting out a 4513 dials again once the relay isn't down, or once Hermes says the
+    /// gateway that stalled runs: Hermes keeps a failed dial's verdict on `session_relay` until a
+    /// socket gets through, so after a stall that passed only a dial clears it (`docs/errors.md`
+    /// §7.5). A running gateway that refuses for another reason would refuse the dial too.
+    @Test func aRunningGatewayIsDialedEvenWhileTheRelaySaysDown() throws {
+        func status(_ relay: String, running: Bool?) throws -> BackendStatus {
+            let flag = running.map { #","gateway_running":\#($0)"# } ?? ""
+            return BackendStatus(json: try #require(JSONValue.parse(#"{"version":"1.0.7"\#(flag),"session_relay":\#(relay)}"#)))
+        }
+        let stalled = #"{"mode":"gateway","state":"unavailable","reason":"gateway_starting:deadline"}"#
+        #expect(try status(stalled, running: true).relayTakesSockets)
+        for stall in ["dial_failed", "dial_timeout", "gateway_inaccessible:control_timeout"] {
+            #expect(try status(#"{"mode":"gateway","state":"unavailable","reason":"\#(stall)"}"#, running: true).relayTakesSockets)
+        }
+        for lasting in ["protocol_mismatch", "dial_refused", "gateway_incompatible:runtime_protocol", "gateway_inaccessible:authorization"] {
+            #expect(try !status(#"{"mode":"gateway","state":"unavailable","reason":"\#(lasting)"}"#, running: true).relayTakesSockets)
+        }
+        // A gateway that stopped stays waited on: a dial would only be refused again.
+        #expect(try !status(stalled, running: false).relayTakesSockets)
+        #expect(try !status(#"{"mode":"gateway","state":"unavailable","reason":"gateway_inaccessible:runtime_exited"}"#,
+                             running: nil).relayTakesSockets)
+        #expect(try status(#"{"mode":"gateway","state":"ready"}"#, running: false).relayTakesSockets)
+        #expect(try status(#"{"mode":"local","state":"ready"}"#, running: nil).relayTakesSockets)
+    }
+
     /// The re-read while starting stops after two minutes, so an idle Setup page doesn't poll
     /// forever.
     @Test func startingIsReadAgainForTwoMinutesAtMost() {

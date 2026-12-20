@@ -170,10 +170,14 @@ TICKETS = {}       # ws ticket -> expiry
 SESSIONS_AUTH = {} # access cookie -> username
 STATUS_EXTRA = {}  # fields setup.py adds to /api/status (gateway_running, fts_rebuild)
 COLD_START = {"until": 0.0}  # --cold-start: when the relayed gateway is up
-# `POST /api/mock/relay {state, reason, close}` (`--relay-state`): the relayed gateway as Hermes Agent 1.0
-# reports it, over --cold-start. `unavailable` and `starting` refuse new sockets with 4513 and the
+# `POST /api/mock/relay {state, reason, close, stalled}` (`--relay-state`): the relayed gateway as Hermes
+# Agent 1.0 reports it, over --cold-start. `unavailable` and `starting` refuse new sockets with 4513 and the
 # reason (web_server_session_relay.py@v1.0.0 `_serve_relay`); `local` runs them here; `{}` is ready.
-RELAY = {"state": None, "reason": None, "since": 0.0}
+# `stalled: SECONDS`: the gateway keeps each socket's dial waiting past its 10 s for that long, then answers
+# again. Hermes keeps the last failed dial's verdict on `/api/status` until a socket gets through (`relay`
+# notes ready only then), while `gateway_running` says the gateway runs: a socket after the stall is taken
+# and sets the relay ready.
+RELAY = {"state": None, "reason": None, "since": 0.0, "stalled": False, "stalled_until": 0.0}
 RELAY_REASONS = {"unavailable": "gateway_inaccessible:runtime_exited", "starting": "gateway_starting:not_ready",
                  "local": "gateway_absent:attach_only_disabled"}
 # `/api/status.active_agents`: the turns running here, or `POST /api/mock/active-agents {count}`'s.
@@ -195,29 +199,62 @@ def relay_snapshot():
 
 
 def relay_refusal():
-    """The 4513 close a new socket gets while the relayed gateway can't take it, or None."""
-    if RELAY["state"] in ("unavailable", "starting"):
+    """The 4513 close a new socket gets while the relayed gateway can't take it, or None. A stalled
+    gateway answers again once its stall is over: a socket then gets through."""
+    if RELAY["state"] in ("unavailable", "starting") and (not RELAY["stalled"] or time.time() < RELAY["stalled_until"]):
         return f"gateway_unavailable: {RELAY['reason'] or RELAY_REASONS[RELAY['state']]}"
     return None
 
 
+def relay_gateway_running():
+    """`/api/status.gateway_running` under the relay (`profiles._check_gateway_running`, the gateway's own
+    process): false once it stopped or exited and while the backend runs chats itself (`local`), true
+    otherwise, also when it refuses sockets for another reason (`protocol_mismatch`, `dial_refused`)."""
+    if RELAY["state"] == "local":
+        return False
+    if RELAY["state"] != "unavailable":
+        return True
+    reason = RELAY["reason"] or ""
+    stopped = reason.startswith("gateway_absent:") or reason.split(":")[-1] in ("runtime_exited", "runtime_start_failed")
+    return not stopped
+
+
+def relay_took_socket():
+    """A socket got through a stalled gateway: Hermes's `relay` notes the relay ready again."""
+    with LOCK:
+        if not RELAY["stalled"]:
+            return
+        RELAY.update(state=None, reason=None, since=time.time(), stalled=False)
+    print("[backend] relay ready: a socket got through", flush=True)
+
+
 def set_relay(body):
-    """`POST /api/mock/relay`: `{state: unavailable|starting|local|ready, reason, close}`; `{}` is ready.
-    The state shows as Hermes 1.0 sends it: `starting` is `unavailable` with a `gateway_starting:` reason,
-    the way a socket finds it. `close: true` also closes every open socket with 4513 now."""
+    """`POST /api/mock/relay`: `{state: unavailable|starting|local|ready, reason, close, stalled}`; `{}` is
+    ready. The state shows as Hermes 1.0 sends it: `starting` is `unavailable` with a `gateway_starting:`
+    reason, the way a socket finds it. `close: true` also closes every open socket with 4513 now.
+    `stalled: SECONDS` (unavailable only, `gateway_starting:deadline` unless a reason is given) is a gateway
+    that refuses sockets that long, then answers again: the 4513 stays on status until a socket gets through."""
     state = body.get("state") or None
     if state == "ready":
         state = None
     if state not in (None, "unavailable", "starting", "local"):
         return 400, {"detail": "state is one of unavailable, starting, local, ready"}
-    reason = body.get("reason") or (RELAY_REASONS[state] if state else None)
+    stall = body.get("stalled")
+    stalled = stall is not None and stall is not False
+    if stalled and state != "unavailable":
+        return 400, {"detail": "stalled needs state unavailable"}
+    if stalled and stall is not True and (isinstance(stall, bool) or not isinstance(stall, (int, float)) or stall < 0):
+        return 400, {"detail": "stalled is a number of seconds"}
+    reason = body.get("reason") or ("gateway_starting:deadline" if stalled else RELAY_REASONS[state] if state else None)
     with LOCK:
-        RELAY.update(state="unavailable" if state == "starting" else state, reason=reason, since=time.time())
+        RELAY.update(state="unavailable" if state == "starting" else state, reason=reason, since=time.time(),
+                     stalled=False)
         refusal = relay_refusal()
         peers = list(CLIENTS) if refusal and body.get("close") else []
+        RELAY.update(stalled=stalled, stalled_until=time.time() + float(stall) if stalled and stall is not True else 0.0)
     for peer in peers:
         peer.close(4513, refusal)
-    print(f"[backend] relay {state or 'ready'}" + (f" ({reason})" if reason else "")
+    print(f"[backend] relay {state or 'ready'}" + (f" ({reason})" if reason else "") + (f", stalled {stall if stall is not True else 0} s" if stalled else "")
           + (f", {len(peers)} sockets closed 4513" if peers else ""), flush=True)
     return 200, {"ok": True, "session_relay": relay_snapshot()}
 
@@ -3910,10 +3947,12 @@ class Handler(BaseHTTPRequestHandler):
                 print(f"[backend] status read {count}: session_relay {extra['session_relay']['state']}"
                       f"{' (' + extra['session_relay']['reason'] + ')' if extra['session_relay']['reason'] else ''}"
                       f", active_agents {extra['active_agents']}", flush=True)
+            # Stopped when the scenario says so (`gateway-stopped`) or the relay's gateway exited.
+            running = (STATUS_EXTRA.get("gateway_running", True)
+                       and (relay_gateway_running() if CONFIG.get("session_relay") else True))
             return self.send_json(200, {"version": CONFIG["hermes_version"], "auth_required": bool(providers),
-                                        "auth_providers": providers,
-                                        "install_id": "mock-install-0001", "gateway_running": True,
-                                        **extra, **STATUS_EXTRA})
+                                        "auth_providers": providers, "install_id": "mock-install-0001",
+                                        **extra, **STATUS_EXTRA, "gateway_running": running})
         if url.path == "/api/health":
             return self.send_json(200, {"ok": True})
         public = PUBLIC_ROUTES.get(url.path)
@@ -4524,6 +4563,7 @@ class Handler(BaseHTTPRequestHandler):
         if refusal := relay_refusal():
             print(f"[backend] socket refused 4513 ({refusal})", flush=True)
             return peer.close(4513, refusal)
+        relay_took_socket()
         # Hermes Agent 1.0 holds a new socket until the gateway it relays to is up
         # (web_server_session_relay.py `_resolve_gateway`, up to `_SETTLE_S`).
         if (cold := COLD_START["until"] - time.time()) > 0:

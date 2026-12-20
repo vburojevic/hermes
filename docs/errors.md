@@ -648,7 +648,7 @@ Setup's Chats on the gateway row says the same from `/api/status` ([setup.md](se
 
 | ID | When | Headline | Cause | Fix | Actions | Roster |
 |---|---|---|---|---|---|---|
-| `bot.close4513` | Any reason but a starting one (`power`) | "\(host)'s gateway isn't running" | "Bot Mode reached Hermes on \(host), but its gateway isn't running, so Bots can't answer. Nothing was sent." | "On \(host), start the gateway: `hermes gateway start`", then "Bot Mode connects again once it's running. Check Again to try now." | Check Again, Copy Steps, Copy Details | No reconnect loop: `/api/status` every 15 s, and a connect once `session_relay` isn't down; Check Again tries at once |
+| `bot.close4513` | Any reason but a starting one (`power`) | "\(host)'s gateway isn't running" | "Bot Mode reached Hermes on \(host), but its gateway isn't running, so Bots can't answer. Nothing was sent." | "On \(host), start the gateway: `hermes gateway start`", then "Bot Mode connects again once it's running. Check Again to try now." | Check Again, Copy Steps, Copy Details | No reconnect loop: `/api/status` every 15 s, and a connect once `session_relay` isn't down, or it's down from a stall (`gateway_starting:deadline`, `dial_failed`, `dial_timeout`, `gateway_inaccessible:control_timeout`) and `gateway_running` is true (`BackendStatus.relayTakesSockets`): Hermes keeps a failed dial's verdict on `session_relay` until a socket gets through, so after a stall that passed only a dial clears it (`ticket_unavailable` is left out: it also covers lasting refusals); Check Again tries at once |
 | `bot.gatewayStarting` | `gateway_starting:` with any code but `deadline` (`clock`) | "\(host)'s gateway is starting" | "Hermes answered, and its gateway is on its way up. Bot Mode connects as soon as it's running." Fallback "Chats you already have stay on this \(device)." | None: it retries by itself | Check Again | Reconnects as usual |
 
 Status words (`StatusWords.botMode`): `bot.close4513` is "Not running" (tone `.down`) with the
@@ -662,7 +662,11 @@ and a last row, Gateway, fails with the reason's words: "Stopped, couldn't resta
 `GatewaySocket.close 4513` with `gateway_unavailable: <reason>` on its own line.
 
 The relay mock serves both: `--session-relay --relay-state unavailable|starting`, or `POST
-/api/mock/relay` ([setup.md](setup.md) §5).
+/api/mock/relay` ([setup.md](setup.md) §5). `POST /api/mock/relay {"state": "unavailable", "stalled":
+20, "close": true}` plays a stall: open sockets close with `gateway_starting:deadline` (a shortcut: real
+Hermes passes the gateway's own close on a relayed socket), new ones are refused at once for 20 s
+(Hermes takes 11 s to refuse each), status keeps the verdict with `gateway_running` true, and the first socket after the
+stall gets through and sets the relay ready.
 
 ## 8. Chat and runs
 

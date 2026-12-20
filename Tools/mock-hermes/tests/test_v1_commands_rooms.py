@@ -322,7 +322,44 @@ class RelayStates(MockCase):
         relay = self.relay_status()
         self.assertEqual((relay["mode"], relay["state"], relay["reason"]),
                          ("gateway", "unavailable", "gateway_inaccessible:runtime_exited"))
+        self.assertFalse(self.call("GET", "/api/status")[1]["gateway_running"])
         self.assertRefused("gateway_inaccessible:runtime_exited")
+
+    def test_a_stall_stays_on_status_until_a_socket_gets_through(self):
+        self.call("POST", "/api/mock/relay", {})
+        ws = self.socket()
+        self.assertEqual(ws.recv()["params"]["type"], "gateway.ready")
+        status, body = self.call("POST", "/api/mock/relay", {"state": "unavailable", "stalled": 3, "close": True})
+        self.assertEqual(status, 200)
+        while ws.recv() is not None:
+            pass
+        self.assertEqual((ws.close_code, ws.close_reason), (4513, "gateway_unavailable: gateway_starting:deadline"))
+        self.assertRefused("gateway_starting:deadline")  # still stalled
+        time.sleep(3.2)
+        # Hermes keeps the failed dial's verdict while its gateway runs again.
+        status = self.call("GET", "/api/status")[1]
+        self.assertEqual((status["session_relay"]["state"], status["session_relay"]["reason"]),
+                         ("unavailable", "gateway_starting:deadline"))
+        self.assertTrue(status["gateway_running"])
+        self.assertEqual(self.socket().recv()["params"]["type"], "gateway.ready")
+        relay = self.relay_status()
+        self.assertEqual((relay["state"], relay["reason"]), ("ready", None))
+
+    def test_gateway_running_follows_the_reason(self):
+        for reason, running in [("gateway_absent:stopped", False), ("gateway_inaccessible:runtime_start_failed", False),
+                                ("protocol_mismatch", True), ("dial_refused", True), ("gateway_draining:update_paused", True)]:
+            self.call("POST", "/api/mock/relay", {"state": "unavailable", "reason": reason})
+            self.assertEqual(self.call("GET", "/api/status")[1]["gateway_running"], running, reason)
+        self.call("POST", "/api/mock/relay", {"state": "local"})
+        self.assertFalse(self.call("GET", "/api/status")[1]["gateway_running"])
+
+    def test_only_an_unavailable_relay_stalls(self):
+        status, body = self.call("POST", "/api/mock/relay", {"state": "starting", "stalled": 5})
+        self.assertEqual(status, 400)
+        self.assertIn("stalled", body["detail"])
+        status, body = self.call("POST", "/api/mock/relay", {"state": "unavailable", "stalled": "long"})
+        self.assertEqual(status, 400)
+        self.assertIn("seconds", body["detail"])
 
     def test_starting_is_unavailable_with_a_starting_reason(self):
         self.assertEqual(self.call("POST", "/api/mock/relay", {"state": "starting"})[0], 200)

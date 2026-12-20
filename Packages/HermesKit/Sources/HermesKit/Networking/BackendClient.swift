@@ -98,6 +98,15 @@ public struct BackendStatus: Sendable, Equatable {
 
     public var supportsPassword: Bool { authProviders.contains("basic") }
 
+    /// Whether Bot Mode, waiting out a 4513, dials again (`docs/errors.md` §7.5): the relay isn't
+    /// down, or it's down from a stall and Hermes says its gateway runs. Hermes keeps a failed
+    /// dial's verdict on `session_relay` until a socket gets through, so after a stall that passed
+    /// only a dial clears it.
+    public var relayTakesSockets: Bool {
+        if case .down(let reason)? = sessionRelay { return gatewayRunning == true && GatewayUnavailable.isStall(reason) }
+        return true
+    }
+
     init(json: JSONValue) {
         version = json["version"]?.stringValue
         authRequired = json["auth_required"]?.boolValue ?? false
