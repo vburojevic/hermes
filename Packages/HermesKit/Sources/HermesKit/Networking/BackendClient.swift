@@ -428,6 +428,69 @@ public actor BackendClient {
         }
     }
 
+    /// Result of testing a Bot Mode backend before saving its link (`docs/setup.md` §4.1).
+    public struct Probe: Sendable, Equatable {
+        public var credential: BackendCredential?
+        public var version: String?
+        public var botCount: Int
+
+        public init(credential: BackendCredential?, version: String?, botCount: Int) {
+            self.credential = credential
+            self.version = version
+            self.botCount = botCount
+        }
+    }
+
+    /// Signs in to a Bot Mode backend and reads its roster once, before the link is saved.
+    ///
+    /// Opens `/api/ws` through `connectGatewaySocket()` so pre-accept WebSocket auth rejections
+    /// (HTTP 403 / 401 -> `URLError.badServerResponse`), close 4401, and Automatic token re-reads
+    /// classify identically to live `BotRoster` connections.
+    public static func probe(
+        url: URL,
+        signIn: BackendLink.SignIn,
+        token: String,
+        username: String,
+        password: String,
+        existing: BackendCredential?,
+        localTokenProvider: (@Sendable (URL) -> String?)? = BackendClient.defaultLocalTokenProvider
+    ) async throws -> Probe {
+        let client = BackendClient(
+            baseURL: url,
+            credential: existing,
+            rereadsSessionToken: signIn == .automatic,
+            localTokenProvider: localTokenProvider
+        )
+        let status = try await client.status()
+        switch signIn {
+        case .automatic:
+            if status.authRequired {
+                throw HermesError.server(status: 401, code: nil, message: String(localized: "This backend needs a sign-in. Choose “Username & password”."))
+            }
+            // A gateway's Webapp keeps its token to itself: `tokenNotFound` goes up as it is, and
+            // reads as `bot.tokenWithheld` with the token steps (`docs/setup.md` §4.1).
+            _ = try await client.discoverSessionToken()
+        case .token:
+            if !token.isEmpty {
+                await client.useSessionToken(token)
+            } else if existing == nil {
+                throw HermesError.server(status: 401, code: nil, message: String(localized: "Paste the backend's session token."))
+            }
+        case .password:
+            if !password.isEmpty {
+                try await client.signIn(username: username, password: password)
+            } else if existing == nil {
+                throw HermesError.server(status: 401, code: nil, message: String(localized: "Enter the backend's username and password."))
+            }
+        }
+        let socket = try await client.connectGatewaySocket()
+        defer { Task { await socket.close() } }
+        let result = try await socket.request("profiles.list", ["include_sessions": .bool(false)], timeout: .seconds(30))
+        var count = 0
+        if case .array(let rows)? = result["profiles"] { count = rows.count }
+        return Probe(credential: await client.credential, version: status.version, botCount: count)
+    }
+
     // MARK: - Gateway socket
 
     /// The `/api/ws` URL with this credential attached (`?token=` or a one-time `?ticket=`).
