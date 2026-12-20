@@ -972,47 +972,16 @@ final class AppModel {
         return ProbeResult(version: health.version, agentName: capabilities.model)
     }
 
-    struct BackendProbe: Sendable {
-        var credential: BackendCredential?
-        var version: String?
-        var botCount: Int
-    }
+    typealias BackendProbe = BackendClient.Probe
 
     /// Signs in to a Bot Mode backend and reads its roster once, before the link is saved.
     nonisolated static func probeBackend(
         url: URL, signIn: BackendLink.SignIn, token: String, username: String, password: String,
         existing: BackendCredential?
     ) async throws -> BackendProbe {
-        let client = BackendClient(baseURL: url, credential: existing)
-        let status = try await client.status()
-        switch signIn {
-        case .automatic:
-            if status.authRequired {
-                throw HermesError.server(status: 401, code: nil, message: String(localized: "This backend needs a sign-in. Choose “Username & password”."))
-            }
-            // A gateway's Webapp keeps its token to itself: `tokenNotFound` goes up as it is, and
-            // reads as `bot.tokenWithheld` with the token steps (`docs/setup.md` §4.1).
-            _ = try await client.discoverSessionToken()
-        case .token:
-            if !token.isEmpty {
-                await client.useSessionToken(token)
-            } else if existing == nil {
-                throw HermesError.server(status: 401, code: nil, message: String(localized: "Paste the backend's session token."))
-            }
-        case .password:
-            if !password.isEmpty {
-                try await client.signIn(username: username, password: password)
-            } else if existing == nil {
-                throw HermesError.server(status: 401, code: nil, message: String(localized: "Enter the backend's username and password."))
-            }
-        }
-        let socket = GatewaySocket(url: try await client.gatewaySocketURL())
-        try await socket.connect()
-        defer { Task { await socket.close() } }
-        let result = try await socket.request("profiles.list", ["include_sessions": .bool(false)], timeout: .seconds(30))
-        var count = 0
-        if case .array(let rows)? = result["profiles"] { count = rows.count }
-        return BackendProbe(credential: await client.credential, version: status.version, botCount: count)
+        try await BackendClient.probe(
+            url: url, signIn: signIn, token: token, username: username, password: password, existing: existing
+        )
     }
 
     #if DEBUG

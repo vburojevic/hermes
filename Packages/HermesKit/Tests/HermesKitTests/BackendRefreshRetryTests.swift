@@ -16,6 +16,9 @@ struct BackendRefreshRetryTests {
         var pageToken: String?
         var acceptedToken: String?
         var refusals = 0
+        /// Optional scripted sequence of tokens for `GET /` (pops from front before falling back to
+        /// `pageToken`).
+        var pageTokenQueue: [String?] = []
         /// HTTP status for `GET /` (default 200; 404 simulates `serves_spa=False`).
         var pageStatus = 200
         /// Optional scripted sequence of HTTP statuses for `GET /` (pops from front before falling
@@ -26,14 +29,19 @@ struct BackendRefreshRetryTests {
         /// Delay (seconds) before answering a rejected `/api/ws`, to overlap a socket 403 with an
         /// in-flight REST refresh deterministically.
         var wsRejectDelay: TimeInterval = 0
-        /// Reject unauthorized `/api/ws` with HTTP 403 before 101 Switching Protocols, matching
-        /// Hermes Agent 1.0+'s pre-accept `ws.close(code=4401)`.
+        /// Reject unauthorized `/api/ws` with HTTP `wsRejectStatus` (default 403) before 101 Switching
+        /// Protocols, matching Hermes Agent 1.0+'s pre-accept `ws.close(code=4401)`.
         var rejectWSPreAccept = false
+        var wsRejectStatus = 403
         /// Return a fixed non-auth HTTP status (e.g. 502) on `/api/ws` and optionally `/api/sessions`.
         var wsHTTPStatus: Int? = nil
         var restHTTPStatus: Int? = nil
         /// Mint a WS ticket on `POST /api/auth/ws-ticket` even if `/api/sessions` refuses cookies.
         var mintWSTicket = false
+        /// Whether `GET /api/status` reports `auth_required: true`.
+        var authRequired = false
+        /// Include a `profiles.list` (`r2`) reply frame on opened sockets, for `BackendClient.probe`.
+        var serveProbeProfiles = false
     }
 
     @Test func oneRefusalAfterTheTokenChangedReadsItAgainAndRetries() async throws {
@@ -777,6 +785,201 @@ struct BackendRefreshRetryTests {
         #expect(writes.withLock { $0 } == [.sessionToken("rotated-local")])
     }
 
+    // MARK: Edit Gateway Bot Mode probe
+
+    /// Edit Gateway testing a pasted or saved session token classifies pre-accept WebSocket auth
+    /// rejections (HTTP 403 / 401 -> `URLError.badServerResponse`, confirmed via REST 401) as
+    /// `Failure.signInRequired` without reading `GET /` or falling back to a local token.
+    @Test(arguments: [
+        (403, "stale-pasted", nil as BackendCredential?),
+        (403, "", BackendCredential.sessionToken("stale-saved")),
+        (401, "stale-pasted", nil as BackendCredential?),
+    ])
+    func probeTokenClassifiesPreAcceptWSRejectionAsSignInRequired(
+        wsRejectStatus: Int, token: String, existing: BackendCredential?
+    ) async throws {
+        let server = try await Self.backend(
+            Backend(pageToken: "other", acceptedToken: "other", rejectWSPreAccept: true, wsRejectStatus: wsRejectStatus)
+        )
+        defer { server.stop() }
+        let localReads = Mutex(0)
+
+        await #expect(throws: BackendClient.Failure.signInRequired) {
+            _ = try await BackendClient.probe(
+                url: server.baseURL,
+                signIn: .token,
+                token: token,
+                username: "",
+                password: "",
+                existing: existing,
+                localTokenProvider: { _ in
+                    localReads.withLock { $0 += 1 }
+                    return "other"
+                }
+            )
+        }
+        #expect(localReads.withLock { $0 } == 0)
+        #expect(Self.paths(server) == ["/api/status", "/api/ws", "/api/sessions"])
+    }
+
+    /// Edit Gateway testing a session token against a backend that closes `/api/ws` with 4401
+    /// classifies the refusal as `Failure.signInRequired`, matching live `BotRoster` connections.
+    @Test func probeTokenClassifiesClose4401AsSignInRequired() async throws {
+        let server = try await Self.backend(Backend(pageToken: nil, acceptedToken: "other"))
+        defer { server.stop() }
+
+        await #expect(throws: BackendClient.Failure.signInRequired) {
+            _ = try await BackendClient.probe(
+                url: server.baseURL,
+                signIn: .token,
+                token: "wrong",
+                username: "",
+                password: "",
+                existing: nil,
+                localTokenProvider: nil
+            )
+        }
+        #expect(Self.paths(server) == ["/api/status", "/api/ws"])
+    }
+
+    /// A non-auth upgrade failure (such as a proxy 502 on `/api/ws` and `/api/sessions`) stays
+    /// `URLError.badServerResponse` during Edit Gateway probe instead of misreporting sign-in refused.
+    @Test func probeTokenPreservesBadServerResponseOnProxy502() async throws {
+        let server = try await Self.backend(
+            Backend(pageToken: nil, acceptedToken: "tok", wsHTTPStatus: 502, restHTTPStatus: 502)
+        )
+        defer { server.stop() }
+
+        var caughtCode: URLError.Code?
+        do {
+            _ = try await BackendClient.probe(
+                url: server.baseURL,
+                signIn: .token,
+                token: "tok",
+                username: "",
+                password: "",
+                existing: nil,
+                localTokenProvider: nil
+            )
+        } catch let error as URLError {
+            caughtCode = error.code
+        }
+        #expect(caughtCode == .badServerResponse)
+        #expect(Self.paths(server) == ["/api/status", "/api/ws", "/api/sessions"])
+    }
+
+    /// Edit Gateway testing a password link with stale saved cookies classifies pre-accept WS 403
+    /// as `Failure.signInRequired` via the REST 401 probe.
+    @Test func probePasswordStaleCookiesClassifyPreAcceptWS403AsSignInRequired() async throws {
+        let server = try await Self.backend(
+            Backend(
+                pageToken: nil,
+                acceptedToken: "other",
+                rejectWSPreAccept: true,
+                mintWSTicket: true,
+                authRequired: true
+            )
+        )
+        defer { server.stop() }
+
+        await #expect(throws: BackendClient.Failure.signInRequired) {
+            _ = try await BackendClient.probe(
+                url: server.baseURL,
+                signIn: .password,
+                token: "",
+                username: "admin",
+                password: "",
+                existing: .cookies(["hermes_session_at": "stale-cookie"]),
+                localTokenProvider: nil
+            )
+        }
+        #expect(Self.paths(server) == ["/api/status", "/api/auth/ws-ticket", "/api/ws", "/api/sessions"])
+    }
+
+    /// Edit Gateway testing an Automatic link recovers via the shared `connectGatewaySocket` re-read
+    /// when a session token rotates between initial discovery and `/api/ws` pre-accept 403.
+    @Test func probeAutomaticRecoversRotatedTokenOnPreAcceptWS403() async throws {
+        let server = try await Self.backend(
+            Backend(
+                pageToken: nil,
+                acceptedToken: "fresh-2",
+                rejectWSPreAccept: true,
+                serveProbeProfiles: true
+            )
+        )
+        defer { server.stop() }
+        let reads = Mutex(0)
+
+        let probe = try await BackendClient.probe(
+            url: server.baseURL,
+            signIn: .automatic,
+            token: "",
+            username: "",
+            password: "",
+            existing: nil,
+            localTokenProvider: { _ in
+                let index = reads.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                return index == 1 ? "stale-1" : "fresh-2"
+            }
+        )
+
+        #expect(probe == BackendClient.Probe(credential: .sessionToken("fresh-2"), version: "1.0.0", botCount: 2))
+        #expect(Self.paths(server) == ["/api/status", "/", "/api/ws", "/", "/api/ws"])
+        #expect(Self.socketToken(in: server.requests.last ?? "") == "fresh-2")
+    }
+
+    /// Edit Gateway testing an Automatic link propagates `Failure.tokenNotFound` when pre-accept
+    /// WS 403 triggers a re-read and the backend now withholds its session token.
+    @Test func probeAutomaticPropagatesTokenNotFoundWhenWithheldOnReread() async throws {
+        let server = try await Self.backend(
+            Backend(
+                pageToken: nil,
+                acceptedToken: "rotated",
+                pageTokenQueue: ["stale", nil],
+                rejectWSPreAccept: true
+            )
+        )
+        defer { server.stop() }
+
+        await #expect(throws: BackendClient.Failure.tokenNotFound) {
+            _ = try await BackendClient.probe(
+                url: server.baseURL,
+                signIn: .automatic,
+                token: "",
+                username: "",
+                password: "",
+                existing: nil,
+                localTokenProvider: nil
+            )
+        }
+        #expect(Self.paths(server) == ["/api/status", "/", "/api/ws", "/"])
+    }
+
+    /// Edit Gateway testing an Automatic link whose re-read token is still rejected pre-accept
+    /// confirms 401 over REST and throws `Failure.signInRequired`.
+    @Test func probeAutomaticClassifiesStillRejectedPreAcceptWS403AsSignInRequired() async throws {
+        let server = try await Self.backend(
+            Backend(pageToken: nil, acceptedToken: nil, rejectWSPreAccept: true)
+        )
+        defer { server.stop() }
+
+        await #expect(throws: BackendClient.Failure.signInRequired) {
+            _ = try await BackendClient.probe(
+                url: server.baseURL,
+                signIn: .automatic,
+                token: "",
+                username: "",
+                password: "",
+                existing: nil,
+                localTokenProvider: { _ in "still-rejected" }
+            )
+        }
+        #expect(Self.paths(server) == ["/api/status", "/", "/api/ws", "/", "/api/ws", "/api/sessions"])
+    }
+
     // MARK: Helpers
 
     /// A backend that serves its start page with `pageToken` and answers `/api/sessions` with an
@@ -792,10 +995,17 @@ struct BackendRefreshRetryTests {
         let calls = Mutex(0)
         return try await LoopbackServer.start(answeringHeads: { line, head, _ in
             let path = Self.path(of: line)
+            if path == "/api/status" {
+                let authRequired = state.withLock { $0.authRequired }
+                let providers = authRequired ? #"["basic"]"# : "[]"
+                let json = #"{"version":"1.0.0","auth_required":\#(authRequired),"auth_providers":\#(providers)}"#
+                return .page(200, "application/json", Data(json.utf8))
+            }
             if path == "/" {
                 let (status, token, delay) = state.withLock { backend -> (Int, String?, TimeInterval) in
                     let nextStatus = backend.pageStatusQueue.isEmpty ? backend.pageStatus : backend.pageStatusQueue.removeFirst()
-                    return (nextStatus, backend.pageToken, backend.pageDelay)
+                    let nextToken = backend.pageTokenQueue.isEmpty ? backend.pageToken : backend.pageTokenQueue.removeFirst()
+                    return (nextStatus, nextToken, backend.pageDelay)
                 }
                 let answer: LoopbackServer.Answer
                 if status != 200 {
@@ -813,27 +1023,30 @@ struct BackendRefreshRetryTests {
                 count += 1
                 return count
             }
-            let (accepted, rejectPreAccept, wsRejectDelay, wsStatus, restStatus) = state.withLock { backend -> (Bool, Bool, TimeInterval, Int?, Int?) in
+            let (accepted, rejectPreAccept, wsRejectStatus, wsRejectDelay, wsStatus, restStatus, serveProbeProfiles) = state.withLock {
+                backend -> (Bool, Bool, Int, TimeInterval, Int?, Int?, Bool) in
                 if refusing.contains(call) {
-                    return (false, backend.rejectWSPreAccept, backend.wsRejectDelay, backend.wsHTTPStatus, backend.restHTTPStatus)
+                    return (false, backend.rejectWSPreAccept, backend.wsRejectStatus, backend.wsRejectDelay, backend.wsHTTPStatus, backend.restHTTPStatus, backend.serveProbeProfiles)
                 }
                 if backend.refusals > 0 {
                     backend.refusals -= 1
-                    return (false, backend.rejectWSPreAccept, backend.wsRejectDelay, backend.wsHTTPStatus, backend.restHTTPStatus)
+                    return (false, backend.rejectWSPreAccept, backend.wsRejectStatus, backend.wsRejectDelay, backend.wsHTTPStatus, backend.restHTTPStatus, backend.serveProbeProfiles)
                 }
                 let token = path == "/api/ws" ? Self.socketToken(in: line) : Self.token(in: head)
                 let ok = backend.acceptedToken != nil && token == backend.acceptedToken
-                return (ok, backend.rejectWSPreAccept, backend.wsRejectDelay, backend.wsHTTPStatus, backend.restHTTPStatus)
+                return (ok, backend.rejectWSPreAccept, backend.wsRejectStatus, backend.wsRejectDelay, backend.wsHTTPStatus, backend.restHTTPStatus, backend.serveProbeProfiles)
             }
             if path == "/api/ws" {
                 if let wsStatus {
                     return .page(wsStatus, "text/plain", Data("Bad Gateway".utf8))
                 }
                 if !accepted, rejectPreAccept {
-                    let answer: LoopbackServer.Answer = .page(403, "application/json", Data(#"{"detail":"Forbidden"}"#.utf8))
+                    let body = wsRejectStatus == 401 ? #"{"detail":"Unauthorized"}"# : #"{"detail":"Forbidden"}"#
+                    let answer: LoopbackServer.Answer = .page(wsRejectStatus, "application/json", Data(body.utf8))
                     return wsRejectDelay > 0 ? .later(wsRejectDelay, answer) : answer
                 }
-                return accepted ? .webSocketFrames(Self.openSocket) : .webSocketFrames([.close(4401)])
+                let frames = serveProbeProfiles ? Self.openProbeSocket : Self.openSocket
+                return accepted ? .webSocketFrames(frames) : .webSocketFrames([.close(4401)])
             }
             let answer: LoopbackServer.Answer
             if let restStatus {
@@ -861,6 +1074,15 @@ struct BackendRefreshRetryTests {
         .text(#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{}}}"#),
         .wait(0.2),
         .text(#"{"jsonrpc":"2.0","id":"r1","result":{}}"#),
+    ]
+
+    /// `gateway.ready`, `client.capabilities` (`r1`), and `profiles.list` (`r2`) for `BackendClient.probe`.
+    private static let openProbeSocket: [LoopbackServer.Frame] = [
+        .text(#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{}}}"#),
+        .wait(0.1),
+        .text(#"{"jsonrpc":"2.0","id":"r1","result":{}}"#),
+        .wait(0.1),
+        .text(#"{"jsonrpc":"2.0","id":"r2","result":{"profiles":[{"name":"default"},{"name":"ops"}]}}"#),
     ]
 
     private static func socketToken(in requestLine: String) -> String? {
