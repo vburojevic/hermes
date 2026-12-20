@@ -1002,6 +1002,11 @@ struct MainView: View {
                       storedSelectionGateway == workspace.id.uuidString else { return }
                 reopen(stored)
             }
+            // The gateway listed its Bots: a restored chat with a Bot that's gone falls back to
+            // the list (`docs/connecting-and-voice.md` §8).
+            .onChange(of: workspace.roster?.hasLiveList == true) { _, live in
+                if live { workspace.checkRestoredBot() }
+            }
             // Another chat, Bot or page: the composer it typed into is gone.
             .onChange(of: workspace.selection) {
                 #if os(macOS)
@@ -1025,7 +1030,10 @@ struct MainView: View {
         case .bot, .botChat, .group: if workspace.roster != nil { workspace.sidebarMode = .bots }
         default: break
         }
-        workspace.openAtLaunch(item, pushed: !(horizontalSizeClass == .compact && storedOnList))
+        if !workspace.openAtLaunch(item, pushed: !(horizontalSizeClass == .compact && storedOnList)) {
+            // Its Bot is gone: the window stays where it is, and doesn't come back to that chat.
+            storedSelection = workspace.selection?.storedValue
+        }
     }
 
     private var splitView: some View {
