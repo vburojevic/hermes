@@ -61,11 +61,23 @@ final class PowerState {
     }
 }
 
+/// A localized pause gate for decorative motion (such as the send glide in `TranscriptView`) that
+/// only views actively running decorative loops subscribe to. Passing this reference once in the
+/// environment avoids changing `EnvironmentValues.pausesDecorativeMotion` across every row and
+/// past `ReplyNSTextView` in a long chat when the glide starts and ends.
+@MainActor
+@Observable
+final class MotionPauseGate {
+    var isPaused = false
+}
+
 extension EnvironmentValues {
     /// True while the window isn't in front, is occluded, the screen is locked, or Low Power Mode
     /// is on. Decorative loops (blinks, shimmer, auras, pulsing dots) hold still; Reduce Motion
     /// stops them altogether.
     @Entry var pausesDecorativeMotion = false
+    /// An optional local pause gate (e.g. during a send glide) observed only by decorative loops.
+    @Entry var motionPauseGate: MotionPauseGate? = nil
     /// True while the view's window or container is hidden, occluded, backgrounded, or behind a
     /// locked screen — independent of Low Power Mode so functional loading indicators (`Spinner`)
     /// remain visible in Low Power Mode while still stopping when offscreen or occluded.
@@ -304,11 +316,13 @@ struct DecorativeLoop<Content: View>: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pausesDecorativeMotion) private var motionPaused
+    @Environment(\.motionPauseGate) private var motionPauseGate
     @State private var isShown = false
     @State private var isOnScreen = true
 
     var body: some View {
-        content(isShown && isOnScreen && !reduceMotion && !motionPaused)
+        let gatePaused = motionPauseGate?.isPaused ?? false
+        content(isShown && isOnScreen && !reduceMotion && !motionPaused && !gatePaused)
             .onAppear { isShown = true }
             .onDisappear { isShown = false }
             .onScrollVisibilityChange(threshold: 0.01) { isOnScreen = $0 }

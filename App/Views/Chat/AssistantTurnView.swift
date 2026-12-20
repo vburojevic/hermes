@@ -560,6 +560,7 @@ struct WorkSummaryView: View, Equatable {
     @State private var titleShownAt = Date.distantPast
     @State private var pendingTitle: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.motionPauseGate) private var motionPauseGate
     @Environment(\.disclosureWillToggle) private var willToggle
     @Environment(\.chatInspector) private var inspector
 
@@ -710,7 +711,8 @@ struct WorkSummaryView: View, Equatable {
     }
 
     private var liveHeader: some View {
-        Button {
+        let glidePaused = turn.isWorking && (motionPauseGate?.isPaused == true)
+        return Button {
             guard opens else { return }
             willToggle()
             onToggle()
@@ -724,7 +726,8 @@ struct WorkSummaryView: View, Equatable {
                 TimelineView(.periodic(from: from ?? .now, by: from != nil ? 1 : 86_400)) { context in
                     TickerTitle(
                         id: shown, text: from.map { Self.counting(shown, since: $0, now: context.date) } ?? shown,
-                        shimmers: shimmers, tint: isWaiting ? Theme.warning : Theme.tertiaryText
+                        shimmers: shimmers, tint: isWaiting ? Theme.warning : Theme.tertiaryText,
+                        animates: !glidePaused
                     )
                 }
                 if hasSteps, !isWaiting {
@@ -735,9 +738,9 @@ struct WorkSummaryView: View, Equatable {
             }
             .padding(.vertical, 4)
             .contentShape(Rectangle())
-            .animation(.smooth(duration: 0.32), value: turn.isWorking)
-            .animation(.smooth(duration: 0.32), value: isWaiting)
-            .animation(.smooth(duration: 0.25), value: hasSteps)
+            .animation(glidePaused ? nil : .smooth(duration: 0.32), value: turn.isWorking)
+            .animation(glidePaused ? nil : .smooth(duration: 0.32), value: isWaiting)
+            .animation(glidePaused ? nil : .smooth(duration: 0.25), value: hasSteps)
             .onChange(of: title, initial: true) { _, new in show(new) }
         }
         .buttonStyle(.plain)
@@ -835,6 +838,7 @@ private struct TickerTitle: View {
     let text: String
     let shimmers: Bool
     let tint: Color
+    var animates = true
 
     var body: some View {
         ZStack(alignment: .leading) {
@@ -851,9 +855,9 @@ private struct TickerTitle: View {
                 }
             }
             .id(id)
-            .transition(.opacity.animation(.easeInOut(duration: 0.2)))
+            .transition(animates ? .opacity.animation(.easeInOut(duration: 0.2)) : .identity)
         }
-        .animation(.easeInOut(duration: 0.2), value: id)
+        .animation(animates ? .easeInOut(duration: 0.2) : nil, value: id)
     }
 }
 

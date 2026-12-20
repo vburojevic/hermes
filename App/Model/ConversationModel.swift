@@ -4446,14 +4446,17 @@ final class ConversationModel: Identifiable {
             storedReplyWait?.cancel()
             settleHeldTurn()
         }
-        animateRows {
-            latestBeforeSent = latestAssistantTurn?.id
-            pendingUser = entry
-            redirectedParts = []
-            live = LiveTurn(id: "live-\(UUID().uuidString)", sessionID: sessionID)
-            if let live { turnBaseline = (live.turn.id, newestBeforeTurn, Set(items.map(\.id))) }
-            sentTurns += 1
-        }
+        // Do not wrap the send commit in a global `withAnimation(.smooth)` transaction: that
+        // attaches a 0.36 s spring to every row in `TranscriptView`'s stack, dragging the whole
+        // transcript through `AttributeGraph` and `WholePointHeight`/`RowEdges` layout on every
+        // frame while the send glide is moving the message up. `TranscriptView.land()` owns the
+        // send's one motion (its 0.42 s glide).
+        latestBeforeSent = latestAssistantTurn?.id
+        pendingUser = entry
+        redirectedParts = []
+        live = LiveTurn(id: "live-\(UUID().uuidString)", sessionID: sessionID)
+        if let live { turnBaseline = (live.turn.id, newestBeforeTurn, Set(items.map(\.id))) }
+        sentTurns += 1
         beginDelivery(QueuedFollowUp(id: id, text: text, parts: parts?.hasStructure == true ? parts : nil, skills: skills, images: images, files: files))
         turnGate = TurnSettleGate()
         isRemoteTurn = false

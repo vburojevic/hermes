@@ -8,12 +8,14 @@ struct BotAura: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.pausesDecorativeMotion) private var motionPaused
+    @Environment(\.motionPauseGate) private var motionPauseGate
     @State private var start = Date.now
 
     var body: some View {
         let strength = Float(colorScheme == .dark ? intensity : intensity * 0.6)
+        let paused = reduceMotion || motionPaused || (motionPauseGate?.isPaused ?? false)
         // The drift is slow; 20 fps is indistinguishable from 60 and far cheaper.
-        TimelineView(.animation(minimumInterval: 1 / 20, paused: reduceMotion || motionPaused)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 20, paused: paused)) { context in
             let time = Float(context.date.timeIntervalSince(start))
             Rectangle()
                 .fill(.white)

@@ -1,5 +1,8 @@
 import HermesKit
 import SwiftUI
+#if os(macOS)
+import QuartzCore
+#endif
 
 /// The scrolling conversation, following new output while the reader is at the end.
 ///
@@ -40,8 +43,10 @@ struct TranscriptView: View {
     @State private var runwayRoom = RunwayRoom()
     private var runway: CGFloat { runwayRoom.height }
     /// From sending until the message is at the top: the chat's decorative loops (the reply's
-    /// shimmer, faces) hold still, so the glide has the main thread to itself.
-    @State private var isGliding = false
+    /// shimmer, faces) hold still, so the glide has the main thread to itself. Kept in a gate
+    /// observed only by those loops so starting/ending the glide never invalidates `TranscriptView`
+    /// or every past reply's `ReplyEnvironment.Look`.
+    @State private var glidePause = MotionPauseGate()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Read in callbacks, never drawn: kept out of SwiftUI state, or every scroll frame and every
     /// streamed word would redraw the whole transcript.
@@ -319,9 +324,7 @@ struct TranscriptView: View {
             }
             .scrollTargetLayout()
             .background { ScrollHoldFinder(hold: hold) }
-            .transformEnvironment(\.pausesDecorativeMotion) { paused in
-                paused = paused || isGliding
-            }
+            .environment(\.motionPauseGate, glidePause)
             // No animation on the whole stack: each card above brings its own, so a reload or a
             // reply streaming in the same moment doesn't move every row with it.
             .frame(maxWidth: Theme.readableWidth)
@@ -442,8 +445,8 @@ struct TranscriptView: View {
                 if isFollowing != atEnd { isFollowing = atEnd }
                 return
             }
-            // Sending: the glide to the message is on its way.
-            if edge.landing { return }
+            // Sending: the glide to the message is on its way or running.
+            if edge.landing || edge.gliding { return }
             // Reading the newest turn from its start: nothing moves the view. Past the bottom,
             // the arrow shows there's more.
             if holdsTurn {
@@ -646,7 +649,7 @@ struct TranscriptView: View {
     /// stayed where it was as the rows above went, and the view showed blank room past the end
     /// until it caught up.
     private func trimWindow() {
-        guard isFollowing, !holdsTurn, runway == 0, settled, !isScrolledByHand, !edge.landing, !isGliding,
+        guard isFollowing, !holdsTurn, runway == 0, settled, !isScrolledByHand, !edge.landing, !edge.gliding,
               !isPrepending, abs(edge.distance) <= Self.bottomPadding + 4,
               divider == nil, flashKey == nil, conversation.searchFocus == nil, conversation.findText == nil
         else { return }
@@ -686,7 +689,7 @@ struct TranscriptView: View {
             #if DEBUG
             if SendFrameTiming.enabled { recordSendUserTakeover() }
             #endif
-            if edge.landing || isGliding { abandonGlide() }
+            if edge.landing || edge.gliding { abandonGlide() }
         case .idle:
             // (The end of the window isn't the end of the chat while reading far back.)
             let atEnd = edge.distance <= 72 && lastShownKey == nil
@@ -1105,7 +1108,7 @@ struct TranscriptView: View {
     /// measured first: the rows counted as on screen (`visibleKeys`) can still be the ones a
     /// page going in above pushed off it, and a drop counted from them took the rows on screen.
     private func dropBelow() {
-        guard !isFollowing, !isPrepending, !isAppending, !edge.landing, !isGliding, flashKey == nil, dropCheckKey == nil else { return }
+        guard !isFollowing, !isPrepending, !isAppending, !edge.landing, !edge.gliding, flashKey == nil, dropCheckKey == nil else { return }
         let all = conversation.rows
         let visible = Set(edge.visibleKeys)
         guard let lastVisible = all.lastIndex(where: { visible.contains(conversation.displayID(for: $0)) }) else { return }
@@ -1122,7 +1125,7 @@ struct TranscriptView: View {
             }
             // Not measured, the reader went on, or the row is on screen: another time.
             let screenBottom = edge.visibleTop + edge.container
-            guard let top = edge.dropCheckTop, !isFollowing, !isPrepending, !isAppending, !edge.landing, !isGliding,
+            guard let top = edge.dropCheckTop, !isFollowing, !isPrepending, !isAppending, !edge.landing, !edge.gliding,
                   TranscriptWindow.dropsOnlyBelow(firstGoingTop: Double(top), screenBottom: Double(screenBottom)),
                   conversation.rows.contains(where: { conversation.displayID(for: $0) == last }) else {
                 #if DEBUG
@@ -1144,7 +1147,7 @@ struct TranscriptView: View {
     /// moves. They're measured first, a few rows at a time, to come back the same way.
     @discardableResult
     private func dropAbove() -> Bool {
-        guard !isFollowing, !isPrepending, !isAppending, !edge.landing, !isGliding, flashKey == nil else {
+        guard !isFollowing, !isPrepending, !isAppending, !edge.landing, !edge.gliding, flashKey == nil else {
             #if DEBUG
             if UserDefaults.standard.bool(forKey: "HERMES_SCROLL_LOG") { print("SCROLLLOG no drop above: following \(isFollowing) prepending \(isPrepending) appending \(isAppending)") }
             #endif
@@ -1179,7 +1182,7 @@ struct TranscriptView: View {
             }
             let frames = keys.compactMap { edge.frames[$0] }
             // Not measured (rows changed meanwhile), or the reader went on: another time.
-            guard frames.count == keys.count, !isFollowing, !edge.landing, !isGliding,
+            guard frames.count == keys.count, !isFollowing, !edge.landing, !edge.gliding,
                   let firstNow = conversation.rows.firstIndex(where: { conversation.displayID(for: $0) == keys[0] }),
                   firstNow == firstShownIndex(in: conversation.rows) else {
                 isPrepending = false
@@ -1404,6 +1407,8 @@ struct TranscriptView: View {
         var visibleTop: CGFloat = 0
         /// A message was just sent: the glide to it waits for the room after it.
         var landing = false
+        /// The send glide is in flight (until `endGlide()` settles it or the person takes over).
+        var gliding = false
         /// The runway for the sent message has gone in; the glide goes once it's laid out.
         var landingArmed = false
         var landingFallback: Task<Void, Never>?
@@ -1493,11 +1498,17 @@ struct TranscriptView: View {
     private static func insertion(for item: TranscriptItem, holding: Bool) -> AnyTransition {
         switch item {
         case .user(let entry) where entry.isFromPerson && entry.id.hasPrefix("local-"):
+            #if os(macOS)
+            // On macOS, a per-row insertion animation runs SwiftUI's ViewGraph animation clock
+            // across all transcript rows during the send glide.
+            .identity
+            #else
             .asymmetric(
                 insertion: .scale(scale: 0.96, anchor: .bottomTrailing)
                     .combined(with: .opacity.animation(.easeOut(duration: 0.2))),
                 removal: .identity
             )
+            #endif
         // The reply starting with your message: it fades in below it.
         case .assistant(let turn) where turn.isWorking:
             .asymmetric(insertion: .opacity, removal: .identity)
@@ -1586,7 +1597,6 @@ struct TranscriptView: View {
             anchorKey = conversation.displayID(for: .user(entry))
             holdsTurn = true
             isFollowing = true
-            isGliding = !reduceMotion
             // Held where it is by a point, not by the end's id. A position held by id keeps that
             // view in place as the content changes: the runway going in below dragged the whole
             // chat up by its height in one frame, before the glide had begun.
@@ -1595,6 +1605,11 @@ struct TranscriptView: View {
         edge.anchorTop = nil
         edge.pinned = false
         edge.landing = true
+        edge.gliding = !reduceMotion
+        if !reduceMotion, !glidePause.isPaused {
+            glidePause.isPaused = true
+            FaceTicker.shared.beginPause()
+        }
         edge.landingArmed = false
         edge.landingFallback?.cancel()
         edge.landingFallback = Task { @MainActor in
@@ -1698,6 +1713,19 @@ struct TranscriptView: View {
             #endif
             #if DEBUG
             let requestedTop = SendFrameTiming.enabled ? edge.anchorTop.map { max(0, $0 - Self.landingGap) } : nil
+            #endif
+            #if os(macOS)
+            if let anchorTop = edge.anchorTop,
+               hold.glide(to: max(0, anchorTop - Self.landingGap), duration: Self.landingDuration, onComplete: {
+                   guard edge.glide == glide else { return }
+                   endGlide()
+                   edge.pinned = true
+                   #if DEBUG
+                   if SendFrameTiming.enabled { armAnchorSettleCheck(glide: glide, requestedTop: requestedTop) }
+                   #endif
+               }) {
+                return
+            }
             #endif
             withAnimation(Self.landingMotion) { scrollToAnchor() }
             Task { @MainActor in
@@ -1850,11 +1878,14 @@ struct TranscriptView: View {
 
     /// The message is at the top (or the person took over): the loops move again.
     private func endGlide() {
-        if isGliding {
-            var instant = Transaction()
-            instant.disablesAnimations = true
-            withTransaction(instant) { isGliding = false }
+        hold.stopGlide()
+        let wasGliding = edge.gliding
+        edge.gliding = false
+        if glidePause.isPaused {
+            glidePause.isPaused = false
+            FaceTicker.shared.endPause()
         }
+        if wasGliding { updateRunway() }
     }
 
     private func cancelLanding() {
@@ -1882,6 +1913,10 @@ struct TranscriptView: View {
     /// changes only below what's on screen, so it goes in without animation. Once it's in place,
     /// a pending glide goes.
     private func updateRunway() {
+        // Once the glide is in flight, freeze runway resizing until `endGlide()`: the anchor
+        // row's insertion scale shifts `anchorTop` by fractions of a point across frames, and
+        // resizing `runwayRoom` mid-glide triggers full-transcript layout passes every frame.
+        if edge.gliding && !edge.landing { return }
         var target: CGFloat = 0
         let room = edge.keyboardHiding || edge.room <= 0 ? edge.viewport : min(edge.room, edge.viewport)
         if anchorKey != nil, let top = edge.anchorTop, let end = edge.tailEnd, room > 0 {
@@ -2581,6 +2616,11 @@ extension TranscriptView {
 
     /// Leaving: a chat left scrolled up opens there next time.
     fileprivate func rememberPlace() {
+        hold.stopGlide()
+        if glidePause.isPaused {
+            glidePause.isPaused = false
+            FaceTicker.shared.endPause()
+        }
         guard let key = conversation.inboxKey else { return }
         guard !isFollowing, let top = edge.visibleKeys.first,
               let item = conversation.rows.first(where: { conversation.displayID(for: $0) == top }) else {
@@ -3017,8 +3057,133 @@ enum ReplyPhase: Equatable {
 final class ScrollHold {
     #if os(iOS)
     fileprivate weak var view: UIScrollView?
+    func stopGlide() {}
     #else
     fileprivate weak var view: NSScrollView?
+    private var glideLink: CADisplayLink?
+    private var glideProxy: GlideTickProxy?
+    private var glideStart: CFTimeInterval?
+    private var glideWaitTicks = 0
+    private var glideDuration: CFTimeInterval = 0
+    private var glideFromOffset: CGFloat = 0
+    private var glideToOffset: CGFloat = 0
+    private var glideCompletion: (() -> Void)?
+
+    /// Smoothly glides the transcript's `NSScrollView` to `targetTop` (`anchorTop - landingGap`,
+    /// measured from content top below the top bar) on a display link using the exact cubic Bezier
+    /// curve `(0.32, 0, 0.12, 1)`. Stepping `NSClipView` directly avoids driving SwiftUI's
+    /// `ScrollPosition` animation clock through `AttributeGraph` on every display frame.
+    func glide(to targetTop: CGFloat, duration: CFTimeInterval, onComplete: @escaping () -> Void) -> Bool {
+        stopGlide()
+        guard let view, view.window != nil, duration > 0 else { return false }
+        let proxy = GlideTickProxy { [weak self] link in
+            self?.tickGlide(link)
+        }
+        let link = view.displayLink(target: proxy, selector: #selector(GlideTickProxy.tick(_:)))
+        glideProxy = proxy
+        glideLink = link
+        glideStart = nil
+        glideWaitTicks = 0
+        glideDuration = duration
+        // Store the requested `targetTop` here and resolve both start/end offsets on the first
+        // display tick, after AppKit has updated `documentView.frame.height` with the new runway.
+        glideFromOffset = 0
+        glideToOffset = targetTop
+        glideCompletion = onComplete
+        link.add(to: .main, forMode: .common)
+        return true
+    }
+
+    func stopGlide() {
+        glideLink?.invalidate()
+        glideLink = nil
+        glideProxy = nil
+        glideStart = nil
+        glideWaitTicks = 0
+        glideCompletion = nil
+    }
+
+    private func tickGlide(_ link: CADisplayLink) {
+        guard let view else { return stopGlide() }
+        // Capture start time and post-layout scroll bounds on the first display tick after commit
+        // so the send frame's layout cost never eats into the glide curve and `documentView`
+        // already includes the runway height.
+        let now = link.targetTimestamp > 0 ? link.targetTimestamp : CACurrentMediaTime()
+        let start: CFTimeInterval
+        if let existing = glideStart {
+            start = existing
+        } else {
+            let clip = view.contentView
+            let contentHeight = view.documentView?.frame.height ?? 0
+            let topInset = view.contentInsets.top
+            let bottomInset = view.contentInsets.bottom
+            let isFlipped = view.documentView?.isFlipped ?? true
+            let currentOffset = isFlipped ? clip.bounds.minY : (contentHeight - clip.bounds.maxY)
+            let desiredOffset = CGFloat(SendGlideMath.targetContentOffset(
+                targetTop: Double(glideToOffset),
+                topInset: Double(topInset),
+                bottomInset: Double(bottomInset),
+                contentHeight: Double(contentHeight),
+                clipHeight: Double(clip.bounds.height)
+            ))
+            // `NextFrame.run` on macOS dispatches on the next main turn, so tick 0 can arrive
+            // before AppKit commits the new runway height to `documentView.frame.height`. If the
+            // target still clamps short of `glideToOffset - topInset`, wait a few display ticks
+            // for AppKit's layout pass before concluding the chat is genuinely short.
+            let unclamped = max(-topInset, glideToOffset - topInset)
+            if desiredOffset < unclamped - 1, glideWaitTicks < 8 {
+                glideWaitTicks += 1
+                return
+            }
+            guard abs(desiredOffset - currentOffset) > 0.5 else {
+                applyOffset(desiredOffset, in: view)
+                let done = glideCompletion
+                stopGlide()
+                done?()
+                return
+            }
+            glideFromOffset = currentOffset
+            glideToOffset = desiredOffset
+            glideStart = now
+            return
+        }
+        let elapsed = max(0, now - start)
+        let t = min(1, elapsed / glideDuration)
+        let eased = SendGlideMath.timingCurve(t)
+        let offset = glideFromOffset + (glideToOffset - glideFromOffset) * CGFloat(eased)
+        applyOffset(offset, in: view)
+        if t >= 1 {
+            let done = glideCompletion
+            stopGlide()
+            done?()
+        }
+    }
+
+    private func applyOffset(_ offset: CGFloat, in view: NSScrollView) {
+        let clip = view.contentView
+        let contentHeight = view.documentView?.frame.height ?? 0
+        let isFlipped = view.documentView?.isFlipped ?? true
+        let originY = CGFloat(SendGlideMath.clipOriginY(
+            contentOffset: Double(offset),
+            contentHeight: Double(contentHeight),
+            clipHeight: Double(clip.bounds.height),
+            isFlipped: isFlipped
+        ))
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: originY))
+        view.reflectScrolledClipView(clip)
+    }
+
+    private final class GlideTickProxy: NSObject {
+        let onTick: @MainActor (CADisplayLink) -> Void
+
+        init(_ onTick: @escaping @MainActor (CADisplayLink) -> Void) {
+            self.onTick = onTick
+        }
+
+        @objc func tick(_ link: CADisplayLink) {
+            MainActor.assumeIsolated { onTick(link) }
+        }
+    }
     #endif
 
     /// Moves what's shown down the content by `delta`, as the rows above it grew by that much.

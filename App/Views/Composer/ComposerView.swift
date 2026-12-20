@@ -1363,7 +1363,18 @@ private struct TrailingButton: View {
             }
         } label: {
             // Only the glyph and its tone animate: the button itself never eases from where it
-            // was, which inside a composer that just grew would float it out of place.
+            // was, which inside a composer that just grew would float it out of place. On macOS
+            // the button shares the window's ViewGraph with the transcript, so running a 300ms
+            // symbol/spring animation on send walked every row's DisplayList during the glide.
+            #if os(macOS)
+            Image(systemName: symbol)
+                .composerGlyph(symbolSize, weight: .bold)
+                .foregroundStyle(Theme.inkForeground)
+                .composerButtonFrame()
+                .background(Circle().fill(Theme.ink))
+                .opacity(isEnabled ? 1 : 0.35)
+                .composerHitArea()
+            #else
             Image(systemName: symbol)
                 .composerGlyph(symbolSize, weight: .bold)
                 .contentTransition(.symbolEffect(.replace))
@@ -1373,6 +1384,7 @@ private struct TrailingButton: View {
                 .background(Circle().fill(Theme.ink))
                 .animation(Theme.snappy) { $0.opacity(isEnabled ? 1 : 0.35) }
                 .composerHitArea()
+            #endif
         }
         .buttonStyle(PressableStyle())
         .composerHitAreaOutset()

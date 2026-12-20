@@ -1389,3 +1389,53 @@ public enum TranscriptWindow {
         firstGoingTop >= screenBottom
     }
 }
+
+/// Pure geometry and easing math for the macOS send glide (`docs/chat.md` §4).
+public enum SendGlideMath {
+    /// Evaluates the cubic Bezier timing curve `(0.32, 0, 0.12, 1)` at normalized time `x` in
+    /// `0...1`, matching `TranscriptView`'s 0.42 s send-landing ease.
+    public static func timingCurve(_ x: Double) -> Double {
+        if x <= 0 { return 0 }
+        if x >= 1 { return 1 }
+        let x1 = 0.32
+        let x2 = 0.12
+        let ax = 3 * x1 - 3 * x2 + 1
+        let bx = 3 * x2 - 6 * x1
+        let cx = 3 * x1
+        var u = x
+        for _ in 0..<6 {
+            let xEst = ((ax * u + bx) * u + cx) * u - x
+            if abs(xEst) < 1e-6 { break }
+            let dx = (3 * ax * u + 2 * bx) * u + cx
+            if abs(dx) < 1e-6 { break }
+            u = min(1, max(0, u - xEst / dx))
+        }
+        let inv = 1 - u
+        return (3 * inv * u * u) + (u * u * u)
+    }
+
+    /// Clamps a requested content-space `targetTop` (`anchorTop - landingGap`) into a valid
+    /// scroll view content offset (`geometry.contentOffset.y`), accounting for top/bottom insets.
+    public static func targetContentOffset(
+        targetTop: Double,
+        topInset: Double,
+        bottomInset: Double,
+        contentHeight: Double,
+        clipHeight: Double
+    ) -> Double {
+        let minOffset = -topInset
+        let maxOffset = max(minOffset, contentHeight - clipHeight + bottomInset)
+        return min(maxOffset, max(minOffset, targetTop - topInset))
+    }
+
+    /// Converts a top-down content offset (`geometry.contentOffset.y`) to an `NSClipView` bounds
+    /// origin `y`, handling both flipped and non-flipped document views.
+    public static func clipOriginY(
+        contentOffset: Double,
+        contentHeight: Double,
+        clipHeight: Double,
+        isFlipped: Bool
+    ) -> Double {
+        isFlipped ? contentOffset : (contentHeight - contentOffset - clipHeight)
+    }
+}
