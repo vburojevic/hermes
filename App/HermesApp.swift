@@ -183,7 +183,14 @@ struct HermesApp: App {
         // Also while a call from outside the app waits to start.
         MenuBarExtra(isInserted: Binding(
             get: { TalkCenter.shared.isActive || TalkCenter.shared.pendingCall != nil },
-            set: { if !$0 { TalkCenter.shared.end(); TalkCenter.shared.cancelPending() } }
+            set: { newValue in
+                // macOS 26 calls set(false) on its own right after a call starts (isActive just
+                // flipped true), which ended the call 16 ms in. A genuine icon removal can't happen
+                // while get() says the call is active, so only honor set(false) with no active call.
+                if !newValue, !TalkCenter.shared.isActive {
+                    TalkCenter.shared.end(); TalkCenter.shared.cancelPending()
+                }
+            }
         )) {
             TalkMenuBar()
                 .environment(model)
