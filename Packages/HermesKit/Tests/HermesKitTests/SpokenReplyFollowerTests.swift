@@ -35,6 +35,55 @@ struct SpokenReplyFollowerTests {
         #expect(reply.adopted)
     }
 
+    @Test func anEmptyLiveCompletionStillReadsTheSavedReply() {
+        var follower = SpokenReplyFollower(knownTurns: ["previous"])
+        let previous = turn("previous", "An earlier answer.")
+        _ = follower.follow(look(live: turn("live-1", "", .streaming), working: true, sent: 1, before: previous.id))
+
+        let empty = follower.follow(look(live: turn("live-1", ""), sent: 1, before: previous.id))
+        #expect(empty.sentences.isEmpty)
+        #expect(!empty.finished)
+        #expect(!follower.isAwaiting)
+        #expect(follower.follow(look(latest: previous, sent: 1, before: previous.id)).sentences.isEmpty)
+
+        // The gateway can show the recovered answer as another live row before saving it.
+        let replacement = follower.follow(look(live: turn("live-recovered", "Here is the saved reply."), sent: 1, before: previous.id))
+        #expect(replacement.sentences.isEmpty)
+        #expect(!replacement.finished)
+
+        let saved = look(latest: turn("saved-1", "Here is the saved reply."), sent: 1, before: previous.id)
+        let recovered = follower.follow(saved)
+        #expect(recovered.sentences.map(\.text) == ["Here is the saved reply."])
+        #expect(recovered.finished)
+        #expect(follower.follow(saved).sentences.isEmpty)
+    }
+
+    @Test func anEmptyLiveCompletionKeepsTheSentencesAlreadyQueued() {
+        var follower = SpokenReplyFollower()
+        let streaming = follower.follow(look(live: turn("live-1", "Already read. The", .streaming), working: true, sent: 1))
+        #expect(streaming.sentences.map(\.text) == ["Already read."])
+        _ = follower.follow(look(live: turn("live-1", ""), sent: 1))
+        let recovered = follower.follow(look(latest: turn("saved-1", "Already read. The rest."), sent: 1))
+        #expect(recovered.sentences.map(\.text) == ["The rest."])
+    }
+
+    @Test func anUnrecoveredEmptyReplyDoesNotHoldUpTheNextTurn() {
+        var follower = SpokenReplyFollower()
+        _ = follower.follow(look(live: turn("live-1", ""), sent: 1))
+        let next = follower.follow(look(latest: turn("saved-2", "A new reply."), sent: 2, before: "live-1"))
+        #expect(next.adopted)
+        #expect(next.sentences.map(\.text) == ["A new reply."])
+        #expect(next.finished)
+    }
+
+    @Test func anEmptyStoppedTurnStillFinishes() {
+        var follower = SpokenReplyFollower()
+        let stopped = follower.follow(look(live: turn("live-1", "", .stopped), sent: 1))
+        #expect(stopped.finished)
+        #expect(stopped.sentences.isEmpty)
+        #expect(!follower.isAwaiting)
+    }
+
     @Test func consecutiveRepliesAreEachReadOnce() {
         var follower = SpokenReplyFollower(knownTurns: ["a0"])
         var said: [String] = []
