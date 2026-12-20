@@ -670,10 +670,41 @@ def test_cron_delivery_and_dead_tokens(hermes):
     assert "dev-cron" not in push.store.devices()
 
 
+def _without_ciphertext(value):
+    """The request with each sealed envelope's ciphertext set aside. Base64 of random bytes holds any
+    short word now and then (a box once read "...WTcurlS/..."), so the cleartext check reads around it,
+    once the envelope is known to be strict base64 and so can't carry text of its own."""
+    if isinstance(value, dict):
+        if "epk" in value and "box" in value:
+            for field in ("epk", "box"):
+                base64.b64decode(value[field], validate=True)
+            return {**value, "epk": "<sealed>", "box": "<sealed>"}
+        return {key: _without_ciphertext(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_without_ciphertext(item) for item in value]
+    return value
+
+
+def test_without_ciphertext_strips_sealed_base64_and_keeps_cleartext():
+    """Random base64 bytes in a sealed box can spell a short forbidden word, while cleartext fields
+    and malformed non-base64 boxes must still fail the relay content check."""
+    sealed = {"payload": {"aps": {"alert": {"title": "OK"}}, "hermes": {"v": 1, "epk": "AAAA", "box": "WTcurlS/"}}}
+    cleaned = json.dumps(_without_ciphertext(sealed))
+    assert "curl" not in cleaned
+    assert "<sealed>" in cleaned
+
+    leaked = {"payload": {"aps": {"alert": {"title": "curl"}}, "hermes": {"v": 1, "epk": "AAAA", "box": "AAAA"}}}
+    assert "curl" in json.dumps(_without_ciphertext(leaked))
+
+    malformed = {"payload": {"hermes": {"v": 1, "epk": "AAAA", "box": "not base64: curl!"}}}
+    with pytest.raises(Exception):
+        _without_ciphertext(malformed)
+
+
 def test_relay_never_sees_content():
     """Every request the relay received: no command, prompt, reply or secret in the clear."""
-    blob = "\n".join(FakeRelay.raw)
     assert FakeRelay.raw, "no pushes were sent"
+    blob = "\n".join(json.dumps(_without_ciphertext(json.loads(body))) for body in FakeRelay.raw)
     for needle in (SECRET, "curl", "rm -rf", "apt-get", "Which branch", "Freed 12 GB", "Nightly backup", "disk full",
                    "Test Mac", "Vegetarian", "Rotate the staging keys", "Launch board", "Which region first",
                    "Checked both servers"):
