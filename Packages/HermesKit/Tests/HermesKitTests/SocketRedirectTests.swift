@@ -245,7 +245,7 @@ final class LoopbackServer: @unchecked Sendable {
         switch answer {
         case .redirect(let status, let location):
             let response = "HTTP/1.1 \(status) Redirect\r\nLocation: \(location)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            sendAndClose(Data(response.utf8), on: connection)
         case .webSocket(let frame):
             reply(.webSocketFrames([frame]), to: lines, on: connection)
         case .webSocketFrames(let frames):
@@ -258,15 +258,37 @@ final class LoopbackServer: @unchecked Sendable {
         case .picture(let data):
             var response = Data("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: \(data.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8)
             response.append(data)
-            connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+            sendAndClose(response, on: connection)
         case .page(let status, let type, let body):
             var response = Data("HTTP/1.1 \(status) Answer\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
             response.append(body)
-            connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+            sendAndClose(response, on: connection)
         case .close:
             connection.cancel()
         case .later(let delay, let answer):
             queue.asyncAfter(deadline: .now() + delay) { [self] in reply(answer, to: lines, on: connection) }
+        }
+    }
+
+    /// Writes a full HTTP response with a clean TCP FIN (`.finalMessage`) and waits for the peer
+    /// to close before cancelling, preventing a racing TCP RST while the client reads the answer.
+    private func sendAndClose(_ response: Data, on connection: NWConnection) {
+        connection.send(content: response, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] error in
+            guard error == nil, let self else {
+                connection.cancel()
+                return
+            }
+            self.drainToClose(connection)
+        })
+    }
+
+    private func drainToClose(_ connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] _, _, isComplete, error in
+            guard !isComplete, error == nil, let self else {
+                connection.cancel()
+                return
+            }
+            self.drainToClose(connection)
         }
     }
 

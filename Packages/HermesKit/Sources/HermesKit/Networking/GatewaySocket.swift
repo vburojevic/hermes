@@ -252,6 +252,9 @@ public actor GatewaySocket {
     private let isBackgrounded: @Sendable () -> Bool
     /// Closed for good: a socket is opened once (its own session is gone with it).
     private var isFinished = false
+    /// First terminal error passed to `shutdown(error:)`, kept so `waitForReady()` throws it
+    /// immediately if `receiveLoop()` fails before the connect task group installs `readyContinuation`.
+    private var finishError: (any Error)?
     private var task: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
@@ -309,7 +312,7 @@ public actor GatewaySocket {
     /// (without `client.capabilities` approvals are never delivered).
     public func connect() async throws {
         guard task == nil else { return }
-        guard !isFinished else { throw Failure.disconnected(hostWord) }
+        guard !isFinished else { throw finishError ?? Failure.disconnected(hostWord) }
         var upgrade = URLRequest(url: url)
         upgrade.timeoutInterval = 15
         GatewayAccessRegistry.shared.prepare(&upgrade)
@@ -331,6 +334,7 @@ public actor GatewaySocket {
                 defer { group.cancelAll() }
                 try await group.next()
             }
+            if isFinished { throw finishError ?? Failure.disconnected(hostWord) }
             isOpen = true
             _ = try await request("client.capabilities", ["server_requests": .bool(true)])
         } catch {
@@ -340,12 +344,18 @@ public actor GatewaySocket {
         }
     }
 
-    private func waitForReady() async throws {
-        // `gateway.ready` may already have arrived before anyone waited for it.
-        guard !isReady else { return }
+    func waitForReady() async throws {
+        // `gateway.ready`, an upgrade refusal, or a close may already have landed before this
+        // task entered the actor.
+        if isFinished { throw finishError ?? Failure.disconnected(hostWord) }
+        if isReady { return }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                if Task.isCancelled {
+                if isFinished {
+                    continuation.resume(throwing: finishError ?? Failure.disconnected(hostWord))
+                } else if isReady {
+                    continuation.resume()
+                } else if Task.isCancelled {
                     continuation.resume(throwing: CancellationError())
                 } else {
                     readyContinuation = continuation
@@ -739,10 +749,14 @@ public actor GatewaySocket {
         Date().timeIntervalSince(lastInbound) > limit
     }
 
-    private func shutdown(error: (any Error)?) {
+    func shutdown(error: (any Error)?) {
+        let failure = error ?? Failure.disconnected(hostWord)
         if !isFinished {
             isFinished = true
+            finishError = failure
             if ownsSession { session.finishTasksAndInvalidate() }
+        } else if finishError == nil {
+            finishError = failure
         }
         guard task != nil || readyContinuation != nil else { return }
         isOpen = false
@@ -752,7 +766,6 @@ public actor GatewaySocket {
         task = nil
         receiveTask?.cancel()
         receiveTask = nil
-        let failure = error ?? Failure.disconnected(hostWord)
         readyContinuation?.resume(throwing: failure)
         readyContinuation = nil
         for continuation in pending.values {
