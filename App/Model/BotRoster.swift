@@ -1097,7 +1097,8 @@ final class BotRoster {
         }
         // Hermes answered, but its gateway isn't running (4513, `docs/errors.md` §7.5). One on its
         // way up retries as usual under its own card; a stopped one gets no reconnect loop, only
-        // a look at `/api/status` every 15 s, and connects once the relay is back.
+        // a look at `/api/status` every 15 s, and connects once the relay is back or a gateway
+        // that stalled runs again (which the relay's verdict never says by itself).
         if let kind = (error as? GatewaySocket.Failure)?.closeKind, case .gatewayUnavailable(let reason) = kind {
             state = .failed(Problem.gatewayUnavailable(reason: reason, in: problemContext))
             if kind.gatewayStarting {
@@ -1254,7 +1255,8 @@ final class BotRoster {
     }
 
     /// Waits for a stopped gateway to come back: `/api/status` every 15 s, a connect once its
-    /// `session_relay` isn't down any more. Check Again (`reconnectNow`) tries at once.
+    /// `session_relay` isn't down any more, or once a gateway that stalled runs again
+    /// (`BackendStatus.relayTakesSockets`). Check Again (`reconnectNow`) tries at once.
     private func watchForGateway() {
         guard !isTornDown, !isAwayOnPhone, stop == nil else { return }
         reconnectTask?.cancel()
@@ -1263,8 +1265,7 @@ final class BotRoster {
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.gatewayWatchInterval)
                 guard !Task.isCancelled else { return }
-                guard let status = try? await client.status() else { continue }
-                if case .down? = status.sessionRelay { continue }
+                guard let status = try? await client.status(), status.relayTakesSockets else { continue }
                 guard !Task.isCancelled, let self else { return }
                 self.reconnectTask = nil
                 self.connectIfNeeded(quietly: true)

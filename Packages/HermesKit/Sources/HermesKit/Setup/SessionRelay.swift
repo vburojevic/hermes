@@ -69,6 +69,19 @@ public enum GatewayUnavailable {
         return (String(reason[..<colon]), String(reason[reason.index(after: colon)...]))
     }
 
+    /// Hermes gave up waiting on a gateway that may still run: its start deadline passed, the dial
+    /// failed or timed out, or its control channel didn't answer. Once it runs again it takes the
+    /// next socket; any other reason refuses that one too.
+    static func isStall(_ reason: String?) -> Bool {
+        let (state, code) = parts(reason)
+        switch code {
+        case "deadline": return state == "gateway_starting"
+        case "control_timeout": return state == "gateway_inaccessible"
+        case "dial_failed", "dial_timeout": return state == nil
+        default: return false
+        }
+    }
+
     enum Kind: Equatable {
         case stopped, updating, tooSlow, otherVersion, profileMissing, refused, notRunning
     }
