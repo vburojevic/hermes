@@ -485,6 +485,52 @@ struct BackendRefreshRetryTests {
         #expect(Self.paths(server).count == 4, "No further requests once refused")
     }
 
+    /// If `receiveLoop()` hits an early pre-accept upgrade rejection and calls `shutdown(error:)`
+    /// before `connect()`'s task group enters `waitForReady()`, `waitForReady()` must rethrow the
+    /// recorded failure immediately instead of hanging until `readyTimeout`.
+    @Test func earlySocketShutdownBeforeWaitForReadyThrowsRecordedErrorImmediately() async throws {
+        let socket = GatewaySocket(url: URL(string: "ws://127.0.0.1:1/api/ws")!)
+        await socket.shutdown(error: URLError(.badServerResponse))
+
+        let thrown = await #expect(throws: URLError.self) {
+            try await socket.waitForReady()
+        }
+        #expect(thrown?.code == .badServerResponse)
+    }
+
+    /// Concurrent pre-accept WS 403 refusals under cooperative-pool contention must all fail fast
+    /// with `Failure.signInRequired` and latch refusal without timing out on the first `/api/ws`.
+    @Test func concurrentPreAcceptWS403RefusalsFailFastAndLatch() async throws {
+        let server = try await Self.backend(
+            Backend(pageToken: nil, acceptedToken: nil, rejectWSPreAccept: true)
+        )
+        defer { server.stop() }
+
+        let refusedCount = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<12 {
+                group.addTask {
+                    let client = BackendClient(
+                        baseURL: server.baseURL,
+                        credential: .sessionToken("stale"),
+                        rereadsSessionToken: true,
+                        localTokenProvider: { _ in "also-rejected" }
+                    )
+                    let ok: Bool
+                    do {
+                        _ = try await client.connectGatewaySocket()
+                        ok = false
+                    } catch {
+                        let isRefused = await client.isRefused
+                        ok = error as? BackendClient.Failure == .signInRequired && isRefused
+                    }
+                    return ok
+                }
+            }
+            return await group.reduce(0) { $0 + ($1 ? 1 : 0) }
+        }
+        #expect(refusedCount == 12)
+    }
+
     /// Token and password links encountering pre-accept WS 403 probe REST, observe 401, latch
     /// refusal, and throw `Failure.signInRequired` instead of looping `URLError.badServerResponse`.
     @Test(arguments: [
@@ -715,7 +761,7 @@ struct BackendRefreshRetryTests {
         }
 
         await client.refuse()
-        await callTask.value
+        _ = await callTask.value
 
         // Wait past the delayed start page response to confirm nothing retries or writes late.
         try await Task.sleep(for: .milliseconds(450))
@@ -771,7 +817,7 @@ struct BackendRefreshRetryTests {
         }
 
         await client.refuse()
-        await discoverTask.value
+        _ = await discoverTask.value
 
         #expect(localReads.withLock { $0 } == 0)
         #expect(writes.withLock { $0 }.isEmpty)
