@@ -311,8 +311,14 @@ final class BotWorkspace: Identifiable {
     }
 
     /// What the window opens on: restored from when it last closed, before the gateway answers.
-    /// An iPhone that was back on the list keeps the item selected under it, unpushed.
-    func openAtLaunch(_ item: SidebarItem, pushed: Bool = true) {
+    /// An iPhone that was back on the list keeps the item selected under it, unpushed. False when
+    /// it doesn't open: a Bot's chat whose Bot is known to be gone leaves the window on the list
+    /// (`docs/connecting-and-voice.md` §8), with nothing selected, pushed or marked read.
+    @discardableResult
+    func openAtLaunch(_ item: SidebarItem, pushed: Bool = true) -> Bool {
+        let verdict = restoredVerdict(for: item)
+        restoredBotItem = verdict == .wait ? item : nil
+        guard verdict != .fallBack else { return false }
         detailPass.open(item)
         if pushed {
             selection = item
@@ -320,6 +326,41 @@ final class BotWorkspace: Identifiable {
         } else {
             reselect(item)
         }
+        return true
+    }
+
+    /// A Bot's chat the window opened on, until the gateway's Bot list says whether that Bot is
+    /// still there (`docs/connecting-and-voice.md` §8).
+    @ObservationIgnored private var restoredBotItem: SidebarItem?
+
+    /// The window opened on a Bot's chat: once the gateway lists its Bots, a Bot that's gone
+    /// leaves the window on the list rather than on a chat under its profile name. Until then,
+    /// the device's copy of the list can still name a Bot deleted since, so nothing moves.
+    func checkRestoredBot() {
+        guard let item = restoredBotItem else { return }
+        // Switching lists while the roster loads keeps the chat for when the person comes back.
+        let keptBy = selectionByMode.filter { $0.value == item }.map(\.key)
+        // The person moved on: what they picked isn't the restored chat.
+        guard selection == item || !keptBy.isEmpty else {
+            restoredBotItem = nil
+            return
+        }
+        switch restoredVerdict(for: item) {
+        case .wait:
+            return
+        case .keep:
+            restoredBotItem = nil
+        case .fallBack:
+            restoredBotItem = nil
+            for mode in keptBy { selectionByMode[mode] = nil }
+            if selection == item { closeSelection() }
+        }
+    }
+
+    private func restoredVerdict(for item: SidebarItem) -> RestoredSelection.Verdict {
+        let name = RestoredSelection.botName(of: item)
+        let listed = roster?.profiles.contains { $0.name == name } == true
+        return RestoredSelection.verdict(for: item, botMode: roster != nil, listed: listed, isLive: roster?.hasLiveList == true)
     }
 
     /// When a notice or chat link last chose what this gateway shows (`docs/notifications.md` §3).

@@ -343,7 +343,12 @@ The sheet also explains how to turn the API server on: a snippet for `~/.hermes/
 (`SceneStorage("window.gateway")`; one since removed falls back to the last-used gateway). A Mac
 window's saved state arrives just after the window appears on the last-used gateway; it then goes
 back to its own, unless it was switched in the meantime, and reopens the chat it showed there. A
-window's saved chat names its gateway, so it never opens on another one.
+window's saved chat names its gateway, so it never opens on another one. A window that reopens a
+Bot's chat keeps it until the gateway lists its Bots; if that Bot is no longer there, or the gateway
+has no Bot Mode, nothing stays selected and the window shows the list (the Bots grid on iPad and
+Mac), never a chat under the Bot's profile name, and it won't reopen that chat next time. The
+device's copy of the list doesn't decide, since it can still name a Bot deleted since
+(`RestoredSelection`).
 Switching in one window leaves the others alone, and a new window opens on the last-used gateway.
 The last-used gateway is the one app-wide places use (Settings, Talk, the menu bar extra, a
 notification): it follows the latest switch and the window that last became active. A
