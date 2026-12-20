@@ -1783,9 +1783,10 @@ picks up push-starts its Live Activity, and "helpers" counts helpers on the chat
 relay to reach the simulator). `--push-version 1.4.11` plays a plugin too old for either: Settings →
 Notifications reads "Push on. Board work needs a plugin update." with Update…, since the app pins
 1.5.0. A simulator can't take Live Activity pushes, so `-HERMES_ACTIVITY_DEMO
-helpers1|helpers3|helpersNeedsYou|board|boardNeedsYou|boardDone` starts one in that state 2 s after
-launch, with no push, for the Lock Screen and the Island ([notifications.md](notifications.md)
-§4.1, §4.3).
+helpers1|helpers3|helpersAtTen|helpersNeedsYou|board|boardNeedsYou|boardDone` starts one in that
+state 2 s after launch, with no push, for the Lock Screen and the Island
+([notifications.md](notifications.md) §4.1, §4.3). `helpersAtTen` starts at 9:50, so the compact
+Island's helper count comes off at 10:00 without an update.
 
 ### The app's plugins
 

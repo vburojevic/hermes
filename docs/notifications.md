@@ -731,7 +731,12 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
   the orange Waiting cue ("Ada · 2 helpers running"), so the step row holds only what the person
   answers.
 - The Island's compact view shows the count beside the timer only while the timer reads under
-  10:00, and never during Needs you; the minimal view shows only the face or the wing.
+  10:00, and never during Needs you; the minimal view shows only the face or the wing. ActivityKit
+  draws the view again only for an update or when the content goes stale, so an update that shows
+  the count sets its stale date to the 10:00 mark when that comes before the usual 15 minutes
+  (`TurnActivityState.staleDate(now:otherwise:)`), and a stale activity never shows the count. The
+  app's own updates do this; a push plugin that still sends the 15-minute stale date keeps the
+  count past 10:00 until its next update or that stale date.
 - A turn that ends while helpers still run keeps its activity working, without a step, until the
   last helper stops; then it ends with the turn's result. Delegation runs in the background
   ([helpers.md](helpers.md) §1.1), so without this the activity would end before the work did.

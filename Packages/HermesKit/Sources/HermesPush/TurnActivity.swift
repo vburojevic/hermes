@@ -87,6 +87,27 @@ public struct TurnActivityState: Codable, Sendable, Hashable {
 
     public var isBoard: Bool { kind == .board }
 
+    /// How long the compact Island keeps the helper count beside the timer: past 10:00 the timer
+    /// needs the room (`docs/notifications.md` §4.1).
+    public static let compactHelpersLimit: TimeInterval = 600
+
+    /// Whether the compact Island shows the helper count. A stale activity never does: ActivityKit
+    /// draws the view again only for an update or at the stale date, and the stale date is set to
+    /// the 10:00 mark while the count shows (`staleDate(now:otherwise:)`).
+    public func showsCompactHelpers(at now: Date, isStale: Bool) -> Bool {
+        guard phase == .working, helperCount != nil, let startedAt, !isStale else { return false }
+        return now.timeIntervalSince(startedAt) < Self.compactHelpersLimit
+    }
+
+    /// The stale date for content carrying this state: `fallback`, or the 10:00 mark when that comes
+    /// first and the compact Island shows the helper count until then, so the Island drops the count
+    /// on time even when no update arrives.
+    public func staleDate(now: Date, otherwise fallback: Date?) -> Date? {
+        guard showsCompactHelpers(at: now, isStale: false), let startedAt else { return fallback }
+        let limit = startedAt.addingTimeInterval(Self.compactHelpersLimit)
+        return fallback.map { min($0, limit) } ?? limit
+    }
+
     enum CodingKeys: String, CodingKey {
         case phase, step, title, progress, command, question, result, ok, gateway
         case answer, helpers, kind, bot
