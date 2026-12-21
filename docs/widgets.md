@@ -166,6 +166,52 @@ One `WidgetStore` per gateway (`BotWorkspace.widgets`):
   holds what the person typed into forms before sending, so it's sealed like private payloads
   (`views.sealed`); the plain `views.json` of older builds is read once and removed.
 
+### 4.1 Pins in a chat
+
+A passive widget can be pinned to the chat it came from (`pinActionCard`), so it stays one tap
+away while the chat moves on. A pin is a reference, never a copy: the card it shows is read from
+`results` as it is now, through the same signature and expiry checks, and no tool runs again.
+
+- **What can be pinned:** charts, agendas, results and the other passive types
+  (`PinnedWidgetRef.canPin`). Approvals, choices, forms, a comparison that asks you to choose,
+  live controls, anything with a signed or destructive action, and a stack holding any of those
+  (or a child the app can't read) can't, so a pin never hosts a second live approval. Only a
+  card that stands where a reply's directive is offers Pin: a stack's own widgets and an inline
+  ` ```widget ` block have no directive of their own to lead back to.
+- **Pin:** a capsule at the top right of the card, and Pin to This Chat in its menu. The first
+  save shows `pinFirstSaveReceipt` below the card, so nothing above it moves: "Pinned to this chat
+  · rev 1", "Linked to Turn 4 · Updates when revised" and Unpin. Unpin is also in the card's menu.
+- **What's kept:** `WidgetStore.pins`, one list per gateway in UserDefaults
+  (`widgets.pins.<gateway>`, the newest 200): the chat, the turn, the widget id, the revision it
+  was pinned at and the newest one seen, when it was checked, its title (empty for a private
+  widget), whether it's private and when it expires. Never a payload or anything typed into it.
+  Removing the gateway removes the list; deleting a chat removes its pins.
+- **Revisions:** a newer `rev` of a pinned widget updates the pin's newest revision, so the pin
+  says Updated (rev 2) while keeping the revision it was saved at.
+- **Where pins show:** on iPhone, with two or more pins, `pinStrip` floats in glass above the
+  composer: "Pinned in this chat · 2", a chip per pin with its Live or Updated state, and Open
+  Pins. At accessibility text sizes it folds into one full-width "Open Pins · 2" button, so it
+  never covers the chat. Everywhere, the chat's Inspector has a Pins tab
+  ([inspector.md](inspector.md) §2.11).
+- **States** (`PinnedWidgetState`, `pinUnavailableStates`): Live, Updated, Offline (Retry),
+  Private (Open, the card stays in its chat), Missing (the turn or widget is gone: Unpin),
+  Expired (Unpin) and Access removed (the gateway refused to read it back: Unpin). Only Live and
+  Updated draw the card; the others never show the last payload as current.
+  - Retry reconnects the gateway if it dropped, then reads the chat's rows again, even when the
+    device holds the widget, so a newer revision or a refusal shows.
+  - A widget is Missing only when the chat's rows were read and it isn't in them, or every page
+    of the chat is loaded and its reply isn't there. A read that failed in transit leaves the pin
+    Offline, and a long chat that still has earlier pages leaves it unverified rather than gone.
+- **Jump to Source:** scrolls the chat to the exact turn (centred, or its top just under the bar
+  when it's taller than the chat, so the header shows) and outlines it in ink (1.5 pt, a halo
+  that settles over 0.6 s), with "Returned from Pins · Turn 4 (rev 2)" above it and "Saved ·
+  Updated (rev 2)" in its header (`pinSourceJumpHighlight`). VoiceOver moves to it. The outline
+  stays until you scroll the chat yourself, jump again or press Esc on the Mac, wherever focus is. With Reduce Motion
+  the chat moves there at once and the outline doesn't animate. A reply on an earlier page of a
+  long chat loads those pages first, then the chat jumps; a newer jump meanwhile wins.
+- Group chats have no pins, and a chat's pins are never workspace pins of the Inspector
+  ([inspector.md](inspector.md) §1).
+
 ## 5. Answering a widget
 
 A tap builds a `WidgetAnswer` (contract §6.2). The payload can't choose its words:

@@ -1207,9 +1207,17 @@ missing" when the Bot's reply names a stored widget or one never stored), "widge
 invalid", "widget suggestions" and "widget wide" (everything long in one reply: a long inline code
 path and name, a wide code block, a details card with long labels, values and a long state tag, a
 snippet and an output with lines of over 200 characters; nothing in it may widen the reply,
-[chat.md](chat.md) §3) and "widget wide table" (a table with long headings, text and mono values
-and a long state tag). "Weather today?" (any message with "weather" or "forecast") is what an agent
-told about widgets does: it looks the forecast up, reads the weather examples and answers one
+[chat.md](chat.md) §3), "widget wide table" (a table with long headings, text and mono values
+and a long state tag) and "widget revise" (the chat's newest chart one revision on, with today's
+date and no new card, so a pin of it says Updated, [widgets.md](widgets.md) §4.1). For pins,
+`-HERMES_PINS all,missing,offline,expired,access,open` works on the open chat for 90 s after
+launch: `all` pins every widget it shows that can be pinned, as each arrives; each state name adds
+a made-up pin held in that state once the chat has a reply (`missing` is really looked up and not
+found); `open` opens Pins once two are in. `-HERMES_PINS_JUMP <s>`, that long after launch, jumps
+from the first updated pin (or else the first that can) to the reply it came from.
+
+"Weather today?" (any message with "weather" or "forecast") is what an agent told about widgets
+does: it looks the forecast up, reads the weather examples and answers one
 sentence and the weather card. Over the socket, a chat the app didn't mark gets each widget's plain
 text instead, as on a real gateway. In a Bot group chat the app marked, the same words make Ops
 answer with an inline block. `POST /api/mock/widget-answer {id?, action, device?, hold?}` answers

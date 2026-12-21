@@ -191,8 +191,11 @@ struct InspectorTabStrip: View {
                 Divider()
             }
             if let tab = inspector.selected {
-                Button(inspector.isPinned(tab.id) ? "Unpin Tab" : "Pin Tab", systemImage: inspector.isPinned(tab.id) ? "pin.slash" : "pin") {
-                    inspector.togglePin(tab.id)
+                // A chat's Pins tab belongs to that chat; it never pins across chats (§2.10).
+                if tab.kind.pinsAcrossChats {
+                    Button(inspector.isPinned(tab.id) ? "Unpin Tab" : "Pin Tab", systemImage: inspector.isPinned(tab.id) ? "pin.slash" : "pin") {
+                        inspector.togglePin(tab.id)
+                    }
                 }
                 #if os(macOS)
                 Button("Open in New Window", systemImage: "macwindow.badge.plus") { openInWindow(tab) }
@@ -294,9 +297,13 @@ struct InspectorTabChip: View {
             #if os(macOS)
             resultItems
             Divider()
-            Button(isPinned ? "Unpin Tab" : "Pin Tab", systemImage: isPinned ? "pin.slash" : "pin") { inspector.togglePin(tab.id) }
+            if tab.kind.pinsAcrossChats {
+                Button(isPinned ? "Unpin Tab" : "Pin Tab", systemImage: isPinned ? "pin.slash" : "pin") { inspector.togglePin(tab.id) }
+            }
             #else
-            Button(isPinned ? "Unpin Tab" : "Pin Tab", systemImage: isPinned ? "pin.slash" : "pin") { inspector.togglePin(tab.id) }
+            if tab.kind.pinsAcrossChats {
+                Button(isPinned ? "Unpin Tab" : "Pin Tab", systemImage: isPinned ? "pin.slash" : "pin") { inspector.togglePin(tab.id) }
+            }
             Button("Close Tab", systemImage: "xmark") { inspector.close(tab.id) }
             #endif
         }
@@ -306,7 +313,11 @@ struct InspectorTabChip: View {
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { inspector.select(tab.id) }
         .accessibilityAction(named: Text("Close")) { inspector.close(tab.id) }
-        .accessibilityAction(named: Text(isPinned ? "Unpin" : "Pin")) { inspector.togglePin(tab.id) }
+        .accessibilityActions {
+            if tab.kind.pinsAcrossChats {
+                Button(isPinned ? "Unpin" : "Pin") { inspector.togglePin(tab.id) }
+            }
+        }
     }
 
     #if os(macOS)
@@ -339,6 +350,7 @@ struct InspectorTabChip: View {
 
     private var title: String {
         if tab.kind == .changes, let count = inspector.changesCount(tab) { return "\(tab.title) · \(count)" }
+        if tab.kind == .pins { return "\(tab.title) · \(inspector.chatPins.count)" }
         if tab.kind == .terminal, inspector.terminalRunningCount > 0 { return "\(tab.title) · \(inspector.terminalRunningCount)" }
         return tab.title
     }
@@ -509,6 +521,8 @@ struct InspectorTabContent: View {
             PlanTabView(inspector: inspector)
         case .sources:
             SourcesTabView(inspector: inspector)
+        case .pins:
+            PinsTabView(inspector: inspector, conversation: conversation)
         }
     }
 }

@@ -1851,6 +1851,8 @@ final class BotWorkspace: Identifiable {
         allSessions.removeAll { $0.stableID == session.stableID }
         // Its widgets' sort, filter and step go with the chat (`docs/widgets.md` §4).
         if let shown = conversations[session.stableID]?.widgetFacts.shown { widgets.forgetViews(shown) }
+        // So do its pins (`docs/widgets.md` §4.1).
+        widgets.purgePins(profileID: conversations[session.stableID]?.gatewayProfileForCheckpoints ?? bot.profileName, chatID: session.id)
         conversations[session.stableID]?.cancelAll()
         conversations[session.stableID] = nil
         TranscriptCache.remove("\(bot.id.uuidString)-\(session.stableID)")

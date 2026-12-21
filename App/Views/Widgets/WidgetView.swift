@@ -14,7 +14,7 @@ struct WidgetSlot: View {
         if let host {
             switch host.store.result(directive.id) {
             case .ready(let payload)?:
-                WidgetCard(payload: payload)
+                WidgetCard(payload: payload, pinnable: true)
             case .fallback(let fallback)?:
                 WidgetFallbackView(fallback: fallback)
             case nil:
@@ -63,6 +63,9 @@ struct InlineWidgetSlot: View {
 /// and actions, with the widget menu.
 struct WidgetCard: View {
     let payload: WidgetPayload
+    /// The card stands where a reply's directive is, so a pin can lead back to it. A stack's
+    /// widgets and inline blocks have no directive of their own and offer no pin (`docs/widgets.md` §4.1).
+    var pinnable = false
 
     @Environment(\.widgetHost) private var host
     @Environment(\.widgetDensity) private var density
@@ -117,11 +120,16 @@ struct WidgetCard: View {
     }
 
     private func card(interaction: WidgetInteraction) -> some View {
-        Group {
+        VStack(alignment: .leading, spacing: 8) {
             if case .stack(let stack) = payload.content {
                 stackContainer(stack, interaction: interaction)
             } else {
                 surfaceCard(interaction: interaction)
+            }
+            // `pinFirstSaveReceipt`: below the card, so nothing above it moves (`docs/widgets.md` §4.1).
+            if pinnable, let host, let ref = host.pin(for: payload.id) {
+                PinReceipt(ref: ref, label: host.current(ref).label) { host.unpin(ref) }
+                    .frame(maxWidth: payload.isWide ? WidgetDensity.wideMaxWidth : WidgetDensity.maxWidth, alignment: .leading)
             }
         }
         // Both kinds of card: a stack's widgets open their links through it too.
@@ -147,30 +155,36 @@ struct WidgetCard: View {
     private func stackContainer(_ stack: StackWidget, interaction: WidgetInteraction) -> some View {
         let context = makeContext(interaction)
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
-                if let bot = payload.envelope.producer?.bot {
-                    WidgetBotFace(handle: bot, size: 26)
-                } else {
-                    WidgetGlyph(name: payload.envelope.icon, fallback: payload.type.defaultSymbol, size: 15)
+            HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .top, spacing: 10) {
+                    if let bot = payload.envelope.producer?.bot {
+                        WidgetBotFace(handle: bot, size: 26)
+                    } else {
+                        WidgetGlyph(name: payload.envelope.icon, fallback: payload.type.defaultSymbol, size: 15)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(payload.title).font(WidgetFont.valueSmall).accessibilityAddTraits(.isHeader)
+                        let subtitle = payload.envelope.subtitle
+                        let schedule = stack.schedule.map(\.label).flatMap { label in subtitle?.contains(label) == true ? nil : label }
+                        let line = [schedule, subtitle, String(localized: "\(stack.children.count) widgets")].compactMap { $0 }
+                        Text(line.joined(separator: " · ")).font(WidgetFont.subtitle).foregroundStyle(Theme.secondaryText)
+                    }
+                    Spacer(minLength: 6)
+                    // A scheduled stack's schedule already says so (`Composition.stack` shows no tag then).
+                    if let tag = stack.tag, stack.schedule == nil { WidgetTagView(tag: WidgetTag(label: tag)) }
+                    if payload.isPrivate {
+                        Image(systemName: "lock.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.tertiaryText)
+                            .accessibilityLabel(String(localized: "Private"))
+                    }
                 }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(payload.title).font(WidgetFont.valueSmall).accessibilityAddTraits(.isHeader)
-                    let subtitle = payload.envelope.subtitle
-                    let schedule = stack.schedule.map(\.label).flatMap { label in subtitle?.contains(label) == true ? nil : label }
-                    let line = [schedule, subtitle, String(localized: "\(stack.children.count) widgets")].compactMap { $0 }
-                    Text(line.joined(separator: " · ")).font(WidgetFont.subtitle).foregroundStyle(Theme.secondaryText)
-                }
-                Spacer(minLength: 6)
-                // A scheduled stack's schedule already says so (`Composition.stack` shows no tag then).
-                if let tag = stack.tag, stack.schedule == nil { WidgetTagView(tag: WidgetTag(label: tag)) }
-                if payload.isPrivate {
-                    Image(systemName: "lock.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.tertiaryText)
-                        .accessibilityLabel(String(localized: "Private"))
+                .accessibilityElement(children: .combine)
+                .modifier(VoiceOverLandingTarget())
+                .environment(\.voiceOverLandingEnds, landingEnds)
+                // Outside the combined header, so Pin stays its own button.
+                if offersPin {
+                    PinCapsule { host?.pin(payload) }
                 }
             }
-            .accessibilityElement(children: .combine)
-            .modifier(VoiceOverLandingTarget())
-            .environment(\.voiceOverLandingEnds, landingEnds)
             StackBody(model: stack, context: context)
             WidgetActionRow(context: context)
         }
@@ -190,8 +204,13 @@ struct WidgetCard: View {
             copy: { copy($0) }
         )
         return VStack(alignment: .leading, spacing: density.gap) {
-            WidgetHeader(payload: payload, now: now, interaction: interaction)
-                .environment(\.voiceOverLandingEnds, landingEnds)
+            HStack(alignment: .top, spacing: 8) {
+                WidgetHeader(payload: payload, now: now, interaction: interaction)
+                    .environment(\.voiceOverLandingEnds, landingEnds)
+                if offersPin {
+                    PinCapsule { host?.pin(payload) }
+                }
+            }
             banners(interaction)
             WidgetBodyView(context: context)
             WidgetStatusLine(context: context)
@@ -362,6 +381,12 @@ struct WidgetCard: View {
 
     private var copyText: String { payload.envelope.fallbackText }
 
+    /// `pinActionCard`: a chart, agenda or result in a stored chat, not pinned yet.
+    private var offersPin: Bool {
+        guard pinnable, let host, preview == nil else { return false }
+        return host.canPin(payload) && host.pin(for: payload.id) == nil
+    }
+
     // MARK: - The widget menu
 
     @ViewBuilder
@@ -371,6 +396,11 @@ struct WidgetCard: View {
             Button("Refresh", systemImage: "arrow.clockwise") { host?.send(.plain(payload, "refresh")) }
         }
         Button("Where This Came From", systemImage: "info.circle") { showsSource = true }
+        if pinnable, let ref = host?.pin(for: payload.id) {
+            Button("Unpin", systemImage: "pin.slash") { host?.unpin(ref) }
+        } else if pinnable, host?.canPin(payload) == true {
+            Button("Pin to This Chat", systemImage: "pin") { host?.pin(payload) }
+        }
         Divider()
         Button("Hide", systemImage: "eye.slash") { host?.store.hide(payload.id) }
     }
@@ -379,6 +409,72 @@ struct WidgetCard: View {
         var parts = [payload.envelope.summary ?? payload.title]
         if let badge = WidgetHeader.badge(for: payload, now: now, interaction: interaction) { parts.append(badge.word) }
         return parts.joined(separator: ", ")
+    }
+}
+
+// MARK: - Pins
+
+/// The card header's Pin button (`pinActionCard`).
+private struct PinCapsule: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Pin", systemImage: "pin")
+                .font(WidgetFont.caption.weight(.semibold))
+                .foregroundStyle(Theme.primaryText)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Theme.controlFill, in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, -11)
+        .accessibilityLabel("Pin to this chat")
+        .accessibilityHint("Keeps this widget in the chat's Pins, linked to this reply.")
+    }
+}
+
+/// `pinFirstSaveReceipt`: what was pinned, where it links and Unpin, on an opaque card.
+private struct PinReceipt: View {
+    let ref: PinnedWidgetRef
+    let label: String
+    let unpin: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        // The largest sizes stack Unpin under the words, full width.
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+        layout {
+            Image(systemName: "pin.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.primaryText)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Pinned to this chat · rev \(ref.savedRevision)")
+                    .font(WidgetFont.caption.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                Text("Linked to \(label) · Updates when revised")
+                    .font(WidgetFont.caption)
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            if !stacked { Spacer(minLength: 8) }
+            Button("Unpin", action: unpin)
+                .buttonStyle(WidgetActionButtonStyle(role: .secondary, fillsWidth: stacked))
+                .accessibilityLabel("Unpin from this chat")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
+                .strokeBorder(Theme.ink, lineWidth: 1.5)
+        }
     }
 }
 

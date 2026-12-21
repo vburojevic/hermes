@@ -116,7 +116,7 @@ follows its behaviour where this doc is silent.
   - **Ink dot:** Hermes opened the tab (`preview.open`) or acted in it and its turn is still
     running, or Hermes is driving it right now.
   - **Pin:** the tab stays across every chat on that gateway. Pin and unpin from the tab's context
-    menu or the strip's … menu.
+    menu or the strip's … menu. The Pins tab (§2.10) belongs to its chat and has no Pin Tab.
   - A tab that changes while unseen (new terminal output, a file a turn changed, Changes after a
     turn) bolds its title until it's shown.
   - A Changes tab reads "Changes · 4" once it has looked.
@@ -148,6 +148,7 @@ follows its behaviour where this doc is silent.
 | **Team** | `teamCard`, + menu | As in [helpers.md](helpers.md): the team, or one helper's transcript |
 | **Plan** | + menu | The latest plan (`todo.updated`), the running turn's first |
 | **Sources** | + menu | The latest turn's search results (no gateway call) |
+| **Pins** | + menu ("2 in this chat"), Open Pins on iPhone's `pinStrip` | The widgets pinned to this chat, read from the gateway's widget store (no extra call; §2.10, [widgets.md](widgets.md) §4.1) |
 
 Paths are the gateway machine's. A file path from a pill that isn't absolute is resolved against
 the chat's working folder: the live session's `cwd`, else its project's folder, else the gateway's
@@ -424,6 +425,34 @@ state, so the commands below act on the window in front only (`ResultWindows`, `
   names moves.
 - In a narrow window the header, the banner and the palette's section titles wrap their trailing
   button or scope under the text instead of clipping it. Mac text doesn't follow Dynamic Type.
+
+### 2.11 Pins
+
+The Pins tab ("Pins · 2") holds the widgets pinned to this chat ([widgets.md](widgets.md) §4.1).
+It is the chat's own: it never becomes a workspace pin, and a widget pinned in one chat never
+shows in another. On iPad landscape and the Mac it docks beside the chat like any tab; on iPhone
+it opens in the sheet at medium height, from Open Pins or a chip on `pinStrip`.
+
+- A line on top says what it is: "Chat-scoped live references · Never copied to workspace pins".
+- **`pinInspectorCard`** for a pin that checks out: its title with a Live or Updated (rev 2)
+  badge, its value as it reads now (the widget's summary and subtitle), "Source: Turn 4 · Saved
+  09:14 (rev 1) · Last checked 14:20 (rev 2)" (or Unchanged), then Jump to Source and Unpin. At
+  the accessibility sizes the badge wraps under the title and the buttons stack full width.
+- **`pinUnavailableStates`** for one that doesn't: Offline ("Can't verify latest revision", the
+  last check time, Retry), Private (Open goes to its card in the chat), Missing, Expired and
+  Access removed (Unpin). Offline and Expired are cautions; the others are neutral. At the
+  accessibility sizes the button goes below the words, full width. A pin whose widget isn't read
+  yet shows a skeleton row while it loads.
+- Cards and rows are opaque (the surface color with a hairline edge, the value box on the canvas
+  color), so the chat never shows through a glass Inspector.
+- **Jump to Source** goes to the exact turn in this chat and outlines it
+  ([widgets.md](widgets.md) §4.1). Beside the chat the Inspector stays open; on iPhone the sheet
+  closes so the reply shows.
+- On the Mac a focused card takes ↩ (Jump to Source) and ⌘⌫ (Unpin). Esc clears the outline
+  wherever focus is, unless an approval or a panel over the chat takes it first; with no outline,
+  Esc goes on to the Inspector. A hint line at the bottom says so: "↩ Jump to Source
+  · ⌥⌘I Inspector · ⌘⌫ Unpin · Esc Clear highlight".
+- With Reduce Motion the list changes in one step.
 
 ## 3. Reaching localhost
 

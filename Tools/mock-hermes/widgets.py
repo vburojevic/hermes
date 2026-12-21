@@ -916,6 +916,20 @@ def script(text, session="", producer=None):
         return steps + [("text", wide_table_reply(create))]
     if re.search(r"\bwidget wide\b", lower):
         return steps + [("text", wide_reply(create))]
+    if re.search(r"\bwidget revise\b", lower):
+        # The chat's newest chart, one revision on: a pin of it says Updated (docs/widgets.md §4.1).
+        with LOCK:
+            charts = [wid for wid, record in WIDGETS.items() if record.get("session") == session and "parent" not in record
+                      and record["revisions"][-1].get("type") == "chart"]
+            latest = copy.deepcopy(WIDGETS[charts[-1]]["revisions"][-1]) if charts else None
+        if latest is None:
+            return [("text", "There's no chart in this chat to update yet.")]
+        raw = {k: v for k, v in latest.items() if k not in ("id", "rev", "producer", "resolution")}
+        raw["as_of"] = rfc3339(now())
+        raw["subtitle"] = "Updated with today's numbers"
+        outcome = op_update(charts[-1], raw)
+        steps.append(("tool", {"op": "update", "id": charts[-1], "payload": raw}, dump(outcome)))
+        return steps + [("text", "I've updated the chart with today's numbers.")]
     named = dict(examples())
     picked = re.findall(r"\b([a-z]+-\d+)\b", lower) if lower.startswith("widget ") else []
     kinds = {name.rpartition("-")[0] for name in named}

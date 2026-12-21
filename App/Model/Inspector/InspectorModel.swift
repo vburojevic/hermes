@@ -15,6 +15,12 @@ struct InspectorTab: Identifiable, Hashable, Codable {
         case browser
         /// What a turn did to files, from the chat itself (`docs/inspector.md` §2.7).
         case turnChanges
+        /// The widgets pinned to this chat (`docs/inspector.md` §2.11). Never a workspace pin.
+        case pins
+
+        /// Whether the tab strip's Pin Tab can keep it in every chat on the gateway. Pins belong
+        /// to their chat (`docs/widgets.md` §4.1), so their tab never does.
+        var pinsAcrossChats: Bool { self != .pins }
 
         var symbol: String {
             switch self {
@@ -30,6 +36,7 @@ struct InspectorTab: Identifiable, Hashable, Codable {
             case .team: "person.2"
             case .plan: "checklist"
             case .sources: "link"
+            case .pins: "pin"
             }
         }
 
@@ -47,6 +54,7 @@ struct InspectorTab: Identifiable, Hashable, Codable {
             case .team: String(localized: "Team")
             case .plan: String(localized: "Plan")
             case .sources: String(localized: "Sources")
+            case .pins: String(localized: "Pins")
             }
         }
     }
@@ -69,6 +77,9 @@ struct InspectorTab: Identifiable, Hashable, Codable {
     /// The one Terminal tab: the chat's processes (`docs/background-processes.md` §6).
     static let terminalKey = "processes"
     static let terminal = InspectorTab(kind: .terminal, key: terminalKey, title: String(localized: "Terminal"))
+
+    /// The one Pins tab: this chat's pinned widgets (`docs/inspector.md` §2.11).
+    static let pinsKey = "chat"
 
     /// Tabs saved before the Terminal listed every process had one tab per process.
     static func current(_ tabs: [InspectorTab]) -> [InspectorTab] {
@@ -356,7 +367,7 @@ final class InspectorModel {
     }
 
     func togglePin(_ id: String) {
-        guard let tab = tab(id) else { return }
+        guard let tab = tab(id), tab.kind.pinsAcrossChats else { return }
         if pins.contains(id) {
             pins.unpin(id)
             if !ownTabs.contains(where: { $0.id == id }) { ownTabs.append(tab) }
@@ -585,6 +596,10 @@ final class InspectorModel {
         if !sources.isEmpty {
             offers.append(Offer(kind: .sources, detail: String(localized: "\(sources.count) from this turn")))
         }
+        let pinned = chatPins.count
+        if pinned > 0 {
+            offers.append(Offer(kind: .pins, detail: pinned == 1 ? String(localized: "1 in this chat") : String(localized: "\(pinned) in this chat")))
+        }
         return offers
     }
 
@@ -626,6 +641,8 @@ final class InspectorModel {
             openTeam(team.id)
         case .sources:
             open(.sources, key: "sources", title: String(localized: "Sources"))
+        case .pins:
+            openPins()
         case .preview:
             showsAddressPrompt = true
         case .browser:
@@ -636,6 +653,76 @@ final class InspectorModel {
         case .artifact, .file:
             break
         }
+    }
+
+    // MARK: Pins (`docs/inspector.md` §2.11)
+
+    /// The widgets pinned to this chat. They live in the gateway's widget store, apart from the
+    /// tabs pinned across chats (`pins`).
+    var chatPins: [PinnedWidgetRef] { conversation?.widgetHost?.chatPins ?? [] }
+
+    /// The Pins tab. iPhone shows it in the sheet at medium height.
+    func openPins() {
+        if !isPresented { sheetHeight = .medium }
+        open(.pins, key: InspectorTab.pinsKey, title: InspectorTab.Kind.pins.name)
+    }
+
+    /// Where Jump to Source landed: the transcript outlines that reply until the person scrolls
+    /// or presses Esc (`docs/inspector.md` §2.11).
+    struct SourceReturn: Equatable {
+        var target: PinnedSourceReturnTarget
+        /// "Turn 4".
+        var turnLabel: String
+        /// "Saved · Updated (rev 2)" when the widget changed since it was pinned.
+        var badge: String?
+        /// The revision the pin shows now.
+        var revision: Int
+        /// Moves with every jump, so jumping to the same reply again scrolls again.
+        var generation = UUID()
+
+        /// "Returned from Pins · Turn 4 (rev 2)".
+        var label: String {
+            String(localized: "Returned from Pins · \(turnLabel) (rev \(revision))")
+        }
+    }
+
+    private(set) var sourceReturn: SourceReturn?
+
+    /// Jump to Source: the reply the pin came from, checked against this gateway, profile and
+    /// chat. Beside the chat the Inspector stays open; a sheet closes so the reply shows.
+    func jumpToSource(_ ref: PinnedWidgetRef, state: PinnedWidgetState?) {
+        guard let host = conversation?.widgetHost else { return }
+        sourceSearch += 1
+        if showSource(ref, state: state, host: host) { return }
+        // A long chat opens on its newest page: the reply can be on an earlier one. A newer jump
+        // while the pages load wins.
+        guard state?.allowsSourceReturn == true, conversation?.hasEarlierMessages == true else { return }
+        let search = sourceSearch
+        Task {
+            await host.loadSource(of: ref)
+            guard search == sourceSearch else { return }
+            showSource(ref, state: state, host: host)
+        }
+    }
+
+    @ObservationIgnored private var sourceSearch = 0
+
+    @discardableResult
+    private func showSource(_ ref: PinnedWidgetRef, state: PinnedWidgetState?, host: WidgetHost) -> Bool {
+        guard let target = host.sourceReturn(for: ref, state: state) else { return false }
+        let current = host.current(ref)
+        sourceReturn = SourceReturn(
+            target: target,
+            turnLabel: current.label,
+            badge: state?.isUpdated == true ? state?.badgeText : nil,
+            revision: ref.latestRevision ?? ref.savedRevision
+        )
+        if !showsAsPanel { withAnimation(Theme.snappy) { isPresented = false } }
+        return true
+    }
+
+    func clearSourceReturn() {
+        sourceReturn = nil
     }
 
     // MARK: Hermes's browser (`docs/web.md` §6)
