@@ -50,13 +50,8 @@ struct ChatScreen: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The window's width, measured around the split view's columns; 0 outside a window's root.
     @Environment(\.windowWidth) private var windowWidth
-    /// Where the bottom bar begins in the window: the Bot's open cards end 12 pt above it.
-    @State private var barTop: CGFloat?
-    /// The cards pill and the chat's layer in the window, for laying the open panel over the pill.
-    @State private var botCardsPillFrame: CGRect?
-    @State private var chatLayerFrame: CGRect = .zero
-    /// The open panel's own layer, which reaches under the bars.
-    @State private var botCardsLayerFrame: CGRect = .zero
+    /// Where the Bot's open cards are laid, read only while they're open (`BotCardsFrames`).
+    @State private var cardsFrames = BotCardsFrames()
 
     private var isMac: Bool {
         #if os(macOS)
@@ -178,7 +173,7 @@ struct ChatScreen: View {
         // frames the panel is placed by: each changed on every frame of a sidebar or Inspector
         // animation and redrew the whole screen (`docs/chat.md` §3c).
         #if !os(macOS)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { chatLayerFrame = $0 }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { cardsFrames.chatLayer = $0 }
         .animation(reduceMotion ? .easeOut(duration: 0.2) : .snappy(duration: 0.3), value: botCardsPanelIsOpen)
         #endif
         // Whole points: a fraction from an animating column is no reason to redraw.
@@ -189,7 +184,7 @@ struct ChatScreen: View {
             bottomBar
                 .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { heights.bar = $0; refitLift() }
                 #if !os(macOS)
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { barTop = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { cardsFrames.barTop = $0 }
                 #endif
         }
         .safeAreaBar(edge: .top) {
@@ -203,7 +198,7 @@ struct ChatScreen: View {
                 }
                 // The Bot's cards: a pill under the toolbar where the toolbar has no room for them.
                 if let botCards, botCards.isShown, case .bar(let groups, let opensPanel, let isLarge) = botCardsPlacement {
-                    BotCardsPill(model: botCards, groups: groups, opensPanel: opensPanel, isLarge: isLarge) { botCardsPillFrame = $0 }
+                    BotCardsPill(model: botCards, groups: groups, opensPanel: opensPanel, isLarge: isLarge) { cardsFrames.pill = $0 }
                         .padding(.top, 8)
                         .padding(.horizontal, isLarge ? (isWide ? 20 : 10) : 0)
                         .frame(maxWidth: isLarge ? Theme.readableWidth + 40 : nil)
@@ -418,8 +413,7 @@ struct ChatScreen: View {
     /// taller than that and pushed the composer off the screen, so past it the card scrolls
     /// (`docs/quick-actions.md` §1).
     private var dockRoom: CGFloat {
-        guard let ceiling = metrics.ceiling, let dockBottom, dockBottom > ceiling else { return .infinity }
-        return max(160, dockBottom - ceiling - 12)
+        RequestDock.room(ceiling: metrics.ceiling, dockBottom: dockBottom)
     }
 
     private var dockOverflows: Bool { dockContentHeight > dockRoom + 1 }
@@ -436,7 +430,7 @@ struct ChatScreen: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockContentHeight = $0 }
         }
-        .modifier(HugsContent(maxHeight: dockRoom))
+        .modifier(HugsContent(maxHeight: dockRoom, fitsOffer: true))
         .scrollPosition($dockScroll)
         .defaultScrollAnchor(.bottom)
         // A card that only starts to overflow when the phone turns kept its top in view on iOS 27,
@@ -744,14 +738,14 @@ struct ChatScreen: View {
         return true
     }
 
-    /// The open panel's layer, which reaches under the bars.
     /// The Bot Screen's status is asked while the chat shows with Bot Mode up (`docs/inspector.md` §2.6).
     private var asksScreenStatus: Bool { isActive && roster?.isConnected == true }
     private var screenStatusTaskID: String { "\(conversation.id)-\(asksScreenStatus)" }
 
+    /// The open panel's layer, which reaches under the bars.
     private var botCardsLayer: some View {
         Color.clear
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { botCardsLayerFrame = $0 }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { cardsFrames.layer = $0 }
             .overlay(alignment: .topLeading) { botCardsPanel }
             .ignoresSafeArea()
             .animation(reduceMotion ? .easeOut(duration: 0.2) : .snappy(duration: 0.3), value: botCardsPanelIsOpen)
@@ -760,12 +754,12 @@ struct ChatScreen: View {
     /// The open list, laid over the pill and ending 12 pt above the composer.
     @ViewBuilder
     private var botCardsPanel: some View {
-        if botCardsPanelIsOpen, let botCards, let pill = botCardsPillFrame,
+        if botCardsPanelIsOpen, let botCards, let pill = cardsFrames.pill,
            case .bar(_, _, let isLarge) = botCardsPlacement {
             BotCardsPanel(model: botCards, isLarge: isLarge, maxHeight: botCardsPanelHeight(below: pill))
                 .frame(width: pill.width)
-                .padding(.leading, max(0, pill.minX - botCardsLayerFrame.minX))
-                .padding(.top, max(0, pill.minY - botCardsLayerFrame.minY))
+                .padding(.leading, max(0, pill.minX - cardsFrames.layer.minX))
+                .padding(.top, max(0, pill.minY - cardsFrames.layer.minY))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .transition(reduceMotion ? .opacity : .scale(scale: 0.92, anchor: panelAnchor(pill)).combined(with: .opacity))
         }
@@ -773,13 +767,14 @@ struct ChatScreen: View {
 
     /// The room from the pill's top to 12 pt above the composer, never past the chat's own bottom.
     private func botCardsPanelHeight(below pill: CGRect) -> CGFloat {
-        let bottom = min(barTop ?? chatLayerFrame.maxY, chatLayerFrame.maxY)
+        let chatLayer = cardsFrames.chatLayer
+        let bottom = min(cardsFrames.barTop ?? chatLayer.maxY, chatLayer.maxY)
         return max(160, bottom - pill.minY - 12)
     }
 
     /// The pill's top centre in the panel's layer, where the panel grows from.
     private func panelAnchor(_ pill: CGRect) -> UnitPoint {
-        let layer = botCardsLayerFrame
+        let layer = cardsFrames.layer
         guard layer.width > 0, layer.height > 0 else { return .top }
         return UnitPoint(x: (pill.midX - layer.minX) / layer.width, y: (pill.minY - layer.minY) / layer.height)
     }
@@ -1277,6 +1272,21 @@ private final class MeasuredSize {
 }
 #endif
 
+/// Where the Bot's open cards are laid: the pill, the chat's layer, the panel's own layer and where
+/// the bottom bar begins, in the window. Observable, so a frame that moves redraws only what reads
+/// it, and the screen reads them only while the panel is open. As the screen's own state each one
+/// redrew the whole chat whenever it moved: on every frame of a keyboard's slide, and on every
+/// pass while a card settled into the dock (`docs/chat.md` §3c).
+@Observable
+private final class BotCardsFrames {
+    var pill: CGRect?
+    var chatLayer: CGRect = .zero
+    /// The open panel's own layer, which reaches under the bars.
+    var layer: CGRect = .zero
+    /// The open cards end 12 pt above the bottom bar.
+    var barTop: CGFloat?
+}
+
 /// What the chat shows from its measurements: how far the centred composer is raised in an empty
 /// chat, and where the top bar (and any banner under it) ends, which menus above the composer
 /// stop at. One value in whole points, written only when it changes: a launch measured four
@@ -1294,7 +1304,6 @@ private final class ChatHeights {
     var bar: CGFloat = 0
     var composer: CGFloat = 0
     var chips: CGFloat = 0
-
     /// Raises the composer so it sits a little above the middle of the chat, leaving room above
     /// it for the greeting.
     func lift(isWide: Bool) -> CGFloat {

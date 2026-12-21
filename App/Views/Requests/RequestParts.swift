@@ -395,21 +395,27 @@ struct CodeBox: View {
 }
 
 /// A scroll view as tall as its content, up to `maxHeight`, and scrolling past that. Also caps the
-/// card rising over the composer (`ChatScreen`).
+/// card rising over the composer (`ChatScreen`), which `fitsOffer` keeps within the height the bar
+/// offers it too (`RequestDock.height`).
 struct HugsContent: ViewModifier {
     let maxHeight: CGFloat
+    var fitsOffer = false
 
     func body(content: Content) -> some View {
-        Capped(maxHeight: maxHeight) { content }
+        Capped(maxHeight: maxHeight, fitsOffer: fitsOffer) { content }
     }
 
     private nonisolated struct Capped: Layout {
         let maxHeight: CGFloat
+        let fitsOffer: Bool
 
         func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
             guard let child = subviews.first else { return .zero }
             let ideal = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-            return CGSize(width: proposal.width ?? ideal.width, height: min(ideal.height, maxHeight))
+            let height = fitsOffer
+                ? RequestDock.height(ideal: ideal.height, room: maxHeight, offered: proposal.height)
+                : min(ideal.height, maxHeight)
+            return CGSize(width: proposal.width ?? ideal.width, height: height)
         }
 
         func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
