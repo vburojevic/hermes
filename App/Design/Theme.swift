@@ -158,6 +158,48 @@ nonisolated enum Theme {
     static let gentle = Animation.easeInOut(duration: 0.24)
     /// A request or approval card rising out of the composer, or sinking back into it.
     static let cardMotion = Animation.spring(duration: 0.42, bounce: 0.16)
+
+    /// Per-event motion contract (`docs/chat.md` §4a, `blocks/polish-continuity.elyx#motionContractCard`).
+    /// Never wrap whole screens in a global spring: each event picks its own curve and Reduce Motion
+    /// fallback so transitions stay interruptible and atomic when Reduce Motion is on.
+    enum Motion {
+        /// Local pressed opacity for rows, cards and buttons (`0 ms` touch-down, zero bounce).
+        static let pressedOpacity: Double = 0.6
+        /// Minimum hold time before replacing a transient turn-header label (`0.6 s`).
+        static let turnHeaderHold: TimeInterval = 0.6
+        /// Atomic opacity fade used for cards and popovers under Reduce Motion (zero vertical travel).
+        static let reduceMotionCardFade = Animation.easeOut(duration: 0.15)
+
+        /// Touch-down / press: immediate (`0 ms`) local pressed fill, zero bounce.
+        static let press: Animation? = nil
+
+        /// Release / cancel: snappy spring (`response: 0.26, damping: 0.90`), instant under Reduce Motion.
+        static func release(reduceMotion: Bool) -> Animation? {
+            reduceMotion ? nil : Theme.snappy
+        }
+
+        /// Press interaction curve: immediate on touch-down, snappy spring on release/cancel.
+        static func pressInteraction(isPressed: Bool, reduceMotion: Bool) -> Animation? {
+            isPressed ? press : release(reduceMotion: reduceMotion)
+        }
+
+        /// Semantic replacement (turn header title, anchor label, headline): `0.24 s` gentle crossfade,
+        /// atomic instant swap under Reduce Motion.
+        static func replace(reduceMotion: Bool) -> Animation? {
+            reduceMotion ? nil : Theme.gentle
+        }
+
+        /// Card, popover, or approval arrival: card spring (`duration: 0.42, bounce: 0.16`),
+        /// atomic opacity fade with zero travel under Reduce Motion.
+        static func cardArrival(reduceMotion: Bool) -> Animation? {
+            reduceMotion ? reduceMotionCardFade : Theme.cardMotion
+        }
+
+        /// Neutral refusal appearance: `0.24 s` gentle fade with zero shake, atomic under Reduce Motion.
+        static func refusal(reduceMotion: Bool) -> Animation? {
+            reduceMotion ? nil : Theme.gentle
+        }
+    }
 }
 
 // MARK: - Dynamic colours

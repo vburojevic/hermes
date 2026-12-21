@@ -26,27 +26,46 @@ The assistant side has no bubble and takes the full reading width. Top to bottom
 
 1. Warnings Hermes raised as the turn started (a compression setting, a refusal), one quiet line
    each, with any how-to-fix lines behind a disclosure (`TurnWarnings`).
-2. The turn header (`turnHeader`, `WorkSummaryView`): the turn's one live line (§4a). A still
-   sparkle and words that shimmer while it runs ("Thinking…", then the running step, with its time
-   after 10 s: "Thinking… · 12s", "Running the tests… · 12s"), still words once the reply streams ("Working · 3 tools"), a raised hand while
-   it waits for an approval ("Waiting for your approval") or for an answer on a request card
-   ("Waiting for your answer", in place of the asking tool's "Asking a question…"), and when finished a summary such as
-   "Worked for 14s · 2 tools" or "Thought for 3s". A turn that used tools and wrote nothing says
-   what it did instead, from its steps: "Ran the tests and a command · no reply" ("no reply
-   needed" when the Bot answered with a silence marker), two kinds of work named and "and N more"
-   after that (`WorkLine`). A bare count read as a reply gone missing, and a reply is never made
-   up. Tapping a header with steps opens or closes them. A running step shows its tool's glyph and a time that counts up; nothing spins.
-   Under it, when the turn edited files, the Changes row (`turnChanges`, `TurnChangesRow`): "Changed
-   3 files · +106 −1", the files' names in small type, and Undo when the turn has an undo point
-   (`turnCheckpoint`, [checkpoints.md](checkpoints.md) §2). It is the turn's only trace of its
-   diffs: tapped, it opens them (§2, "File changes"). While the turn runs it keeps its count
-   current without moving.
+2. The turn header (`turnHeader`, `WorkSummaryView`) and outcome-first collapsed work
+   (`outcomeFirstCollapsed`, `OutcomeWorkSummary`): the turn's one live line (§4a). A still sparkle
+   and words that shimmer while it runs ("Thinking…", then the running step, with tabular elapsed
+   digits after 10 s: "Thinking… · 12s", "Running the tests… · 12s"), still `text-secondary` words
+   with zero shimmer the instant reply prose streams (`streamingProseBlock`, "Working · 3 tools"),
+   a raised hand while it waits for an approval ("Waiting for your approval") or for an answer on a
+   request card ("Waiting for your answer", in place of the asking tool's "Asking a question…"), and
+   when finished a summary such as "Worked for 14s · 2 tools" or "Thought for 3s". A turn that used
+   tools and wrote nothing says what it did instead, from its steps: "Ran the tests and a command ·
+   no reply" ("no reply needed" when the Bot answered with a silence marker), two kinds of work
+   named and "and N more" after that (`WorkLine`). A bare count read as a reply gone missing, and a
+   reply is never made up. Tapping a header with steps opens or closes them. A running step shows
+   its tool's glyph and a time that counts up; nothing spins.
+   When a collapsed turn has pending decisions, failures, refusals or verified file changes
+   competing with routine work, outcome-first ordering (`outcomeFirstCollapsed`,
+   `OutcomeWorkSummary`) surfaces them in three strict tiers:
+   1. Pending decisions first: in a live chat, `ChatScreen`'s request dock (`ApprovalCard` or
+      `NeedsYouDock`, [quick-actions.md](quick-actions.md) §1) owns the active decision above the
+      composer so Allow buttons are never duplicated in the transcript. Inline `Deny` / `Allow`
+      appears in `NeedsYouDock` only when the full `VisibleText` command or memory fits without
+      truncation (up to 44 characters on one line); longer text, safety-flagged (`smart_denied`)
+      commands, payment fills, interactive requests, and accessibility text sizes fall back to
+      `outcomeCompactReviewCard` (`Review`), so Allow is never paired with a truncated command.
+   2. Real failures (`dangerWash` + `dangerBorder`, tapping inspects the step or helper), neutral
+      refusals (`neutralRefusalBlock`, `hand.raised` on `surface`, never red error styling), and
+      verified net file changes (`2 files changed · +84 −12 · Review`, from `TurnChanges`, with
+      Undo when the turn has an undo point, [checkpoints.md](checkpoints.md) §2). Tapping opens the
+      diffs (§2, "File changes"); while the turn runs it keeps its count current without moving.
+   3. A compact single-line count for finished helpers and routine steps (`3 helpers done · 5 steps
+      · 42s`, tabular digits) one tap away to expand the full timeline; while background helpers
+      still run after the turn's reply, the live header (`Working with N helpers…`) stays on top.
+   When expanded, `turnChanges` (`TurnChangesRow`) stays above the plan and steps.
 3. Unfolded: the plan card (`planCard`) if the agent keeps a todo list, then the steps on a rail
    (tool calls, narration, reasoning, where Hermes read a steer). Folded and finished: only the
    risk notes stay in view, those from before the first steer here, and those from after a steer
    just after that steer's bubble (7) (`foldedAttachmentGroups`).
 4. A models card when several models answer at once (`modelsCard`).
-5. The helpers' team card (`Subagents.teamCard`, [helpers.md](helpers.md)).
+5. The helpers' team card (`Subagents.teamCard`, `helperForkCard`, [helpers.md](helpers.md)): live
+   running helpers stay visible with fixed-width tabular elapsed digits; finished teams fold into
+   `outcomeFirstCollapsed` when collapsed alongside outcome items.
 6. Nothing: the checkpoint bar that stood here is the Changes row's Undo now (2).
 7. Steers Hermes read, as captioned bubbles ([follow-ups.md](follow-ups.md) §2).
 8. The reply as Markdown (§3). While Hermes works with the steps folded, the last thing it said
@@ -1351,9 +1370,30 @@ typing bubbles, no waving dots and no spinners for agent work.
   another window and in Low Power Mode the words hold still in their grey, and with Reduce Motion
   there's no band at all. Its accessibility label is its words.
 - **Timing:** the header appears the moment the message is sent, so there's never an empty gap.
-  Its words change at most 4 times a second, cross-faded. After 10 s of thinking it adds the
-  time: "Thinking… · 12s"; a step that runs past 10 s adds its own, from when it started
-  ("Running the tests… · 12s", `turnHeaderRunning`).
+  Transient working labels hold for at least 0.6 s (`TurnHeaderHysteresis`,
+  `Theme.Motion.turnHeaderHold`) and cross-fade in 0.24 s (`Theme.Motion.replace`), while urgent
+  transitions (streaming prose, waiting on approval or input, stopping, turn end) switch
+  immediately. Once reply prose streams, the header goes still in `text-secondary` with zero shimmer
+  (`streamingProseBlock`). After 10 s of thinking it adds tabular elapsed digits ("Thinking… ·
+  12s"); a step that runs past 10 s adds its own from when it started ("Running the tests… · 12s",
+  `turnHeaderRunning`).
+- **Motion contract by event** (`motionContractCard`, `Theme.Motion`, `MotionEvent` in
+  `App/Design/Theme.swift`, `App/Design/Motion.swift`, `App/Design/Components.swift`): every
+  interaction uses its own local curve instead of wrapping whole screens in a global spring:
+  - **Press / touch-down:** immediate (0 ms) local pressed fill (`surface-raised` or 0.6 opacity),
+    zero bounce.
+  - **Release / cancel:** snappy spring (`response: 0.26, damping: 0.90`), interruptible mid-flight,
+    instant (0 ms) under Reduce Motion.
+  - **Semantic replacement** (turn header title, anchor label, headline): 0.24 s gentle crossfade
+    with tabular digits (`.monospacedDigit()`) and a >= 0.6 s turn-header label hold; atomic instant
+    swap under Reduce Motion.
+  - **Card, popover, or approval arrival:** card spring (`duration: 0.42, bounce: 0.16`); atomic
+    0.15 s opacity fade with zero vertical travel under Reduce Motion.
+  - **Refusal:** 0.24 s gentle fade, neutral `hand.raised` on `surface` (`neutralRefusalBlock`),
+    zero shake, never red; atomic under Reduce Motion.
+  - **Reduce Motion / Low Power Mode:** atomic swaps, shimmer stops in still `text-secondary`
+    (`ShimmerLayer` capped at 30 fps and paused on occlusion, Low Power Mode and Reduce Motion),
+    and strictly one moving indicator per place.
 - **Face dots** only where the face stands alone (`BotFace(dots: true)`): a group's face strip,
   Talk, the compact Dynamic Island.
 - **The app's own waiting is different.** `Spinner` (a `ProgressView`, `Chips.spinner`) is only for

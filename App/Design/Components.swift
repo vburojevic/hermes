@@ -84,14 +84,15 @@ struct ShimmerText: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        // One line, always: a long status is a headline here, not a paragraph.
-        let label = Text(text).font(font).lineLimit(1).truncationMode(.tail)
+        // One line, always: a long status is a headline here, not a paragraph. Tabular digits keep
+        // ticking elapsed suffixes ("08s", "12s") from jittering horizontally (`docs/chat.md` §4a).
+        let label = Text(text).font(font).monospacedDigit().lineLimit(1).truncationMode(.tail)
         if reduceMotion {
             label.foregroundStyle(tone.stillColor)
         } else {
             DecorativeLoop { runs in
                 label
-                    .foregroundStyle(tone.color)
+                    .foregroundStyle(runs ? tone.color : tone.stillColor)
                     .overlay {
                         if runs {
                             ShimmerSweep(label: label)
@@ -170,6 +171,7 @@ struct Spinner: View {
     var size: ControlSize = .small
 
     @Environment(\.isContentHidden) private var isHidden
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shows = false
 
     private var placeholderSide: CGFloat {
@@ -205,7 +207,7 @@ struct Spinner: View {
         .task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.15)) { shows = true }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { shows = true }
         }
     }
 }
@@ -337,30 +339,51 @@ struct TagLabel: View {
     }
 }
 
-/// Icon-only toolbar-style button with a generous hit area.
+/// Icon-only toolbar-style button with a generous hit area (`Theme.Motion.pressInteraction`:
+/// immediate `0 ms` local pressed fill, snappy spring release, instant under Reduce Motion).
 struct IconButtonStyle: ButtonStyle {
     var size: CGFloat = 36
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        IconButtonBody(size: size, isPressed: configuration.isPressed, label: configuration.label)
+    }
+}
+
+private struct IconButtonBody<Label: View>: View {
+    let size: CGFloat
+    let isPressed: Bool
+    let label: Label
+
+    var body: some View {
+        label
             .font(.system(size: 15, weight: .semibold))
             .frame(width: size, height: size)
             .contentShape(Rectangle())
             .background {
                 Circle()
                     .fill(Theme.surfaceRaised)
-                    .opacity(configuration.isPressed ? 1 : 0)
+                    .opacity(isPressed ? 1 : 0)
             }
-            .animation(Theme.snappy, value: configuration.isPressed)
+            .pressContractAnimation(isPressed: isPressed)
     }
 }
 
-/// Subtle press feedback for rows and cards.
+/// Subtle press feedback for rows and cards (`Theme.Motion.pressInteraction`: immediate `0 ms`
+/// local pressed opacity with zero bounce, snappy spring release, instant under Reduce Motion).
 struct PressableStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(configuration.isPressed ? 0.6 : 1)
-            .animation(Theme.snappy, value: configuration.isPressed)
+        PressableBody(isPressed: configuration.isPressed, label: configuration.label)
+    }
+}
+
+private struct PressableBody<Label: View>: View {
+    let isPressed: Bool
+    let label: Label
+
+    var body: some View {
+        label
+            .opacity(isPressed ? Theme.Motion.pressedOpacity : 1)
+            .pressContractAnimation(isPressed: isPressed)
     }
 }
 

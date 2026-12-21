@@ -5,19 +5,31 @@ import SwiftUI
 // captioned bubbles, the redirect mark, a missed steer, a background run.
 
 /// The person's message with a line above it saying how it was sent and what happened to it
-/// (`followUpBubble*`). Dashed while a steer is still unread. A message sent with quotes draws
-/// each one as its own block above its words, linking back to its passage
-/// (`followUpBubbleQuoted`, `docs/follow-ups.md` §1).
+/// (`followUpBubble*`). Dashed while a steer is still unread, with no spinner (`docs/chat.md` §4a,
+/// `docs/follow-ups.md` §1–2). A message sent with quotes draws each one as its own block above its
+/// words, linking back to its passage (`followUpBubbleQuoted`).
 struct FollowUpBubble: View {
     let text: String
     let caption: FollowUpBubbleCaption
     var isPending = false
+    /// Pure indicator state from HermesKit; unread steers always draw a dashed border with no spinner.
+    var indicator: SteerIndicatorState?
 
     @Environment(\.quoteActions) private var quoteActions
+
+    private var resolvedIndicator: SteerIndicatorState {
+        indicator ?? SteerIndicatorState(phase: isPending ? .unreadWaiting : .read)
+    }
+
+    private var dashedStroke: (dash: CGFloat, gap: CGFloat, lineWidth: CGFloat)? {
+        guard case .dashed(let dash, let gap, let lineWidth) = resolvedIndicator.borderStyle else { return nil }
+        return (CGFloat(dash), CGFloat(gap), CGFloat(lineWidth))
+    }
 
     var body: some View {
         let quoted = QuotedReply.parse(text)
         let message = quoted?.message ?? text
+        let dashStyle = dashedStroke
         VStack(alignment: .trailing, spacing: 4) {
             FollowUpCaptionLine(caption: caption)
             VStack(alignment: .leading, spacing: 6) {
@@ -36,8 +48,14 @@ struct FollowUpBubble: View {
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous)
-                    .strokeBorder(Theme.placeholderText, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                    .opacity(isPending ? 1 : 0)
+                    .strokeBorder(
+                        Theme.placeholderText,
+                        style: StrokeStyle(
+                            lineWidth: dashStyle?.lineWidth ?? 1,
+                            dash: [dashStyle?.dash ?? 4, dashStyle?.gap ?? 3]
+                        )
+                    )
+                    .opacity(dashStyle != nil ? 1 : 0)
             }
             .contextMenu {
                 Button("Copy", systemImage: "doc.on.doc") { Pasteboard.copy(text) }
@@ -45,17 +63,21 @@ struct FollowUpBubble: View {
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 56)
-        .animation(.smooth(duration: 0.32), value: isPending)
-        .animation(.smooth(duration: 0.32), value: caption)
+        .motionContract(.replace, value: dashStyle != nil)
+        .motionContract(.replace, value: caption)
         // One element read as "Steer, read: …"; with quotes, each quote is its own element that
         // goes back to its passage, then the message.
         .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(dashStyle != nil ? "followUpBubbleUnread" : "followUpBubble")
     }
 }
 
-/// "↪ Steer · read after “Listed snapshots”". While it waits, the bubble's dashed border says so.
+/// "↪ Steer · read after “Listed snapshots”". While it waits, the bubble's dashed border says so
+/// with no spinner (`docs/chat.md` §4a, `docs/follow-ups.md` §1).
 struct FollowUpCaptionLine: View {
     let caption: FollowUpBubbleCaption
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 5) {
@@ -64,7 +86,7 @@ struct FollowUpCaptionLine: View {
             Text(caption.text)
                 .font(.caption.weight(.medium))
                 .lineLimit(1)
-                .contentTransition(.opacity)
+                .contentTransition(reduceMotion ? .identity : .opacity)
         }
         .foregroundStyle(Theme.tertiaryText)
         .padding(.horizontal, 6)
@@ -141,6 +163,11 @@ struct SteerMissedCard: View {
     let onSend: () -> Void
 
     @Environment(\.quoteActions) private var quoteActions
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var buttonMinHeight: CGFloat {
+        dynamicTypeSize.isAccessibilitySize ? 44 : 36
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -167,19 +194,14 @@ struct SteerMissedCard: View {
                 .font(.subheadline)
                 .foregroundStyle(Theme.primaryText)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                Button(action: onDiscard) {
-                    Text("Discard")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 36)
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 8) {
+                    missedActions
                 }
-                .buttonStyle(MissedButtonStyle(isInk: false))
-                Button(action: onSend) {
-                    Text(sendTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 36)
+            } else {
+                HStack(spacing: 8) {
+                    missedActions
                 }
-                .buttonStyle(MissedButtonStyle(isInk: true))
             }
         }
         .padding(EdgeInsets(top: 12, leading: 14, bottom: 14, trailing: 14))
@@ -188,18 +210,45 @@ struct SteerMissedCard: View {
         .frame(maxWidth: .infinity, alignment: alignment)
         .accessibilityElement(children: .contain)
     }
+
+    @ViewBuilder
+    private var missedActions: some View {
+        Button(action: onDiscard) {
+            Text("Discard")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: buttonMinHeight)
+        }
+        .buttonStyle(MissedButtonStyle(isInk: false))
+        Button(action: onSend) {
+            Text(sendTitle)
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: buttonMinHeight)
+        }
+        .buttonStyle(MissedButtonStyle(isInk: true))
+    }
 }
 
 private struct MissedButtonStyle: ButtonStyle {
     let isInk: Bool
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        MissedButtonBody(isInk: isInk, isPressed: configuration.isPressed, label: configuration.label)
+    }
+}
+
+private struct MissedButtonBody<Label: View>: View {
+    let isInk: Bool
+    let isPressed: Bool
+    let label: Label
+
+    var body: some View {
+        label
             .foregroundStyle(isInk ? Theme.inkForeground : Theme.primaryText)
             .background(isInk ? Theme.ink : Theme.surfaceRaised, in: Capsule())
             .overlay { if !isInk { Capsule().strokeBorder(Theme.hairline) } }
-            .opacity(configuration.isPressed ? 0.75 : 1)
+            .opacity(isPressed ? Theme.Motion.pressedOpacity : 1)
             .contentShape(Capsule())
+            .pressContractAnimation(isPressed: isPressed)
     }
 }
 
@@ -228,14 +277,17 @@ struct FollowUpRecordRow: View {
     let record: FollowUpRecord
     let conversation: ConversationModel
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         switch record.state {
         case .steerMissed:
             SteerMissedCard(
                 text: record.text,
-                onDiscard: { withAnimation(Theme.spring) { conversation.discardMissed(record) } },
-                onSend: { withAnimation(Theme.spring) { conversation.sendMissed(record) } }
+                onDiscard: { withAnimation(Theme.Motion.release(reduceMotion: reduceMotion)) { conversation.discardMissed(record) } },
+                onSend: { withAnimation(Theme.Motion.release(reduceMotion: reduceMotion)) { conversation.sendMissed(record) } }
             )
+            .transition(.cardArrival(reduceMotion: reduceMotion))
         case .background(let answer):
             VStack(alignment: .leading, spacing: 12) {
                 if let caption = record.caption {
@@ -248,12 +300,26 @@ struct FollowUpRecordRow: View {
                         BackgroundStartedLine(prompt: record.text)
                     }
                 }
-                .transition(.opacity.combined(with: .offset(y: 6)))
+                .transition(.cardArrival(reduceMotion: reduceMotion))
             }
-            .animation(.smooth(duration: 0.32), value: answer)
-        case .steerWaiting, .steerCarriedOver:
+            .motionContract(.cardArrival, value: answer)
+        case .steerWaiting:
             if let caption = record.caption {
-                FollowUpBubble(text: record.text, caption: caption, isPending: true)
+                FollowUpBubble(
+                    text: record.text,
+                    caption: caption,
+                    isPending: true,
+                    indicator: SteerIndicatorState(phase: .unreadWaiting)
+                )
+            }
+        case .steerCarriedOver:
+            if let caption = record.caption {
+                FollowUpBubble(
+                    text: record.text,
+                    caption: caption,
+                    isPending: true,
+                    indicator: SteerIndicatorState(phase: .unreadCarriedOver)
+                )
             }
         }
     }
