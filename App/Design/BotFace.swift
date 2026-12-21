@@ -38,6 +38,16 @@ struct BotAppearance: Hashable, Sendable {
 
     /// The face's own timing (`FacePose.of`): Bots side by side never sway or blink in step.
     var seed: UInt32 { FaceColor.nameHash(id) }
+
+    /// Resolves the flat face appearance for a `PairingBotArrival.Bot`, using the live roster's
+    /// customised look when loaded and falling back to the deterministic profile-name look.
+    @MainActor
+    static func forArrivalBot(_ bot: PairingBotArrival.Bot, in roster: BotRoster?) -> BotAppearance {
+        if let profile = roster?.bot(named: bot.id) ?? roster?.bot(handle: bot.handle), let roster {
+            return roster.appearance(for: profile)
+        }
+        return BotAppearance(profile: bot.id)
+    }
 }
 
 extension FaceShape {

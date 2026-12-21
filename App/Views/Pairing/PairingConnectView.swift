@@ -11,8 +11,10 @@ struct PairingConnectView: View {
     var sizesSheet = false
 
     @Environment(AppModel.self) private var app
+    @Environment(WindowRouter.self) private var router: WindowRouter?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pausesDecorativeMotion) private var motionPaused
     @State private var password = ""
     @State private var phase = Phase.idle
     @State private var isUpdate = false
@@ -42,6 +44,9 @@ struct PairingConnectView: View {
 
     private var needsPassword: Bool { link.backend?.signIn == .password }
     private var isBusy: Bool { if case .connecting = phase { true } else { false } }
+    private var allowsCelebrationMotion: Bool {
+        !reduceMotion && !motionPaused && !PowerState.shared.isLowPower
+    }
 
     /// `mac.tail0.ts.net:8642`
     /// The whole address, scheme included: whoever made the link chose the name, not this.
@@ -237,6 +242,17 @@ struct PairingConnectView: View {
                 Button("Connect Without Bot Mode") { connect(includingBotMode: false) }
                     .glassButton()
                     .controlSize(.large)
+            } else if case .failed = phase {
+                Button("Edit Address") {
+                    connectTask?.cancel()
+                    if let router {
+                        router.afterDismiss = { router.sheet = .addGateway }
+                    }
+                    dismiss()
+                }
+                .glassButton()
+                .controlSize(.large)
+                .accessibilityIdentifier("pairing.arrival.editAddress")
             }
             if case .accessRefused = phase {
                 Button {
@@ -433,12 +449,17 @@ struct PairingConnectView: View {
                     phase = .connecting(step)
                 }
                 phase = .connected
-                celebrations += 1
-                // Celebrate first, then save: making the gateway current rebuilds the window behind
-                // this sheet, which is fine once the burst has settled and the screen is still.
-                try? await Task.sleep(for: .milliseconds(reduceMotion ? 450 : 950))
+                if !isUpdate, allowsCelebrationMotion {
+                    celebrations += 1
+                    // Celebrate briefly before saving so the burst settles cleanly on first
+                    // pairing. Under Reduce Motion, Low Power Mode, or updates, proceed at 0 ms.
+                    try? await Task.sleep(for: .milliseconds(420))
+                }
                 do {
-                    try app.save(pairing)
+                    let saved = try app.save(pairing)
+                    if isUpdate {
+                        PairingArrivalStore.shared.markConsumed(saved.id)
+                    }
                 } catch {
                     app.storageError = error.localizedDescription
                 }

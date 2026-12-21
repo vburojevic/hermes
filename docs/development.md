@@ -425,7 +425,11 @@ Onboarding (`Tools/mock-hermes/onboarding.py`): `setup.status`, `model.options`,
 provider, so setup asks for one. `POST /api/mock/onboarding {provider_configured, jobs:
 "clear"|"seed"}` changes that while it runs ("clear" empties Tasks, so setup offers the
 morning briefing). Debug flags: `-HERMES_WELCOME_PAGE 0…3|get`, `-HERMES_HAS_CAMERA YES` (the
-camera variant on a simulator), `-HERMES_SETUP model|you|ready`, `-HERMES_TIPS reset|show`.
+camera variant on a simulator), `-HERMES_SETUP model|you|ready`, `-HERMES_TIPS reset|show`,
+`-HERMES_PAIRING_ARRIVAL single|offscreen|reduce-motion|low-power|multi|gateway-only|failure`
+(with optional `:<bot>` suffix for `single`, `offscreen`, `reduce-motion`, and `low-power`, plus
+`-HERMES_PAIRING_ARRIVAL_STATIC YES` to force static Reduce Motion presentation;
+[onboarding.md](onboarding.md) §3.1).
 Pairing over Tailscale ([connecting-and-voice.md](connecting-and-voice.md) §2.1):
 `-HERMES_TAILNET_ADDRESS <address>` stands in for this Mac's tailnet address and `none` for no
 Tailscale; `-HERMES_TAILNET_NAME <name>|none` does the same for its MagicDNS name (Tailscale

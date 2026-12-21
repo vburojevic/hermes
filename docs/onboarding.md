@@ -18,6 +18,11 @@ Design components, for matching code to the design:
   `welcomeLearns`; `onboardingNoCamera` when there's no camera; `ipadWelcome` on iPad.
 - Getting Hermes: `getHermes`, `installCard`, `stepRow`.
 - Setup: `setupModel`, `setupYou`, `setupReady`, `setupSteps`, `startCard`.
+- Pairing Bot arrival: `arrivalSingleBotCard`, `arrivalMultiBotsCard`, `arrivalGatewayOnlyCard`,
+  `arrivalOffscreenBanner`, `arrivalFailureCard`, `arrivalReduceMotionCard`; screens
+  `iphoneArrivalSingleBot`, `iphoneArrivalMultiAndGatewayOnly`, `iphoneArrivalOffscreenAndEdges`,
+  `iphoneArrivalReduceMotion`, `iphoneArrivalAx5`, `ipadArrivalLandscape`, `macArrival`,
+  `macArrivalLargest`.
 - The first chat: `firstChat`, `getStartedCard`, `checklistRow` (and its done state), `tipBubble`.
 - What's New: `whatsNew`, `whatsNewCatchUp`, `whatsNewCatchUpEnd`, `whatsNewShort`, `ipadWhatsNew`,
   `macWhatsNew`, `macWhatsNewCatchUp`, `macWhatsNewLargest`; its parts `whatsNewMeta`,
@@ -144,6 +149,36 @@ order:
 Setup never asks for notifications; the prompt waits for a moment that needs it (§4). Once setup is
 done, a gateway whose Bot Mode finds the app's plugins missing asks once to install them
 (`pluginsAsk`, [plugins.md](plugins.md) §2.1).
+
+### 3.1 Pairing Bot arrival (`PairingBotArrival`)
+
+The first time a gateway finishes pairing (never on reconnect, foregrounding, roster refreshes, or
+an updated existing gateway), the app celebrates what landed without delaying readiness:
+
+- **Single visible Bot** (`arrivalSingleBotCard`): highlights that Bot's real visible tile in Your
+  Bots with a `1.5 pt` ink outline, flat `BotFace` (no gradient, gloss, glow, or drop shadow), one
+  subtle `0.42 s` `aura` pulse (`PairingArrivalAuraPulse`), and one `.success` haptic on iOS.
+  Never creates a dummy cell and never attaches per-row shaders. iPhone floats the glass arrival
+  card (or an opaque stacked card at AX5); iPad landscape and Mac anchor a compact confirmation
+  bar below the grid (`ipadArrivalLandscape`, `macArrival`).
+- **Offscreen newly paired Bot** (`arrivalOffscreenBanner`): shows a `1.5 pt` ink bordered named
+  destination banner (`<Bot> added below`, `Show` / AX5 `Show <Bot>`) that scrolls cleanly to that
+  Bot's real tile. Once scrolled into view, the real tile highlights without replaying aura or
+  haptics.
+- **Several discovered Bots** (`arrivalMultiBotsCard`): shows the flat `BotFace`s together with no
+  per-row shaders, highlights real visible tiles, and offers a named jump if any Bot sits
+  offscreen.
+- **Gateway-only** (`arrivalGatewayOnlyCard`): without Bot Mode, celebrates the connected gateway
+  with `BotAvatar` and explains Bots stay optional.
+- **Connection failure** (`arrivalFailureCard`): surfaces the error with `Edit Address` and
+  `Try Again` without playing any arrival flourish or consuming the gateway, so a successful retry
+  still plays the first-pairing arrival.
+- **Reduce Motion, Low Power Mode, or `pausesDecorativeMotion`** (`arrivalReduceMotionCard`):
+  skips all aura and flight motion in favor of a static success sentence and a primary action with
+  a `2 pt` focus ring.
+- **Skip, re-entry, and persistence**: skipping or opening a chat clears the arrival at `0 ms`.
+  Consumed gateway IDs persist under `UserDefaults` key `pairing.arrival.consumedGateways` and are
+  forgotten only if the gateway is removed.
 
 ## 4. The first chat (`firstChat`)
 
@@ -296,6 +331,9 @@ Run them against the mocks (`docs/development.md`); `backend.py --no-model` and
 - First launch shows the tour; Scan Pairing Code (or Set Up Manually) works from every page.
 - A gateway without a model shows the model step; one with a model skips it. Without Bot Mode the
   step is skipped.
+- First-time pairing highlights the newly paired Bot's real visible tile once (or shows the named
+  offscreen banner), never replays on reconnect, skips at `0 ms`, and switches to the static
+  sentence under Reduce Motion or Low Power Mode (`-HERMES_PAIRING_ARRIVAL`).
 - Saving step 2 creates an About You memory, visible in Settings → Memory, without a question.
 - Starting points show only what the gateway backs: the briefing only with no tasks, Bots only in
   Bot Mode.
