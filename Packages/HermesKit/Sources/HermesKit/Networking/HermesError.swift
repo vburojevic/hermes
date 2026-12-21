@@ -129,14 +129,16 @@ public enum HermesError: Error, Sendable, Equatable, LocalizedError {
     /// `gateway/platforms/api_server_authority_runs.py`), in words. Hermes answers the last three
     /// with a 503 and `Retry-After: 1`: its storage was busy, its runtime is retiring (a
     /// restart, or a profile it parked), or the chat changed between looking it up and taking
-    /// the message. Sending again helps with each.
+    /// the message. Asking again helps with each. The first two also answer an approval, a
+    /// question's answer and Stop, so their words don't assume a message; `chain_moved` comes
+    /// only from taking a message (`docs/errors.md` §8.3).
     static let storeRefusals: [String: String] = [
         "permission_denied": "This chat belongs to the gateway's own chats, so it can't take a message over the API server. Send it again when the connection to the gateway is back.",
         "queue_full": "Hermes already has as many messages waiting in this chat as it takes. Send it again when some have run.",
         "admission_conflict": "Hermes is settling another message in this chat. Send it again in a moment.",
         "not_found": "Hermes doesn't have this chat any more.",
-        "storage_unavailable": "Hermes couldn't save this chat just now. Send it again in a moment.",
-        "runtime_draining": "Hermes isn't taking new messages right now, usually because it's restarting. Send it again in a moment.",
+        "storage_unavailable": "Hermes couldn't save this chat just now. Try again in a moment.",
+        "runtime_draining": "Hermes isn't taking requests right now, usually because it's restarting. Try again in a moment.",
         "chain_moved": "This chat changed while Hermes was taking your message. Send it again.",
     ]
 

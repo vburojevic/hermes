@@ -195,7 +195,7 @@ struct ProblemChatTests {
     /// Try Again, in the chat and wherever else the error shows.
     @Test(arguments: [
         ("storage_unavailable", "refuse.storageBusy", "Hermes couldn't save this chat just now"),
-        ("runtime_draining", "refuse.draining", "Hermes isn't taking new messages right now"),
+        ("runtime_draining", "refuse.draining", "Hermes isn't taking requests right now"),
         ("chain_moved", "refuse.chatMoved", "This chat changed while Hermes was taking your message"),
     ])
     func retryableStoreRefusalsOfferTryAgain(code: String, id: String, headline: String) {
@@ -213,6 +213,26 @@ struct ProblemChatTests {
         #expect(elsewhere.actions == [.tryAgain])
         // A refusal sending again can't help keeps no Try Again there.
         #expect(Problem.of(HermesError.server(status: 409, code: "not_found", message: "not_found"), in: Self.gateway).actions.isEmpty)
+    }
+
+    /// Hermes refuses an approval, a question's answer and Stop with the same busy-store and
+    /// retiring-runtime 503s as a message: wherever they show, the words don't speak of sending.
+    @Test(arguments: ["storage_unavailable", "runtime_draining"])
+    func storeRefusalsOfAnswersDontSpeakOfMessages(code: String) {
+        let error = HermesError.server(status: 503, code: code, message: code)
+        let answer = Problem.answerFailed(Problem.of(error, in: Self.gateway))
+        #expect(answer.id == "approve.refused")
+        let fromNotification = Problem.answerRefused(error.errorDescription ?? "", gateway: "Studio")
+        let shown = [
+            Problem.chat(error, in: Self.gateway).message, Problem.chat(error, in: Self.gateway).fix.joined(),
+            answer.message, fromNotification.cause ?? "", error.errorDescription ?? "",
+        ]
+        for words in shown {
+            #expect(!words.isEmpty)
+            #expect(!words.contains("Send it again"))
+            #expect(!words.contains("message"))
+            #expect(!words.contains(code))
+        }
     }
 
     @Test func aRefusalWithHermesOwnWordsKeepsThemVisible() {
