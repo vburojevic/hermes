@@ -276,8 +276,8 @@ links, text, photos, PDFs and other files; on the Mac, `HermesMacShare` puts it 
 - **Notices.** Something left out says so in a notice on the page: photos over the limit, files
   too large, contact cards, an item the other app didn't hand over.
 - **Set Up.** With no gateway connected the sheet shows only "Connect Hermes first" and Open Hermes,
-  which opens `<scheme>://setup` (`ShareSetupLink`): Settings when Hermes has a gateway, otherwise
-  its own pairing. Nothing is staged.
+  which opens `<scheme>://setup` (`ShareSetupLink`): Settings when Hermes has a gateway (the
+  Settings window on the Mac), otherwise its own pairing. Nothing is staged.
 - **Closing.** ✕ or a swipe down closes the sheet; nothing shared is kept.
 - On iPad the sheet is a 600 × 720 pt form sheet. It follows light and dark, Increase Contrast and
   Dynamic Type; at accessibility sizes the strip becomes rows and the bar's line moves to the end of
