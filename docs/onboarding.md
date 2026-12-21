@@ -272,7 +272,8 @@ parsing and the rules below live in HermesKit (`Changelog`, `WhatsNewGate`), wit
 - Mac: its own window, with the days by month in the sidebar (↑ and ↓ move through them), then
   Private beta and the version, and the selected day beside it (`macVersionHistoryLargest` at the
   largest text). Hermes → What's New… (on every build, with or without updates), Settings →
-  General → Version history → Show… and What's New open it on a build.
+  General → Version history → Show… and What's New open it on a build, and scroll back to it
+  when the window already shows that day.
 - The Mac draws fixed text sizes, like the rest of the app there, so `macWhatsNewLargest` and
   `macVersionHistoryLargest` are the design's target for when it follows the Mac's text size.
 
