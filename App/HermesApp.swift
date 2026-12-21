@@ -173,6 +173,12 @@ struct HermesApp: App {
             TalkWindowContent()
                 .environment(model)
                 .pausesMotionWhenAway(pausesWhenInactive: false)
+                // `macCallPanelFocusGuard`: a click here leaves keyboard focus in the window it was in.
+                .background {
+                    ResultWindowReporter { MacResultWindows.shared.talkPanelAppeared($0) }
+                        .frame(width: 0, height: 0)
+                        .accessibilityHidden(true)
+                }
         }
         .windowLevel(.floating)
         .windowResizability(.contentSize)
@@ -206,6 +212,8 @@ struct HermesCommands: Commands {
     @FocusedValue(\.tryAgain) private var tryAgain
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
+    /// The Inspector panel with keyboard focus, for the result commands.
+    @FocusedValue(\.inspectorPanel) private var focusedInspector
 
     /// The key window's gateway; with no window in front, the last-used one
     /// (`docs/connecting-and-voice.md` §8).
@@ -244,6 +252,28 @@ struct HermesCommands: Commands {
         guard let workspace, let key = workspace.unread.openKey else { return false }
         return workspace.unread.readMark(for: key) == .markedUnread
     }
+
+    #if os(macOS)
+    /// The result in the window in front (`docs/inspector.md` §2.10): the Inspector's shown tab, or
+    /// a tab's own window. Each acts on the key window only.
+    @ViewBuilder private var resultItems: some View {
+        let windows = MacResultWindows.shared
+        let panelFocused = focusedInspector != nil || windows.keyPanelHasFocus
+        Divider()
+        Button(ResultCommand.openResult.title) { windows.perform(.openResult) }
+            .keyboardShortcut(ResultCommand.openResult.combo.shortcut)
+            .disabled(!windows.isAvailable(.openResult, inspectorFocused: panelFocused))
+        Button(ResultCommand.returnToSource.title) { windows.perform(.returnToSource) }
+            .keyboardShortcut(ResultCommand.returnToSource.combo.shortcut)
+            .disabled(!windows.isAvailable(.returnToSource, inspectorFocused: panelFocused))
+        Button(ResultCommand.detachResultTab.title) { windows.perform(.detachResultTab) }
+            .keyboardShortcut(ResultCommand.detachResultTab.combo.shortcut)
+            .disabled(!windows.isAvailable(.detachResultTab, inspectorFocused: panelFocused))
+        Button(ResultCommand.copyGatewayPath.title) { windows.perform(.copyGatewayPath) }
+            .keyboardShortcut(ResultCommand.copyGatewayPath.combo.shortcut)
+            .disabled(!windows.isAvailable(.copyGatewayPath, inspectorFocused: panelFocused))
+    }
+    #endif
 
     /// The View menu's own items (macMenuView): Chats, Bots; Tasks, Skills, Board, the card moves
     /// and Filter.
@@ -501,6 +531,9 @@ struct HermesCommands: Commands {
                     }
                 }
             }
+            #if os(macOS)
+            resultItems
+            #endif
 
             // Search (`docs/search.md`): find in this chat, or search every chat in the sidebar.
             Button("Find in Chat…") {

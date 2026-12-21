@@ -61,9 +61,17 @@ struct InspectorPanel: View {
         #endif
         // Cards inside the Inspector don't offer to open themselves in it.
         .environment(\.chatInspector, nil)
+        #if os(macOS)
+        .modifier(MacResultFocus(inspector: inspector, conversation: conversation, workspace: workspace, isPanel: style == .panel))
+        #endif
+        // A field in the panel having focus counts as the panel having it. On the Mac, Open
+        // Result's focus is the panel's own first responder (`MacResultFocus`).
         .focusedValue(\.inspectorPanel, inspector)
         .onChange(of: colorScheme, initial: true) { _, scheme in inspector.isDark = scheme == .dark }
-        .background { InspectorCloseShortcut(inspector: inspector) }
+        .background {
+            // A tab's own window answers ⌘W itself: it docks the tab back.
+            if style != .window { InspectorCloseShortcut(inspector: inspector) }
+        }
         .alert("Open Address", isPresented: Binding(get: { inspector.showsAddressPrompt }, set: { inspector.showsAddressPrompt = $0 })) {
             AddressPrompt(inspector: inspector)
         } message: {
@@ -100,7 +108,9 @@ struct InspectorTabStrip: View {
     var foldsNewTab = false
 
     @State private var showsMenu = false
-    @Environment(\.openWindow) private var openWindow
+    #if os(macOS)
+    @Environment(WindowRouter.self) private var router: WindowRouter?
+    #endif
 
     var body: some View {
         HStack(spacing: 2) {
@@ -208,9 +218,8 @@ struct InspectorTabStrip: View {
 
     private func openInWindow(_ tab: InspectorTab) {
         #if os(macOS)
-        guard let conversation = inspector.conversation, let workspace = inspector.workspace else { return }
-        inspector.detach(tab.id)
-        openWindow(value: InspectorWindowRef(workspaceID: workspace.id, conversationID: conversation.id, tabID: tab.id))
+        // Through the result windows, so the new window knows the chat window and turn it came from.
+        MacResultWindows.shared.detach(tab.id, from: inspector, in: router?.windowID)
         #endif
     }
 }
@@ -223,6 +232,9 @@ struct InspectorTabChip: View {
     let count: Int
 
     @State private var hovering = false
+    #if os(macOS)
+    @Environment(WindowRouter.self) private var router: WindowRouter?
+    #endif
 
     private var isSelected: Bool { inspector.selected?.id == tab.id }
     private var isPinned: Bool { inspector.isPinned(tab.id) }
@@ -279,8 +291,14 @@ struct InspectorTabChip: View {
         .onHover { hovering = $0 }
         #endif
         .contextMenu {
+            #if os(macOS)
+            resultItems
+            Divider()
+            Button(isPinned ? "Unpin Tab" : "Pin Tab", systemImage: isPinned ? "pin.slash" : "pin") { inspector.togglePin(tab.id) }
+            #else
             Button(isPinned ? "Unpin Tab" : "Pin Tab", systemImage: isPinned ? "pin.slash" : "pin") { inspector.togglePin(tab.id) }
             Button("Close Tab", systemImage: "xmark") { inspector.close(tab.id) }
+            #endif
         }
         .animation(Theme.snappy, value: hermesUses)
         .accessibilityElement(children: .ignore)
@@ -290,6 +308,34 @@ struct InspectorTabChip: View {
         .accessibilityAction(named: Text("Close")) { inspector.close(tab.id) }
         .accessibilityAction(named: Text(isPinned ? "Unpin" : "Pin")) { inspector.togglePin(tab.id) }
     }
+
+    #if os(macOS)
+    /// `macFocusedResultWithContextMenu`: Return to Source, Open in New Window, Copy Gateway Path
+    /// and Close Tab & Restore Focus, with their shortcuts.
+    @ViewBuilder
+    private var resultItems: some View {
+        let windows = MacResultWindows.shared
+        let items = windows.contextMenuItems(for: tab.id, in: inspector, window: router?.windowID)
+        if items.isEmpty {
+            Button("Close Tab", systemImage: "xmark") { inspector.close(tab.id) }
+        } else {
+            let turn = inspector.conversation.flatMap { windows.turn(of: tab.id, in: $0) }
+            Button(items[0].command == .returnToSource && turn != nil ? String(localized: "Return to Source (Turn \(turn ?? 0))") : items[0].title,
+                   systemImage: "arrow.uturn.backward") { windows.perform(items[0].command, tab: tab.id, in: inspector) }
+                .keyboardShortcut(items[0].combo.shortcut)
+                .disabled(!items[0].isEnabled)
+            Button(items[1].title, systemImage: "macwindow.badge.plus") { windows.perform(items[1].command, tab: tab.id, in: inspector) }
+                .keyboardShortcut(items[1].combo.shortcut)
+                .disabled(!items[1].isEnabled)
+            Button(items[2].title, systemImage: "doc.on.doc") { windows.perform(items[2].command, tab: tab.id, in: inspector) }
+                .keyboardShortcut(items[2].combo.shortcut)
+                .disabled(!items[2].isEnabled)
+            Button(items[3].title, systemImage: "xmark") { windows.perform(items[3].command, tab: tab.id, in: inspector) }
+                .keyboardShortcut(items[3].combo.shortcut)
+                .disabled(!items[3].isEnabled)
+        }
+    }
+    #endif
 
     private var title: String {
         if tab.kind == .changes, let count = inspector.changesCount(tab) { return "\(tab.title) · \(count)" }
@@ -482,5 +528,168 @@ struct InspectorWindowRef: Codable, Hashable {
     var workspaceID: UUID
     var conversationID: UUID
     var tabID: String
+}
+#endif
+
+#if os(macOS)
+/// The Inspector beside a Mac chat as a result with keyboard focus
+/// (`macFocusedResultWithContextMenu`, `docs/inspector.md` §2.10): Open Result (⇧⌘O) gives it
+/// focus, an ink ring and a Keyboard focus line say so, and Esc gives the composer focus back.
+/// Nothing animates, so focus moves at once with or without Reduce Motion.
+struct MacResultFocus: ViewModifier {
+    let inspector: InspectorModel
+    let conversation: ConversationModel
+    let workspace: BotWorkspace
+    let isPanel: Bool
+
+    @Environment(WindowRouter.self) private var router: WindowRouter?
+    @Environment(\.appearsActive) private var appearsActive
+    @FocusedValue(\.inspectorPanel) private var focusedInspector
+    @State private var keyView = PanelKeyHolder()
+
+    private var hasFocus: Bool { focusedInspector === inspector || MacResultWindows.shared.hasKeyFocus(inspector) }
+    private var showsFocus: Bool { isPanel && appearsActive && hasFocus && inspector.selected != nil }
+
+    func body(content: Content) -> some View {
+        if isPanel {
+            content
+                .background {
+                    PanelKeyAnchor(holder: keyView, inspector: inspector, window: router?.windowID)
+                        .frame(width: 0, height: 0)
+                        .accessibilityHidden(true)
+                }
+                .onChange(of: MacResultWindows.shared.panelFocusRequest) { _, request in
+                    guard let request, request.window == router?.windowID else { return }
+                    keyView.takeFocus()
+                }
+                // Esc from a focused view inside the panel (Changed Files' file list, say), which
+                // takes first responder from the panel's own key view.
+                .onExitCommand { MacResultWindows.shared.perform(.escape, inspectorFocused: true) }
+                .overlay {
+                    if showsFocus { ring }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if showsFocus { hint }
+                }
+        } else {
+            content
+        }
+    }
+
+    private var ring: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(Palette.focusRing, lineWidth: 4)
+                .blur(radius: 3)
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(Theme.ink, lineWidth: 2)
+        }
+        .padding(2)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var hint: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("Keyboard focus")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Theme.inkForeground)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Theme.ink, in: Capsule())
+                .fixedSize()
+            Text(source)
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryText)
+                // A capped line count, never a fixed height: the split view measures the column's
+                // minimum size at a narrow width, and a line free to wrap there made the whole
+                // window's content taller than the window.
+                .lineLimit(2)
+                .truncationMode(.middle)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Theme.canvas)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// "Source: Disk cleanup · Turn 4 · Studio Mac · Press ⌘[ to return or Esc to …"
+    private var source: String {
+        let title = ChatContent.title(of: conversation, workspace: workspace)
+        var parts = [title.isEmpty ? String(localized: "New Chat") : title]
+        let turn = inspector.selected.flatMap { MacResultWindows.shared.turn(of: $0.id, in: conversation) }
+        if let turn { parts.append(String(localized: "Turn \(turn)")) }
+        if !workspace.bot.name.isEmpty { parts.append(workspace.bot.name) }
+        let keys = turn == nil
+            ? String(localized: "Press Esc to give the composer focus")
+            : String(localized: "Press ⌘[ to return or Esc to give the composer focus")
+        return String(localized: "Source: \(parts.joined(separator: " · ")) · \(keys)")
+    }
+}
+
+/// The panel's keyboard focus as an AppKit first responder. The Inspector column has its own
+/// hosting view, which SwiftUI focus doesn't reach, so Open Result makes this view the window's
+/// first responder instead, and Esc reaches it as Cancel.
+private final class PanelKeyView: NSView {
+    weak var inspector: InspectorModel?
+    var windowID: UUID?
+
+    override var acceptsFirstResponder: Bool { true }
+
+    // Clicks go to the panel's own views, never to this one.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func becomeFirstResponder() -> Bool {
+        report(true)
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        report(false)
+        return true
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil, window?.firstResponder === self { report(false) }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        MacResultWindows.shared.perform(.escape, inspectorFocused: true)
+    }
+
+    private func report(_ focused: Bool) {
+        guard let inspector, let windowID else { return }
+        MacResultWindows.shared.panelFocusChanged(focused, inspector: inspector, window: windowID)
+    }
+}
+
+@MainActor
+private final class PanelKeyHolder {
+    weak var view: PanelKeyView?
+
+    func takeFocus() {
+        guard let view, let window = view.window, window.firstResponder !== view else { return }
+        window.makeFirstResponder(view)
+    }
+}
+
+private struct PanelKeyAnchor: NSViewRepresentable {
+    let holder: PanelKeyHolder
+    let inspector: InspectorModel
+    let window: UUID?
+
+    func makeNSView(context: Context) -> PanelKeyView {
+        let view = PanelKeyView()
+        updateNSView(view, context: context)
+        return view
+    }
+
+    func updateNSView(_ view: PanelKeyView, context: Context) {
+        view.inspector = inspector
+        view.windowID = window
+        holder.view = view
+    }
 }
 #endif

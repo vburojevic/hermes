@@ -1533,6 +1533,25 @@ reads, with no Bot Mode. `-appearance light` or `dark` picks the gallery's look,
 `-HERMES_GALLERY_LOOK light+contrast` or `dark+contrast` adds Increase Contrast, and `+reducemotion`
 (`light+reducemotion`) Reduce Motion, which holds the restarting spinner still.
 
+The Mac's result tabs (docs/inspector.md §2.10) have drive steps of their own. `result <command>`
+runs a result command in the first chat window as its menu item would, after making that window the
+one in front, since an off-Space run never makes it key: `openResult`, `returnToSource`,
+`detachResultTab`, `copyGatewayPath`, `closeTab` or `escape`. `result state` logs the window in
+front, the chat windows and each detached tab's breadcrumb, with "(stale)" once its chat window has
+closed, and whether Hermes is the active app. `result activate` makes Hermes the active app with the
+first chat window key, so a run started behind other apps draws its windows active (ink buttons,
+focus rings); without it every shot shows inactive windows. `result focuschat` makes the first chat
+window the one in front without running a command, `result closechat` closes the chat window as its
+close button does, and `result detachedfront` brings the detached tab's window in front. Against
+the mock's "many edits" reply, `-HERMES_SHOW_CHANGES 8` opens Changed Files, and `result activate;
+result openResult` after it gives the tab keyboard focus, which draws its focus ring and the
+"Keyboard focus" source line under it. `result focuschat; paletteopen` after it shows ⌘K with
+Actions & Results. `-HERMES_MAC_DRIVE "wait 12; result detachResultTab; wait 3; result state"`
+shows the detached window with its breadcrumb; `result closechat; wait 2; result detachedfront`
+after it shows the stale source banner with Reopen Turn N. Mac text doesn't follow Dynamic Type, so
+`result detachedframe 420 520` narrows the detached window to its smallest width instead, to check
+that the header and the banner wrap their button under the text rather than clipping it.
+
 A Mac window that isn't on screen (the screen locked, another Space, behind other windows) lays
 out differently: AppKit solves its split view's constraints from each column's minimum size, and a
 column that reports a minimum taller than the window sends it round until it throws

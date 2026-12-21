@@ -44,9 +44,15 @@ import OSLog
 /// socket. The File tab's editor: `edittype <text>` types at its caret and `editcaret <offset>`
 /// moves the caret. `shares` publishes the Share menu's destinations and stages the shares waiting
 /// for Hermes. `look light|dark|system` sets the app's appearance for the run, without touching the
-/// Appearance setting; `light+contrast` and `dark+contrast` add Increase Contrast. Each step logs
-/// `HERMES_MAC_DRIVE` with its result and the Settings window's title, which is the page it shows,
-/// to `-HERMES_MAC_DRIVE_LOG <file>` too when it's given.
+/// Appearance setting; `light+contrast` and `dark+contrast` add Increase Contrast. `result
+/// <command>` runs a result command (`openResult`, `returnToSource`, `detachResultTab`,
+/// `copyGatewayPath`, `closeTab`, `escape`) in the first chat window; `result state` logs the
+/// windows and detached tabs, `result focuschat` makes the first chat window the one in front,
+/// `result closechat` closes the chat window (a detached tab's stale source), `result
+/// detachedfront` brings the detached tab's window in front and `result detachedframe <width>
+/// <height>` sizes that window. Each step logs `HERMES_MAC_DRIVE` with its result and the Settings
+/// window's title, which is the page it shows, to `-HERMES_MAC_DRIVE_LOG <file>` too when it's
+/// given.
 ///
 /// The freeze scenarios (docs/development.md, Hangs) mark each step in the hang log
 /// (`-HERMES_HANG_LOG`): `mark <text>`; `mode chats|bots` (the sidebar's list); `scroll sidebar
@@ -208,6 +214,8 @@ enum MacDebugDriver {
                 ShareInbox.shared.drainPending(in: app)
             case "look":
                 result = look(argument)
+            case "result":
+                result = argument == "detachedfront" ? MacResultWindows.shared.debugFocusDetached() : MacResultWindows.shared.debugPerform(argument)
             case "edittype":
                 result = await editType(argument)
             case "editcaret":
