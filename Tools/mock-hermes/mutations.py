@@ -58,6 +58,19 @@ def install(backend_globals, gateway_module, chats_module, projects_module):
     methods["session.detach"] = session_detach
     methods["mock.mutate.conflict"] = mock_conflict
     methods["mock.mutate.log"] = lambda params: {"calls": list(STATE["log"])}
+    original_config_set = methods.get("config.set")
+
+    def authority_config_set(params):
+        key = str((params or {}).get("key") or "")
+        if key == "model":
+            # Hermes 1.0 (`gateway/session_busy_controls.py`) refuses `config.set model`: use `session.mutate`.
+            raise refuse("use_session_mutation_model")
+        if key == "yolo" and "scope" in (params or {}) and params.get("scope") != "global":
+            # `gateway/session_tui_config.py`: passing `scope: "session"` to yolo is refused with 4001.
+            raise refuse("invalid_params")
+        return original_config_set(params) if original_config_set else {"key": key, "value": params.get("value")}
+
+    methods["config.set"] = authority_config_set
     original_resume = methods["session.resume"]
 
     def resume(params):
@@ -139,6 +152,10 @@ def session_mutate(params):
             runtime["generation"] = generation + 1
     elif operation == "workspace":
         result = workspace(stored, payload, generation)
+    elif operation == "model":
+        result = mutate_model(sid, stored, payload, revision)
+        if result.get("status") == "confirmation_required":
+            return result
     elif operation == "compress":
         result = compress(sid, stored, payload, revision, generation)
         if result.get("status") in {"noop", "preview"}:
@@ -198,6 +215,28 @@ def workspace(stored, payload, generation):
         raise refuse("invalid_params", field="cwd", detail=str(error)) from None
     return {"cwd": moved["cwd"], "branch": moved.get("branch") or None,
             "git_repo_root": moved.get("git_repo_root") or None, "execution_generation": generation}
+
+
+def mutate_model(sid, stored, payload, revision):
+    model = str(payload.get("model") or "").strip()
+    provider = str(payload.get("provider") or "").strip()
+    if not model:
+        raise refuse("invalid_params", field="payload.model")
+    if model.lower() == "reset":
+        if sid:
+            C.reset_model(sid)
+        return {"session_id": stored, "operation": "model", "status": "ok", "revision": revision + 1}
+    if any(word in model.lower() for word in ("opus", "expensive")):
+        token = f"confirm:{stored}:{revision}:{model}:{provider}"
+        if payload.get("confirm") != token:
+            message = f"{model} costs about 5x more per token than your current model."
+            return {"session_id": stored, "operation": "model", "status": "confirmation_required",
+                    "confirm_required": True, "confirm": token, "target_model": model,
+                    "target_provider": provider, "confirm_message": message}
+    if sid:
+        C.switch_model(sid, f"{model} --provider {provider}" if provider else model)
+    return {"session_id": stored, "operation": "model", "model": model, "provider": provider,
+            "revision": revision + 1}
 
 
 def compress(sid, stored, payload, revision, generation):

@@ -150,7 +150,7 @@ While a turn runs, the exact same bottom anchor slot switches cleanly to explici
 | Empty list | | "Hermes didn't report any other models. Configure providers with `hermes model` on the gateway." |
 | Pick a model | stored on the chat | Stays local to this chat across sends (`All Models` and popover picks never overwrite new-chat defaults). Only **Set as Default** saves the gateway default for new chats on this device (`UserDefaults` `model.<gateway id>`, `effort.<gateway id>`), and **Save to \<Bot\>** writes the Bot's profile default via `profiles.configure` (with expensive-model confirmation). `/model <name>` and `/model <name> --provider <slug>` pick by id, short name or display name |
 | Over the API server | the run's body | Each `POST /v1/runs` carries `model`, `provider` and `model_options.reasoning_effort`. Turns with images (`POST /api/sessions/{id}/chat/stream`) add `require_model_lock: true` |
-| Over the gateway | `session.create`, then `config.set` | A new chat passes `model`, `provider` and `reasoning_effort` to `session.create`. Later changes (including Bot chat overrides and resets) go before the next turn, only when they changed: `config.set {session_id, key: "model", value: "<model> --provider <slug>"}` (or `value: "reset"` when resetting to default) and `config.set {session_id, key: "reasoning", value}` |
+| Over the gateway | `session.create`, then `session.mutate` (`model`) / `config.set` | A new chat passes `model`, `provider` and `reasoning` (or `reasoning_effort` on pre-authority gateways) to `session.create`. Later changes (including Bot chat overrides and resets) go before the next turn, only when they changed: under the session authority `session.mutate` `operation: "model"` (`{model, provider}` or `{model: "reset"}`) and `config.set {session_id, profile?, key: "reasoning", value}` (including `value: "reset"` for Auto); on pre-authority gateways `config.set {session_id, profile?, key: "model", value: "<model> --provider <slug>"}` (or `"reset"`) and `config.set {session_id, profile?, key: "reasoning", value}` |
 | Thinking effort | the bottom Model & Effort anchor (`modelEffortPopover`) | Selectable **Auto** (the gateway decides) plus Off, Minimal, Low, Medium, High, Extra High, Max: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` on the wire, shown as a distinct Auto control and labeled discrete stops with plain explanations on both the popover and AX sheet. `/reasoning <level>` (alias `/effort`) does the same. On Hermes 1.0 a model that declares its levels (`reasoning_efforts` in its `capabilities` entry) offers Off plus those, in both the popover and `/reasoning`; one that declares none offers the whole ladder. A level the chat asked for that the model doesn't declare shows as the level Hermes runs, the nearest weaker declared one (`clamp_effort`) |
 | Thinking block | `reasoning.delta` and `reasoning.available` events | See `docs/chat.md` |
 
@@ -185,11 +185,13 @@ Not built yet:
 
 ### 4.1 Expensive models
 
-`config.set {key: "model"}` can answer `confirm_required` with a `confirm_message` (Hermes's
-selection guards: a much pricier model, or a switch that would re-send a large cached context).
-Hermes keeps the old model until the client confirms, so the app keeps the chat's model too and
-asks: "Switch to <model>?" with Hermes's message, **Switch** (`config.set` again with
-`confirm_expensive_model: true`) or **Keep Current Model**. The mock asks for Opus models.
+`session.mutate` (`operation: "model"`, or `config.set {key: "model"}` on pre-authority gateways)
+can answer `confirm_required` / `status: "confirmation_required"` with a `confirm_message` and
+`confirm` token (Hermes's selection guards: a much pricier model, or a switch that would re-send a
+large cached context). Hermes keeps the old model until the client confirms, so the app keeps the
+chat's model too and asks: "Switch to <model>?" with Hermes's message, **Switch** (`session.mutate`
+again with `payload.confirm`, or `config.set` with `confirm_expensive_model: true` on legacy) or
+**Keep Current Model**. The mock asks for Opus models.
 
 ## 5. Background processes
 

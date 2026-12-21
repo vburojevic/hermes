@@ -204,6 +204,34 @@ class Mutations(MockCase):
             answer = self.rpc(ws, method, {"session_id": sid})
             self.assertEqual(answer["error"]["code"], -32601, method)
 
+    def test_session_authority_model_mutation_and_config_set_refusals(self):
+        ws, sid, stored = self.open_chat()
+        # Session authority refuses `config.set model` and `config.set yolo` with `scope: "session"`.
+        refused_model = self.rpc(ws, "config.set", {"session_id": sid, "key": "model", "value": "openai/gpt-5"})
+        self.assertEqual(self.refusal(refused_model)[:2], (4001, "use_session_mutation_model"))
+        refused_yolo = self.rpc(ws, "config.set", {"session_id": sid, "key": "yolo", "value": "on", "scope": "session"})
+        self.assertEqual(self.refusal(refused_yolo)[:2], (4001, "invalid_params"))
+        ok_yolo = self.rpc(ws, "config.set", {"session_id": sid, "key": "yolo", "value": "on"})
+        self.assertEqual(ok_yolo["result"]["key"], "yolo")
+        ok_reset_reasoning = self.rpc(ws, "config.set", {"session_id": sid, "key": "reasoning", "value": "reset"})
+        self.assertEqual(ok_reset_reasoning["result"]["key"], "reasoning")
+
+        # `session.mutate` `operation: "model"` switches, guards expensive models with a confirm token, and resets.
+        switched = self.mutate(ws, self.fences(ws, stored), "model",
+                               {"model": "openai/gpt-5", "provider": "openrouter"}, "model-1")
+        self.assertEqual(switched["result"]["model"], "openai/gpt-5")
+        guarded = self.mutate(ws, self.fences(ws, stored), "model",
+                              {"model": "anthropic/claude-opus-4.6", "provider": "openrouter"}, "model-2")
+        self.assertEqual(guarded["result"]["status"], "confirmation_required")
+        token = guarded["result"]["confirm"]
+        self.assertTrue(token)
+        confirmed = self.mutate(ws, self.fences(ws, stored), "model",
+                                {"model": "anthropic/claude-opus-4.6", "provider": "openrouter", "confirm": token},
+                                "model-3")
+        self.assertEqual(confirmed["result"]["model"], "anthropic/claude-opus-4.6")
+        reset = self.mutate(ws, self.fences(ws, stored), "model", {"model": "reset"}, "model-4")
+        self.assertEqual(reset["result"]["status"], "ok")
+
 
 class LegacyCompress(MockCase):
     """A gateway without the session authority keeps the one-call `session.compress`."""

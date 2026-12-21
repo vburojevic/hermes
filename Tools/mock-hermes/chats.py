@@ -265,7 +265,7 @@ def reset_model(sid):
 
 def set_reasoning(sid, effort):
     """`config.set reasoning` on a live session (gateway chat or Bot chat)."""
-    valid = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+    valid = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "reset"}
     if effort not in valid:
         raise B["RPCError"](4002, f"unknown reasoning value: {effort}")
     with B["LOCK"]:
@@ -277,7 +277,10 @@ def set_reasoning(sid, effort):
     with G.LOCK:
         row = G.SESSIONS.get(stored)
         if row is not None:
-            row["_reasoning"] = effort
+            if effort == "reset":
+                row.pop("_reasoning", None)
+            else:
+                row["_reasoning"] = effort
             info = session_model(stored)
             print(f"[mock-hermes] {stored} reasoning set to {effort}", flush=True)
             with B["LOCK"]:
@@ -288,10 +291,16 @@ def set_reasoning(sid, effort):
     with B["LOCK"]:
         bot_row = B["STORED"].get(stored)
         if bot_row is not None:
-            bot_row["_reasoning"] = effort
+            if effort == "reset":
+                bot_row.pop("_reasoning", None)
+            else:
+                bot_row["_reasoning"] = effort
         live = [k for k, r in B["RUNTIME"].items() if r["stored"] == stored and not r.get("dead")]
         for each in live:
-            B["RUNTIME"][each]["_reasoning"] = effort
+            if effort == "reset":
+                B["RUNTIME"][each].pop("_reasoning", None)
+            else:
+                B["RUNTIME"][each]["_reasoning"] = effort
         info = B["bot_session_info"](profile, stored, running=False, runtime=B["RUNTIME"].get(sid))
     print(f"[mock-hermes] {stored} ({profile}) reasoning set to {effort}", flush=True)
     for each in live:

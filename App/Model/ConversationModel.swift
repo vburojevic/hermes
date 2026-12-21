@@ -412,6 +412,7 @@ final class ConversationModel: Identifiable {
         let message: String
         var targetBotName: String? = nil
         var savedBotEffort: ReasoningEffort? = nil
+        var confirmToken: String? = nil
         var id: String { "\(targetBotName ?? "")|\(selection.model)|\(selection.provider)" }
     }
 
@@ -7575,6 +7576,28 @@ extension ConversationModel {
         return workspace?.gatewayDefaultModel
     }
 
+    /// Applies a session model switch or reset over `session.mutate` (`operation: "model"`) on the
+    /// session authority, or `config.set` (`key: "model"`) on pre-authority gateways.
+    private func sendSessionModelChange(
+        runtime: String,
+        roster: BotRoster,
+        selection: ModelSelection?,
+        confirmToken: String? = nil,
+        confirmExpensive: Bool = false
+    ) async throws -> JSONValue {
+        if let mutation = try await roster.sessionMutation(profile: gatewayProfile) {
+            let payload = selection.map {
+                SessionWire.modelMutationPayload(model: $0.model, provider: $0.provider, confirmToken: confirmToken)
+            } ?? SessionWire.modelResetPayload
+            return try await mutation.apply(sessionID: runtime, operation: "model", payload: payload)
+        }
+        let call = selection.map {
+            SessionWire.legacyModelConfig(sessionID: runtime, model: $0.model, provider: $0.provider,
+                                          profile: gatewayProfile, confirmExpensive: confirmExpensive)
+        } ?? SessionWire.legacyModelResetConfig(sessionID: runtime, profile: gatewayProfile)
+        return try await roster.request(call.method, call.params)
+    }
+
     /// The chat's model and reasoning effort, set on its gateway session when they change.
     private func applyRunSettings(runtime: String, roster: BotRoster) async {
         let baseline = effectiveBaselineModel
@@ -7600,31 +7623,31 @@ extension ConversationModel {
         if let model, needsModelSwitch {
             var result: JSONValue?
             do {
-                result = try await roster.request("config.set", [
-                    "session_id": .string(runtime), "key": .string("model"),
-                    "value": .string("\(model.model) --provider \(model.provider)"),
-                ])
-                if result?["confirm_required"]?.boolValue != true {
+                result = try await sendSessionModelChange(runtime: runtime, roster: roster, selection: model)
+                let needsConfirm = result?["confirm_required"]?.boolValue == true
+                    || result?["status"]?.stringValue == "confirmation_required"
+                if !needsConfirm {
                     modelSwitched = true
                 }
             } catch {
                 notApplied.append((model.shortName, error))
                 applied.model = previous?.model
             }
-            if result?["confirm_required"]?.boolValue == true {
+            if result?["confirm_required"]?.boolValue == true || result?["status"]?.stringValue == "confirmation_required" {
                 // Hermes held the switch back (an expensive model): this message goes with the model
                 // the chat had, and the person decides about the new one.
                 let message = result?["confirm_message"]?.stringValue ?? result?["warning"]?.stringValue ?? ""
-                modelConfirmation = ModelConfirmation(selection: model, message: message)
+                modelConfirmation = ModelConfirmation(
+                    selection: model,
+                    message: message,
+                    confirmToken: result?["confirm"]?.stringValue
+                )
                 self.model = previous?.model
                 applied.model = previous?.model
             }
         } else if needsModelReset {
             do {
-                _ = try await roster.request("config.set", [
-                    "session_id": .string(runtime), "key": .string("model"),
-                    "value": .string("reset"),
-                ])
+                _ = try await sendSessionModelChange(runtime: runtime, roster: roster, selection: nil)
                 modelSwitched = true
                 applied.model = baseline
             } catch {
@@ -7632,18 +7655,20 @@ extension ConversationModel {
                 applied.model = previous?.model
             }
         } else if needsEffortResetToAuto {
-            // Hermes's `config.set reasoning` only accepts concrete levels; re-applying the session's
-            // active model (or resetting to profile default) re-resolves Auto reasoning on the agent.
-            var params: [String: JSONValue] = [
-                "session_id": .string(runtime), "key": .string("model"),
-                "value": .string(model.map { "\($0.model) --provider \($0.provider)" } ?? "reset"),
-            ]
-            if model != nil {
-                params["confirm_expensive_model"] = .bool(true)
-            }
             do {
-                _ = try await roster.request("config.set", params)
-                modelSwitched = true
+                if try await roster.sessionAuthority() {
+                    let call = SessionWire.reasoningConfig(sessionID: runtime, value: "reset", profile: gatewayProfile)
+                    _ = try await roster.request(call.method, call.params)
+                } else {
+                    // Legacy `config.set reasoning` only accepts concrete levels; re-applying the
+                    // session's active model (or resetting to default) re-resolves Auto reasoning.
+                    let call = model.map {
+                        SessionWire.legacyModelConfig(sessionID: runtime, model: $0.model, provider: $0.provider,
+                                                      profile: gatewayProfile, confirmExpensive: true)
+                    } ?? SessionWire.legacyModelResetConfig(sessionID: runtime, profile: gatewayProfile)
+                    _ = try await roster.request(call.method, call.params)
+                    modelSwitched = true
+                }
             } catch {
                 notApplied.append((String(localized: "Auto reasoning"), error))
                 applied.effort = previous?.effort
@@ -7654,9 +7679,8 @@ extension ConversationModel {
         // any non-nil reasoning effort whenever the model changed or the effort itself changed.
         if let reasoningEffort, (reasoningEffort != previous?.effort || modelSwitched) {
             do {
-                _ = try await roster.request("config.set", [
-                    "session_id": .string(runtime), "key": .string("reasoning"), "value": .string(reasoningEffort.rawValue),
-                ])
+                let call = SessionWire.reasoningConfig(sessionID: runtime, value: reasoningEffort.rawValue, profile: gatewayProfile)
+                _ = try await roster.request(call.method, call.params)
             } catch {
                 notApplied.append((String(localized: "\(reasoningEffort == .off ? "off" : reasoningEffort.rawValue) reasoning"), error))
                 applied.effort = previous?.effort
@@ -7755,16 +7779,16 @@ extension ConversationModel {
                     pickModel(nil)
                     reasoningEffort = confirmation.savedBotEffort
                     if let runtime = runtimeSessionID {
-                        _ = try? await targetRoster.request("config.set", [
-                            "session_id": .string(runtime), "key": .string("model"),
-                            "value": .string("\(confirmation.selection.model) --provider \(confirmation.selection.provider)"),
-                            "confirm_expensive_model": .bool(true),
-                        ])
+                        _ = try? await sendSessionModelChange(
+                            runtime: runtime,
+                            roster: targetRoster,
+                            selection: confirmation.selection,
+                            confirmToken: confirmation.confirmToken,
+                            confirmExpensive: true
+                        )
                         if let effort = confirmation.savedBotEffort {
-                            _ = try? await targetRoster.request("config.set", [
-                                "session_id": .string(runtime), "key": .string("reasoning"),
-                                "value": .string(effort.rawValue),
-                            ])
+                            let call = SessionWire.reasoningConfig(sessionID: runtime, value: effort.rawValue, profile: gatewayProfile)
+                            _ = try? await targetRoster.request(call.method, call.params)
                         }
                         appliedRunSettings = RunSettings(model: confirmation.selection, effort: confirmation.savedBotEffort)
                         lastTurnModelSelection = confirmation.selection
@@ -7779,11 +7803,13 @@ extension ConversationModel {
         guard let runtime = runtimeSessionID, let roster = gatewayRoster else { return }
         Task {
             do {
-                _ = try await roster.request("config.set", [
-                    "session_id": .string(runtime), "key": .string("model"),
-                    "value": .string("\(confirmation.selection.model) --provider \(confirmation.selection.provider)"),
-                    "confirm_expensive_model": .bool(true),
-                ])
+                _ = try await sendSessionModelChange(
+                    runtime: runtime,
+                    roster: roster,
+                    selection: confirmation.selection,
+                    confirmToken: confirmation.confirmToken,
+                    confirmExpensive: true
+                )
                 appliedRunSettings = RunSettings(model: confirmation.selection, effort: appliedRunSettings?.effort)
                 modelFollow.sent(confirmation.selection)
                 lastTurnModelSelection = confirmation.selection
@@ -8101,7 +8127,10 @@ extension ConversationModel {
         Task {
             do {
                 let runtime = try await ensureRuntime()
-                _ = try await roster.request("config.set", ["key": .string("yolo"), "value": .string(on ? "on" : "off"), "session_id": .string(runtime), "scope": .string("session")])
+                let profile = gatewayProfile
+                _ = try await roster.request { authority in
+                    SessionWire.yoloConfig(sessionID: runtime, on: on, profile: profile, sessionAuthority: authority)
+                }
                 addReceipt(on ? String(localized: "Everything is allowed in this chat") : String(localized: "Commands ask again in this chat"), symbol: on ? "bolt.shield" : "shield")
             } catch {
                 if allowsEverything == on { allowsEverything = was }
