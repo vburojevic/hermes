@@ -344,17 +344,16 @@ struct InlinePage {
         .map { #"{"trigger":{"url-filter":"\#($0)"},"action":{"type":"block"}}"# }
         .joined(separator: ",") + "]"
 
-    /// The rule list, compiled once and shared by every page.
-    private static var compiled: Task<WKContentRuleList?, Never>?
+    /// The rule list, compiled once and shared by every page. A compile that fails isn't kept:
+    /// the next page or picture that asks compiles it again, so one failure doesn't leave them
+    /// blank for the rest of the run.
+    private static let compiled = SuccessCache<WKContentRuleList>()
 
     static func ruleList() async -> WKContentRuleList? {
-        if let compiled { return await compiled.value }
-        let task = Task { () -> WKContentRuleList? in
+        await compiled.value {
             try? await WKContentRuleListStore.default()
                 .compileContentRuleList(forIdentifier: "hermes.replyPage.noNetwork", encodedContentRuleList: rules)
         }
-        compiled = task
-        return await task.value
     }
 
     /// The bridge lives in a world of its own, which the page's scripts can't reach: a draft is
