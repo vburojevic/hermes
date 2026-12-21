@@ -154,11 +154,12 @@ line of its newest reply; tapping it opens the Bot Chat). The Mac has no Bot wid
   extension. The newer of the two wins. A reply too short to send a notice leaves the line as it
   was until the app next loads the chat. Only the Bot Chat writes it, never the Bot's other chats
   or a group chat.
-- **Privacy.** Show Message Text decides the line ([notifications.md](notifications.md)): Always
-  shows it on the Lock Screen, When Unlocked hides it while the device is locked
-  (`privacySensitive`), and Never stores no reply text at all; switching to Never deletes every
-  stored line. Every change to the setting redraws the widgets at once. The widget's data lives in the App Group: the Bots' names, looks and moods, and
-  these lines, never a key or a transcript.
+- **Privacy.** Show Message Text decides the line ([notifications.md](notifications.md)). On, the
+  line is always `privacySensitive`: iOS hides it while the device is locked, as iPhone's default
+  Show Previews hides a notice's text, and shows it once unlocked. Off stores and shows no reply
+  text at all, even unlocked; switching it off deletes every stored line. Every change to the
+  setting redraws the widgets at once. The widget's data lives in the App Group: the Bots' names,
+  looks and moods, and these lines, never a key or a transcript.
 - **Removed Bots and gateways.** A Bot removed from its gateway keeps its last face and name on
   the widget, without a reply line. On the Lock Screen it opens nothing; on the Home Screen Chat
   shows the Bots list, and Talk says "There's no Bot with that name on this gateway." Removing a

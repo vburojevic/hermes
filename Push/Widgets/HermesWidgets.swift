@@ -20,8 +20,6 @@ struct BotWidgetEntry: TimelineEntry {
     let entity: WidgetBotEntity?
     let bot: BotWidget?
     let reply: String?
-    /// The reply line hides on a locked device unless Show Message Text is Always.
-    let replyHidesWhenLocked: Bool
     let isActive: Bool
     /// Pre-rendered full-color face bitmap for `.systemSmall` (avoids `ImageRenderer` inside `body`).
     let smallFaceImage: UIImage?
@@ -66,7 +64,6 @@ struct BotWidgetProvider: AppIntentTimelineProvider {
                     .read(target: $0.target, showDetails: showDetails)?.text
         }
         return BotWidgetEntry(date: date, entity: entity, bot: bot, reply: reply,
-                              replyHidesWhenLocked: showDetails != .always,
                               isActive: bot.map { directory.bot($0.target) != nil } ?? false,
                               smallFaceImage: Self.renderSmallFace(for: bot))
     }
@@ -74,7 +71,7 @@ struct BotWidgetProvider: AppIntentTimelineProvider {
         let target = BotWidget.Target(gatewayID: UUID(), profile: "default")!
         let bot = BotWidget(target: target, name: "Hermes", look: FaceLook(profile: "default"), mood: .idle, moodAt: .now)
         return BotWidgetEntry(date: .now, entity: WidgetBotEntity(bot: bot, subtitle: nil), bot: bot, reply: nil,
-                              replyHidesWhenLocked: true, isActive: true,
+                              isActive: true,
                               smallFaceImage: Self.renderSmallFace(for: bot))
     }
     func snapshot(for configuration: BotWidgetConfiguration, in context: Context) async -> BotWidgetEntry {
@@ -114,8 +111,10 @@ private struct BotWidgetView: View {
                 face(size: 42)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.entity?.title ?? "No gateway yet").font(.headline).lineLimit(1)
+                    // Always redacted while the device is locked, as iPhone's own Show Previews
+                    // hides a notice's text until unlock (docs/bots-groups-skills.md §1.1a).
                     if let reply = entry.reply, !reply.isEmpty {
-                        Text(reply).font(.caption).lineLimit(2).privacySensitive(entry.replyHidesWhenLocked)
+                        Text(reply).font(.caption).lineLimit(2).privacySensitive()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
