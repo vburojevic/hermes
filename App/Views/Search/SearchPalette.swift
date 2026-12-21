@@ -5,6 +5,8 @@ import SwiftUI
 /// ⌘K on the Mac (`screens/mac/search.elyx` → `macSearch`): a glass palette over the window with
 /// Chats (snippet rows, at most 3, then Show All Results), Projects and Actions. Keyboard only
 /// works: ↑↓ move, Return opens, ⌘Return opens in a new window, ⌘1–⌘3 open a project, Esc closes.
+/// While a result tab has focus in this window, Actions & Results comes first with that tab's
+/// commands (`macQuickOpenResultsPalette`, docs/inspector.md §2.10).
 struct SearchPalette: View {
     let workspace: BotWorkspace
     let router: WindowRouter
@@ -26,17 +28,26 @@ struct SearchPalette: View {
         case project(HermesProject)
         case newChat(projectID: String?, name: String?)
         case find(String)
+        case result(ResultCommand)
     }
 
     private struct Section: Identifiable {
         let id: String
         let title: String
+        var trailing: String?
         let items: [Item]
+    }
+
+    /// The result with focus in this window, when there is one.
+    private var focusedResult: FocusedResult? {
+        guard let result = MacResultWindows.shared.focusedResult(), result.window == .chat(router.windowID) else { return nil }
+        return result
     }
 
     private var sections: [Section] {
         var sections: [Section] = []
         let typed = search.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let results = resultSection(typed) { sections.append(results) }
         if typed.isEmpty {
             let recent = workspace.sessions.prefix(3).map(Item.recent)
             if !recent.isEmpty { sections.append(Section(id: "recent", title: String(localized: "Recent Chats"), items: recent)) }
@@ -61,6 +72,42 @@ struct SearchPalette: View {
 
     private var items: [Item] { sections.flatMap(\.items) }
 
+    /// Actions & Results: the focused result's commands that act now, the ones whose title has
+    /// what's typed in it (or every one when the query is "result").
+    private func resultSection(_ typed: String) -> Section? {
+        guard let result = focusedResult else { return nil }
+        let wantsAll = typed.isEmpty || "results".localizedCaseInsensitiveContains(typed)
+        let items = MacResultWindows.shared.paletteItems()
+            .filter { $0.isEnabled }
+            .filter { wantsAll || resultTitle($0.command, result).localizedCaseInsensitiveContains(typed) }
+            .map { Item.result($0.command) }
+        guard !items.isEmpty else { return nil }
+        let window = MacResultWindows.shared.number(of: router.windowID).map { String(localized: "Window \($0)") }
+        let scope = [window, result.source.chatTitle].compactMap { $0 }.joined(separator: " · ")
+        return Section(id: "results", title: String(localized: "Actions & Results"),
+                       trailing: String(localized: "Scoped to \(scope)"), items: items)
+    }
+
+    /// A result row's title: the command and what it acts on.
+    private func resultTitle(_ command: ResultCommand, _ result: FocusedResult) -> String {
+        switch command {
+        case .openResult:
+            let tab = MacResultWindows.shared.tab(of: result)?.title
+            let turn = result.source.turn.map { String(localized: "Turn \($0)") }
+            let what = [tab, turn].compactMap { $0 }.joined(separator: ", ")
+            return what.isEmpty ? command.title : "\(command.title) · \(what)"
+        case .returnToSource:
+            let window = MacResultWindows.shared.number(of: router.windowID).map { String(localized: "Window \($0)") }
+            if let turn = result.source.turn {
+                let place = window.map { " (\($0))" } ?? ""
+                return "\(command.title) · \(String(localized: "Turn \(turn)"))\(place)"
+            }
+            return "\(command.title) · \(result.source.chatTitle)"
+        default:
+            return command.title
+        }
+    }
+
     var body: some View {
         let sections = sections
         let items = sections.flatMap(\.items)
@@ -71,13 +118,7 @@ struct SearchPalette: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(sections) { section in
-                            Text(section.title)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Theme.secondaryText)
-                                .padding(.horizontal, 14)
-                                .padding(.top, 10)
-                                .padding(.bottom, 3)
-                                .accessibilityAddTraits(.isHeader)
+                            header(section)
                             ForEach(section.items, id: \.self) { item in
                                 let index = items.firstIndex(of: item) ?? 0
                                 row(item, index: index)
@@ -95,6 +136,15 @@ struct SearchPalette: View {
                     if items.indices.contains(index) { proxy.scrollTo(items[index]) }
                 }
             }
+            if sections.first?.id == "results" {
+                Text("↑↓ Select · ↩ Open")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.tertiaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
+                    .accessibilityHidden(true)
+            }
         }
         .frame(width: 640)
         .fixedSize(horizontal: false, vertical: true)
@@ -109,6 +159,39 @@ struct SearchPalette: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Search")
         .accessibilityAddTraits(.isModal)
+    }
+
+    /// A section's title, with what it's scoped to on the trailing side; at large text sizes
+    /// the scope wraps under the title instead of clipping.
+    private func header(_ section: Section) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                headerTitle(section.title)
+                Spacer(minLength: 8)
+                if let trailing = section.trailing { headerTrailing(trailing) }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                headerTitle(section.title)
+                if let trailing = section.trailing { headerTrailing(trailing) }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 3)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func headerTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Theme.secondaryText)
+    }
+
+    private func headerTrailing(_ text: String) -> some View {
+        Text(text)
+            .font(.caption2)
+            .foregroundStyle(Theme.secondaryText)
     }
 
     // MARK: Field
@@ -195,7 +278,46 @@ struct SearchPalette: View {
             actionLabel(symbol: "square.and.pencil", title: name.map { String(localized: "New Chat in \($0)") } ?? String(localized: "New Chat"), shortcut: "⌘N")
         case .find(let text):
             actionLabel(symbol: "text.magnifyingglass", title: String(localized: "Find “\(text)” in This Chat"), shortcut: "⌘F")
+        case .result(let command):
+            if let result = focusedResult {
+                resultLabel(command, result)
+            }
         }
+    }
+
+    private func resultLabel(_ command: ResultCommand, _ result: FocusedResult) -> some View {
+        let symbol = switch command {
+        case .openResult: "plus.forwardslash.minus"
+        case .returnToSource: "arrow.uturn.backward"
+        default: "macwindow"
+        }
+        return HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 14))
+                .foregroundStyle(command == .openResult ? Theme.ink : Theme.secondaryText)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(resultTitle(command, result))
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.primaryText)
+                    .lineLimit(1)
+                if command == .openResult, let path = result.gatewayPath {
+                    Text(path)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            Spacer(minLength: 8)
+            Text(command.combo.description)
+                .font(.caption)
+                .foregroundStyle(Theme.tertiaryText)
+                .accessibilityHidden(true)
+        }
+        .frame(minHeight: 28)
+        .accessibilityElement(children: .combine)
     }
 
     private func actionLabel(symbol: String, title: String, shortcut: String?) -> some View {
@@ -226,6 +348,10 @@ struct SearchPalette: View {
         let query = search.query
         close()
         switch item {
+        case .result(let command):
+            // After the palette closed, so the command acts on the window rather than on ⌘K.
+            MacResultWindows.shared.perform(command)
+            return
         case .chat(let hit):
             workspace.open(hit)
         case .recent(let session):

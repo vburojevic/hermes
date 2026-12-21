@@ -258,6 +258,11 @@ final class ConversationModel: Identifiable {
         /// A passage just quoted flashes where it is; any other row is scrolled to first when it
         /// isn't on screen.
         var why: QuotedReply.Flash = .shown
+        /// False under Reduce Motion or Low Power Mode on the Mac's Return to Source: the row is
+        /// brought up and marked at once, with nothing animated (`docs/inspector.md` §2.10).
+        var animated = true
+        /// The Mac chat window that should show it, when the chat is open in more than one.
+        var window: UUID?
     }
     /// Emoji Hermes put on messages (`message.reaction`), by row id.
     private(set) var reactions: [String: [String]] = [:]
@@ -2559,8 +2564,9 @@ final class ConversationModel: Identifiable {
     }
 
     /// Flashes a row (a quote's source, or the passage just quoted).
-    func flash(_ rowID: String, why: QuotedReply.Flash = .shown) {
-        flashRequest = FlashRequest(rowID: rowID, count: (flashRequest?.count ?? 0) + 1, why: why)
+    func flash(_ rowID: String, why: QuotedReply.Flash = .shown, animated: Bool = true, window: UUID? = nil) {
+        flashRequest = FlashRequest(rowID: rowID, count: (flashRequest?.count ?? 0) + 1, why: why,
+                                    animated: animated, window: window)
     }
 
     /// Stages content handed off from the Share Extension or the "Send to Bot" shortcut in the

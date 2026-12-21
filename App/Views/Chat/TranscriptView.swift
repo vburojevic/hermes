@@ -131,6 +131,9 @@ struct TranscriptView: View {
     #if os(macOS)
     /// Only the window in front reads: a chat in a window behind another isn't being read.
     @Environment(\.controlActiveState) private var windowState
+    /// Which chat window this is, so a flash meant for another window showing the same chat
+    /// leaves this one alone.
+    @Environment(WindowRouter.self) private var router: WindowRouter?
     private var isReadingWindow: Bool { windowState == .key }
     #else
     private var isReadingWindow: Bool { true }
@@ -803,20 +806,27 @@ struct TranscriptView: View {
     }
 
     /// Brings a row into the window, scrolls it to the middle and flashes it once. A passage just
-    /// quoted, or a row already on screen, only flashes.
-    private func land(on target: TranscriptItem, scrolls: Bool = true) async {
+    /// quoted, or a row already on screen, only flashes. Not animated, it jumps there and the
+    /// mark comes and goes without fading.
+    private func land(on target: TranscriptItem, scrolls: Bool = true, animated: Bool = true) async {
         let all = conversation.rows
         let key = conversation.displayID(for: target)
         if let index = all.firstIndex(where: { $0.id == target.id }) { bringIntoWindow(index, of: all) }
         if scrolls {
             isFollowing = false
-            try? await Task.sleep(for: .milliseconds(150))
-            withAnimation(.smooth(duration: 0.35)) { position.scrollTo(id: key, anchor: .center) }
+            if animated {
+                try? await Task.sleep(for: .milliseconds(150))
+                withAnimation(.smooth(duration: 0.35)) { position.scrollTo(id: key, anchor: .center) }
+            } else {
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { position.scrollTo(id: key, anchor: .center) }
+            }
         }
         flashKey = key
         flashOn = true
         try? await Task.sleep(for: .milliseconds(400))
-        withAnimation(.easeOut(duration: 0.8)) { flashOn = false }
+        withAnimation(animated ? .easeOut(duration: 0.8) : nil) { flashOn = false }
         try? await Task.sleep(for: .milliseconds(850))
         if flashKey == key { flashKey = nil }
         // Rows that came in on the way and are well off screen go again.
@@ -2317,7 +2327,14 @@ extension TranscriptView {
             }
             .onChange(of: conversation.flashRequest) { _, request in
                 guard let request, let item = conversation.rows.first(where: { $0.id == request.rowID }) else { return }
-                Task { await land(on: item, scrolls: request.why.scrolls(rowOnScreen: isRowVisible(request.rowID))) }
+                #if os(macOS)
+                // The same chat in two windows: only the one the request names moves.
+                if let window = request.window, window != router?.windowID { return }
+                #endif
+                Task {
+                    await land(on: item, scrolls: request.why.scrolls(rowOnScreen: isRowVisible(request.rowID)),
+                               animated: request.animated)
+                }
             }
             .onChange(of: conversation.jumpToLatestRequests) { jumpToEnd() }
             .onChange(of: isFollowing, initial: true) { _, following in

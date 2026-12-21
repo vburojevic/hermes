@@ -334,6 +334,29 @@ struct RootView: View {
         }
         #endif
         #endif
+        #if os(macOS)
+        // Tells the result routing which window this is, so ⌘[, ⌥⌘W, ⌘W and Esc act on the
+        // active one and a detached tab can find its chat again (docs/inspector.md §2.10).
+        .background {
+            ResultWindowReporter { [router, app, openWindow] window in
+                MacResultWindows.shared.chatWindowAppeared(window, router: router, app: app, openWindow: openWindow)
+            }
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+        }
+        .background {
+            // ⌥⌘W is the system's Close All while the Option key is down; in this window's own
+            // key equivalents it detaches the focused result tab instead, when there is one.
+            Button("Detach Result Tab to New Window") {
+                MacResultWindows.shared.perform(.detachResultTab, inspectorFocused: true)
+            }
+            .keyboardShortcut(ResultCommand.detachResultTab.combo.shortcut)
+            .disabled(!MacResultWindows.shared.isAvailable(.detachResultTab, inspectorFocused: true))
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+        }
+        #endif
         .focusedSceneValue(\.windowRouter, router)
         // Outermost, so sheets inherit them too.
         .environment(router)
@@ -580,8 +603,8 @@ struct RootView: View {
         #if os(iOS)
         let cycle = LaunchFlags.take("HERMES_OPEN_CYCLE")
         let refreshAfter = LaunchFlags.takeSeconds("HERMES_REFRESH_AFTER")
-        let showChanges = LaunchFlags.takeSeconds("HERMES_SHOW_CHANGES")
         #endif
+        let showChanges = LaunchFlags.takeSeconds("HERMES_SHOW_CHANGES")
         let sendHere = LaunchFlags.take("HERMES_SEND_HERE")
         let draftText = LaunchFlags.take("HERMES_DRAFT")
         let sendText = LaunchFlags.take("HERMES_SEND")
@@ -626,6 +649,7 @@ struct RootView: View {
             await app.refreshInBackground()
             return
         }
+        #endif
         // `-HERMES_SHOW_CHANGES <s>`: that long after launch, the open chat's latest turn's changes
         // open as its Changes row opens them (the Inspector's tab, or the sheet; `docs/chat.md` §2).
         if let showChanges {
@@ -635,7 +659,6 @@ struct RootView: View {
                 if let key = conversation.latestChangesKey { conversation.inspector.showChanges(turn: key) }
             }
         }
-        #endif
         // `-HERMES_SEND_HERE <text>` sends into the chat that's open, `-HERMES_SEND_HERE_AFTER <s>`
         // after launch (default 6), three times 20 s apart (send-animation checks), or
         // `-HERMES_SEND_HERE_ROUNDS <n>` times (1: once, as typed). `-HERMES_SEND_HERE_CHAT <id>`

@@ -931,10 +931,17 @@ private struct ComposerFocusRequest: ViewModifier {
     /// A screen kept warm behind another route (Mac) leaves the request for when it shows.
     let isActive: Bool
     @Binding var focused: Bool
+    #if os(macOS)
+    /// Two Mac windows can show the same chat: only the one in front takes the request, so Esc in
+    /// one window never moves focus in another (`docs/inspector.md` §2.10).
+    @Environment(\.appearsActive) private var appearsActive
+    #else
+    private let appearsActive = true
+    #endif
 
     func body(content: Content) -> some View {
-        content.task(id: isActive && workspace.composerFocusRequest == conversation.id) {
-            guard isActive, workspace.composerFocusRequest == conversation.id else { return }
+        content.task(id: isActive && appearsActive && workspace.composerFocusRequest == conversation.id) {
+            guard isActive, appearsActive, workspace.composerFocusRequest == conversation.id else { return }
             workspace.composerFocusRequest = nil
             focused = true
         }
@@ -1336,7 +1343,7 @@ private final class ChatHeights {
 
 /// One chat's content under the screen's bars: its transcript, or what shows before it has one.
 /// Built per chat, so a chat kept warm behind the shown one keeps its own (`WarmChatStack`).
-private struct ChatContent: View {
+struct ChatContent: View {
     let conversation: ConversationModel
     let workspace: BotWorkspace
     /// Wide layouts centre the composer on an empty chat.

@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The Changed Files tab (`changedFilesPanel`, `docs/inspector.md` §2.7): what one turn did to files, from the chat
 /// itself, so it works without Bot Mode. The files on top, the selected one's diff below. On the
-/// Mac ↑ and ↓ move between files and Esc closes the tab.
+/// Mac ↑ and ↓ move between files; Esc is the panel's or the tab window's (§2.10).
 struct TurnChangesTabView: View {
     let inspector: InspectorModel
     let conversation: ConversationModel
@@ -35,9 +35,6 @@ struct TurnChangesTabView: View {
             }
         }
         .background(Theme.canvas)
-        #if os(macOS)
-        .onExitCommand { inspector.close(tab.id) }
-        #endif
     }
 
     private func selectedFile(in changes: TurnChanges) -> ChangedFile? {

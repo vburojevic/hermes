@@ -1158,3 +1158,615 @@ final class InspectorModel {
         #endif
     }
 }
+
+#if os(macOS)
+// MARK: - Mac result windows
+
+/// The Mac's chat windows, result tabs in their own windows and the Talk panel, and the result
+/// commands carried out against them (`docs/inspector.md` §2.10). `ResultWindows` decides what a
+/// command does in the window in front; this does it: focus, windows, the Inspector and the
+/// composer. Every command acts on the key window only, so a second window never moves.
+@MainActor
+@Observable
+final class MacResultWindows {
+    static let shared = MacResultWindows()
+
+    /// Asks a chat window's Inspector panel to take keyboard focus (Open Result).
+    struct PanelFocusRequest: Equatable {
+        var window: UUID
+        var count: Int
+    }
+
+    private(set) var state = ResultWindows()
+    private(set) var panelFocusRequest: PanelFocusRequest?
+
+    /// The chat window whose Inspector panel has keyboard focus, and its Inspector.
+    struct FocusedPanel: Equatable {
+        var window: UUID
+        var inspector: ObjectIdentifier
+    }
+
+    /// Held by the panel's own AppKit first responder (`PanelKeyView`): SwiftUI focus can't reach
+    /// a view in the Inspector column, which has its own hosting view.
+    private(set) var focusedPanel: FocusedPanel?
+
+    /// The key window's Inspector panel has keyboard focus.
+    var keyPanelHasFocus: Bool {
+        guard let focusedPanel else { return false }
+        return state.keyWindow == .chat(focusedPanel.window)
+    }
+
+    /// This Inspector's panel has keyboard focus in the key window.
+    func hasKeyFocus(_ inspector: InspectorModel) -> Bool {
+        keyPanelHasFocus && focusedPanel?.inspector == ObjectIdentifier(inspector)
+    }
+
+    /// The panel's first responder took or gave up keyboard focus.
+    func panelFocusChanged(_ focused: Bool, inspector: InspectorModel, window: UUID) {
+        let panel = FocusedPanel(window: window, inspector: ObjectIdentifier(inspector))
+        if focused {
+            focusedPanel = panel
+        } else if focusedPanel == panel {
+            focusedPanel = nil
+        }
+    }
+
+    private struct ChatWindow {
+        weak var window: NSWindow?
+        weak var router: WindowRouter?
+    }
+
+    @ObservationIgnored private weak var app: AppModel?
+    @ObservationIgnored private var openWindow: OpenWindowAction?
+    @ObservationIgnored private var chats: [UUID: ChatWindow] = [:]
+    @ObservationIgnored private var detachedWindows: [DetachedTabKey: WeakWindow] = [:]
+    @ObservationIgnored private var kinds: [ObjectIdentifier: ResultWindow] = [:]
+    @ObservationIgnored private weak var talkWindow: NSWindow?
+    /// The last window with keyboard focus other than the Talk panel, which gets it back.
+    @ObservationIgnored private weak var lastKeyWindow: NSWindow?
+    /// Where a tab being detached came from, until its window reports in.
+    @ObservationIgnored private var pendingSources: [DetachedTabKey: ResultSource] = [:]
+    /// What each detached tab's chat window showed, so Return to Source can show that chat again.
+    @ObservationIgnored private var sourceItems: [DetachedTabKey: SidebarItem] = [:]
+    /// Reopen Turn N: the chat window opening for it.
+    @ObservationIgnored private var pendingReopen: (key: DetachedTabKey, source: ResultSource)?
+    @ObservationIgnored private var observers: [any NSObjectProtocol] = []
+    @ObservationIgnored private var mouseUpMonitor: Any?
+    #if DEBUG
+    /// The last window that took keyboard focus without being one of ours, for `result state`.
+    @ObservationIgnored private var lastUnknownKey = "none"
+    #endif
+
+    private final class WeakWindow {
+        weak var window: NSWindow?
+        init(_ window: NSWindow) { self.window = window }
+    }
+
+    private init() {}
+
+    var motion: MotionPreference {
+        MotionPreference(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                         lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled)
+    }
+
+    // MARK: Windows reporting in
+
+    /// A chat window's view moved into its `NSWindow`.
+    func chatWindowAppeared(_ window: NSWindow, router: WindowRouter, app: AppModel, openWindow: OpenWindowAction) {
+        observe()
+        self.app = app
+        self.openWindow = openWindow
+        let id = router.windowID
+        chats[id] = ChatWindow(window: window, router: router)
+        kinds[ObjectIdentifier(window)] = .chat(id)
+        state.chatWindowOpened(id)
+        if let reopen = pendingReopen {
+            pendingReopen = nil
+            if let workspace = app.workspaces[reopen.source.workspaceID], app.gatewayID(in: id) != workspace.id {
+                app.select(workspace.id, in: id)
+            }
+            state.sourceReopened(reopen.key, in: id)
+            if let turn = reopen.source.turn {
+                // Once the chat is on screen, its turn flashes.
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(300))
+                    guard let self else { return }
+                    self.show(.turn(turn), in: id, key: reopen.key, animated: self.motion.animatesFocus)
+                }
+            }
+        }
+        // A tab window restored at launch before its chat window: that chat is back.
+        if let workspace = app.workspace(in: id) {
+            let shown = workspace.currentConversation.id
+            for (key, tab) in state.detached where tab.isStale && key.workspaceID == workspace.id && key.conversationID == shown {
+                state.sourceReopened(key, in: id)
+            }
+        }
+        if window.isKeyWindow { becameKey(window) }
+    }
+
+    /// A tab's own window's view moved into its `NSWindow`.
+    func detachedWindowAppeared(_ window: NSWindow, ref: InspectorWindowRef, app: AppModel, openWindow: OpenWindowAction) {
+        observe()
+        self.app = app
+        // A tab window restored at launch before any chat window still needs to open one (Reopen Turn N).
+        if self.openWindow == nil { self.openWindow = openWindow }
+        let key = DetachedTabKey(workspaceID: ref.workspaceID, conversationID: ref.conversationID, tabID: ref.tabID)
+        let source = pendingSources.removeValue(forKey: key) ?? restoredSource(for: ref, app: app)
+        state.detachedWindowOpened(tabID: ref.tabID, source: source)
+        detachedWindows[key] = WeakWindow(window)
+        kinds[ObjectIdentifier(window)] = .detachedTab(key)
+        if window.isKeyWindow { becameKey(window) }
+    }
+
+    /// The Talk panel's view moved into its `NSWindow`.
+    func talkPanelAppeared(_ window: NSWindow) {
+        observe()
+        talkWindow = window
+        kinds[ObjectIdentifier(window)] = .talkPanel
+        // The panel opening took keyboard focus before it reported in: give it back now.
+        if window.isKeyWindow { giveFocusBack(from: window) }
+    }
+
+    /// The Talk panel, known by its scene's window id until its view reports in, so a first open
+    /// that makes it key before then never counts as the window to give focus back to.
+    private func isTalkPanel(_ window: NSWindow) -> Bool {
+        if window === talkWindow { return true }
+        guard let id = window.identifier?.rawValue else { return false }
+        return id == TalkCenter.windowID || id.hasPrefix("\(TalkCenter.windowID)-")
+    }
+
+    /// A tab window with no record of where it came from (one restored at launch, or dragged out of
+    /// the strip): the chat window showing its chat, or none, which makes it stale.
+    private func restoredSource(for ref: InspectorWindowRef, app: AppModel) -> ResultSource {
+        let window = chats.keys.sorted { (state.chatWindows[$0] ?? .max) < (state.chatWindows[$1] ?? .max) }.first { id in
+            guard let workspace = app.workspace(in: id) else { return false }
+            return workspace.id == ref.workspaceID && workspace.currentConversation.id == ref.conversationID
+        }
+        let workspace = app.workspaces[ref.workspaceID]
+        let conversation = workspace?.loadedConversation(id: ref.conversationID)
+        return ResultSource(
+            windowID: window ?? UUID(), workspaceID: ref.workspaceID, conversationID: ref.conversationID,
+            chatTitle: conversation.flatMap { c in workspace.map { ChatContent.title(of: c, workspace: $0) } } ?? "",
+            turn: conversation.flatMap { turn(of: ref.tabID, in: $0) }
+        )
+    }
+
+    private func observe() {
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
+            guard let window = note.object as? NSWindow else { return }
+            MainActor.assumeIsolated { self?.becameKey(window) }
+        })
+        observers.append(center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] note in
+            guard let window = note.object as? NSWindow else { return }
+            MainActor.assumeIsolated { self?.willClose(window) }
+        })
+    }
+
+    private func becameKey(_ window: NSWindow) {
+        guard let kind = kind(of: window) else { return }
+        guard kind != .talkPanel, !isTalkPanel(window) else {
+            giveFocusBack(from: window)
+            return
+        }
+        lastKeyWindow = window
+        state.becameKey(kind)
+    }
+
+    /// Which window took keyboard focus. A sheet, popover or child panel counts as the window it
+    /// belongs to; one that belongs to no window and can't be a main window (a menu's or a text
+    /// field's helper panel) is nil, so focus stays with the window under it. Anything else, such
+    /// as Settings, is `.other`, where the result commands act on nothing.
+    private func kind(of window: NSWindow) -> ResultWindow? {
+        var owner: NSWindow? = window
+        while let current = owner {
+            if let kind = kinds[ObjectIdentifier(current)] { return kind }
+            owner = current.sheetParent ?? current.parent
+        }
+        #if DEBUG
+        lastUnknownKey = "\(type(of: window)) \"\(window.title)\" main=\(window.canBecomeMain)"
+        #endif
+        return window.canBecomeMain ? .other : nil
+    }
+
+    private func willClose(_ window: NSWindow) {
+        guard let kind = kinds.removeValue(forKey: ObjectIdentifier(window)) else { return }
+        switch kind {
+        case .chat(let id):
+            chats[id] = nil
+            state.chatWindowClosed(id)
+        case .detachedTab(let key):
+            detachedWindows[key] = nil
+            sourceItems[key] = nil
+            state.detachedWindowClosed(key)
+        case .talkPanel, .other:
+            break
+        }
+    }
+
+    /// `macCallPanelFocusGuard`: a click on the Talk panel leaves keyboard focus where it was. The
+    /// button under the click still gets it; focus goes back once the mouse is up.
+    private func giveFocusBack(from panel: NSWindow) {
+        guard let previous = focusReturnWindow(excluding: panel) else { return }
+        let restore = { [weak previous] in
+            guard let previous, previous.isVisible else { return }
+            previous.makeKey()
+        }
+        if NSApp.currentEvent?.type == .leftMouseDown {
+            if let mouseUpMonitor { NSEvent.removeMonitor(mouseUpMonitor) }
+            mouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+                MainActor.assumeIsolated {
+                    if let monitor = self?.mouseUpMonitor { NSEvent.removeMonitor(monitor) }
+                    self?.mouseUpMonitor = nil
+                    DispatchQueue.main.async { MainActor.assumeIsolated { restore() } }
+                }
+                return event
+            }
+        } else {
+            DispatchQueue.main.async { MainActor.assumeIsolated { restore() } }
+        }
+    }
+
+    /// Where focus goes back to from the Talk panel: the last window that had it, else an open
+    /// chat window or tab window (a call started before any of them was key).
+    private func focusReturnWindow(excluding panel: NSWindow) -> NSWindow? {
+        let usable = { (window: NSWindow?) -> NSWindow? in
+            guard let window, window !== panel, window.isVisible, !window.isMiniaturized else { return nil }
+            return window
+        }
+        if let last = usable(lastKeyWindow) { return last }
+        let chatWindows = chats.keys
+            .sorted { (state.chatWindows[$0] ?? .max) < (state.chatWindows[$1] ?? .max) }
+            .compactMap { chats[$0]?.window }
+        return (chatWindows + detachedWindows.values.compactMap(\.window)).lazy.compactMap(usable).first
+    }
+
+    // MARK: Reading
+
+    /// The window in front's Quick Open is up.
+    private var quickOpenShowing: Bool {
+        guard case .chat(let id) = state.keyWindow else { return false }
+        return chats[id]?.router?.showsSearchPalette ?? false
+    }
+
+    /// The result with focus in the window in front: a chat window's shown Inspector tab, or a
+    /// tab's own window's tab.
+    func focusedResult() -> FocusedResult? {
+        guard let app else { return nil }
+        switch state.keyWindow {
+        case .chat(let id):
+            guard let inspector = app.workspace(in: id)?.currentConversation.shownInspector, inspector.isPresented,
+                  let tab = inspector.selected else { return nil }
+            return result(tab.id, in: inspector, window: id)
+        case .detachedTab(let key):
+            guard let detached = state.detachedTab(key) else { return nil }
+            let inspector = app.workspaces[key.workspaceID]?.loadedConversation(id: key.conversationID)?.shownInspector
+            let tab = inspector?.tab(key.tabID)
+            return FocusedResult(tabID: key.tabID, window: .detachedTab(key), source: detached.source,
+                                 gatewayPath: tab.flatMap { tab in inspector.flatMap { gatewayPath(of: tab, in: $0) } })
+        case .talkPanel, .other, nil:
+            return nil
+        }
+    }
+
+    /// A tab in a chat window's Inspector, as the result commands see it.
+    private func result(_ tabID: String, in inspector: InspectorModel, window: UUID) -> FocusedResult? {
+        guard let conversation = inspector.conversation, let workspace = inspector.workspace,
+              let tab = inspector.tab(tabID) else { return nil }
+        let source = ResultSource(
+            windowID: window, workspaceID: workspace.id, conversationID: conversation.id,
+            chatTitle: ChatContent.title(of: conversation, workspace: workspace), turn: turn(of: tabID, in: conversation)
+        )
+        return FocusedResult(tabID: tabID, window: .chat(window), source: source, gatewayPath: gatewayPath(of: tab, in: inspector))
+    }
+
+    /// The reply a tab came from, counted from 1: Changed Files' turn. Other tabs aren't a turn's.
+    func turn(of tabID: String, in conversation: ConversationModel) -> Int? {
+        guard let tab = conversation.shownInspector?.tab(tabID), tab.kind == .turnChanges else { return nil }
+        guard let key = conversation.shownInspector?.changesTurn ?? conversation.latestChangesKey else { return nil }
+        return ResultTurns.number(ofChanges: key, in: conversation.rows)
+    }
+
+    /// The path on the gateway a tab shows, for Copy Gateway Path. Changed Files shows its first
+    /// file until another is picked, so that one counts until then.
+    private func gatewayPath(of tab: InspectorTab, in inspector: InspectorModel) -> String? {
+        switch tab.kind {
+        case .file, .files, .changes:
+            return tab.key
+        case .turnChanges:
+            if let picked = inspector.changesFile { return picked }
+            guard let conversation = inspector.conversation,
+                  let key = inspector.changesTurn ?? conversation.latestChangesKey,
+                  let changes = conversation.changes(forTurn: key) else { return nil }
+            return (changes.changedFiles.first ?? changes.files.first)?.path
+        default:
+            return nil
+        }
+    }
+
+    /// The tab a focused result is, for the palette's rows.
+    func tab(of result: FocusedResult) -> InspectorTab? {
+        guard let app else { return nil }
+        switch result.window {
+        case .chat(let id):
+            return app.workspace(in: id)?.currentConversation.shownInspector?.tab(result.tabID)
+        case .detachedTab(let key):
+            return app.workspaces[key.workspaceID]?.loadedConversation(id: key.conversationID)?.shownInspector?.tab(key.tabID)
+        case .talkPanel, .other:
+            return nil
+        }
+    }
+
+    /// The number a chat window shows in breadcrumbs (`Window 1`).
+    func number(of window: UUID) -> Int? { state.chatWindows[window] }
+
+    /// Whether a command would act in the window in front (menus, the palette).
+    func isAvailable(_ command: ResultCommand, inspectorFocused: Bool = false) -> Bool {
+        state.route(command, focused: focusedResult(), quickOpenShowing: quickOpenShowing,
+                    inspectorFocused: inspectorFocused, motion: motion).isAvailable
+    }
+
+    func paletteItems() -> [ResultMenuItem] {
+        state.paletteItems(focused: focusedResult(), motion: motion)
+    }
+
+    /// A tab chip's context menu in a chat window (`macFocusedResultWithContextMenu`).
+    func contextMenuItems(for tabID: String, in inspector: InspectorModel, window: UUID?) -> [ResultMenuItem] {
+        guard let window, let result = result(tabID, in: inspector, window: window) else { return [] }
+        return state.contextMenuItems(focused: result, motion: motion)
+    }
+
+    /// A button in a tab's own window: the command acts on that window, even when a click
+    /// reached it before it became key.
+    @discardableResult
+    func perform(_ command: ResultCommand, inDetached key: DetachedTabKey) -> Bool {
+        if let window = detachedWindows[key]?.window {
+            lastKeyWindow = window
+        }
+        state.becameKey(.detachedTab(key))
+        return perform(command)
+    }
+
+    /// A chip's context menu item: the tab becomes the shown one first, so the command acts on it.
+    func perform(_ command: ResultCommand, tab tabID: String, in inspector: InspectorModel) {
+        inspector.select(tabID)
+        inspector.isPresented = true
+        perform(command, inspectorFocused: true)
+    }
+
+    // MARK: Acting
+
+    /// Carries out a command in the window in front. False when it isn't the results' to answer, so
+    /// the caller's own handling (a view's Esc, the system's ⌘W) goes on.
+    @discardableResult
+    func perform(_ command: ResultCommand, inspectorFocused: Bool = false) -> Bool {
+        let action = state.perform(command, focused: focusedResult(), quickOpenShowing: quickOpenShowing,
+                                   inspectorFocused: inspectorFocused, motion: motion)
+        let key: DetachedTabKey? = if case .detachedTab(let key) = state.keyWindow { key } else { nil }
+        switch action {
+        case .unavailable, .passThrough:
+            return false
+        case .toggleQuickOpen(let window):
+            chats[window]?.router?.showsSearchPalette.toggle()
+        case .closeQuickOpen(let window):
+            chats[window]?.router?.showsSearchPalette = false
+        case .openResult(let tabID, let window):
+            chats[window]?.router?.showsSearchPalette = false
+            guard let inspector = app?.workspace(in: window)?.currentConversation.inspector else { return true }
+            inspector.select(tabID)
+            inspector.isPresented = true
+            focus(FocusTransfer(window: window, target: .result(tabID), animated: motion.animatesFocus), key: nil)
+        case .focus(let transfer):
+            focus(transfer, key: key)
+        case .detach(let tabID, let source):
+            detach(tabID, source: source)
+        case .copyGatewayPath(let path):
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(path, forType: .string)
+        case .closeInspectorTab(let tabID, let window, let then):
+            app?.workspace(in: window)?.currentConversation.inspector.close(tabID)
+            focus(then, key: nil)
+        case .redock(let key, let then):
+            redock(key, then: then)
+        case .reopen(let key, let source):
+            reopen(key, source: source)
+        }
+        return true
+    }
+
+    /// The strip's drag out and Open in New Window: the tab from the chat window it's in.
+    func detach(_ tabID: String, from inspector: InspectorModel, in window: UUID?) {
+        guard let conversation = inspector.conversation, let workspace = inspector.workspace else { return }
+        let source = ResultSource(
+            windowID: window ?? UUID(), workspaceID: workspace.id, conversationID: conversation.id,
+            chatTitle: ChatContent.title(of: conversation, workspace: workspace), turn: turn(of: tabID, in: conversation)
+        )
+        state.detachedWindowOpened(tabID: tabID, source: source)
+        detach(tabID, source: source)
+    }
+
+    private func detach(_ tabID: String, source: ResultSource) {
+        guard let workspace = app?.workspaces[source.workspaceID],
+              let conversation = workspace.loadedConversation(id: source.conversationID) else { return }
+        let key = source.detachedKey(tabID: tabID)
+        conversation.inspector.detach(tabID)
+        pendingSources[key] = source
+        if let item = workspace.selection { sourceItems[key] = item }
+        openWindow?(value: InspectorWindowRef(workspaceID: source.workspaceID, conversationID: source.conversationID, tabID: tabID))
+    }
+
+    /// Esc or ⌘W in a tab's own window: the tab goes back into its chat's Inspector and the window
+    /// closes; focus goes back to the chat window it came from.
+    private func redock(_ key: DetachedTabKey, then: FocusTransfer?) {
+        if let inspector = app?.workspaces[key.workspaceID]?.loadedConversation(id: key.conversationID)?.inspector {
+            inspector.reattach(key.tabID)
+            inspector.select(key.tabID)
+            inspector.isPresented = true
+        }
+        let window = detachedWindows.removeValue(forKey: key)?.window
+        if let window { kinds[ObjectIdentifier(window)] = nil }
+        window?.close()
+        if let then { focus(then, key: key) }
+        sourceItems[key] = nil
+    }
+
+    /// Reopen Turn N: a chat window on the source chat, which flashes that turn once it's up.
+    private func reopen(_ key: DetachedTabKey, source: ResultSource) {
+        if let workspace = app?.workspaces[source.workspaceID], let item = sourceItems[key], workspace.selection != item {
+            workspace.pick(item)
+        }
+        pendingReopen = (key, source)
+        openWindow?(id: HermesApp.mainWindow)
+    }
+
+    /// Brings a chat window to the front and gives the target keyboard focus. Under Reduce Motion
+    /// or Low Power Mode it all happens in one transaction with nothing animated.
+    private func focus(_ transfer: FocusTransfer, key: DetachedTabKey?) {
+        let apply = { [self] in
+            if let window = chats[transfer.window]?.window, !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+            show(transfer.target, in: transfer.window, key: key, animated: transfer.animated)
+        }
+        if transfer.animated {
+            apply()
+        } else {
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction, apply)
+        }
+    }
+
+    private func show(_ target: FocusTarget, in window: UUID, key: DetachedTabKey?, animated: Bool) {
+        guard let workspace = app?.workspace(in: window) else { return }
+        // Back from a tab's own window: its chat comes back in the window if another one shows.
+        if let key, workspace.currentConversation.id != key.conversationID, let item = sourceItems[key] {
+            workspace.pick(item)
+        }
+        let conversation = workspace.currentConversation
+        switch target {
+        case .composer:
+            workspace.composerFocusRequest = conversation.id
+        case .turn(let number):
+            if let row = ResultTurns.rowID(ofTurn: number, in: conversation.rows) {
+                conversation.flash(row, animated: animated, window: window)
+            }
+        case .result:
+            panelFocusRequest = PanelFocusRequest(window: window, count: (panelFocusRequest?.count ?? 0) + 1)
+        }
+    }
+}
+
+#if DEBUG
+extension MacResultWindows {
+    /// `-HERMES_MAC_DRIVE "result <command>"`: a result command in the first chat window, made
+    /// the window in front first, since a run off-Space never makes it key.
+    func debugPerform(_ name: String) -> String {
+        switch name {
+        case "state":
+            let detached = state.detached.values.map { "\($0.source.breadcrumb())\($0.isStale ? " (stale)" : "")" }
+            let keyWindow = NSApp.keyWindow.map { "\($0.title) known=\(kinds[ObjectIdentifier($0)] != nil)" } ?? "none"
+            let active = "active=\(NSApp.isActive) keyWindow=\(keyWindow) panelFocus=\(keyPanelHasFocus)"
+            let unknown = "lastUnknownKey=\(lastUnknownKey)"
+            return "key=\(String(describing: state.keyWindow)) chats=\(state.chatWindows.count) detached=\(detached) \(active) \(unknown)"
+        case "activate":
+            // Hermes made the active app with the first chat window key, as a click on it would, so
+            // a run started behind other apps draws its windows active (ink buttons, focus rings).
+            NSApp.activate()
+            guard let id = debugFirstChat(), let window = chats[id]?.window else { return "no chat window" }
+            window.makeKeyAndOrderFront(nil)
+            state.becameKey(.chat(id))
+            return "activate asked"
+        case let resize where resize.hasPrefix("detachedframe "):
+            // The detached tab's window at a given size, to check that its header and banner wrap.
+            let numbers = resize.split(separator: " ").dropFirst().compactMap { Double($0) }
+            guard numbers.count == 2, let window = detachedWindows.values.compactMap(\.window).first else {
+                return "detachedframe needs width height and a detached window"
+            }
+            var frame = window.frame
+            frame.origin.y += frame.height - numbers[1]
+            frame.size = NSSize(width: numbers[0], height: numbers[1])
+            window.setFrame(frame, display: true)
+            return "detached frame \(window.frame.size)"
+        case "focuschat":
+            // The first chat window counted as key, as a click on it would, for a run behind other apps.
+            guard let id = debugFirstChat() else { return "no chat window" }
+            state.becameKey(.chat(id))
+            return "chat key"
+        case "closechat":
+            // What the chat window's close button does, for the stale source banner.
+            guard let window = chats.values.compactMap(\.window).first else { return "no chat window" }
+            window.performClose(nil)
+            return "closed"
+        default:
+            guard let command = ResultCommand(rawValue: name) else { return "unknown result command" }
+            if case .detachedTab(let key) = state.keyWindow, detachedWindows[key]?.window != nil {
+                // A detached tab's window stays in front.
+            } else if let id = debugFirstChat() {
+                state.becameKey(.chat(id))
+            }
+            let acted = perform(command, inspectorFocused: true)
+            return acted ? "\(command.rawValue) acted" : "\(command.rawValue) passed through"
+        }
+    }
+
+    /// The chat window that opened first.
+    private func debugFirstChat() -> UUID? {
+        chats.keys.min { (state.chatWindows[$0] ?? .max) < (state.chatWindows[$1] ?? .max) }
+    }
+
+    /// The first detached tab's window made the window in front, as a click on it would.
+    func debugFocusDetached() -> String {
+        guard let entry = detachedWindows.first(where: { $0.value.window != nil }) else { return "no detached window" }
+        entry.value.window?.makeKeyAndOrderFront(nil)
+        state.becameKey(.detachedTab(entry.key))
+        return "detached in front"
+    }
+}
+#endif
+
+extension KeyCombo {
+    /// The SwiftUI shortcut for a menu item or button.
+    var shortcut: KeyboardShortcut {
+        let equivalent: KeyEquivalent = switch key {
+        case .character(let character): KeyEquivalent(character)
+        case .escape: .escape
+        case .tab: .tab
+        case .upArrow: .upArrow
+        case .downArrow: .downArrow
+        case .leftArrow: .leftArrow
+        case .rightArrow: .rightArrow
+        }
+        var flags: EventModifiers = []
+        if modifiers.contains(.command) { flags.insert(.command) }
+        if modifiers.contains(.option) { flags.insert(.option) }
+        if modifiers.contains(.shift) { flags.insert(.shift) }
+        if modifiers.contains(.control) { flags.insert(.control) }
+        return KeyboardShortcut(equivalent, modifiers: flags)
+    }
+}
+
+/// Tells `MacResultWindows` which `NSWindow` a view is in, once it's in one.
+struct ResultWindowReporter: NSViewRepresentable {
+    let appeared: (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> ReporterView { ReporterView(appeared: appeared) }
+    func updateNSView(_ view: ReporterView, context: Context) { view.appeared = appeared }
+
+    final class ReporterView: NSView {
+        var appeared: (NSWindow) -> Void
+
+        init(appeared: @escaping (NSWindow) -> Void) {
+            self.appeared = appeared
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { appeared(window) }
+        }
+    }
+}
+#endif
