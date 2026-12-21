@@ -8,6 +8,7 @@ Starts its own backend on a free port, stdlib only:
 
 import base64
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -26,10 +27,82 @@ BACKEND = os.path.join(os.path.dirname(HERE), "backend.py")
 TOKEN = "audio-test-token"
 
 
+STARTS = 5  # attempts at starting a mock on ports of its own
+
+
 def free_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
+
+
+def stop(process):
+    """Stops a mock this run started: politely, then for sure."""
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=10)
+
+
+def start_owned(launch, timeout=20):
+    """Starts a mock with `launch()`, which draws fresh ports and returns the Popen with its `owned`
+    check, and returns the process once `owned()` proves the ports answer from it.
+
+    free_port() lets its port go before the mock binds it, so another run of these tests on the same
+    Mac (another worktree or agent) can take it first. The mock then exits with "Address already in
+    use" while the other run's mock answers on the port, and the two runs' chats and counts would mix.
+    `owned()` answers True (the port answers from this process), False (from another one) or None
+    (nothing answers yet). A mock that exits or finds its port taken is stopped and the next attempt
+    draws new ports; one that never answers is a real failure and isn't retried.
+    """
+    for _ in range(STARTS):
+        process, owned = launch()
+        deadline = time.monotonic() + timeout
+        try:
+            while process.poll() is None:
+                answer = owned()
+                if answer:
+                    return process
+                if answer is False:
+                    break
+                if time.monotonic() > deadline:
+                    raise RuntimeError("the mock didn't start in time")
+                time.sleep(0.1)
+        except BaseException:
+            stop(process)  # a check that fails, or Ctrl-C, still stops the mock it was waiting on
+            raise
+        stop(process)
+    raise RuntimeError(f"the mock didn't get ports of its own in {STARTS} tries")
+
+
+def backend_owns(port, process):
+    """`owned` for backend.py: its `GET /api/mock/pid` on `port` names `process`."""
+    def owned():
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/mock/pid", timeout=1) as response:
+                answer = json.load(response)
+        except urllib.error.HTTPError:
+            return False  # something else answers there: an older backend, or another server
+        except ValueError:
+            return False  # not JSON, so not this backend
+        except (urllib.error.URLError, ConnectionError, OSError):
+            return None
+        except http.client.HTTPException:
+            return False  # something that doesn't speak HTTP holds the port
+        return isinstance(answer, dict) and answer.get("pid") == process.pid
+    return owned
+
+
+def printed(path, text):
+    """`owned` for a mock that names its port on stderr once it's bound it (the proxies): the line in
+    the file its stderr goes to says the port was free when that process took it."""
+    def owned():
+        with open(path, encoding="utf-8", errors="replace") as log:
+            return text in log.read() or None
+    return owned
 
 
 class Socket:
@@ -127,21 +200,15 @@ class Backend(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.port = free_port()
-        # The audio routes come with the gateway, as on a real Hermes.
-        cls.server = subprocess.Popen(
-            [sys.executable, "-I", BACKEND, "--port", str(cls.port), "--gateway-port", str(free_port()), "--token", TOKEN,
-             "--quiet-world", "--push-relay", "none", *cls.ARGS],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            try:
-                urllib.request.urlopen(f"http://127.0.0.1:{cls.port}/", timeout=1)
-                return
-            except (urllib.error.URLError, ConnectionError, OSError):
-                time.sleep(0.2)
-        cls.server.kill()
-        raise RuntimeError("the mock didn't start")
+        def launch():
+            cls.port = free_port()
+            # The audio routes come with the gateway, as on a real Hermes.
+            process = subprocess.Popen(
+                [sys.executable, "-I", BACKEND, "--port", str(cls.port), "--gateway-port", str(free_port()),
+                 "--token", TOKEN, "--quiet-world", "--push-relay", "none", *cls.ARGS],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return process, backend_owns(cls.port, process)
+        cls.server = start_owned(launch)
 
     @classmethod
     def tearDownClass(cls):

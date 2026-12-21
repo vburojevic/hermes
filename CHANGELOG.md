@@ -31,6 +31,10 @@ The first public beta, for iPhone, iPad and Mac.
   notifications, pairing links only Hermes opens, and content that can't approve commands or reach
   your network.
 
+### Build 2612211527 (December 21, 2026)
+
+- **Bot Mode:** reload updated session tokens and verify Tailscale Webapp tokens when pairing (#426)
+
 ### Build 2612211344 (December 21, 2026)
 
 - **Notifications:** a Live Activity link that leaves the window where it is no longer stops it from reopening where it was (#417)
