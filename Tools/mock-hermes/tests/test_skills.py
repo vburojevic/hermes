@@ -71,6 +71,7 @@ class BackendSkills(MockCase):
 
     def test_failing_toggles_keep_the_skill_as_it_was(self):
         self.assertEqual(self.call("POST", "/api/mock/skills/toggle-fails", {"on": True})[0], 200)
+        self.addCleanup(self.call, "POST", "/api/mock/skills/reset", {})
         self.assertEqual(self.toggle("arxiv", False)[0], 500)
         self.assertTrue({row["name"]: row["enabled"] for row in self.skills()}["arxiv"])
         self.call("POST", "/api/mock/skills/reset", {})
@@ -89,6 +90,7 @@ class BackendSkills(MockCase):
 
     def test_empty_switch_empties_both_lists_and_reset_brings_them_back(self):
         self.assertEqual(self.call("POST", "/api/mock/skills/empty", {"on": True}), (200, {"ok": True, "on": True}))
+        self.addCleanup(self.call, "POST", "/api/mock/skills/reset", {})
         self.assertEqual(self.skills(), [])
         self.assertEqual(self.skills("ops"), [])
         self.assertEqual(self.call("GET", "/v1/skills", port=self.gateway), (200, {"object": "list", "data": []}))
