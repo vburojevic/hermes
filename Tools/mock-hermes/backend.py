@@ -1617,7 +1617,7 @@ def finish(sid, stored, text, status="complete", error=None, error_surface=None)
         # The reply is in, the session says it's idle later (a socket that died with the reply, a busy
         # gateway): the stored chat already holds the turn the app still shows live.
         time.sleep(CONFIG["late_settle"])
-    emit(sid, "session.info", {"running": False, "model": "claude-sonnet-4-6"})
+    emit(sid, "session.info", {"running": False, **profile_session_model(STORED[stored])})
     after_turn(sid, run_turn)
 
 
@@ -2767,6 +2767,11 @@ def method_profiles_configure(params):
             applied["description"] = True
         if "soul" in params:
             applied["soul"] = True
+        model = (params.get("model") or "").strip()
+        provider = (params.get("provider") or "").strip()
+        if model and provider:
+            profile.update(model=model, provider=provider)
+            applied["model"] = True
         return {"ok": True, "applied": applied}
 
 
@@ -3079,6 +3084,12 @@ def queue_snapshot(runtime):
     return {"queued": {"user": queue[0]["text"]} if queue else None}
 
 
+def profile_session_model(session):
+    profile = PROFILES[session["profile"]]
+    return {"model": session.get("model") or profile["model"],
+            "provider": session.get("provider") or profile["provider"]}
+
+
 def method_session_resume(params):
     stored = params.get("session_id") or ""
     profile = (params.get("profile") or "default").strip() or "default"
@@ -3102,7 +3113,7 @@ def method_session_resume(params):
         return {"session_id": sid, "resumed": stored, "message_count": len(session["messages"]),
                 **queue_snapshot(runtime),
                 "messages": [] if omit else session["messages"], "messages_omitted": omit,
-                "info": {"model": PROFILES[profile]["model"], "running": runtime["running"]},
+                "info": {**profile_session_model(session), "running": runtime["running"]},
                 **live_turn(runtime), "running": runtime["running"], "session_key": stored,
                 "started_at": session["started_at"], "status": "streaming" if runtime["running"] else "idle",
                 "open_requests": open_requests(sid),
