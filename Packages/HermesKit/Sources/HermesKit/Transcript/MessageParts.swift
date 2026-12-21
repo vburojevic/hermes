@@ -67,6 +67,14 @@ public struct MessageParts: Hashable, Sendable, Codable {
     /// The most skills one message can carry (the gateway's `_MAX_STACKED_SKILLS`).
     public static let maxSkills = 5
 
+    /// Normalizes a skill name entered or selected in the composer by trimming whitespace and
+    /// dropping a single leading `/`.
+    public static func canonicalSkillName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/") else { return trimmed }
+        return String(trimmed.dropFirst())
+    }
+
     public var command: Command?
     public var skills: [String]
     /// The text, with each reference in its plain form at its ``MessageReference/location``.
@@ -78,6 +86,72 @@ public struct MessageParts: Hashable, Sendable, Codable {
         self.references = references.sorted { $0.location < $1.location }
         self.skills = skills
         self.command = command
+    }
+
+    /// Whether the whole-message skill tray has reached ``maxSkills``.
+    public var isAtSkillLimit: Bool {
+        skills.count >= Self.maxSkills
+    }
+
+    /// Whether `name` is already attached to this message's whole-message skill tray.
+    public func containsSkill(_ name: String) -> Bool {
+        let wanted = Self.canonicalSkillName(name).lowercased()
+        guard !wanted.isEmpty else { return false }
+        return skills.contains { Self.canonicalSkillName($0).lowercased() == wanted }
+    }
+
+    /// Returns a copy with `name` appended to the whole-message skill tray when not in command
+    /// mode, `name` is non-empty, not already present, and below ``maxSkills``; otherwise returns
+    /// `self` unchanged (`docs/commands-and-references.md` §2).
+    public func addingSkill(_ name: String) -> MessageParts {
+        guard command == nil else { return self }
+        let canonical = Self.canonicalSkillName(name)
+        guard !canonical.isEmpty, !containsSkill(canonical), !isAtSkillLimit else { return self }
+        var copy = self
+        copy.skills.append(canonical)
+        return copy
+    }
+
+    /// Returns a copy with `name` removed from the whole-message skill tray.
+    public func removingSkill(_ name: String) -> MessageParts {
+        let target = Self.canonicalSkillName(name).lowercased()
+        guard !target.isEmpty else { return self }
+        var copy = self
+        copy.skills.removeAll { Self.canonicalSkillName($0).lowercased() == target }
+        return copy
+    }
+
+    /// Removes `range` (in UTF-16 code units) from ``body`` and shifts trailing inline references
+    /// to keep their positions valid. Returns `nil` when `range` is out of bounds or splits a
+    /// surrogate pair.
+    public func removingBodyUTF16Range(_ range: NSRange) -> MessageParts? {
+        let utf16 = body.utf16
+        guard range.location >= 0, range.length >= 0, range.location + range.length <= utf16.count else {
+            return nil
+        }
+        guard range.length > 0 else { return self }
+        let startUTF16 = utf16.index(utf16.startIndex, offsetBy: range.location)
+        let endUTF16 = utf16.index(startUTF16, offsetBy: range.length)
+        guard let start = startUTF16.samePosition(in: body), let end = endUTF16.samePosition(in: body) else {
+            return nil
+        }
+        var copy = self
+        copy.body.removeSubrange(start..<end)
+        let removalEnd = range.location + range.length
+        let shifted = references.compactMap { reference -> MessageReference? in
+            let refEnd = reference.location + reference.length
+            if refEnd <= range.location {
+                return reference
+            }
+            if reference.location >= removalEnd {
+                var moved = reference
+                moved.location -= range.length
+                return moved
+            }
+            return nil
+        }
+        copy.references = Self.valid(shifted, in: copy.body)
+        return copy
     }
 
     /// What Hermes is sent: `/goal Ship it`, or `/skill-a /skill-b` prefixes then the body.

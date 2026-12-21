@@ -389,8 +389,14 @@ final class ConversationModel: Identifiable {
     struct ModelConfirmation: Identifiable, Equatable {
         let selection: ModelSelection
         let message: String
-        var id: String { selection.model + "|" + selection.provider }
+        var targetBotName: String? = nil
+        var savedBotEffort: ReasoningEffort? = nil
+        var id: String { "\(targetBotName ?? "")|\(selection.model)|\(selection.provider)" }
     }
+
+    /// The exact model and provider that ran the most recent turn in this chat, used to scope
+    /// `usage.contextMax` to the reporting provider when two providers share a model ID.
+    private(set) var lastTurnModelSelection: ModelSelection?
 
     /// Where this chat starts (Run In, `docs/projects.md` §3); `nil` follows the active project.
     var placement: ChatPlacement?
@@ -631,14 +637,25 @@ final class ConversationModel: Identifiable {
         var answer: String?
     }
 
+    /// Whole-message skills cannot steer, redirect, ask aside, or run in background mid-turn;
+    /// while a turn runs with skills attached, every send routes as Send Next so skills are kept.
+    var skillsForceSendNext: Bool {
+        !skills.isEmpty && (isWorking || canQueue)
+    }
+
     /// The modes this chat's transport can do: all five over the gateway protocol; the API server
-    /// can steer a run and the app can hold a message.
+    /// can steer a run and the app can hold a message. Whole-message skills while busy lock to
+    /// Send Next until the skills are removed.
     var availableFollowUpModes: [FollowUpMode] {
-        usesGateway ? FollowUpMode.allCases : [.steer, .sendNext]
+        if skillsForceSendNext { return [.sendNext] }
+        return usesGateway ? FollowUpMode.allCases : [.steer, .sendNext]
     }
 
     /// What Send does with the text while a turn runs.
     var followUpMode: FollowUpMode {
+        // Whole-message skills always route as Send Next while a turn runs; `followUpPick` stays
+        // untouched so removing the last skill restores the person's prior pick.
+        if skillsForceSendNext { return .sendNext }
         // A queued message being edited goes back in the queue unless another mode is picked.
         if editingQueued != nil { return isWorking ? followUpPick ?? .sendNext : .sendNext }
         // A turn that can't take a note: what's typed waits for it in Up Next.
@@ -647,7 +664,7 @@ final class ConversationModel: Identifiable {
         // another mode is picked (`composerNotAnswer`).
         if followUpPick == nil, composerRoute.sendsNext { return .sendNext }
         let mode = followUpPick ?? FollowUpMode.preferredDefault
-        return availableFollowUpModes.contains(mode) ? mode : .steer
+        return availableFollowUpModes.contains(mode) ? mode : (availableFollowUpModes.contains(.steer) ? .steer : .sendNext)
     }
 
     /// What Send does with what's in the field now (`ComposerSend`, `docs/chat.md` §4b): send,
@@ -890,6 +907,7 @@ final class ConversationModel: Identifiable {
         self.roster = roster
         self.botName = botName
         self.stableKey = "bot:\(botName)"
+        self.reasoningEffort = workspace.flatMap { BotModelDefaults.effort(gateway: $0.bot.id, bot: botName) }
         self.goal = UserDefaults.standard.string(forKey: "goal.bot:\(botName)")
         self.queue = FollowUpQueueStore.load(key: "bot-\(roster.botID.uuidString)-\(botName)")
         self.keptFromBefore = FollowUpQueueStore.loadOutbox(key: "bot-\(roster.botID.uuidString)-\(botName)")
@@ -3610,6 +3628,9 @@ final class ConversationModel: Identifiable {
         if !isWorking { picked = .sendNext } // only a queued message being edited gets here idle
         // The message before it hasn't reached Hermes yet: there's no turn to steer, so it's next.
         if delivery != nil { picked = .sendNext }
+        // Whole-message skills cannot ride Steer, Redirect, Ask Aside, or Background: queue one
+        // message with its skills intact for the next turn.
+        if !parts.skills.isEmpty { picked = .sendNext }
         draft = ""
         draftReferences = []
         attachments = []
@@ -4460,10 +4481,8 @@ final class ConversationModel: Identifiable {
         beginDelivery(QueuedFollowUp(id: id, text: text, parts: parts?.hasStructure == true ? parts : nil, skills: skills, images: images, files: files))
         turnGate = TurnSettleGate()
         isRemoteTurn = false
-        if !isBotChat {
-            workspace?.rememberModelChoice(model, effort: reasoningEffort)
-        }
         turnUsesGateway = usesGateway
+        lastTurnModelSelection = model ?? effectiveBaselineModel
         if turnUsesGateway {
             isBotTurnOpen = true
             turnTask = Task { await runGatewayTurn(text: text, images: images, files: files, messageID: id) }
@@ -6071,8 +6090,14 @@ extension ConversationModel {
         attachedSubscriptionID = snapshot.subscriptionID
         if runtime != runtimeSessionID {
             replayCursor = ReplayCursor()
-            // The session runs on the model Hermes reports: it's set again only if the chat's differs.
-            appliedRunSettings = Self.reportedModel(raw["info"]).map { RunSettings(model: $0, effort: nil) }
+            // The session runs on the model and effort Hermes reports: set again only if the chat's differs.
+            let reportedM = Self.reportedModel(raw["info"])
+            let reportedE = Self.reportedEffort(raw["info"])
+            if reportedM != nil || reportedE != nil {
+                appliedRunSettings = RunSettings(model: reportedM, effort: reportedE)
+            } else {
+                appliedRunSettings = nil
+            }
         }
         runtimeSessionID = runtime
         if !isBotChat { roster.attach(self) }
@@ -6255,9 +6280,7 @@ extension ConversationModel {
                     isBotTurnOpen = false
                     return
                 }
-                if !isBotChat {
-                    await applyRunSettings(runtime: runtime, roster: roster)
-                }
+                await applyRunSettings(runtime: runtime, roster: roster)
                 if !staged.isEmpty {
                     // A try before this one staged them and never sent its prompt: not twice.
                     await takeBack(staged, runtime: runtime, roster: roster)
@@ -6729,13 +6752,24 @@ extension ConversationModel {
         return runtime
     }
 
+    /// The profile or gateway baseline model when `model == nil`.
+    var effectiveBaselineModel: ModelSelection? {
+        if isBotChat, let botName, let bot = (roster ?? workspace?.roster)?.bot(named: botName),
+           let botModel = bot.model, !botModel.isEmpty {
+            return ModelSelection(provider: bot.provider ?? "", model: botModel)
+        }
+        return workspace?.gatewayDefaultModel
+    }
+
     /// The chat's model and reasoning effort, set on its gateway session when they change.
     private func applyRunSettings(runtime: String, roster: BotRoster) async {
-        let wanted = RunSettings(model: model, effort: reasoningEffort)
+        let baseline = effectiveBaselineModel
+        let wanted = RunSettings(model: model ?? baseline, effort: reasoningEffort)
         guard wanted != appliedRunSettings else {
             // The turn goes with what the session already has, the gateway's default included, so a
             // pick made here is settled and the chat follows other devices again.
             modelFollow.sent(appliedRunSettings?.model)
+            lastTurnModelSelection = appliedRunSettings?.model ?? baseline
             return
         }
         let previous = appliedRunSettings
@@ -6743,13 +6777,22 @@ extension ConversationModel {
         // A switch the gateway didn't take leaves the chat with what it had, and says so: the
         // message still goes (`docs/errors.md` §15.2).
         var notApplied: [(setting: String, error: any Error)] = []
-        if let model, model != previous?.model {
+        var modelSwitched = false
+
+        let needsModelSwitch = model != nil && model != previous?.model
+        let needsModelReset = model == nil && previous?.model != nil && previous?.model != baseline
+        let needsEffortResetToAuto = reasoningEffort == nil && previous?.effort != nil
+
+        if let model, needsModelSwitch {
             var result: JSONValue?
             do {
                 result = try await roster.request("config.set", [
                     "session_id": .string(runtime), "key": .string("model"),
                     "value": .string("\(model.model) --provider \(model.provider)"),
                 ])
+                if result?["confirm_required"]?.boolValue != true {
+                    modelSwitched = true
+                }
             } catch {
                 notApplied.append((model.shortName, error))
                 applied.model = previous?.model
@@ -6762,8 +6805,40 @@ extension ConversationModel {
                 self.model = previous?.model
                 applied.model = previous?.model
             }
+        } else if needsModelReset {
+            do {
+                _ = try await roster.request("config.set", [
+                    "session_id": .string(runtime), "key": .string("model"),
+                    "value": .string("reset"),
+                ])
+                modelSwitched = true
+                applied.model = baseline
+            } catch {
+                notApplied.append((baseline?.shortName ?? String(localized: "default model"), error))
+                applied.model = previous?.model
+            }
+        } else if needsEffortResetToAuto {
+            // Hermes's `config.set reasoning` only accepts concrete levels; re-applying the session's
+            // active model (or resetting to profile default) re-resolves Auto reasoning on the agent.
+            var params: [String: JSONValue] = [
+                "session_id": .string(runtime), "key": .string("model"),
+                "value": .string(model.map { "\($0.model) --provider \($0.provider)" } ?? "reset"),
+            ]
+            if model != nil {
+                params["confirm_expensive_model"] = .bool(true)
+            }
+            do {
+                _ = try await roster.request("config.set", params)
+                modelSwitched = true
+            } catch {
+                notApplied.append((String(localized: "Auto reasoning"), error))
+                applied.effort = previous?.effort
+            }
         }
-        if let reasoningEffort, reasoningEffort != previous?.effort {
+
+        // Switching a model resets session reasoning in Hermes (`agent.switch_model`), so re-apply
+        // any non-nil reasoning effort whenever the model changed or the effort itself changed.
+        if let reasoningEffort, (reasoningEffort != previous?.effort || modelSwitched) {
             do {
                 _ = try await roster.request("config.set", [
                     "session_id": .string(runtime), "key": .string("reasoning"), "value": .string(reasoningEffort.rawValue),
@@ -6775,8 +6850,42 @@ extension ConversationModel {
         }
         appliedRunSettings = applied
         modelFollow.sent(applied.model)
+        lastTurnModelSelection = applied.model ?? baseline
         if let first = notApplied.first {
             showBanner(Problem.runSettingNotApplied(first.setting, cause: problem(first.error, .backend)).withoutButtons)
+        }
+    }
+
+    /// Persists a Bot's default model through `profiles.configure` (preserving Hermes's expensive-model
+    /// confirmation handshake) and saves its default reasoning effort locally.
+    func saveBotDefault(model selection: ModelSelection?, effort: ReasoningEffort?, onSaved: @escaping @MainActor () -> Void) {
+        guard isBotChat, let botName, let workspace else { return }
+        let targetRoster = roster ?? workspace.roster
+        guard let targetRoster else { return }
+        Task {
+            if let selection {
+                do {
+                    if let confirmMessage = try await targetRoster.configureBotModel(botName, selection: selection, confirmExpensive: false) {
+                        modelConfirmation = ModelConfirmation(
+                            selection: selection,
+                            message: confirmMessage,
+                            targetBotName: botName,
+                            savedBotEffort: effort
+                        )
+                        return
+                    }
+                } catch {
+                    showBanner(Problem.runSettingNotApplied(selection.shortName, cause: problem(error, .backend)).withoutButtons)
+                    return
+                }
+            }
+            BotModelDefaults.saveEffort(effort, gateway: workspace.bot.id, bot: botName)
+            pickModel(nil)
+            reasoningEffort = effort
+            if let runtime = runtimeSessionID, appliedRunSettings?.model != selection || appliedRunSettings?.effort != effort {
+                await applyRunSettings(runtime: runtime, roster: targetRoster)
+            }
+            onSaved()
         }
     }
 
@@ -6815,9 +6924,43 @@ extension ConversationModel {
         return ModelSelection(provider: provider, model: model)
     }
 
-    /// The person confirmed the model Hermes asked about: switch for the next message.
+    /// The reasoning effort a session's info names, when pinned on the session.
+    private static func reportedEffort(_ info: JSONValue?) -> ReasoningEffort? {
+        info?["reasoning_effort"]?.stringValue.flatMap(ReasoningEffort.init(rawValue:))
+    }
+
+    /// The person confirmed the model Hermes asked about: switch for the next message (or save as
+    /// the Bot's profile default when confirming `Save to <Bot>`).
     func confirmModel(_ confirmation: ModelConfirmation) {
         modelConfirmation = nil
+        if let targetBotName = confirmation.targetBotName, let workspace, let targetRoster = roster ?? workspace.roster {
+            Task {
+                do {
+                    _ = try await targetRoster.configureBotModel(targetBotName, selection: confirmation.selection, confirmExpensive: true)
+                    BotModelDefaults.saveEffort(confirmation.savedBotEffort, gateway: workspace.bot.id, bot: targetBotName)
+                    pickModel(nil)
+                    reasoningEffort = confirmation.savedBotEffort
+                    if let runtime = runtimeSessionID {
+                        _ = try? await targetRoster.request("config.set", [
+                            "session_id": .string(runtime), "key": .string("model"),
+                            "value": .string("\(confirmation.selection.model) --provider \(confirmation.selection.provider)"),
+                            "confirm_expensive_model": .bool(true),
+                        ])
+                        if let effort = confirmation.savedBotEffort {
+                            _ = try? await targetRoster.request("config.set", [
+                                "session_id": .string(runtime), "key": .string("reasoning"),
+                                "value": .string(effort.rawValue),
+                            ])
+                        }
+                        appliedRunSettings = RunSettings(model: confirmation.selection, effort: confirmation.savedBotEffort)
+                        lastTurnModelSelection = confirmation.selection
+                    }
+                } catch {
+                    showBanner(Problem.runSettingNotApplied(confirmation.selection.shortName, cause: problem(error, .backend)).withoutButtons)
+                }
+            }
+            return
+        }
         model = confirmation.selection
         guard let runtime = runtimeSessionID, let roster = gatewayRoster else { return }
         Task {
@@ -6829,6 +6972,7 @@ extension ConversationModel {
                 ])
                 appliedRunSettings = RunSettings(model: confirmation.selection, effort: appliedRunSettings?.effort)
                 modelFollow.sent(confirmation.selection)
+                lastTurnModelSelection = confirmation.selection
             } catch {
                 // The next message asks again; say why this one didn't switch (`docs/errors.md` §15.2).
                 showBanner(Problem.runSettingNotApplied(confirmation.selection.shortName, cause: problem(error, .backend)).withoutButtons)

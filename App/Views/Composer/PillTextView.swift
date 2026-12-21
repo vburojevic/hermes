@@ -29,6 +29,8 @@ struct ComposerQuery: Equatable {
     var text: String
     /// Where the token sits in the field's text storage.
     var range: NSRange
+    /// Validated `/skill` query in editor storage coordinates when `trigger == "/"`.
+    var skillQuery: SkillSlashQuery?
 }
 
 /// A key the composer handles before the text does.
@@ -64,6 +66,16 @@ final class PillTextController {
         if query != self.query { self.query = query }
     }
 
+    /// Active IME marked text range in the field's text storage UTF-16 coordinates (`nil` when not composing).
+    var markedRangeUTF16: NSRange? {
+        coordinator?.markedRangeUTF16
+    }
+
+    /// Current caret offset in the field's text storage UTF-16 coordinates.
+    var caretUTF16: Int {
+        coordinator?.caretUTF16 ?? 0
+    }
+
     /// Replaces the query with a pill and a space.
     func insert(_ reference: MessageReference) {
         coordinator?.replaceQuery(with: .reference(reference))
@@ -72,6 +84,18 @@ final class PillTextController {
     /// Replaces the query with text (a folder's path to keep completing; nothing for a skill).
     func replaceQuery(with text: String) {
         coordinator?.replaceQuery(with: .text(text))
+    }
+
+    /// Removes a validated editor-storage UTF-16 range (never touching active IME marked text)
+    /// and places the caret at `caretAfter`.
+    func removeEditorRange(_ range: NSRange, caretAfter: Int) {
+        coordinator?.removeEditorRange(range, caretAfter: caretAfter)
+    }
+
+    /// Visual rect of the caret at `editorOffset` in the field's coordinate space, for anchoring
+    /// the brief caret-to-chip arrival cue (`blocks/polish-composer.elyx` `skillArrivalCue`).
+    func caretRectInField(at editorOffset: Int) -> CGRect? {
+        coordinator?.caretRectInField(at: editorOffset)
     }
 
     func remove(_ reference: MessageReference) {
@@ -612,6 +636,26 @@ struct PillTextView {
             #endif
         }
 
+        /// Active IME marked text range in editor storage UTF-16 coordinates (`nil` when not composing).
+        var markedRangeUTF16: NSRange? {
+            #if os(iOS)
+            guard let textView, let marked = textView.markedTextRange else { return nil }
+            let location = textView.offset(from: textView.beginningOfDocument, to: marked.start)
+            let length = textView.offset(from: marked.start, to: marked.end)
+            guard location >= 0, length > 0 else { return nil }
+            return NSRange(location: location, length: length)
+            #else
+            guard let textView, textView.hasMarkedText() else { return nil }
+            let range = textView.markedRange()
+            return range.location != NSNotFound && range.length > 0 ? range : nil
+            #endif
+        }
+
+        var caretUTF16: Int {
+            guard let storage else { return 0 }
+            return min(max(0, selection.location), storage.length)
+        }
+
         // MARK: Pills
 
         func makeAttachment(_ content: PillAttachment.Content) -> PillAttachment {
@@ -826,7 +870,8 @@ struct PillTextView {
             updateQuery()
         }
 
-        /// The `/…` at the start of the field, or the `@…` right before the caret.
+        /// The `/…` at the start of the field or mid-sentence (`docs/polish-wave1.md` §1B), or the
+        /// `@…` right before the caret.
         func updateQuery() {
             guard let storage, selection.length == 0 else {
                 parent.controller.setQuery(nil)
@@ -835,6 +880,7 @@ struct PillTextView {
             }
             let source = storage.string as NSString
             let caret = min(selection.location, source.length)
+            let marked = markedRangeUTF16
             var start = caret
             while start > 0 {
                 let character = source.character(at: start - 1)
@@ -843,11 +889,32 @@ struct PillTextView {
             }
             var query: ComposerQuery?
             if start < caret {
-                let token = source.substring(with: NSRange(location: start, length: caret - start))
-                if token.hasPrefix("@") {
-                    query = ComposerQuery(trigger: "@", text: String(token.dropFirst()), range: NSRange(location: start, length: caret - start))
-                } else if token.hasPrefix("/"), start == 0, !token.dropFirst().contains("/") {
-                    query = ComposerQuery(trigger: "/", text: String(token.dropFirst()), range: NSRange(location: start, length: caret - start))
+                let candidateRange = NSRange(location: start, length: caret - start)
+                let token = source.substring(with: candidateRange)
+                let overlapsMarked = marked.map { NSIntersectionRange(candidateRange, $0).length > 0 } ?? false
+                if token.hasPrefix("@"), !overlapsMarked {
+                    query = ComposerQuery(trigger: "@", text: String(token.dropFirst()), range: candidateRange)
+                }
+            }
+            if query == nil {
+                let decoded = decode(storage)
+                let parts = MessageParts(
+                    body: decoded.text,
+                    references: decoded.references,
+                    command: decoded.command.map { MessageParts.Command(name: $0) }
+                )
+                if let detected = SkillSlashQuery.detect(
+                    in: parts,
+                    caretUTF16: caret,
+                    offsetSpace: .editorStorageUTF16,
+                    markedRangeUTF16: marked
+                ) {
+                    query = ComposerQuery(
+                        trigger: "/",
+                        text: detected.query,
+                        range: detected.rangeUTF16,
+                        skillQuery: detected
+                    )
                 }
             }
             parent.controller.setQuery(query)
@@ -957,6 +1024,58 @@ struct PillTextView {
             }()
             }
             replace(query.range, with: insert)
+        }
+
+        /// Removes a validated editor-storage range (such as a mid-sentence `/skill` token) without
+        /// touching active IME marked text or inline reference pills, and places the caret at `caretAfter`.
+        func removeEditorRange(_ range: NSRange, caretAfter: Int) {
+            guard let storage, range.location >= 0, range.length > 0, NSMaxRange(range) <= storage.length else { return }
+            if let marked = markedRangeUTF16, NSIntersectionRange(range, marked).length > 0 { return }
+            replace(range, with: NSAttributedString())
+            selection = NSRange(location: min(max(0, caretAfter), storage.length), length: 0)
+            updateQuery()
+        }
+
+        /// Visual rect of the caret at `editorOffset` in the field's coordinate space.
+        func caretRectInField(at editorOffset: Int) -> CGRect? {
+            guard let textView, let storage else { return nil }
+            let clamped = min(max(0, editorOffset), storage.length)
+            #if os(iOS)
+            guard let position = textView.position(from: textView.beginningOfDocument, offset: clamped) else { return nil }
+            let rect = textView.caretRect(for: position)
+            guard !rect.isNull, !rect.isInfinite else { return nil }
+            return rect.offsetBy(dx: -textView.contentOffset.x, dy: -textView.contentOffset.y)
+            #else
+            guard let scrollView else { return nil }
+            let localRect: CGRect
+            if let manager = textView.textLayoutManager,
+               let content = manager.textContentManager,
+               let location = content.location(content.documentRange.location, offsetBy: clamped),
+               let textRange = NSTextRange(location: location, end: location) {
+                manager.ensureLayout(for: textRange)
+                var segmentRect: CGRect?
+                manager.enumerateTextSegments(in: textRange, type: .selection, options: []) { _, segment, _, _ in
+                    segmentRect = segment
+                    return false
+                }
+                if let segmentRect {
+                    let origin = textView.textContainerOrigin
+                    localRect = segmentRect.offsetBy(dx: origin.x, dy: origin.y)
+                } else if clamped > 0, let prior = frame(of: NSRange(location: clamped - 1, length: 1)) {
+                    localRect = CGRect(x: prior.maxX, y: prior.minY, width: 2, height: prior.height)
+                } else {
+                    let origin = textView.textContainerOrigin
+                    let height = ceil(PillTextView.font.ascender - PillTextView.font.descender)
+                    localRect = CGRect(x: origin.x, y: origin.y, width: 2, height: height)
+                }
+            } else {
+                return nil
+            }
+            let inScroll = scrollView.convert(localRect, from: textView)
+            return scrollView.isFlipped
+                ? inScroll
+                : CGRect(x: inScroll.minX, y: scrollView.bounds.height - inScroll.maxY, width: inScroll.width, height: inScroll.height)
+            #endif
         }
 
         func remove(_ reference: MessageReference) {

@@ -28,17 +28,10 @@ below). Top to bottom, each row appears only when it has content:
    steering a helper (`helperSteer`), Edit and Resend ("Editing · goes in a new chat; this one stays",
    `composerEditing`), or a message given back by Undo ("Undone · your message is back to edit")
 3. Image thumbnails
-4. Skill chips (up to five, `composerSkills`), then file and PDF chips (`composerFiles`)
-5. The text field, with Bot and gateway-file pills inline
+4. Skill chips (up to five, `composerSkills`, reserving a non-overlapping 44 × 44 pt remove target on all platforms, scrolling horizontally at accessibility sizes with a 44 pt cap), any inline skill tray notice (`skillTrayNotice`, `skillTrayNoticeLimit`, `skillTrayNoticeFollowUp`), then file and PDF chips (`composerFiles`)
+5. The text field, with Bot and gateway-file pills inline and a brief 240 ms caret-to-chip arrival cue (`skillArrivalCue`, `"Added to message ↑"`) when a mid-sentence `/skill` moves to the tray (at accessibility sizes only the static AX banner appears, never the moving badge)
 6. The command hint line, in command mode (`composerCommand`)
-7. Controls: **+**, **Think** (or the mode chip while a turn runs and the field has content), the
-   background-process chip (`processChip`, [background-processes.md](background-processes.md)
-   §5), the project chip (`projectChip`, [projects.md](projects.md)), a spacer, a short status
-   when the gateway is busy, connecting or needs a sign-in, **Dictate**, then one trailing
-   button. Bot Chats have no Think control, and its slot takes no room until the mode chip shows
-   in it. While dictating, the whole controls row becomes the dictation row (§3). Holding
-   Dictate records a voice message instead: the field and controls become the recorder, locked
-   and Review panels ([voice.md](voice.md) §2).
+7. Controls: **+**, the unified bottom **Model & Effort anchor** (`modelEffortAnchor`: active model short name and effort stop while idle, with a flat `BotFace` badge in Bot Chats or a caution state when the provider is unavailable; switches in place to explicit busy send intent `Steer` / `Redirect` / `Send Next` / `Ask Aside` while a turn runs), the background-process chip (`processChip`, [background-processes.md](background-processes.md) §5), the project chip (`projectChip`, [projects.md](projects.md)), a spacer, a short status when the gateway is busy, connecting or needs a sign-in, **Dictate**, then one trailing button. While dictating, the whole controls row becomes the dictation row (§3). Holding Dictate records a voice message instead: the field and controls become the recorder, locked and Review panels ([voice.md](voice.md) §2).
 
    The composer grows with the text (`composerTypeLarge`, `composerTypeAX1`, `composerTypeAX3`,
    `composerTypeAX5`, `composerTypeAX5Busy`, `composerTypeAX5Pad`; the sizes are
@@ -67,9 +60,9 @@ below). Top to bottom, each row appears only when it has content:
    At the accessibility sizes the field's placeholder ("Reply to Hermes…") wraps and the field
    grows to hold it, rather than cutting it off.
 
-The model picker is in the chat's title, not in the composer.
+The full model picker remains reachable from the chat's title (`ModelPickerButton`) and from **All Models** inside the bottom Model & Effort popover (`modelEffortPopover`, promoted to a full-width sheet at accessibility text sizes). Opening or resizing the popover never changes the centered composer's lift on iPad (800 pt max width) or Mac (720 pt max width): the panel is measured separately so the bottom anchor stays pinned.
 
-Menus that grow up from the composer (the "/" and "@" menus, a group chat's members) never pass
+Menus that grow up from the composer (the "/" and "@" menus, the scoped Model & Effort popover, a group chat's members) never pass
 the top bar or a banner under it, with the keyboard up or down: each is as tall as its rows, at
 most 440 pt, and at most the room between the bar's bottom edge and the composer less 8 pt
 (`ComposerMenuRoom`); what doesn't fit scrolls inside it. The chat screens measure where the bar
@@ -116,11 +109,11 @@ Offline, the panel dims to half opacity and +, Dictate and the trailing button a
 | + → Files | Attach files or PDFs from the device, up to 20 MB each; images picked here become image attachments. A file in iCloud Drive or another provider is downloaded first; a package or folder (a Pages document) goes as a zip of it. A file that can't be read or downloaded, or a pick Files couldn't hand over, says so in an alert. When Hermes refuses a file at send time, everything goes back into the field and the refusal row above the composer says why in plain words, with the file's name (a full disk, over Hermes's cap, a file that arrived broken, a Hermes without uploads), never the raw error. A Hermes before 0.23.1 reads a file in one socket message of at most 16 MiB, so a file over 12 MB isn't sent to it: the row says it's larger than this Hermes takes until Hermes is updated. A chat whose session Hermes closed meanwhile resumes and uploads again, once | `pdf.attach {session_id, content_base64, filename}` sends a PDF's pages as images; anything else, or a PDF the gateway can't render, goes with `file.attach {session_id, data_url, name}` and the prompt carries its `@file:` reference. A file over 12 MB waits for `/api/status`'s `version` first. A 4001 "session not found" on an upload resumes the chat (`session.resume`) and uploads everything again. The API server has no upload: text files and PDFs with a text layer go inline after the message, anything else is refused with an alert |
 | + → File on Gateway… | Puts `@` in the field to pick a file on the Hermes machine; the same as typing `@path`. Gateway protocol only, not in Bot Chats | `complete.path` |
 | + → Skills…, Commands… | Put `/` in the field and open the slash menu (Skills… opens the full skill list). Shown over the gateway protocol when the gateway has skills | the catalog from `commands.catalog` and `complete.slash`; see [commands-and-references.md](commands-and-references.md) |
-| Think | Reasoning effort for this chat: Auto, Off, Minimal, Low, Medium, High, Extra High, Max. Applied when the next turn starts. On Hermes 1.0 a model that declares its levels offers Off and only those, and a level it doesn't declare shows as the one Hermes runs ([sessions-and-models.md](sessions-and-models.md) §4) | Gateway protocol: `config.set {session_id, key: "reasoning", value}` when it changed; API server: `model_options.reasoning_effort` |
-| Typing `/` | A query capsule in the field and the slash menu above the composer, filtered on the device | — |
+| Model & Effort anchor (`modelEffortAnchor`, `modelEffortPopover`) | Bottom thumb-anchor (36 pt visual pill in a 44 pt hit target; 44 pt in AX5 `chipRow`). Shows active model + effort stop (flat `BotFace` badge in Bot Chats; caution state when the provider is unavailable). Tapping opens the scoped Liquid Glass popover (370 pt iPhone, 372 pt iPad, 356 pt Mac; full-width sheet at AX5) with favorites, context window, labeled discrete effort stops with plain explanations, `Set as Default` / `Reset to Default` (or `Save to <Bot>` / `Use <Bot>'s Default`), `Open Provider Setup…` when unavailable, and `All Models` to open the full picker. Never mutates a running turn silently | Gateway protocol: `config.set {session_id, key: "model" / "reasoning", value}` on the next turn; API server: `model`, `provider`, `model_options.reasoning_effort` ([sessions-and-models.md](sessions-and-models.md) §4) |
+| Typing `/` | At the start of a message or mid-sentence: a query capsule at the caret and the slash menu above the composer, filtered on the device. Mid-sentence `/skill` offers skills only and moves the chosen skill cleanly into the whole-message tray with a 240 ms caret cue (`Added to message ↑`) and a 400 ms `1.5 pt ink` chip arrival highlight | — |
 | Picking a command that takes an argument | Command mode: command pill, argument placeholder, hint line; Send disabled until the argument is there (`composerCommand`) | on Send: the app's own handling, or `slash.exec` / `command.dispatch` |
 | Typing `@`, picking a Bot or path | A query capsule, then an atomic pill inline (`composerReferences`) | `complete.path {word, session_id}` for files (debounced, up to 12 items); the roster for Bots |
-| Mode chip (turn running, field has content) | How Send delivers this message: Steer, Redirect, Send Next, Ask Aside, Run in Background (`FollowUps.modeMenu`) | `session.steer`, `session.redirect`, `prompt.submit {queued: true}` at turn end, `prompt.btw`, `prompt.background`; [follow-ups.md](follow-ups.md) |
+| Busy send-intent anchor (`composerModelAnchorBusy`) | Replaces the idle Model & Effort anchor in the exact same bottom slot while a turn runs (pairing with Stop when empty or Send when typed): Steer, Redirect, Send Next, Ask Aside, Run in Background (`FollowUps.modeMenu`) | `session.steer`, `session.redirect`, `prompt.submit {queued: true}` at turn end, `prompt.btw`, `prompt.background`; [follow-ups.md](follow-ups.md) |
 | Queue tray | Messages waiting for the turn to end; Edit and Remove on each row (Remove only while paused after Stop), reorder, Steer Now, Undo after Remove | held by the app, sent one per turn; Edit and Remove make no gateway call ([follow-ups.md](follow-ups.md) §4b, §4c) |
 
 Over the gateway protocol, Send also sets the chat's model and reasoning effort on its session when
@@ -205,7 +198,7 @@ its states, audio and system integration, is in [voice.md](voice.md) §4.
 - **A narrow Mac window** (under 700 pt, `macNarrow480`): the processes chip shows only its
   count and the project chip drops its branch, so Send keeps its place (`docs/chat.md` §4).
 - The slash and `@` menus follow the arrow keys, Tab and Escape. The slash menu's key hints
-  (Move, Choose, Complete · esc Close) show on the Mac, and on iPhone and iPad while a hardware
+  (`↑↓ Move · ↩ Add to message · ⇥ Complete · esc Close` for skills; `↑↓ Move · ↩ Choose · ⇥ Complete · esc Close` for commands and references) show on the Mac, and on iPhone and iPad while a hardware
   keyboard is connected (`GCKeyboard.coalesced`, `HardwareKeyboard`), on any display: the iPhone
   Duo's outer and inner displays alike, never chosen by the device. With the on-screen keyboard
   they are gone. VoiceOver skips the key line. A group chat's `@` menu has no key hints.

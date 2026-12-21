@@ -2767,6 +2767,16 @@ def method_profiles_configure(params):
             applied["description"] = True
         if "soul" in params:
             applied["soul"] = True
+        model = str(params.get("model") or "").strip()
+        provider = str(params.get("provider") or "").strip()
+        if model and provider:
+            if any(w in model.lower() for w in ("opus", "expensive")) and not params.get("confirm_expensive_model"):
+                message = f"{model} costs about 5x more per token than your current model."
+                return {"ok": False, "applied": applied, "confirm_required": True, "confirm_message": message}
+            profile["model"] = model
+            profile["provider"] = provider
+            applied["model"] = True
+            print(f"[backend] profile {profile['name']} model set to {model} via {provider}", flush=True)
         return {"ok": True, "applied": applied}
 
 
@@ -2780,6 +2790,17 @@ def method_profiles_create(params):
         add_profile(name, description=params.get("description") or "")
     return {"ok": True, "name": name, "path": PROFILES[name]["path"], "soul_written": bool(params.get("soul")),
             "model_set": False, "mirrored": {"env": True, "auth": "shared", "model_inherited": True, "voice": False}}
+
+
+def bot_session_info(profile, stored=None, running=False, runtime=None):
+    row = STORED.get(stored) if stored else None
+    model = (runtime and runtime.get("_model")) or (row and row.get("_model")) or PROFILES[profile]["model"]
+    provider = (runtime and runtime.get("_provider")) or (row and row.get("_provider")) or PROFILES[profile]["provider"]
+    info = {"model": model, "provider": provider, "running": running}
+    reasoning = (runtime and runtime.get("_reasoning")) or (row and row.get("_reasoning"))
+    if reasoning:
+        info["reasoning_effort"] = reasoning
+    return info
 
 
 def new_runtime(stored, profile, *, title=None, hidden=False):
@@ -2896,13 +2917,13 @@ def method_session_create(params):
             stored = RUNTIME[sid]["stored"]
             messages = STORED.get(stored, {}).get("messages", [])
             return {"session_id": sid, "stored_session_id": stored, "message_count": len(messages), "messages": [],
-                    "info": {"model": PROFILES[profile]["model"], "running": RUNTIME[sid]["running"]}}
+                    "info": bot_session_info(profile, stored, running=RUNTIME[sid]["running"])}
         stored = new_id()
         sid = new_runtime(stored, profile, title=params.get("title") or None, hidden=bool(params.get("hidden")))
         if key:
             CREATED[key] = (sid, now)
     return {"session_id": sid, "stored_session_id": stored, "message_count": 0, "messages": [],
-            "info": {"model": PROFILES[profile]["model"], "running": False}}
+            "info": bot_session_info(profile, stored, running=False)}
 
 
 def method_session_title(params):
@@ -3102,7 +3123,7 @@ def method_session_resume(params):
         return {"session_id": sid, "resumed": stored, "message_count": len(session["messages"]),
                 **queue_snapshot(runtime),
                 "messages": [] if omit else session["messages"], "messages_omitted": omit,
-                "info": {"model": PROFILES[profile]["model"], "running": runtime["running"]},
+                "info": bot_session_info(profile, stored, running=runtime["running"]),
                 **live_turn(runtime), "running": runtime["running"], "session_key": stored,
                 "started_at": session["started_at"], "status": "streaming" if runtime["running"] else "idle",
                 "open_requests": open_requests(sid),
@@ -3392,7 +3413,7 @@ def submit_prompt(sid, runtime, params):
         # Hermes builds a chat's agent before it takes the prompt (tui_gateway `_announce_built_agent`
         # announces it with session.info, still idle), and on a loaded Mac that takes seconds: the
         # submit is answered, and the turn runs, only after.
-        emit(sid, "session.info", {"running": False, "model": PROFILES[runtime["profile"]]["model"]})
+        emit(sid, "session.info", bot_session_info(runtime["profile"], runtime["stored"], running=False))
         time.sleep(CONFIG["agent_build"])
     with LOCK:
         if attachments is not None:

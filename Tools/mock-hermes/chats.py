@@ -115,8 +115,11 @@ def session_model(stored):
     provider is the row's billing provider, which the API server's rows don't show."""
     with G.LOCK:
         row = G.SESSIONS.get(stored) or {}
-        return {"model": row.get("model") or G.MODEL_OPTIONS["model"],
+        info = {"model": row.get("model") or G.MODEL_OPTIONS["model"],
                 "provider": row.get("_provider") or G.MODEL_OPTIONS["provider"]}
+        if row.get("_reasoning"):
+            info["reasoning_effort"] = row["_reasoning"]
+        return info
 
 
 def create_chat(params):
@@ -207,13 +210,92 @@ def config_set(params):
     key, value = params.get("key", ""), params.get("value", "")
     if key == "busy" and value in ("queue", "steer", "interrupt"):
         B["BUSY"]["mode"] = value  # display.busy_input_mode, for every client
+    if key == "model" and str(value).strip().lower() == "reset" and params.get("session_id"):
+        reset_model(params["session_id"])
+        return {"key": key, "value": value, "scope": "session"}
     if key == "model" and any(w in value.lower() for w in ("opus", "expensive")) and not params.get("confirm_expensive_model"):
         # Like Hermes's selection guards: an expensive model waits for the person to confirm.
         message = f"{value.split(' --')[0]} costs about 5x more per token than your current model."
         return {"key": key, "value": value, "warning": message, "confirm_required": True, "confirm_message": message}
     if key == "model" and params.get("session_id"):
         switch_model(params["session_id"], value)
+    if key == "reasoning" and params.get("session_id"):
+        set_reasoning(params["session_id"], str(value).strip().lower())
     return {"key": key, "value": value, "scope": "session" if params.get("session_id") else "global"}
+
+
+def reset_model(sid):
+    """`config.set model reset` (`tui_gateway/model_switch.py _reset_session_model_override`): drops
+    the session's model/reasoning override and adopts the profile or gateway default."""
+    with B["LOCK"]:
+        runtime = B["RUNTIME"].get(sid)
+        stored = runtime and runtime["stored"]
+        profile = runtime and runtime["profile"]
+    if not stored:
+        return
+    with G.LOCK:
+        row = G.SESSIONS.get(stored)
+        if row is not None:
+            row["model"] = G.MODEL_OPTIONS["model"]
+            row["_provider"] = G.MODEL_OPTIONS["provider"]
+            row.pop("_reasoning", None)
+            info = session_model(stored)
+            print(f"[mock-hermes] {stored} model reset to {info['model']} via {info['provider']}", flush=True)
+            with B["LOCK"]:
+                live = [k for k, r in B["RUNTIME"].items() if r["stored"] == stored and not r.get("dead")]
+            for each in live:
+                emit(each, "session.info", {**info, "running": B["RUNTIME"][each]["running"]})
+            return
+    with B["LOCK"]:
+        bot_row = B["STORED"].get(stored)
+        if bot_row is not None:
+            bot_row.pop("_model", None)
+            bot_row.pop("_provider", None)
+            bot_row.pop("_reasoning", None)
+        live = [k for k, r in B["RUNTIME"].items() if r["stored"] == stored and not r.get("dead")]
+        for each in live:
+            B["RUNTIME"][each].pop("_model", None)
+            B["RUNTIME"][each].pop("_provider", None)
+            B["RUNTIME"][each].pop("_reasoning", None)
+        info = B["bot_session_info"](profile, stored, running=False, runtime=B["RUNTIME"].get(sid))
+    print(f"[mock-hermes] {stored} ({profile}) model reset to {info['model']} via {info['provider']}", flush=True)
+    for each in live:
+        emit(each, "session.info", {**info, "running": B["RUNTIME"][each]["running"]})
+
+
+def set_reasoning(sid, effort):
+    """`config.set reasoning` on a live session (gateway chat or Bot chat)."""
+    valid = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+    if effort not in valid:
+        raise B["RPCError"](4002, f"unknown reasoning value: {effort}")
+    with B["LOCK"]:
+        runtime = B["RUNTIME"].get(sid)
+        stored = runtime and runtime["stored"]
+        profile = runtime and runtime["profile"]
+    if not stored:
+        return
+    with G.LOCK:
+        row = G.SESSIONS.get(stored)
+        if row is not None:
+            row["_reasoning"] = effort
+            info = session_model(stored)
+            print(f"[mock-hermes] {stored} reasoning set to {effort}", flush=True)
+            with B["LOCK"]:
+                live = [k for k, r in B["RUNTIME"].items() if r["stored"] == stored and not r.get("dead")]
+            for each in live:
+                emit(each, "session.info", {**info, "running": B["RUNTIME"][each]["running"]})
+            return
+    with B["LOCK"]:
+        bot_row = B["STORED"].get(stored)
+        if bot_row is not None:
+            bot_row["_reasoning"] = effort
+        live = [k for k, r in B["RUNTIME"].items() if r["stored"] == stored and not r.get("dead")]
+        for each in live:
+            B["RUNTIME"][each]["_reasoning"] = effort
+        info = B["bot_session_info"](profile, stored, running=False, runtime=B["RUNTIME"].get(sid))
+    print(f"[mock-hermes] {stored} ({profile}) reasoning set to {effort}", flush=True)
+    for each in live:
+        emit(each, "session.info", {**info, "running": B["RUNTIME"][each]["running"]})
 
 
 def switch_model(sid, value):
@@ -224,19 +306,38 @@ def switch_model(sid, value):
     with B["LOCK"]:
         runtime = B["RUNTIME"].get(sid)
         stored = runtime and runtime["stored"]
+        profile = runtime and runtime["profile"]
     if not stored or not model:
         return
     with G.LOCK:
         row = G.SESSIONS.get(stored)
-        if row is None:
+        if row is not None:
+            row["model"] = model
+            if provider:
+                row["_provider"] = provider
+            row.pop("_reasoning", None)
+            info = session_model(stored)
+            print(f"[mock-hermes] {stored} model set to {info['model']} via {info['provider']}", flush=True)
+            with B["LOCK"]:
+                live = [k for k, r in B["RUNTIME"].items() if r["stored"] == stored and not r.get("dead")]
+            for each in live:
+                emit(each, "session.info", {**info, "running": B["RUNTIME"][each]["running"]})
             return
-        row["model"] = model
-        if provider:
-            row["_provider"] = provider
-    info = session_model(stored)
-    print(f"[mock-hermes] {stored} model set to {info['model']} via {info['provider']}", flush=True)
     with B["LOCK"]:
+        bot_row = B["STORED"].get(stored)
+        if bot_row is not None:
+            bot_row["_model"] = model
+            if provider:
+                bot_row["_provider"] = provider
+            bot_row.pop("_reasoning", None)
         live = [k for k, r in B["RUNTIME"].items() if r["stored"] == stored and not r.get("dead")]
+        for each in live:
+            B["RUNTIME"][each]["_model"] = model
+            if provider:
+                B["RUNTIME"][each]["_provider"] = provider
+            B["RUNTIME"][each].pop("_reasoning", None)
+        info = B["bot_session_info"](profile, stored, running=False, runtime=B["RUNTIME"].get(sid))
+    print(f"[mock-hermes] {stored} ({profile}) model set to {info['model']} via {info['provider']}", flush=True)
     for each in live:
         emit(each, "session.info", {**info, "running": B["RUNTIME"][each]["running"]})
 

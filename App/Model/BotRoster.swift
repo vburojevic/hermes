@@ -3257,6 +3257,29 @@ final class BotRoster {
         }
     }
 
+    /// Saves a Bot profile's default model and provider via `profiles.configure`
+    /// (`tui_gateway/methods_profiles.py` `_configure_model`). Returns a confirmation message
+    /// without writing when Hermes flags an expensive model and `confirmExpensive` is false.
+    func configureBotModel(_ name: String, selection: ModelSelection, confirmExpensive: Bool = false) async throws -> String? {
+        var params: [String: JSONValue] = [
+            "name": .string(name),
+            "model": .string(selection.model),
+            "provider": .string(selection.provider),
+        ]
+        if confirmExpensive {
+            params["confirm_expensive_model"] = .bool(true)
+        }
+        let result = try await request("profiles.configure", params)
+        if result["confirm_required"]?.boolValue == true {
+            return result["confirm_message"]?.stringValue ?? result["warning"]?.stringValue ?? ""
+        }
+        guard result["ok"]?.boolValue != false else {
+            throw HermesError.unsupportedServer
+        }
+        await refresh()
+        return nil
+    }
+
     /// `Research Buddy` → `research-buddy`, unique on this backend.
     func uniqueSlug(for title: String) -> String {
         var base = BotMentions.slug(title)
