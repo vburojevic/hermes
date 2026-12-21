@@ -286,8 +286,11 @@ final class RequestCardUITests: XCTestCase {
         settle()
         keep("needs-you-approval")
         keepTree(app, "needs-you-approval-tree")
-        XCTAssertTrue(reveal(expand, in: app), "no Hide Request")
-        expand.tap()
+        // On iPhone the open row's frame takes in its panel, so a tap at its middle lands on the
+        // command; the Bot's name is in the header that folds it.
+        let header = expand.staticTexts.firstMatch.exists ? expand.staticTexts.firstMatch : expand
+        XCTAssertTrue(reveal(header, in: app), "no Hide Request")
+        header.tap()
         // The panel folds with an animation, and at large text sizes the list scrolls as it does.
         XCTAssertTrue(app.buttons["needsYou.allow"].waitForNonExistence(timeout: 5), "the panel stayed open")
         XCTAssertTrue(reveal(expand, in: app), "folding the panel answered the request")

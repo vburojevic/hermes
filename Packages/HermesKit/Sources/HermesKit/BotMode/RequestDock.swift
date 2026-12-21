@@ -15,6 +15,27 @@ public enum RequestDock {
         docks(composerFocused: composerFocused, isWide: isWide) && draftIsEmpty
     }
 
+    /// The least room the card gets, even on a turned phone: past it the card scrolls.
+    public static let minimumRoom: CGFloat = 160
+
+    /// The card's room above the rest of the bar, up to the top bar: from where the top bar ends
+    /// (`ceiling`) to the card's bottom edge, both in the window, less 12 pt and never under
+    /// `minimumRoom`. Past it the card scrolls (`docs/quick-actions.md` §1). Before both edges
+    /// are measured the card takes the height the bar offers it.
+    public static func room(ceiling: CGFloat?, dockBottom: CGFloat?) -> CGFloat {
+        guard let ceiling, let dockBottom, dockBottom > ceiling else { return .infinity }
+        return max(minimumRoom, dockBottom - ceiling - 12)
+    }
+
+    /// The card's height in the bar: its own, up to its `room` and to the height the bar offers
+    /// it, but never under `minimumRoom` for the offer. The room is measured from the last layout;
+    /// a card first laid out taller than the screen moved the whole screen, and the room with it,
+    /// so it shrank only 12 pt a pass and at the largest text sizes took about 80 redraws of the
+    /// chat to settle. Kept within the offer, it fits in its first layout.
+    public static func height(ideal: CGFloat, room: CGFloat, offered: CGFloat?) -> CGFloat {
+        min(ideal, room, max(minimumRoom, offered ?? .infinity))
+    }
+
     /// The question's lines before the rest is one tap away, in the card.
     public static let questionLines = 4
 

@@ -25,6 +25,32 @@ struct RequestDockTests {
         #expect(!RequestDock.docks(composerFocused: true, isWide: true))
     }
 
+    @Test func aCardTallerThanTheScreenFitsInItsFirstLayout() {
+        // An approval docked on a 724 pt iPhone chat at the largest text size, as measured: the
+        // card is 1428 pt tall and the bar offers it 478 pt before its room is known.
+        #expect(RequestDock.height(ideal: 1428, room: .infinity, offered: 478) == 478)
+        // Laid out there, the screen fits (top bar ends at 197, card bottom at 675), so the room
+        // is read right at once and holds.
+        let room = RequestDock.room(ceiling: 197, dockBottom: 675)
+        #expect(room == 466)
+        #expect(RequestDock.height(ideal: 1428, room: room, offered: 478) == 466)
+        // A card that fits takes its own height.
+        #expect(RequestDock.height(ideal: 220, room: room, offered: 478) == 220)
+        // Asked for its range, it reports its own height as the most.
+        #expect(RequestDock.height(ideal: 1428, room: .infinity, offered: nil) == 1428)
+    }
+
+    @Test func theDockRoomHasAFloor() {
+        // Before both edges are measured the card takes the height it is offered.
+        #expect(RequestDock.room(ceiling: nil, dockBottom: 600) == .infinity)
+        #expect(RequestDock.room(ceiling: 200, dockBottom: 150) == .infinity)
+        // A turned phone with little room still gives the card 160 pt to scroll in, however
+        // little the bar offers.
+        #expect(RequestDock.room(ceiling: 60, dockBottom: 180) == 160)
+        #expect(RequestDock.height(ideal: 900, room: 160, offered: 0) == 160)
+        #expect(RequestDock.height(ideal: 900, room: 300, offered: 90) == 160)
+    }
+
     @Test func aSinglePickIsAnsweredFromChips() {
         let request = clarify([dose])
         let chips = RequestDock.chips(for: request)

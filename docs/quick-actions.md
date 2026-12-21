@@ -28,7 +28,11 @@ the design's component names, used in code comments.
   on Mac), and scrolls past that. The composer stays drawn below it.
 - The card never pushes the composer off the screen. When it is taller than the room between the
   top bar and the rest of the bar (a long command on a turned iPhone), it stops under the top bar
-  and scrolls, opening at its bottom so the answers sit just above the composer. Once the person
+  and scrolls, opening at its bottom so the answers sit just above the composer. It never takes
+  more than the height the bar offers it either (`RequestDock.height`), so it fits in its first
+  layout. Laid out taller than the screen (an approval at the largest text sizes, before its room
+  was measured), it moved the whole screen and the room with it: the room shrank 12 pt a pass and
+  took about 80 redraws of the chat to settle. Once the person
   scrolls it, it stays where they left it while the keyboard or the composer changes its room; it
   goes back to the answers when it turns or starts to overflow.
 - The card is never wider than the screen. Questions and picks wrap; in a card of several
