@@ -89,13 +89,18 @@ nonisolated final class ReplyText: @unchecked Sendable {
     nonisolated struct QuoteBar: Sendable {
         let x: CGFloat
         let paragraphs: ClosedRange<Int>
+        let path: MarkdownBlockPath?
     }
 
     /// Never changed once built, so it is shared across threads.
+    let document: MarkdownDocument
     let storage: NSAttributedString
     let paragraphs: [Paragraph]
     let bars: [QuoteBar]
     let compact: Bool
+    /// Fonts and display scale used to build this reply, reused for exact hosted-prose hit rects.
+    private let fonts: Fonts
+    private let scale: CGFloat
     /// Space above the first paragraph and below the last, kept by empty fences there.
     let top: CGFloat
     let bottom: CGFloat
@@ -111,12 +116,16 @@ nonisolated final class ReplyText: @unchecked Sendable {
     let heights = MeasuredHeights()
 
     private init(
-        storage: NSAttributedString, paragraphs: [Paragraph], bars: [QuoteBar], compact: Bool, top: CGFloat, bottom: CGFloat
+        document: MarkdownDocument, storage: NSAttributedString, paragraphs: [Paragraph], bars: [QuoteBar],
+        compact: Bool, fonts: Fonts, scale: CGFloat, top: CGFloat, bottom: CGFloat
     ) {
+        self.document = document
         self.storage = storage
         self.paragraphs = paragraphs
         self.bars = bars
         self.compact = compact
+        self.fonts = fonts
+        self.scale = scale
         self.top = top
         self.bottom = bottom
         placed = paragraphs.map {
@@ -150,6 +159,14 @@ nonisolated final class ReplyText: @unchecked Sendable {
         _ blocks: [MarkdownBlock], compact: Bool, scale: CGFloat, named: Set<Int> = [],
         typeSize: DynamicTypeSize = .large, legibility: LegibilityWeight? = nil
     ) -> ReplyText? {
+        build(MarkdownDocument(blocks: blocks), compact: compact, scale: scale, named: named, typeSize: typeSize, legibility: legibility)
+    }
+
+    static func build(
+        _ document: MarkdownDocument, compact: Bool, scale: CGFloat, named: Set<Int> = [],
+        typeSize: DynamicTypeSize = .large, legibility: LegibilityWeight? = nil
+    ) -> ReplyText? {
+        let blocks = document.blocks
         let units = ReplyPlainText.units(blocks)
         guard !units.isEmpty else { return nil }
         let fonts = Fonts.shared(compact: compact, typeSize: typeSize, legibility: legibility)
@@ -159,7 +176,7 @@ nonisolated final class ReplyText: @unchecked Sendable {
         let topPads = units.indices.map { hosts[$0] == nil ? Metrics.topPad(units[$0]) : 0 }
         let storage = NSMutableAttributedString()
         var paragraphs: [Paragraph] = []
-        var quotes: [Int: (x: CGFloat, first: Int, last: Int)] = [:]
+        var quotes: [Int: (x: CGFloat, first: Int, last: Int, path: MarkdownBlockPath?)] = [:]
 
         for (index, unit) in units.enumerated() {
             // Where its words start, where each list it is in starts, and where its marker goes.
@@ -170,7 +187,8 @@ nonisolated final class ReplyText: @unchecked Sendable {
                 switch kind {
                 case .quote(let quote):
                     let start = quotes[quote]?.first ?? index
-                    quotes[quote] = (x, start, index)
+                    let path = unit.copyAncestors.indices.contains(level) ? unit.copyAncestors[level] : nil
+                    quotes[quote] = (x, start, index, path)
                     x += Metrics.quoteIndent
                 case .item(let itemMarker):
                     lists[level] = x
@@ -302,9 +320,12 @@ nonisolated final class ReplyText: @unchecked Sendable {
                 indent: indent, topPad: topPads[index], lineSpacing: lineSpacings[index], isQuoted: isQuoted,
                 hosted: host, checkbox: checkbox))
         }
-        let bars = quotes.values.sorted { $0.first < $1.first }.map { QuoteBar(x: $0.x, paragraphs: $0.first...$0.last) }
+        let bars = quotes.values.sorted { $0.first < $1.first }.map {
+            QuoteBar(x: $0.x, paragraphs: $0.first...$0.last, path: $0.path)
+        }
         return ReplyText(
-            storage: NSAttributedString(attributedString: storage), paragraphs: paragraphs, bars: bars, compact: compact,
+            document: document, storage: NSAttributedString(attributedString: storage), paragraphs: paragraphs, bars: bars,
+            compact: compact, fonts: fonts, scale: scale,
             top: CGFloat(units[0].blanks) * Metrics.blockSpacing,
             bottom: CGFloat(ReplyPlainText.trailingBlanks(blocks)) * Metrics.blockSpacing)
     }
@@ -670,6 +691,12 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
     /// The checklist items' boxes, by paragraph, beside their words.
     private var checkboxViews: [Int: NSView] = [:]
     private var headings: [Int: ReplyHeadingElement] = [:]
+    private var copyBlockElements: [MarkdownBlockPath: ReplyCopyBlockElement] = [:]
+    /// Quote or list item currently highlighted for block-scoped copy (via secondary-click or
+    /// keyboard focus, `docs/chat.md` §3).
+    private var focusedCopyBlock: BlockCopySlice?
+    private var focusedCopyRect: NSRect?
+    private var blockFocusFromMenu = false
     private var clickMonitor: Any?
     private let menuWatch = SelectionMenuWatch()
     /// A press that hasn't yet moved far enough to tell a selection from a swipe to reply.
@@ -748,6 +775,8 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
         blockHosts = [:]
         blockHeights = [:]
         headings = [:]
+        copyBlockElements = [:]
+        clearFocusedCopyBlock()
         text.enumerateAttribute(.replyBlock, in: NSRange(location: 0, length: text.length)) { value, range, _ in
             guard let index = value as? Int, let block = reply.paragraphs[index].hosted else { return }
             let paragraph = reply.paragraphs[index]
@@ -844,6 +873,7 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
         lastLayout = ProcessInfo.processInfo.systemUptime
         measureBars()
         placeBlocks()
+        refreshFocusedCopyRect()
         needsDisplay = true
         if selectedRange().length > 0 { environment.values.selectionReply?.words.relocate() }
     }
@@ -886,6 +916,19 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
         for bar in barRects where bar.intersects(rect) {
             NSBezierPath(roundedRect: bar, xRadius: bar.width / 2, yRadius: bar.width / 2).fill()
         }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        // 2 pt focus ring around a secondary-clicked or keyboard-focused quote/list block
+        // (`screens/mac/polish-block-copy.elyx`, `docs/chat.md` §3).
+        guard let blockRect = focusedCopyRect else { return }
+        let ringRect = blockRect.insetBy(dx: -8, dy: -6).intersection(bounds.insetBy(dx: 1, dy: 1))
+        guard ringRect.width > 4, ringRect.height > 4, ringRect.intersects(dirtyRect) else { return }
+        NSColor(Palette.focusRing).setStroke()
+        let path = NSBezierPath(roundedRect: ringRect, xRadius: 16, yRadius: 16)
+        path.lineWidth = 2
+        path.stroke()
     }
 
     // MARK: Blocks
@@ -1010,6 +1053,18 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
             if let view = checkboxViews[index] { placed.append((view.frame.minY, view)) }
             if let view = blockViews[index] { placed.append((view.frame.minY, view)) }
         }
+        for path in reply.copyableBlockPaths {
+            guard let slice = MarkdownCache.blockCopySlice(for: reply.document, at: path),
+                  let rect = reply.blockRect(for: path, in: layout, content: contentStorage, origin: textContainerOrigin, width: bounds.width)
+            else { continue }
+            let element = copyBlockElements[path] ?? {
+                let element = ReplyCopyBlockElement(slice: slice, view: self)
+                copyBlockElements[path] = element
+                return element
+            }()
+            element.rect = rect
+            placed.append((rect.minY, element))
+        }
         return own + placed.sorted { $0.y < $1.y }.map(\.element)
     }
 
@@ -1032,6 +1087,7 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
         }
         strayPress = nil
         swiping = nil
+        clearFocusedCopyBlock()
         guard event.clickCount == 1, event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
               environment.values.replySwipe != nil, !reply.scrollsSideways else {
             pendingPress = nil
@@ -1082,11 +1138,15 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
     private func select(from press: NSEvent, then event: NSEvent) {
         window?.postEvent(event, atStart: true)
         super.mouseDown(with: press)
+        if window?.firstResponder !== self {
+            window?.makeFirstResponder(self)
+        }
     }
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         let selected = ranges.map(\.rangeValue).filter { $0.length > 0 }
+        if !selected.isEmpty { clearFocusedCopyBlock() }
         for (index, attachment) in blocks {
             let location = reply.paragraphs[index].range.location
             let isSelected = selected.contains { NSLocationInRange(location, $0) }
@@ -1184,27 +1244,333 @@ final class ReplyNSTextView: NSTextView, ReplyBlockOwner {
     }
 
     /// The text's own menu (Copy, Speech, Services) inside a selection, with Reply first when the
-    /// words can be quoted (`docs/inbox.md` §4); anywhere else, the reply's.
+    /// words can be quoted (`docs/inbox.md` §4); on a quote or list item outside a selection, the
+    /// block-scoped copy menu (`docs/chat.md` §3); anywhere else, the reply's.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        hitTest(point, secondaryClick: Self.isSecondaryClick(NSApp.currentEvent))
+    }
+
+    /// Resolves the secondary-click hit target at `location` (in window coordinates) through the
+    /// same rule AppKit uses during `NSWindow.sendEvent(.rightMouseDown)`.
+    func secondaryClickHitTest(atWindowPoint location: NSPoint) -> NSView? {
+        guard let superview else { return nil }
+        return hitTest(superview.convert(location, from: nil), secondaryClick: true)
+    }
+
+    private func hitTest(_ point: NSPoint, secondaryClick: Bool) -> NSView? {
+        let local = convert(point, from: superview)
+        guard NSMouseInRect(local, bounds, isFlipped) else { return nil }
+        if let index = copyableHostedBlockIndex(at: local),
+           let hosted = reply.paragraphs[index].hosted {
+            let inContainer = CGPoint(x: local.x - textContainerOrigin.x, y: local.y - textContainerOrigin.y)
+            let inContent = fragment(for: index).map {
+                reply.hostedBlockContains(
+                    inContainer, paragraph: reply.paragraphs[index], hosted: hosted,
+                    fragment: $0, origin: textContainerOrigin, width: bounds.width
+                )
+            } ?? false
+            // Keep empty trailing margin clicks off the hosted view so they reach the message menu,
+            // and route secondary-clicks on hosted prose (when no sub-selection is active) to this
+            // text view's block-scoped copy menu (`docs/chat.md` §3).
+            if !inContent { return self }
+            if secondaryClick, !Self.hasTextSelection(in: blockViews[index]) { return self }
+        }
+        return super.hitTest(point)
+    }
+
+    private func copyableHostedBlockIndex(at localPoint: NSPoint) -> Int? {
+        for (index, view) in blockViews where NSMouseInRect(localPoint, view.frame, isFlipped) {
+            let paragraph = reply.paragraphs[index]
+            if let hosted = paragraph.hosted,
+               ReplyPlainText.hostedBlockCopyTarget(for: paragraph.unit, hosted: hosted) != nil {
+                return index
+            }
+            return nil
+        }
+        return nil
+    }
+
+    private static func isSecondaryClick(_ event: NSEvent?) -> Bool {
+        guard let event else { return false }
+        if event.type == .rightMouseDown || event.type == .rightMouseUp { return true }
+        if event.type == .leftMouseDown, event.modifierFlags.contains(.control) { return true }
+        return false
+    }
+
+    private static func hasTextSelection(in root: NSView?) -> Bool {
+        guard let root else { return false }
+        if let textView = root as? NSTextView, textView.selectedRange().length > 0 { return true }
+        return root.subviews.contains { hasTextSelection(in: $0) }
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
         let index = characterIndexForInsertion(at: point)
         let selection = selectedRange()
-        guard selection.length > 0, index >= selection.location, index <= NSMaxRange(selection) else { return nil }
-        guard let menu = super.menu(for: event) else { return nil }
-        Self.disableEditing(in: menu)
-        if let words = environment.values.selectionReply?.words, words.canReply {
-            // The shortcut is shown, not handled here: Chat → Reply to Selection owns ⇧⌘R.
-            let reply = NSMenuItem(title: "Reply", action: #selector(replyToSelection(_:)), keyEquivalent: "r")
-            reply.keyEquivalentModifierMask = [.command, .shift]
-            reply.target = self
-            menu.insertItem(.separator(), at: 0)
-            menu.insertItem(reply, at: 0)
-            // Reply beside the selection steps aside while the menu is open.
-            menuWatch.closed = { [weak words] in words?.menuOpened(false) }
-            menu.delegate = menuWatch
-            words.menuOpened(true)
+        if selection.length > 0, index >= selection.location, index <= NSMaxRange(selection) {
+            guard let menu = super.menu(for: event) else { return nil }
+            Self.disableEditing(in: menu)
+            // When the character selection cleanly spans a full quote or list item, offer Copy Markdown
+            // beside Copy; when it covers only part of a quote or list item, surface the documented
+            // partial-block fallback note without altering native Copy or Reply.
+            if let selectedSlice = ReplyPlainText.blockCopySlice(
+                for: selection, in: reply.placed, drawn: reply.storage.string as NSString,
+                hidden: reply.hidden, document: reply.document
+            ) {
+                let copyIndex = menu.items.firstIndex { $0.action == #selector(NSText.copy(_:)) }
+                let insertionIndex = copyIndex.map { $0 + 1 } ?? 0
+                if selectedSlice.hasMarkdown {
+                    let copyMD = NSMenuItem(title: String(localized: "Copy Markdown"), action: #selector(copySelectionMarkdown(_:)), keyEquivalent: "c")
+                    copyMD.keyEquivalentModifierMask = [.command, .shift]
+                    copyMD.target = self
+                    copyMD.representedObject = selectedSlice
+                    menu.insertItem(copyMD, at: insertionIndex)
+                } else {
+                    let note = NSMenuItem(
+                        title: selectedSlice.fallback?.note ?? BlockCopySlice.Fallback.defaultNote,
+                        action: nil, keyEquivalent: ""
+                    )
+                    note.isEnabled = false
+                    menu.insertItem(note, at: insertionIndex)
+                }
+            }
+            if let words = environment.values.selectionReply?.words, words.canReply {
+                // The shortcut is shown, not handled here: Chat → Reply to Selection owns ⇧⌘R.
+                let reply = NSMenuItem(title: "Reply", action: #selector(replyToSelection(_:)), keyEquivalent: "r")
+                reply.keyEquivalentModifierMask = [.command, .shift]
+                reply.target = self
+                menu.insertItem(.separator(), at: 0)
+                menu.insertItem(reply, at: 0)
+                // Reply beside the selection steps aside while the menu is open.
+                menuWatch.closed = { [weak words] in words?.menuOpened(false) }
+                menu.delegate = menuWatch
+                words.menuOpened(true)
+            }
+            return menu
         }
+        guard let hit = reply.blockCopyTarget(at: point, in: layout, content: contentStorage, origin: textContainerOrigin, width: bounds.width) else {
+            return nil
+        }
+        window?.makeFirstResponder(self)
+        focusCopyBlock(hit.slice, rect: hit.rect, fromMenu: true)
+        return makeBlockCopyMenu(for: hit.slice)
+    }
+
+    private func makeBlockCopyMenu(for slice: BlockCopySlice) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        // Bind `slice` onto each menu item directly so choosing an action still dispatches cleanly
+        // even when AppKit calls `menuDidClose` (clearing menu-seeded focus) before sending the action.
+        let copyText = NSMenuItem(title: String(localized: "Copy Text"), action: #selector(copyFocusedBlockText(_:)), keyEquivalent: "c")
+        copyText.keyEquivalentModifierMask = [.command]
+        copyText.target = self
+        copyText.representedObject = slice
+        menu.addItem(copyText)
+
+        if slice.hasMarkdown {
+            let copyMarkdown = NSMenuItem(title: String(localized: "Copy Markdown"), action: #selector(copyFocusedBlockMarkdown(_:)), keyEquivalent: "c")
+            copyMarkdown.keyEquivalentModifierMask = [.command, .shift]
+            copyMarkdown.target = self
+            copyMarkdown.representedObject = slice
+            menu.addItem(copyMarkdown)
+        } else {
+            let note = NSMenuItem(title: slice.fallback?.note ?? BlockCopySlice.Fallback.defaultNote, action: nil, keyEquivalent: "")
+            note.isEnabled = false
+            menu.addItem(note)
+        }
+
+        if environment.values.selectionReply != nil, QuotedReply.quotes(slice.plainText) {
+            menu.addItem(.separator())
+            let replyTitle = switch slice.kind {
+            case .blockQuote: String(localized: "Reply to Quote")
+            case .listItem: String(localized: "Reply to Item")
+            }
+            let replyItem = NSMenuItem(title: replyTitle, action: #selector(replyToFocusedBlock(_:)), keyEquivalent: "r")
+            replyItem.keyEquivalentModifierMask = [.command, .shift]
+            replyItem.target = self
+            replyItem.representedObject = slice
+            menu.addItem(replyItem)
+        }
+
+        menuWatch.closed = { [weak self] in
+            guard let self else { return }
+            if self.blockFocusFromMenu { self.clearFocusedCopyBlock() }
+        }
+        menu.delegate = menuWatch
         return menu
+    }
+
+    private func focusCopyBlock(_ slice: BlockCopySlice, rect: NSRect, fromMenu: Bool) {
+        focusedCopyBlock = slice
+        focusedCopyRect = rect
+        blockFocusFromMenu = fromMenu
+        needsDisplay = true
+    }
+
+    private func clearFocusedCopyBlock() {
+        guard focusedCopyBlock != nil || focusedCopyRect != nil else { return }
+        focusedCopyBlock = nil
+        focusedCopyRect = nil
+        blockFocusFromMenu = false
+        needsDisplay = true
+    }
+
+    private func refreshFocusedCopyRect() {
+        guard let slice = focusedCopyBlock else { return }
+        focusedCopyRect = reply.blockRect(for: slice.path, in: layout, content: contentStorage, origin: textContainerOrigin, width: bounds.width)
+    }
+
+    /// Steps keyboard focus across the reply's copyable quote and list-item blocks.
+    private func stepFocusedCopyBlock(delta: Int) -> Bool {
+        let paths = reply.copyableBlockPaths
+        guard !paths.isEmpty else { return false }
+        let nextIndex: Int
+        if let current = focusedCopyBlock?.path, let idx = paths.firstIndex(of: current) {
+            let candidate = idx + delta
+            guard paths.indices.contains(candidate) else { return false }
+            nextIndex = candidate
+        } else {
+            nextIndex = delta >= 0 ? 0 : paths.count - 1
+        }
+        let path = paths[nextIndex]
+        guard let slice = MarkdownCache.blockCopySlice(for: reply.document, at: path),
+              let rect = reply.blockRect(for: path, in: layout, content: contentStorage, origin: textContainerOrigin, width: bounds.width)
+        else { return false }
+        focusCopyBlock(slice, rect: rect, fromMenu: false)
+        scrollToVisible(rect.insetBy(dx: -8, dy: -12))
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned, !blockFocusFromMenu { clearFocusedCopyBlock() }
+        return resigned
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        let selection = selectedRange()
+        if selection.length > 0, key == "c", modifiers == [.command, .shift],
+           let slice = ReplyPlainText.blockCopySlice(
+               for: selection, in: reply.placed, drawn: reply.storage.string as NSString,
+               hidden: reply.hidden, document: reply.document
+           ), slice.hasMarkdown {
+            performCopyMarkdown(slice)
+            return true
+        }
+        guard selection.length == 0, let slice = focusedCopyBlock else {
+            return super.performKeyEquivalent(with: event)
+        }
+        if key == "c", modifiers == .command {
+            performCopyText(slice)
+            return true
+        }
+        if key == "c", modifiers == [.command, .shift], slice.hasMarkdown {
+            performCopyMarkdown(slice)
+            return true
+        }
+        if key == "r", modifiers == [.command, .shift] {
+            replyToFocusedBlock(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard selectedRange().length == 0 else {
+            super.keyDown(with: event)
+            return
+        }
+        // Arrow keys always carry `.function` and `.numericPad` in AppKit, so mask to the four
+        // user modifier keys when testing for unmodified navigation keys.
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        switch event.keyCode {
+        case 53: // Escape
+            if focusedCopyBlock != nil {
+                clearFocusedCopyBlock()
+                return
+            }
+        case 36, 49: // Return or Space opens the block copy menu when a block is keyboard-focused.
+            if let slice = focusedCopyBlock, let rect = focusedCopyRect {
+                blockFocusFromMenu = false
+                let menu = makeBlockCopyMenu(for: slice)
+                menu.popUp(positioning: nil, at: NSPoint(x: rect.minX + 12, y: rect.maxY + 4), in: self)
+                return
+            }
+        case 125: // Down arrow
+            if modifiers.isEmpty, stepFocusedCopyBlock(delta: 1) { return }
+        case 126: // Up arrow
+            if modifiers.isEmpty, stepFocusedCopyBlock(delta: -1) { return }
+        case 48: // Tab / Shift-Tab across copyable blocks
+            let delta = modifiers.contains(.shift) ? -1 : 1
+            if stepFocusedCopyBlock(delta: delta) { return }
+            clearFocusedCopyBlock()
+        default:
+            break
+        }
+        super.keyDown(with: event)
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(NSText.copy(_:)), selectedRange().length == 0, focusedCopyBlock != nil {
+            return true
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    override func copy(_ sender: Any?) {
+        if selectedRange().length == 0, let slice = focusedCopyBlock {
+            performCopyText(slice)
+            return
+        }
+        super.copy(sender)
+    }
+
+    func performCopyText(_ slice: BlockCopySlice) {
+        let reduceMotion = environment.values.accessibilityReduceMotion
+        if let coordinator = environment.values.blockCopy {
+            coordinator.copyText(slice, reduceMotion: reduceMotion)
+        } else {
+            Pasteboard.copy(slice.plainText)
+            AccessibilityNotification.Announcement(String(localized: "Copied text")).post()
+        }
+    }
+
+    func performCopyMarkdown(_ slice: BlockCopySlice) {
+        guard let markdown = slice.markdown else { return }
+        let reduceMotion = environment.values.accessibilityReduceMotion
+        if let coordinator = environment.values.blockCopy {
+            coordinator.copyMarkdown(slice, reduceMotion: reduceMotion)
+        } else {
+            Pasteboard.copy(markdown)
+            AccessibilityNotification.Announcement(String(localized: "Copied Markdown")).post()
+        }
+    }
+
+    @objc private func copyFocusedBlockText(_ sender: Any?) {
+        guard let slice = ((sender as? NSMenuItem)?.representedObject as? BlockCopySlice) ?? focusedCopyBlock else { return }
+        performCopyText(slice)
+    }
+
+    @objc private func copyFocusedBlockMarkdown(_ sender: Any?) {
+        guard let slice = ((sender as? NSMenuItem)?.representedObject as? BlockCopySlice) ?? focusedCopyBlock else { return }
+        performCopyMarkdown(slice)
+    }
+
+    @objc private func copySelectionMarkdown(_ sender: NSMenuItem) {
+        guard let slice = sender.representedObject as? BlockCopySlice else { return }
+        performCopyMarkdown(slice)
+    }
+
+    @objc private func replyToFocusedBlock(_ sender: Any?) {
+        guard let slice = ((sender as? NSMenuItem)?.representedObject as? BlockCopySlice) ?? focusedCopyBlock,
+              let selectionReply = environment.values.selectionReply,
+              QuotedReply.quotes(slice.plainText) else { return }
+        let passage = slice.plainText
+        clearFocusedCopyBlock()
+        selectionReply.quote(passage)
     }
 
     @objc private func replyToSelection(_ sender: Any?) {
@@ -1337,6 +1703,297 @@ extension ReplyText {
     /// The selection as plain text (`ReplyPlainText.text(_:drawn:hidden:selection:)`).
     func plainText(in range: NSRange) -> String {
         ReplyPlainText.text(placed, drawn: storage.string as NSString, hidden: hidden, selection: range)
+    }
+
+    /// Copyable quote and list-item paths in reading order (`docs/chat.md` §3).
+    var copyableBlockPaths: [MarkdownBlockPath] {
+        var seen = Set<MarkdownBlockPath>()
+        var result: [MarkdownBlockPath] = []
+        for paragraph in paragraphs {
+            guard let target = paragraph.unit.copyTarget, seen.insert(target).inserted else { continue }
+            if document.hasCopyableBlock(at: target) {
+                result.append(target)
+            }
+        }
+        return result
+    }
+
+    /// Bounding rectangle for all paragraphs belonging to `path` (quote bar or list marker through
+    /// the last line of its words), in the text view's coordinate space.
+    func blockRect(
+        for path: MarkdownBlockPath, in layout: NSTextLayoutManager, content: NSTextContentStorage,
+        origin: CGPoint, width: CGFloat
+    ) -> CGRect? {
+        layout.ensureLayout(for: layout.documentRange)
+        let matching = paragraphs.indices.filter { paragraphs[$0].unit.copyAncestors.contains(path) }
+        guard let firstIndex = matching.first, let lastIndex = matching.last,
+              let first = fragment(for: firstIndex, in: layout, content: content),
+              let last = fragment(for: lastIndex, in: layout, content: content),
+              let lastLine = last.textLineFragments.last else { return nil }
+        let firstLineTop = first.textLineFragments.first?.typographicBounds.minY ?? 0
+        let top = origin.y + first.layoutFragmentFrame.minY + firstLineTop - paragraphs[firstIndex].topPad
+        let bottom = origin.y + last.layoutFragmentFrame.minY + lastLine.typographicBounds.maxY
+        guard bottom > top else { return nil }
+        return CGRect(x: origin.x, y: top, width: max(0, width - origin.x), height: bottom - top)
+    }
+
+    /// The quote block or list item under `point`, restricted to actual glyph line bounds, list
+    /// markers/checkboxes, or quote bar bounds so empty trailing margin beside a short item still
+    /// opens the message menu (`docs/chat.md` §3). Hosted code blocks, tables and cards are excluded.
+    func blockCopyTarget(
+        at point: CGPoint, in layout: NSTextLayoutManager, content: NSTextContentStorage,
+        origin: CGPoint, width: CGFloat
+    ) -> (slice: BlockCopySlice, rect: CGRect)? {
+        layout.ensureLayout(for: layout.documentRange)
+        let inContainer = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
+        guard inContainer.y >= 0, inContainer.x >= -6 else { return nil }
+        for (index, paragraph) in paragraphs.enumerated() {
+            guard let fragment = fragment(for: index, in: layout, content: content),
+                  let firstLine = fragment.textLineFragments.first,
+                  let lastLine = fragment.textLineFragments.last else { continue }
+            let frame = fragment.layoutFragmentFrame
+            let minY = frame.minY + firstLine.typographicBounds.minY - 3
+            let maxY = frame.minY + lastLine.typographicBounds.maxY + 3
+            guard inContainer.y >= minY, inContainer.y <= maxY else { continue }
+            // Route copyable hosted prose (such as list items starting with a quote or heading)
+            // using their measured content bounds so markers and text open block copy while
+            // trailing margins, code blocks, tables, rules and cards stay excluded.
+            if let hosted = paragraph.hosted {
+                guard let path = ReplyPlainText.hostedBlockCopyTarget(for: paragraph.unit, hosted: hosted) else {
+                    if inContainer.x >= paragraph.indent { return nil }
+                    continue
+                }
+                guard hostedBlockContains(
+                    inContainer, paragraph: paragraph, hosted: hosted,
+                    fragment: fragment, origin: origin, width: width
+                ) else { continue }
+                guard let slice = MarkdownCache.blockCopySlice(for: document, at: path),
+                      let rect = blockRect(for: path, in: layout, content: content, origin: origin, width: width)
+                else { return nil }
+                return (slice, rect)
+            }
+            if case .block(.codeBlock) = paragraph.unit.content { return nil }
+            if case .block(.table) = paragraph.unit.content { return nil }
+            let hitsLine = fragment.textLineFragments.contains { line in
+                line.typographicBounds.offsetBy(dx: frame.minX, dy: frame.minY)
+                    .insetBy(dx: -6, dy: -3)
+                    .contains(inContainer)
+            }
+            let hitsCheckbox: Bool = {
+                guard let checkbox = paragraph.checkbox else { return false }
+                let boxWidth = max(18, paragraph.indent - checkbox.x)
+                let boxRect = CGRect(
+                    x: checkbox.x,
+                    y: frame.minY + firstLine.typographicBounds.minY,
+                    width: boxWidth,
+                    height: firstLine.typographicBounds.height
+                )
+                return boxRect.insetBy(dx: -4, dy: -3).contains(inContainer)
+            }()
+            guard hitsLine || hitsCheckbox else { continue }
+            guard let path = paragraph.unit.copyTarget,
+                  let slice = MarkdownCache.blockCopySlice(for: document, at: path),
+                  let rect = blockRect(for: path, in: layout, content: content, origin: origin, width: width)
+            else { return nil }
+            return (slice, rect)
+        }
+        // Pressing directly on a quote's vertical bar (including between paragraphs) hits that quote,
+        // checking innermost bars first for nested quotes.
+        for bar in bars.reversed() {
+            guard let path = bar.path,
+                  let first = fragment(for: bar.paragraphs.lowerBound, in: layout, content: content),
+                  let last = fragment(for: bar.paragraphs.upperBound, in: layout, content: content),
+                  let lastLine = last.textLineFragments.last else { continue }
+            let lineTop = first.textLineFragments.first?.typographicBounds.minY ?? 0
+            let top = first.layoutFragmentFrame.minY + lineTop - paragraphs[bar.paragraphs.lowerBound].topPad
+            let bottom = last.layoutFragmentFrame.minY + lastLine.typographicBounds.maxY
+            let barRect = CGRect(x: bar.x, y: top, width: Metrics.quoteBarWidth, height: bottom - top)
+            guard barRect.insetBy(dx: -6, dy: -2).contains(inContainer) else { continue }
+            guard let slice = MarkdownCache.blockCopySlice(for: document, at: path),
+                  let rect = blockRect(for: path, in: layout, content: content, origin: origin, width: width)
+            else { return nil }
+            return (slice, rect)
+        }
+        return nil
+    }
+
+    /// Whether `inContainer` (text-container coordinates) falls on actual rendered markers, quote
+    /// bars, or text lines of a copyable hosted block, excluding trailing empty margins.
+    func hostedBlockContains(
+        _ inContainer: CGPoint, paragraph: Paragraph, hosted: MarkdownBlock,
+        fragment: NSTextLayoutFragment, origin: CGPoint, width: CGFloat
+    ) -> Bool {
+        let availableWidth = max(0, width - origin.x - paragraph.indent)
+        guard availableWidth > 0 else { return false }
+        let hostedOrigin = CGPoint(x: paragraph.indent, y: fragment.layoutFragmentFrame.minY)
+        let rects = hostedHitRects(for: hosted, origin: hostedOrigin, width: availableWidth, isQuoted: paragraph.isQuoted)
+        return rects.contains { $0.insetBy(dx: -6, dy: -3).contains(inContainer) }
+    }
+
+    /// Measures the rendered marker, quote bar, and text-line rectangles of a copyable hosted
+    /// `MarkdownBlock` in text-container coordinates using the same `Fonts` and `MarkdownSpacing`
+    /// metrics as `MarkdownBlockView`.
+    private func hostedHitRects(
+        for block: MarkdownBlock, origin: CGPoint, width: CGFloat, isQuoted: Bool
+    ) -> [CGRect] {
+        var rects: [CGRect] = []
+        _ = measureHostedBlock(block, x: origin.x, y: origin.y, width: width, isQuoted: isQuoted, into: &rects)
+        return rects
+    }
+
+    private func measureHostedBlocks(
+        _ blocks: [MarkdownBlock], x: CGFloat, y: CGFloat, width: CGFloat, isQuoted: Bool, into rects: inout [CGRect]
+    ) -> CGFloat {
+        var cursorY = y
+        var drawn = 0
+        for block in blocks {
+            if case .codeBlock(_, let code) = block, code.allSatisfy(\.isWhitespace) {
+                continue
+            }
+            if drawn > 0 { cursorY += Metrics.blockSpacing }
+            cursorY += measureHostedBlock(block, x: x, y: cursorY, width: width, isQuoted: isQuoted, into: &rects)
+            drawn += 1
+        }
+        return cursorY - y
+    }
+
+    private func measureHostedBlock(
+        _ block: MarkdownBlock, x: CGFloat, y: CGFloat, width: CGFloat, isQuoted: Bool, into rects: inout [CGRect]
+    ) -> CGFloat {
+        let color = isQuoted ? Palette.secondary : Palette.primary
+        switch block {
+        case .list(let list):
+            let listX = x + Metrics.listLeading
+            let listW = max(0, width - Metrics.listLeading)
+            var cursorY = y
+            for (index, item) in list.items.enumerated() {
+                if index > 0 { cursorY += Metrics.itemSpacing }
+                let marker: ReplyPlainText.Unit.Marker = if let checked = item.isChecked {
+                    .checkbox(checked)
+                } else if list.isOrdered {
+                    .number(list.startIndex + index)
+                } else {
+                    .bullet
+                }
+                let markerW = Metrics.markerWidth(marker, fonts: fonts, scale: scale)
+                let childX = listX + markerW + Metrics.markerSpacing
+                let childW = max(0, listW - markerW - Metrics.markerSpacing)
+                let beforeCount = rects.count
+                let childHeight = measureHostedBlocks(
+                    item.blocks, x: childX, y: cursorY, width: childW, isQuoted: isQuoted, into: &rects
+                )
+                let firstLineBottom = rects.dropFirst(beforeCount).first?.maxY ?? (cursorY + Metrics.line(for: fonts.body).height)
+                let markerHeight = max(firstLineBottom - cursorY, Metrics.line(for: fonts.body).height)
+                rects.append(CGRect(x: listX, y: cursorY, width: markerW + Metrics.markerSpacing, height: markerHeight))
+                cursorY += max(childHeight, Metrics.line(for: fonts.body).height)
+            }
+            return cursorY - y
+
+        case .blockQuote(let children):
+            let childX = x + Metrics.quoteIndent
+            let childW = max(0, width - Metrics.quoteIndent)
+            let height = measureHostedBlocks(children, x: childX, y: y, width: childW, isQuoted: true, into: &rects)
+            if height > 0 {
+                rects.append(CGRect(x: x, y: y, width: Metrics.quoteIndent, height: height))
+            }
+            return height
+
+        case .paragraph(let inlines):
+            let attributed = Inlines(fonts: fonts, base: fonts.body, color: color).attributed(inlines)
+            let extraWidth: CGFloat = InlineRenderer.mayName(inlines)
+                ? CGFloat(inlines.map(\.plainText).joined().filter { $0 == "@" }.count) * 24
+                : 0
+            return measureHostedAttributed(
+                attributed, font: fonts.body,
+                lineSpacing: {
+                    #if os(macOS)
+                    return Theme.Typography.messageLineSpacing
+                    #else
+                    return max(Theme.Typography.messageLineSpacing, fonts.body.leading)
+                    #endif
+                }(),
+                x: x, y: y, width: width, extraLineWidth: extraWidth, into: &rects
+            )
+
+        case .heading(let level, let inlines):
+            let topPad = MarkdownSpacing.headingTop(level)
+            let font = fonts.heading(level)
+            let attributed = Inlines(fonts: fonts, base: font, color: color).attributed(inlines)
+            let height = measureHostedAttributed(
+                attributed, font: font,
+                lineSpacing: {
+                    #if os(macOS)
+                    return 0
+                    #else
+                    return font.leading
+                    #endif
+                }(),
+                x: x, y: y + topPad, width: width, extraLineWidth: 0, into: &rects
+            )
+            return topPad + height
+
+        case .html(let raw):
+            let attributed = NSAttributedString(
+                string: raw, attributes: [.font: fonts.code, .foregroundColor: Palette.secondary]
+            )
+            return measureHostedAttributed(
+                attributed, font: fonts.code,
+                lineSpacing: {
+                    #if os(macOS)
+                    return 0
+                    #else
+                    return fonts.code.leading
+                    #endif
+                }(),
+                x: x, y: y, width: width, extraLineWidth: 0, into: &rects
+            )
+
+        case .codeBlock, .table, .thematicBreak:
+            return 0
+        }
+    }
+
+    private func measureHostedAttributed(
+        _ attributed: NSAttributedString, font: ReplyFont, lineSpacing: CGFloat,
+        x: CGFloat, y: CGFloat, width: CGFloat, extraLineWidth: CGFloat, into rects: inout [CGRect]
+    ) -> CGFloat {
+        guard attributed.length > 0, width > 0 else { return 0 }
+        let mutable = NSMutableAttributedString(attributedString: attributed)
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = lineSpacing
+        style.lineBreakMode = .byWordWrapping
+        style.lineBreakStrategy = .standard
+        #if os(macOS)
+        let line = Metrics.line(for: font)
+        style.minimumLineHeight = line.height
+        style.maximumLineHeight = line.height
+        #endif
+        mutable.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: mutable.length))
+
+        let storage = NSTextContentStorage()
+        let layout = NSTextLayoutManager()
+        layout.usesFontLeading = ReplyText.drawsLeading
+        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.textContainer = container
+        storage.addTextLayoutManager(layout)
+        storage.attributedString = mutable
+        layout.ensureLayout(for: layout.documentRange)
+
+        var maxY: CGFloat = 0
+        layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) { fragment in
+            let frame = fragment.layoutFragmentFrame
+            for lineFragment in fragment.textLineFragments {
+                var rect = lineFragment.typographicBounds.offsetBy(dx: x + frame.minX, dy: y + frame.minY)
+                if extraLineWidth > 0 {
+                    rect.size.width = min(width, rect.size.width + extraLineWidth)
+                }
+                rects.append(rect)
+                maxY = max(maxY, frame.minY + lineFragment.typographicBounds.maxY)
+            }
+            return true
+        }
+        return maxY
     }
 
     /// While Listen reads the reply, the paragraphs it isn't reading are lighter, and in a
@@ -1882,6 +2539,58 @@ nonisolated final class ReplyHeadingElement: NSAccessibilityElement {
     override func isAccessibilityElement() -> Bool { true }
 }
 
+/// A copyable quote block or list item in the Mac reply text, exposing named VoiceOver actions
+/// `"Copy Text"` and `"Copy Markdown"` (`docs/chat.md` §3).
+nonisolated final class ReplyCopyBlockElement: NSAccessibilityElement {
+    private let slice: BlockCopySlice
+    nonisolated(unsafe) private weak var view: ReplyNSTextView?
+    nonisolated(unsafe) var rect: NSRect = .zero
+
+    @MainActor
+    init(slice: BlockCopySlice, view: ReplyNSTextView) {
+        self.slice = slice
+        self.view = view
+        super.init()
+        setAccessibilityRole(.group)
+        let rolePrefix = switch slice.kind {
+        case .blockQuote: String(localized: "Quote")
+        case .listItem: String(localized: "List item")
+        }
+        setAccessibilityLabel("\(rolePrefix): \(slice.plainText)")
+        setAccessibilityParent(view)
+        var actions: [NSAccessibilityCustomAction] = []
+        for action in slice.assistiveActions {
+            switch action {
+            case .copyText:
+                actions.append(NSAccessibilityCustomAction(name: String(localized: "Copy Text")) { [weak view] in
+                    MainActor.assumeIsolated {
+                        view?.performCopyText(slice)
+                        return true
+                    }
+                })
+            case .copyMarkdown:
+                actions.append(NSAccessibilityCustomAction(name: String(localized: "Copy Markdown")) { [weak view] in
+                    MainActor.assumeIsolated {
+                        view?.performCopyMarkdown(slice)
+                        return true
+                    }
+                })
+            }
+        }
+        setAccessibilityCustomActions(actions)
+    }
+
+    override func accessibilityFrame() -> NSRect {
+        let view = view, rect = rect
+        return MainActor.assumeIsolated {
+            guard let view, let window = view.window else { return .zero }
+            return window.convertToScreen(view.convert(rect, to: nil))
+        }
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+}
+
 // MARK: - Reply to selected words
 
 /// How a finished reply's words reach Reply beside them (`selectionReplyButton`, `docs/inbox.md`
@@ -2032,10 +2741,13 @@ final class SelectedReplyWords {
     }
 }
 
-/// Reply beside words selected in a finished reply (`selectionReplyButton`), over the chat.
+/// Reply beside words selected in a finished reply (`selectionReplyButton`), over the chat, plus
+/// the Mac quiet copy receipt pill (`copyReceiptQuiet`, `docs/chat.md` §3) anchored under the
+/// toolbar with zero transcript reflow.
 struct SelectionReplyOverlay: View {
     let words: SelectedReplyWords
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.blockCopy) private var blockCopy
     /// Where Reply last showed, so it fades out where it was.
     @State private var lastOrigin = CGPoint.zero
 
@@ -2058,6 +2770,14 @@ struct SelectionReplyOverlay: View {
             .accessibilityHidden(frame == nil)
             // Only the tone eases: Reply never slides from where it was.
             .animation(reduceMotion ? nil : .easeOut(duration: 0.15)) { $0.opacity(frame == nil ? 0 : 1) }
+        }
+        .overlay(alignment: .top) {
+            if let receipt = blockCopy?.receipt {
+                BlockCopyReceiptPill(text: receipt.text)
+                    .padding(.top, 12)
+                    .transition(.opacity)
+                    .id(receipt.id)
+            }
         }
         .onChange(of: frame?.origin) { _, origin in
             if let origin { lastOrigin = origin }
@@ -2098,3 +2818,117 @@ private final class SelectionMenuWatch: NSObject, NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) { closed() }
 }
 #endif
+
+// MARK: - Block-scoped quote and list copy
+
+/// Coordinates block-scoped quote and list copy across a chat (`docs/chat.md` §3):
+/// - On iPhone and iPad, holds the lifted preview card + glass copy menu state over the detail
+///   reading column (`liftedQuoteBlock`, `liftedListItemBlock`, `blockCopyMenu`).
+/// - On every platform, drives the quiet zero-reflow copy confirmation receipt (`copyReceiptQuiet`):
+///   `0.24 s` gentle fade in, `1.8 s` hold, `0.24 s` fade out (`0 ms` instant + VoiceOver
+///   announcement under Reduce Motion).
+@Observable
+final class BlockCopyCoordinator {
+    struct Presented: Equatable {
+        let slice: BlockCopySlice
+        /// The pressed block's frame in global window coordinates, when known.
+        let sourceRect: CGRect?
+        let isCompact: Bool
+    }
+
+    struct Receipt: Equatable {
+        let id: Int
+        let text: String
+    }
+
+    private(set) var presented: Presented?
+    private(set) var receipt: Receipt?
+    @ObservationIgnored private var receiptGeneration = 0
+    @ObservationIgnored private var receiptTask: Task<Void, Never>?
+
+    /// Motion contract timings (`docs/chat.md` §3).
+    static let receiptFadeDuration: TimeInterval = 0.24
+    static let receiptHoldDuration: TimeInterval = 1.8
+
+    func present(_ slice: BlockCopySlice, sourceRect: CGRect?, isCompact: Bool = false) {
+        presented = Presented(slice: slice, sourceRect: sourceRect, isCompact: isCompact)
+    }
+
+    func dismiss() {
+        presented = nil
+    }
+
+    func copyText(_ slice: BlockCopySlice, reduceMotion: Bool = false) {
+        Pasteboard.copy(slice.plainText)
+        dismiss()
+        showReceipt(String(localized: "Copied text"), reduceMotion: reduceMotion)
+    }
+
+    func copyMarkdown(_ slice: BlockCopySlice, reduceMotion: Bool = false) {
+        guard let markdown = slice.markdown else { return }
+        Pasteboard.copy(markdown)
+        dismiss()
+        showReceipt(String(localized: "Copied Markdown"), reduceMotion: reduceMotion)
+    }
+
+    func showReceipt(_ text: String, reduceMotion: Bool = false) {
+        receiptTask?.cancel()
+        receiptGeneration += 1
+        let generation = receiptGeneration
+        let next = Receipt(id: generation, text: text)
+        if reduceMotion {
+            receipt = next
+        } else {
+            withAnimation(Theme.gentle) { receipt = next }
+        }
+        AccessibilityNotification.Announcement(text).post()
+        receiptTask = Task { @MainActor [weak self] in
+            // Under normal motion, include the 0.24 s fade-in before the 1.8 s full-opacity hold
+            // so the receipt remains readable at full opacity for the full 1.8 s before fading out.
+            let visibleDuration = reduceMotion ? Self.receiptHoldDuration : (Self.receiptFadeDuration + Self.receiptHoldDuration)
+            try? await Task.sleep(for: .seconds(visibleDuration))
+            guard !Task.isCancelled, let self, self.receiptGeneration == generation else { return }
+            if reduceMotion {
+                self.receipt = nil
+            } else {
+                withAnimation(Theme.gentle) { self.receipt = nil }
+            }
+        }
+    }
+
+    isolated deinit {
+        receiptTask?.cancel()
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var blockCopy: BlockCopyCoordinator? = nil
+}
+
+/// Quiet local copy confirmation pill (`copyReceiptQuiet`, `docs/chat.md` §3).
+/// Lives in a reserved overlay slot so copying never shifts a single line of transcript text.
+struct BlockCopyReceiptPill: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "checkmark")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.ink)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(Theme.Typography.caption.weight(.semibold))
+                .foregroundStyle(Theme.primaryText)
+                .lineLimit(1)
+        }
+        .padding(.leading, 9)
+        .padding(.trailing, 11)
+        .padding(.vertical, 5)
+        .frame(minHeight: 28)
+        .glassEffect(.regular, in: Capsule())
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
+        .accessibilityIdentifier("blockCopy.receipt")
+    }
+}
