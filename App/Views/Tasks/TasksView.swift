@@ -13,6 +13,10 @@ struct TasksView: View {
     @State private var opened: CronJob?
     /// The task Delete is asking about (`docs/tasks.md` §1).
     @State private var deleting: CronJob?
+    #if DEBUG
+    /// Debug-only taxonomy sheet (`-HERMES_TASK_SHEET taxonomy`) for screenshot verification.
+    @State private var showsDebugTaxonomy = false
+    #endif
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(WindowRouter.self) private var router: WindowRouter?
 
@@ -62,6 +66,14 @@ struct TasksView: View {
                 model.problemContext = { [weak owner] error in owner?.problemContext(for: error) ?? Problem.Context() }
                 guard workspace.connection.isOnline || model.jobs.isEmpty else { return }
                 await model.load(client: workspace.client)
+                await model.loadLatestRuns(roster: workspace.roster, profile: workspace.bot.profileName)
+                #if DEBUG
+                applyDebugTaskLaunch()
+                #endif
+            }
+            .task(id: workspace.roster?.isConnected) {
+                guard workspace.roster?.isConnected == true, !model.jobs.isEmpty else { return }
+                await model.loadLatestRuns(roster: workspace.roster, profile: workspace.bot.profileName)
             }
             .task(id: workspace.pendingNewTask) {
                 // Something suggested a task (setup's morning briefing): New Task, filled in.
@@ -99,6 +111,11 @@ struct TasksView: View {
             } message: { refusal in
                 Text(refusal.message)
             }
+            #if DEBUG
+            .sheet(isPresented: $showsDebugTaxonomy) {
+                RoutineTaxonomyDebugSheet(jobs: model.jobs, model: model, workspace: workspace)
+            }
+            #endif
     }
 
     private var content: some View {
@@ -178,10 +195,11 @@ struct TasksView: View {
             Section {
                 ForEach(model.jobs) { job in
                     let isAdding = model.isAdding(job)
+                    let diagnosis = diagnosis(for: job)
                     Button {
                         opened = job
                     } label: {
-                        TaskRow(job: job, isAdding: isAdding, isStarting: model.starting.contains(job.id))
+                        TaskRow(job: job, diagnosis: diagnosis, isAdding: isAdding, isStarting: model.starting.contains(job.id))
                     }
                     .buttonStyle(.plain)
                     .swipeActions(edge: .trailing) {
@@ -219,7 +237,7 @@ struct TasksView: View {
         #endif
         .navigationDestination(item: $opened) { job in
             TaskDetailPane(job: job, model: model, workspace: workspace, togglePause: togglePause, runNow: runNow,
-                           remove: { deleting = $0 }, isPushed: true)
+                           remove: { deleting = $0 }, isPushed: true, onStageRepairDraft: stageRepairDraft)
                 .background(Theme.groupedBackground)
                 // The list's tasks stop while the detail covers it, so the detail keeps the reads
                 // going: Run Now pressed here still turns into Running now.
@@ -235,6 +253,38 @@ struct TasksView: View {
     private func runNow(_ job: CronJob) {
         Task { await model.runNow(job, client: workspace.client) }
     }
+
+    private func stageRepairDraft(_ draft: RoutineRepairDraft) {
+        if opened != nil {
+            opened = nil
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(250))
+                model.stageRepairDraft(draft, in: workspace)
+            }
+        } else {
+            model.stageRepairDraft(draft, in: workspace)
+        }
+    }
+
+    private func diagnosis(for job: CronJob) -> RoutineDeliveryDiagnosis {
+        model.diagnosis(for: job, in: workspace)
+    }
+
+    #if DEBUG
+    private func applyDebugTaskLaunch() {
+        if let uncertainID = LaunchFlags.take("HERMES_TASK_UNCERTAIN") {
+            model.recordRefusal(.gatewayDidNotAnswer, for: uncertainID)
+        }
+        if !usesSplit, let targetID = LaunchFlags.take("HERMES_TASK_OPEN"),
+           let target = model.job(id: targetID) {
+            opened = target
+        }
+        if UserDefaults.standard.string(forKey: "HERMES_TASK_SHEET") == "taxonomy",
+           LaunchFlags.take("HERMES_TASK_SHEET") == "taxonomy" {
+            showsDebugTaxonomy = true
+        }
+    }
+    #endif
 
     private var deleteTitle: String {
         deleting.map { String(localized: "Delete “\($0.name)”?") } ?? ""
@@ -299,11 +349,14 @@ struct TasksView: View {
     }
 }
 
-/// A task (`screens/iphone/tasks.elyx`): icon tile, name, the schedule in words, and a tag
-/// for what's next: when it runs, how the last run went, or that it's paused. A run going on now
+/// A task (`screens/iphone/tasks.elyx`, `screens/ipad/polish-routines.elyx`,
+/// `screens/mac/polish-routines.elyx`): icon tile, name, schedule with explicit timezone and
+/// delivery target, and a tag for what's next or the Wave 2D status taxonomy. A run going on now
 /// is a line that shimmers and counts up (`taskRowRunning`, `docs/chat.md` §4a).
 struct TaskRow: View {
     let job: CronJob
+    /// Wave 2D diagnosis, supplied by the model so list and detail agree on timezone and taxonomy.
+    var diagnosis: RoutineDeliveryDiagnosis?
     /// New Task's row before the gateway has made the task.
     var isAdding = false
     /// Run Now before the list shows the run (`docs/tasks.md` §1).
@@ -313,6 +366,15 @@ struct TaskRow: View {
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .subheadline) private var tile: CGFloat = 34
+
+    private var resolved: RoutineDeliveryDiagnosis {
+        diagnosis ?? RoutineDeliveryDiagnosis.diagnose(job: job)
+    }
+
+    private var displayTitle: String {
+        let (taggedBot, cleanTitle) = TasksModel.parseBotTag(name: job.name)
+        return taggedBot != nil ? cleanTitle : job.name
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -326,13 +388,14 @@ struct TaskRow: View {
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(job.name)
+                Text(displayTitle)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(Theme.primaryText)
                     .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                 Text(schedule)
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondaryText)
+                    .monospacedDigit()
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 status
             }
@@ -351,8 +414,8 @@ struct TaskRow: View {
     }
 
     private var schedule: String {
-        let words = ScheduleText.humanize(job.scheduleDisplay)
-        return job.skills.isEmpty ? words : "\(words) · \(job.skills.joined(separator: ", "))"
+        let base = resolved.listScheduleLine
+        return job.skills.isEmpty ? base : "\(base) · \(job.skills.joined(separator: ", "))"
     }
 
     @ViewBuilder
@@ -362,25 +425,40 @@ struct TaskRow: View {
             TagLabel(title: String(localized: "Adding…"), symbol: "arrow.up.circle")
         } else if isStarting {
             TagLabel(title: String(localized: "Starting…"), symbol: "play.circle")
-        } else if let since = job.runningSince {
+        } else if case .running(let since) = resolved.kind {
             TimelineView(.periodic(from: since, by: 1)) { context in
                 ShimmerText(text: String(localized: "Running now · \(TaskTimes.duration(context.date.timeIntervalSince(since)))"),
                             font: .footnote, tone: .row)
             }
         } else if job.isPaused {
             TagLabel(title: String(localized: "Paused"), symbol: "pause.fill", style: .warning)
-        } else if job.hasFailed {
-            TagLabel(title: String(localized: "Last run failed"), symbol: "exclamationmark.triangle.fill", style: .danger)
-        } else if job.deliveryFailed {
-            TagLabel(title: String(localized: "Results didn't arrive"), symbol: "tray.and.arrow.down", style: .warning)
-        } else if job.missedRun {
-            TagLabel(title: String(localized: "Last run didn't start"), symbol: "exclamationmark.triangle", style: .warning)
-        } else if let next = job.nextRunAt, next > .now {
-            TagLabel(title: String(localized: "Next run in \(Self.span(until: next))"), symbol: "clock")
-        } else if let last = job.lastRunAt {
-            TagLabel(title: String(localized: "Last ran \(Self.span(until: last)) ago"), symbol: "checkmark", style: .success)
-        } else if job.nextRunAt != nil {
-            TagLabel(title: String(localized: "Due now"), symbol: "clock")
+        } else {
+            switch resolved.kind {
+            case .running:
+                EmptyView()
+            case .deliveryFailed:
+                RoutineStatusBadge(title: String(localized: "Delivery failed"), symbol: "exclamationmark.triangle.fill", kind: .warning)
+            case .didNotStart:
+                RoutineStatusBadge(title: String(localized: "Didn't start"), symbol: "exclamationmark.circle.fill", kind: .danger)
+            case .executionFailed:
+                RoutineStatusBadge(title: String(localized: "Last run failed"), symbol: "exclamationmark.circle.fill", kind: .danger)
+            case .retryUncertain:
+                RoutineStatusBadge(title: String(localized: "May still start"), symbol: "clock.badge.exclamationmark", kind: .caution)
+            case .wrongProfile:
+                RoutineStatusBadge(title: String(localized: "Wrong profile"), symbol: "exclamationmark.triangle.fill", kind: .caution)
+            case .ranWithoutOutput:
+                RoutineStatusBadge(title: String(localized: "Ran · No output"), symbol: "checkmark", kind: .success)
+            case .paused:
+                TagLabel(title: String(localized: "Paused"), symbol: "pause.fill", style: .warning)
+            case .scheduled:
+                if let next = job.nextRunAt, next > .now {
+                    TagLabel(title: String(localized: "Next run in \(Self.span(until: next))"), symbol: "clock")
+                } else if let last = job.lastRunAt {
+                    TagLabel(title: String(localized: "Last ran \(Self.span(until: last)) ago"), symbol: "checkmark", style: .success)
+                } else if job.nextRunAt != nil {
+                    TagLabel(title: String(localized: "Due now"), symbol: "clock")
+                }
+            }
         }
     }
 
@@ -394,6 +472,52 @@ struct TaskRow: View {
             return duration.formatted(.units(allowed: [.hours], width: .abbreviated, maximumUnitCount: 1))
         }
         return duration.formatted(.units(allowed: [.days], width: .abbreviated, maximumUnitCount: 1))
+    }
+}
+
+/// Compact taxonomy badge for Task and Routine rows (`ipadRoutinesLandscape`, `macRoutinesRepair`),
+/// supporting the `caution` token alongside `warning`, `danger`, `success` and `neutral`.
+struct RoutineStatusBadge: View {
+    enum Kind { case neutral, success, warning, caution, danger }
+
+    let title: String
+    var symbol: String?
+    var kind: Kind = .neutral
+
+    private var foreground: Color {
+        switch kind {
+        case .neutral: Theme.secondaryText
+        case .success: Theme.success
+        case .warning: Theme.warning
+        case .caution: Theme.caution
+        case .danger: Theme.danger
+        }
+    }
+
+    private var fill: Color {
+        switch kind {
+        case .neutral: Theme.surface
+        case .success: Theme.successTint
+        case .warning: Theme.warningTint
+        case .caution: Theme.cautionTint
+        case .danger: Theme.dangerTint
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(foreground)
+        .padding(.horizontal, 7)
+        .frame(minHeight: 20)
+        .background(fill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 }
 

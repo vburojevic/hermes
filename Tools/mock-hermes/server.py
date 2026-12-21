@@ -428,6 +428,110 @@ def seed_routine_runs():
         }
 
 
+def seed_routine_repair():
+    """`--routine-repair`: deterministic Wave 2D routine failure-taxonomy jobs and runs on the API
+    server: delivery_failed with saved output, last_fire_error (didn't start), clean no_change run
+    without output, and a wrong-profile routine targeting researcher from default, all carrying
+    explicit IANA timezones."""
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("Europe/Zagreb")
+    now_local = datetime.datetime.fromtimestamp(NOW, tz)
+    today = now_local.date()
+
+    def at(day_offset, hour, minute, second=0):
+        dt = datetime.datetime(today.year, today.month, today.day, hour, minute, second, tzinfo=tz) + datetime.timedelta(days=day_offset)
+        return dt.isoformat(), dt.timestamp()
+
+    # 1. Delivery failed while execution succeeded and saved output (18s).
+    papers_last_iso, papers_last_ts = at(0, 7, 30, 0)
+    papers_next_iso, _ = at(1, 7, 30, 0)
+    papers_sid = f"cron_job_papers_{time.strftime('%Y%m%d_%H%M%S', time.localtime(papers_last_ts))}"
+    papers_prompt = "Summarize today's top arXiv papers on on-device ML and agents."
+    papers_reply = "3 papers summarized: speculative decoding on Apple Silicon, 4-bit KV cache reuse, and episodic agent memory."
+    session_row(papers_sid, "Morning papers", "cron", papers_last_ts, papers_last_ts + 18, papers_prompt[:60])
+    SESSIONS[papers_sid]["ended_at"] = papers_last_ts + 18
+    SESSIONS[papers_sid]["end_reason"] = "cron_complete"
+    add_message(papers_sid, "user", papers_prompt, timestamp=papers_last_ts)
+    add_message(papers_sid, "assistant", papers_reply, timestamp=papers_last_ts + 18)
+    JOB_RUNS["job_papers"] = [{
+        "id": papers_sid, "source": "cron", "title": "Morning papers",
+        "started_at": papers_last_ts, "ended_at": papers_last_ts + 18, "last_active": papers_last_ts + 18,
+        "message_count": 2, "preview": papers_reply, "end_reason": "cron_complete",
+        "error": None, "cron_job_id": "job_papers", "is_active": False, "scheduler_owned": True,
+        "profile": "default",
+    }]
+    JOBS["job_papers"] = {
+        "id": "job_papers", "name": "Morning papers", "prompt": papers_prompt,
+        "skills": [], "schedule": {"kind": "cron", "expr": "30 7 * * *", "display": "every day at 07:30"},
+        "schedule_display": "every day at 07:30", "timezone": "Europe/Zagreb",
+        "repeat": {"times": None, "completed": 14}, "enabled": True, "state": "scheduled",
+        "created_at": "2026-10-01T07:30:00+02:00", "next_run_at": papers_next_iso,
+        "last_run_at": papers_last_iso, "last_status": "delivery_failed", "last_error": None,
+        "last_delivery_error": "telegram:481920 rejected (403 Forbidden: bot removed from chat)",
+        "last_delivery_unverified": None, "last_fire_error": None,
+        "deliver": "telegram:481920", "model": "anthropic/claude-sonnet-4.6", "live_execution": None,
+    }
+
+    # 2. Ran cleanly without output (4s, not an error; real Hermes writes last_status: ok + end_reason: cron_complete).
+    quiet_last_iso, quiet_last_ts = at(0, 6, 0, 0)
+    quiet_next_iso, _ = at(1, 6, 0, 0)
+    quiet_sid = f"cron_job_nas_quiet_{time.strftime('%Y%m%d_%H%M%S', time.localtime(quiet_last_ts))}"
+    quiet_prompt = "Check NAS backup health and report only if a snapshot failed."
+    session_row(quiet_sid, None, "cron", quiet_last_ts, quiet_last_ts + 4, "")
+    SESSIONS[quiet_sid]["ended_at"] = quiet_last_ts + 4
+    SESSIONS[quiet_sid]["end_reason"] = "cron_complete"
+    JOB_RUNS["job_nas_quiet"] = [{
+        "id": quiet_sid, "source": "cron", "title": None,
+        "started_at": quiet_last_ts, "ended_at": quiet_last_ts + 4, "last_active": quiet_last_ts + 4,
+        "message_count": 0, "preview": None, "end_reason": "cron_complete",
+        "error": None, "cron_job_id": "job_nas_quiet", "is_active": False, "scheduler_owned": True,
+        "profile": "default",
+    }]
+    JOBS["job_nas_quiet"] = {
+        "id": "job_nas_quiet", "name": "Check NAS snapshots", "prompt": quiet_prompt,
+        "skills": [], "schedule": {"kind": "cron", "expr": "0 6 * * *", "display": "every day at 06:00"},
+        "schedule_display": "every day at 06:00", "timezone": "Europe/Zagreb",
+        "repeat": {"times": None, "completed": 30}, "enabled": True, "state": "scheduled",
+        "created_at": "2026-10-01T06:00:00+02:00", "next_run_at": quiet_next_iso,
+        "last_run_at": quiet_last_iso, "last_status": "ok", "last_error": None,
+        "last_delivery_error": None, "last_delivery_unverified": None, "last_fire_error": None,
+        "deliver": "local", "model": None, "live_execution": None,
+    }
+
+    # 3. Last run didn't start (last_fire_error; no execution row).
+    fire_at_iso, _ = at(0, 2, 0, 1)
+    index_next_iso, _ = at(1, 2, 0, 0)
+    JOB_RUNS["job_index"] = []
+    JOBS["job_index"] = {
+        "id": "job_index", "name": "Nightly index build",
+        "prompt": "Rebuild the local search index and verify document counts.",
+        "skills": [], "schedule": {"kind": "cron", "expr": "0 2 * * *", "display": "every day at 02:00"},
+        "schedule_display": "every day at 02:00", "timezone": "Europe/Zagreb",
+        "repeat": {"times": None, "completed": 8}, "enabled": True, "state": "scheduled",
+        "created_at": "2026-10-01T02:00:00+02:00", "next_run_at": index_next_iso,
+        "last_run_at": None, "last_status": None, "last_error": None,
+        "last_delivery_error": None, "last_delivery_unverified": None,
+        "last_fire_error": {"at": fire_at_iso, "detail": "Scheduler offline · Job did not run"},
+        "deliver": "local", "model": None, "live_execution": None,
+    }
+
+    # 4. Wrong profile: runs in default while tagged/targeted for researcher.
+    wrong_next_iso, _ = at(1, 8, 30, 0)
+    JOB_RUNS["job_wrong_profile"] = []
+    JOBS["job_wrong_profile"] = {
+        "id": "job_wrong_profile", "name": "[bot:researcher] Research paper triage",
+        "prompt": "Triage unread ML papers into the reading queue.",
+        "skills": [], "schedule": {"kind": "cron", "expr": "30 8 * * *", "display": "every day at 08:30"},
+        "schedule_display": "every day at 08:30", "timezone": "Europe/Zagreb",
+        "repeat": {"times": None, "completed": 5}, "enabled": True, "state": "scheduled",
+        "created_at": "2026-10-05T08:30:00+02:00", "next_run_at": wrong_next_iso,
+        "last_run_at": None, "last_status": "ok", "last_error": None,
+        "last_delivery_error": None, "last_delivery_unverified": None, "last_fire_error": None,
+        "deliver": "bot-chat:researcher", "model": None, "live_execution": None,
+    }
+
+
 def add_message(sid, role, content, **extra):
     with LOCK:
         rows = MESSAGES.setdefault(sid, [])
@@ -562,6 +666,7 @@ def seed():
     JOBS["job_brief"] = {
         "id": "job_brief", "name": "Morning briefing", "prompt": "Summarise overnight news, my calendar and the weather.",
         "skills": [], "schedule": {"kind": "cron", "expr": "30 7 * * *", "display": "every day at 07:30"}, "schedule_display": "every day at 07:30",
+        "timezone": "Europe/Zagreb",
         "repeat": {"times": None, "completed": 41}, "enabled": True, "state": "scheduled",
         "created_at": "2026-09-01T07:30:00+02:00", "next_run_at": "2026-10-13T07:30:00+02:00",
         "last_run_at": "2026-10-12T07:30:04.120391+02:00", "last_status": "ok", "last_error": None, "deliver": "telegram",
@@ -1993,6 +2098,8 @@ def main():
                         help="with --many-chats: mostly Telegram and Discord, a few of this app's chats and scheduled runs per page")
     parser.add_argument("--routine-runs", action="store_true",
                         help="two routines every ten minutes over the last day, most runs empty (seed_routine_runs)")
+    parser.add_argument("--routine-repair", action="store_true",
+                        help="seed Wave 2D routine failure-taxonomy jobs (delivery_failed, last_fire_error, no_change, wrong profile)")
     parser.add_argument("--running-task", action="store_true",
                         help="the morning briefing has a run under way that doesn't finish (live_execution)")
     parser.add_argument("--photo-chats", action="store_true",
@@ -2018,6 +2125,8 @@ def main():
         seed_many_chats(args.many_chats, sparse=args.sparse_chats)
     if args.routine_runs:
         seed_routine_runs()
+    if args.routine_repair:
+        seed_routine_repair()
     if args.photo_chats:
         seed_photo_chats()
     if args.running_task:

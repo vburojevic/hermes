@@ -610,8 +610,150 @@ def seed():
     add_profile("scout", description="", meta={"hidden": True, "created": (NOW - 40 * DAY) * 1000})
     if CONFIG.get("roster_sections"):
         file_into_sections()
+    if CONFIG.get("routine_repair"):
+        seed_routine_repair()
     if CONFIG.get("bot_chats"):
         seed_bot_chats(extra=CONFIG.get("bot_chats_extra", 0))
+
+
+def seed_routine_repair():
+    """`--routine-repair`: deterministic Wave 2D routine failure-taxonomy fixtures across profiles:
+    delivery_failed (with saved Past run output), last_fire_error (didn't start), clean silent run
+    (`last_status: "ok"`, `end_reason: "cron_complete"`, 0 messages), wrong-profile mismatch (in
+    default targeting researcher), and control_socket_no_answer trigger refusal."""
+    import datetime
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("Europe/Zagreb")
+    today = datetime.datetime.fromtimestamp(NOW, tz).date()
+
+    def at(day_offset, hour, minute, second=0):
+        dt = datetime.datetime(today.year, today.month, today.day, hour, minute, second, tzinfo=tz) + datetime.timedelta(days=day_offset)
+        return dt.isoformat(), dt.timestamp()
+
+    papers_last_iso, _ = at(0, 7, 30, 0)
+    papers_next_iso, _ = at(1, 7, 30, 0)
+    CRON["researcher"]["job_papers"] = {
+        "job_id": "job_papers", "name": "[bot:researcher] Morning papers",
+        "prompt": "Summarize today's top arXiv papers on on-device ML and agents.",
+        "schedule": "30 7 * * *", "repeat": "forever", "deliver": "telegram:481920",
+        "enabled": True, "state": "scheduled",
+        "next_run_at": papers_next_iso, "last_run_at": papers_last_iso,
+        "last_status": "delivery_failed", "last_error": None,
+        "last_delivery_error": "telegram:481920 rejected (403 Forbidden: bot removed from chat)",
+        "last_delivery_unverified": None, "last_fire_error": None,
+    }
+
+    quiet_last_iso, _ = at(0, 6, 0, 0)
+    quiet_next_iso, _ = at(1, 6, 0, 0)
+    CRON["researcher"]["job_nas_quiet"] = {
+        "job_id": "job_nas_quiet", "name": "[bot:researcher] Check NAS backups",
+        "prompt": "Check NAS backup health and report only if a snapshot failed.",
+        "schedule": "0 6 * * *", "repeat": "forever", "deliver": "bot-chat",
+        "enabled": True, "state": "scheduled",
+        "next_run_at": quiet_next_iso, "last_run_at": quiet_last_iso,
+        "last_status": "ok", "last_error": None,
+        "last_delivery_error": None, "last_delivery_unverified": None, "last_fire_error": None,
+    }
+
+    fire_at_iso, _ = at(0, 2, 0, 1)
+    index_next_iso, _ = at(1, 2, 0, 0)
+    CRON["researcher"]["job_index"] = {
+        "job_id": "job_index", "name": "[bot:researcher] Nightly index build",
+        "prompt": "Rebuild the local search index and verify document counts.",
+        "schedule": "0 2 * * *", "repeat": "forever", "deliver": "local",
+        "enabled": True, "state": "scheduled",
+        "next_run_at": index_next_iso, "last_run_at": None,
+        "last_status": None, "last_error": None,
+        "last_delivery_error": None, "last_delivery_unverified": None,
+        "last_fire_error": {"at": fire_at_iso, "detail": "Scheduler offline · Job did not run"},
+    }
+
+    wrong_next_iso, _ = at(1, 8, 30, 0)
+    CRON.setdefault("default", {})["job_wrong_profile"] = {
+        "job_id": "job_wrong_profile", "name": "[bot:researcher] Research paper triage",
+        "prompt": "Triage unread ML papers into the reading queue.",
+        "schedule": "30 8 * * *", "repeat": "forever", "deliver": "bot-chat:researcher",
+        "enabled": True, "state": "scheduled",
+        "next_run_at": wrong_next_iso, "last_run_at": None,
+        "last_status": "ok", "last_error": None,
+        "last_delivery_error": None, "last_delivery_unverified": None, "last_fire_error": None,
+    }
+
+    no_answer_next_iso, _ = at(0, 9, 0, 0)
+    CRON["researcher"]["job_no_answer"] = {
+        "job_id": "job_no_answer", "name": "[bot:researcher] Hourly status ping (no answer)",
+        "prompt": "Check service status and report any errors.",
+        "schedule": "every 1h", "repeat": "forever", "deliver": "bot-chat",
+        "enabled": True, "state": "scheduled",
+        "next_run_at": no_answer_next_iso, "last_run_at": None,
+        "last_status": "ok", "last_error": None,
+        "last_delivery_error": None, "last_delivery_unverified": None, "last_fire_error": None,
+    }
+
+
+def install_routine_repair_runs(gateway=None):
+    """Registers Past runs for the `--routine-repair` scenarios, keeping execution-succeeded saved
+    output separate from delivery failure and matching real Hermes's clean empty `cron_complete` run."""
+    import datetime
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("Europe/Zagreb")
+    today = datetime.datetime.fromtimestamp(NOW, tz).date()
+
+    def ts(hour, minute):
+        return datetime.datetime(today.year, today.month, today.day, hour, minute, 0, tzinfo=tz).timestamp()
+
+    papers_start = ts(7, 30)
+    papers_sid = f"cron_job_papers_bot_{time.strftime('%Y%m%d_%H%M%S', time.localtime(papers_start))}"
+    papers_prompt = CRON["researcher"]["job_papers"]["prompt"]
+    papers_reply = "3 papers summarized: speculative decoding on Apple Silicon, 4-bit KV cache reuse, and episodic agent memory."
+    add_session("researcher", "Morning papers", source="cron", started=papers_start, sid=papers_sid)
+    add_message(papers_sid, "user", papers_prompt, papers_start)
+    add_message(papers_sid, "assistant", papers_reply, papers_start + 18)
+    bot_papers_runs = [{
+        "id": papers_sid, "source": "cron", "title": "Morning papers",
+        "started_at": papers_start, "ended_at": papers_start + 18, "last_active": papers_start + 18,
+        "message_count": 2, "preview": papers_reply, "end_reason": "cron_complete",
+        "error": None, "cron_job_id": "job_papers", "is_active": False, "scheduler_owned": True,
+        "profile": "researcher",
+    }]
+
+    quiet_start = ts(6, 0)
+    quiet_sid = f"cron_job_nas_quiet_bot_{time.strftime('%Y%m%d_%H%M%S', time.localtime(quiet_start))}"
+    add_session("researcher", None, source="cron", started=quiet_start, sid=quiet_sid)
+    bot_quiet_runs = [{
+        "id": quiet_sid, "source": "cron", "title": None,
+        "started_at": quiet_start, "ended_at": quiet_start + 4, "last_active": quiet_start + 4,
+        "message_count": 0, "preview": None, "end_reason": "cron_complete",
+        "error": None, "cron_job_id": "job_nas_quiet", "is_active": False, "scheduler_owned": True,
+        "profile": "researcher",
+    }]
+
+    def clamped_limit(query):
+        try:
+            return max(1, min(int((query.get("limit") or ["20"])[0]), 100))
+        except ValueError:
+            return 20
+
+    def route_runs(job_id, bot_runs):
+        def handler(query, body):
+            limit = clamped_limit(query)
+            profile = (query.get("profile") or [None])[0]
+            if profile == "researcher":
+                runs = bot_runs
+            elif gateway is not None and job_id in gateway.JOB_RUNS:
+                runs = gateway.JOB_RUNS[job_id]
+            else:
+                runs = bot_runs
+            return 200, {"runs": runs[:limit], "limit": limit}
+        return handler
+
+    HTTP_ROUTES[("GET", "/api/cron/jobs/job_papers/runs")] = route_runs("job_papers", bot_papers_runs)
+    HTTP_ROUTES[("GET", "/api/cron/jobs/job_nas_quiet/runs")] = route_runs("job_nas_quiet", bot_quiet_runs)
+    HTTP_ROUTES[("GET", "/api/cron/jobs/job_index/runs")] = route_runs("job_index", [])
+    HTTP_ROUTES[("GET", "/api/cron/jobs/job_wrong_profile/runs")] = route_runs("job_wrong_profile", [])
+    HTTP_ROUTES[("GET", "/api/cron/jobs/job_no_answer/runs")] = route_runs("job_no_answer", [])
 
 
 # Roster sections as Hermes Desktop files them (`apps/desktop/src/plugins/hermes-bots/user-sections.ts`):
@@ -681,14 +823,14 @@ def profile_row(profile, include_sessions=True):
 
 
 def cron_job(job):
-    out = {"job_id": job["job_id"], "name": job["name"], "skill": None, "skills": [],
-           "prompt_preview": job["prompt"][:100], "model": None, "provider": None, "pinned": False, "base_url": None,
-           "schedule": job["schedule"], "repeat": job["repeat"], "deliver": job["deliver"],
-           "next_run_at": job.get("next_run_at"), "last_run_at": job.get("last_run_at"),
-           "last_status": job.get("last_status"), "last_delivery_error": job.get("last_delivery_error"), "last_delivery_unverified": None,
-           "last_fire_error": job.get("last_fire_error"), "last_error": job.get("last_error"), "enabled": job["enabled"],
-           "state": job["state"], "paused_at": None, "paused_reason": job.get("paused_reason")}
-    return out
+    return {"job_id": job["job_id"], "name": job["name"], "skill": None, "skills": [],
+            "prompt_preview": job["prompt"][:100], "model": None, "provider": None, "pinned": False, "base_url": None,
+            "schedule": job["schedule"], "repeat": job["repeat"], "deliver": job["deliver"],
+            "next_run_at": job.get("next_run_at"), "last_run_at": job.get("last_run_at"),
+            "last_status": job.get("last_status"), "last_delivery_error": job.get("last_delivery_error"),
+            "last_delivery_unverified": job.get("last_delivery_unverified"),
+            "last_fire_error": job.get("last_fire_error"), "last_error": job.get("last_error"), "enabled": job["enabled"],
+            "state": job["state"], "paused_at": None, "paused_reason": job.get("paused_reason")}
 
 
 # ── WebSocket plumbing (RFC 6455, server side) ───────────────────────────────
@@ -4785,6 +4927,9 @@ def main():
     parser.add_argument("--routine-runs", action="store_true",
                         help="with --gateway-port: two routines every ten minutes over the last day, most runs empty "
                              "(server.py seed_routine_runs)")
+    parser.add_argument("--routine-repair", action="store_true",
+                        help="seed Wave 2D routine failure-taxonomy fixtures (delivery_failed, last_fire_error, "
+                             "no_change, wrong profile, control_socket_no_answer)")
     parser.add_argument("--running-task", action="store_true",
                         help="with --gateway-port: the morning briefing has a run under way that doesn't finish "
                              "(server.py start_job_run)")
@@ -4909,6 +5054,7 @@ def main():
     CONFIG["keeps_bot_chat_title"] = args.keeps_bot_chat_title
     CONFIG["long_bot_chats"] = args.long_bot_chats
     CONFIG["roster_sections"] = args.roster_sections
+    CONFIG["routine_repair"] = args.routine_repair
     CONFIG["bot_chats"] = args.bot_chats
     CONFIG["bot_chats_extra"] = max(0, args.bot_chats_extra)
     # An older Hermes answers its `/api/*` catch-all instead (hermes_cli/web_server.py).
@@ -4942,6 +5088,8 @@ def main():
             gateway.seed_many_chats(args.many_chats, sparse=args.sparse_chats)
         if args.routine_runs:
             gateway.seed_routine_runs()
+        if args.routine_repair:
+            gateway.seed_routine_repair()
         if args.photo_chats:
             gateway.seed_photo_chats()
         GATEWAY_PAGING.extend([gateway.page_rows, gateway.throttle])
@@ -5037,6 +5185,8 @@ def main():
         if args.running_task:
             gateway.start_job_run(gateway.JOBS["job_brief"], seconds=None, started=time.time() - 20)
         print(f"[mock-backend] API server on http://{args.host}:{args.gateway_port}, sharing chats with the socket", flush=True)
+    if args.routine_repair:
+        install_routine_repair_runs(gateway if args.gateway_port else None)
     import importlib.util as _util
     import pathlib as _pathlib
     # Background processes (docs/background-processes.md): after the inspector, whose dev server it lists too.

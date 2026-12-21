@@ -9,8 +9,9 @@ Both are Hermes **cron jobs**: a prompt Hermes runs on a schedule, each run in a
 
 This document covers the calls behind each, the schedules and delivery targets Hermes understands,
 and the layouts on each device. Design components: `Tasks.taskRow`, `Tasks.runRow`, `runRowFailed`,
-`runRowRunning`, `tasks`, `taskDetail`, `newTask`, `ipadTasks`, `macTasks`, `macNewTask` and the
-Mac's `macRoutines` sheet.
+`runRowRunning`, `tasks`, `taskDetail`, `newTask`, `ipadTasks`, `macTasks`, `macNewTask`,
+`routineScheduleTimezoneCard`, `routineDeliveryRepair`, `routineFailureTaxonomy`,
+`routineRepairDraftCard`, and the Mac's `macRoutines` sheet.
 
 ## 1. Calls
 
@@ -26,15 +27,19 @@ Mac's `macRoutines` sheet.
 | Delete | `DELETE /api/jobs/{id}` | Asks first, in one alert ("Delete “<task>”?", "Hermes won't run it again."), from every place that deletes: swipe, the row's menu, the … menu and VoiceOver. Then removed from the list at once, and put back if the call fails |
 | Recent runs | `GET /api/cron/jobs/{id}/runs?limit=100&profile?` | On the backend, so only with Bot Mode connected, in the task's detail on every device (§4). Each agent run is a chat with id `cron_<jobId>_<timestamp>` and source `cron`; script-only runs have output but no chat. Hermes's most (100), because most runs of a frequent task say nothing: runs with no messages, no output and no error are left out, and the rest show newest first (`ScheduledRuns.shown`, §5) |
 | Open a run | `GET /api/sessions/{id}/messages` | The run opens in Chats like any other chat, and can be continued. It isn't listed among the chats: a run is found under Show → Scheduled Tasks, here, and Search's Tasks filter ([inbox.md](inbox.md) §5) |
-| Last run failed | `state: error`, or `last_status` `error` or `blocked_config`, and `last_error` | A red tag in the list, the error in the detail |
-| Results didn't arrive | `last_status: delivery_failed`, `last_delivery_error` | An orange tag in the list; the reason in the detail, with what it means (§6) |
-| Last run didn't start | `last_fire_error.detail` (cleared by the next run that works) | An orange tag in the list; the reason in the detail (§6) |
+| Last run failed | `state: error`, or `last_status` `error` or `blocked_config`, and `last_error` | A red tag in the list, the error card in the detail, and a sanitized Draft Repair action |
+| Results didn't arrive | `last_status: delivery_failed`, `last_delivery_error` | An orange "Delivery failed" tag in the list; the detail splits Execution ("Job ran and finished · output saved") from Delivery ("Delivery failed · Results didn't arrive") with Review Delivery and an unsent Draft Repair (§6) |
+| Last run didn't start | `last_fire_error` (`{at, detail}`, cleared by the next run that works) | A red "Didn't start" tag in the list; a danger card in the detail naming `last_fire_error` (§6) |
+| Ran without output | `last_status: ok` with `end_reason: cron_complete` and no messages (or `no_change`) | A green "Ran · No output" tag in the list and a neutral card in the detail ("Completed cleanly with nothing new to post · Not an error") |
+| Wrong profile | Routine runs in `default` while tagged or delivering to a Bot profile | A caution "Wrong profile" tag in the list and a caution card in the detail with Fix to stage a move draft |
+| Run may still start | `503 gateway_unavailable: control_socket_no_answer` on Run Now | A caution "May still start" tag and card ("Run may still start · Not retried"), never retried automatically |
 
 Fields the app reads from a job (`CronJob`): `id`, `name`, `prompt`, `schedule_display` (else
-`schedule.display`), `skills`, `enabled`, `state`, `paused_reason`, `created_at`, `next_run_at`,
-`last_run_at`, `last_status`, `last_error`, `last_delivery_error`, `last_fire_error.detail`,
-`deliver`, `model` (blank or absent means the gateway's default), `live_execution` (above), and
-`repeat.times` / `repeat.completed`.
+`schedule.display`), `timezone` (optional IANA identifier; falls back to the device timezone),
+`skills`, `enabled`, `state`, `paused_reason`, `created_at`, `next_run_at`, `last_run_at`,
+`last_status`, `last_error`, `last_delivery_error`, `last_delivery_unverified`, `last_fire_error`
+(`{at, detail}` or string), `deliver`, `model` (blank or absent means the gateway's default),
+`live_execution` (above), and `repeat.times` / `repeat.completed`.
 
 **Routines** (`BotRoster`, over the socket with `profile: <bot>`):
 
@@ -81,10 +86,13 @@ Not built yet:
 - **New Routine** builds the expression from pickers: Every day (`M H * * *`), Weekdays
   (`M H * * 1-5`), Every week (`M H * * D`), Every few hours (`every Nh`), Once (`in 15m`, `30m`,
   `1h`, `3h` or `24h`), or Custom (a cron expression).
-- **Showing a schedule.** The app shows `schedule_display` in words (`ScheduleText`): "Every day
-  at 07:30", "Mondays at 09:00", "Every 6 hours". Hermes stores intervals as minutes ("every
-  120m", shown as "Every 120 minutes"); forms the app doesn't recognise are shown as they came. Next and last runs come from
-  the gateway's `next_run_at` and `last_run_at`; the app never computes them.
+- **Showing a schedule.** The app shows `schedule_display` in words (`ScheduleText`) with an
+  explicit timezone abbreviation and delivery destination in list rows ("Every day 07:30 CET ·
+  Telegram"), and an explicit abbreviation plus IANA timezone in the detail's schedule card
+  ("Tomorrow 07:30 CET (Europe/Zagreb)"), falling back to the device timezone when a job carries no
+  `timezone`. Hermes stores intervals as minutes ("every 120m", shown as "Every 120 minutes");
+  forms the app doesn't recognise are shown as they came. Next and last runs come from the
+  gateway's `next_run_at` and `last_run_at`; the app never computes them.
 
 **Delivery** (`deliver`), comma-separated for several targets (`cron/scheduler_delivery.py`):
 
@@ -202,7 +210,25 @@ the detail's labels sit above their values, and Pause and Run Now stack full wid
 ## 6. Setup
 
 Tasks run in the gateway's scheduler, so only while the gateway runs ([setup.md](setup.md) §4.11).
-A task whose results didn't reach where they go (`last_status: delivery_failed`) is tagged Results
-didn't arrive, and one whose run couldn't start (`last_fire_error`) Last run didn't start; the
-detail shows Hermes's reason with what it means and the docs on delivery. `blocked_config` counts
-as a failed run.
+`RoutineDeliveryDiagnosis` separates execution from delivery so a failed delivery can never be
+mistaken for a job that never ran:
+
+- **Delivery failed** (`last_status: delivery_failed`, `last_delivery_error`): the list tags it
+  "Delivery failed" in orange. The detail renders one bordered warning card split by a hairline:
+  execution on top (green check, "Job ran and finished · 07:30 CET · 18s", output saved in Past
+  runs, tap to read inline) and delivery below (orange warning, "Delivery failed · Results didn't
+  arrive", verbatim `last_delivery_error` in monospace, **Review Delivery** and **Draft Repair**).
+  At the largest accessibility text sizes, Execution and Delivery split into stacked cards with
+  full-width wrapping buttons.
+- **Distinct non-delivery taxonomy**: "Last run didn't start" (`last_fire_error`, red danger wash),
+  "Ran without output" (`cron_complete` with no messages, neutral surface checkmark, explicitly not
+  an error), "Wrong profile" (caution wash with **Fix**), and "Run may still start · Not retried"
+  (`control_socket_no_answer`, caution wash, advising to check Past runs first and never retrying
+  automatically). `blocked_config` counts as a failed execution.
+- **Safe repair**: **Review Delivery** and **Edit Setting** open a scoped Delivery Settings sheet
+  showing the target, profile, timezone, error, a jump to the Bot's Routines when applicable, and
+  the delivery docs link. **Draft Repair** opens a review sheet on iPhone (and renders inline on
+  iPad landscape and Mac) carrying a sanitized **Unsent draft** with keys, tokens, webhook secrets
+  and local paths stripped (`RoutineRepairSanitizer`). **Stage in Chat** opens the routine's chat
+  or Bot composer with the unsent draft focused for review; it never auto-sends diagnostics and
+  never auto-reruns the job.
