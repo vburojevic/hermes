@@ -358,22 +358,12 @@ struct ChatScreen: View {
                 composerFocused = true
             }
         }
-        // The call minimised (`talkMinimised`): its pill at the top of the chat.
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if let call = TalkCenter.shared.session, !TalkCenter.shared.isExpanded {
-                CallPill(session: call)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 6)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            } else if let waiting = TalkCenter.shared.pendingCall, !TalkCenter.shared.isExpanded {
-                // A call from outside the app, minimised while it waits (`talkWaitingMinimised`).
-                PendingCallPill(call: waiting)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 6)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
+        #if os(iOS)
+        // The call minimised (`talkMinimised`): its pill at the top of the chat. The Mac shows it
+        // over every page of the chats window instead (`CallPillHost`).
+        .safeAreaInset(edge: .top, spacing: 0) { CallPillSlot() }
         .animation(.snappy(duration: 0.25), value: TalkCenter.shared.isExpanded)
+        #endif
         // One task per chat and route, so a switch starts and cancels one task rather than three.
         // It loads the chat. While this chat is on screen its Inspector keeps its previews;
         // switching away or leaving cancels the task, and they're let go a while later. Another

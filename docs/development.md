@@ -1494,7 +1494,10 @@ row checking, then its answer; it acts on local gateways only. `push` logs each 
 notification state, whether its stop is kept, the badge's count and the Dock's label, and
 `look light|dark|system` sets the app's appearance for that run without touching the Appearance
 setting, so one run can show a page both ways; `light+contrast` and `dark+contrast` add Increase
-Contrast. In a File tab, `edittype <text>` types at the editor's caret, a character every 40 ms,
+Contrast. `talk` logs where the call shows (live or waiting, its window, the pill), and `talk
+close|miniaturize|minimise|show|end|hide` closes or minimises its window, takes it down to the
+pill, shows it as the pill does, ends it, or hides the app (`docs/voice.md` §4.5). In a File
+tab, `edittype <text>` types at the editor's caret, a character every 40 ms,
 and `editcaret <offset>` moves the caret; the frames log says when the change count is worked out
 ("file editor: changes counted") and how the code was coloured ("code colored at once" or "off
 main"), so a run shows a caret move or a resize counting nothing. Each step (`App/Support/MacDebugDriver.swift`) logs `HERMES_MAC_DRIVE` with the Settings

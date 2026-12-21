@@ -28,7 +28,9 @@ import OSLog
 /// `palettetype <text>` (typed into its field as keys, one per character), `paletteblur` (takes
 /// the field out of editing) and `palette` (the field's text, the field editor's corrections and
 /// the chats windows' titles). `badge needsYou|unreadChats` sets what the Dock badge counts, as
-/// Settings → Notifications → Dock Badge does, whose pop-up menu a drive can't use. `mute
+/// Settings → Notifications → Dock Badge does, whose pop-up menu a drive can't use. `talk
+/// close|miniaturize|minimise|show|end|hide` closes, minimizes or collapses the call's window, or
+/// does what the pill or Show Call, End Call and ⌘H do; `talk` logs where the call shows. `mute
 /// chat:<id>|bot:<name>|group:<id>` mutes that row until it's turned back on, as its context menu's
 /// Mute does, whose submenu a drive can't use; `unread` and `read` with the same targets do what
 /// its Mark as Unread and Mark as Read do (a group chat has only Mark as Read). `remove gateway
@@ -171,6 +173,8 @@ enum MacDebugDriver {
                 result = await sleepWake(argument)
             case "badge":
                 result = badge(argument)
+            case "talk":
+                result = talk(argument)
             case "mute":
                 result = mute(argument, in: workspace())
             case "unread", "read":
@@ -229,6 +233,44 @@ enum MacDebugDriver {
         default: return "look needs light, dark, light+contrast, dark+contrast or system"
         }
         return "now \(name)"
+    }
+
+    /// `talk close|miniaturize|minimise|show|end|hide` does what the call window's close button
+    /// (or ⌘W), its minimize button, Type Instead, the pill or Show Call, End Call and ⌘H do;
+    /// `talk` alone logs where the call shows (docs/voice.md §4.5).
+    private static func talk(_ action: String) -> String {
+        let center = TalkCenter.shared
+        let window = TalkWindowDriver.shared.callWindow
+        switch action {
+        case "close", "miniaturize":
+            guard let window, window.isVisible, !window.isMiniaturized else { return "no call window on screen" }
+            if action == "close" { window.performClose(nil) } else { window.miniaturize(nil) }
+            return "asked"
+        case "minimise":
+            center.isExpanded = false
+            return "asked"
+        case "show":
+            center.show()
+            return "asked"
+        case "end":
+            center.end()
+            center.cancelPending()
+            return "asked"
+        case "hide":
+            NSApp.hide(nil)
+            return "asked"
+        case "":
+            let call = center.session != nil ? "live" : center.pendingCall != nil ? "waiting" : "none"
+            let shown = window.map { window in
+                window.isMiniaturized ? "in the Dock" : window.isVisible
+                    ? (window.isOnActiveSpace ? "on screen" : "on another Space") : "closed"
+            } ?? "never opened"
+            let plan = TalkWindowDriver.shared.plan
+            return "call \(call), \(center.isExpanded ? "expanded" : "minimised"), window \(shown), "
+                + "pill host \(plan.pillHostOnScreen ? "on screen" : "none"), shows window \(plan.showsCallWindow)"
+        default:
+            return "unknown talk step"
+        }
     }
 
     /// `badge needsYou|unreadChats`: what the Dock Badge picker's choice sets.
@@ -891,7 +933,7 @@ enum MacDebugDriver {
     /// `menu View`: each item of a menu bar menu with its shortcut, one level of submenus indented.
     private static func menu(_ title: String) -> String {
         guard let menu = NSApp.mainMenu?.items.first(where: { $0.title == title })?.submenu else { return "no \(title) menu" }
-        menu.update()
+        refresh(menu)
         func list(_ menu: NSMenu, depth: Int) {
             for item in menu.items {
                 guard !item.isSeparatorItem else { log(String(repeating: "  ", count: depth) + "—"); continue }
@@ -902,6 +944,12 @@ enum MacDebugDriver {
         }
         list(menu, depth: 0)
         return "\(menu.items.count) items"
+    }
+
+    /// SwiftUI retitles its command items when the menu is about to open, as a click would.
+    private static func refresh(_ menu: NSMenu) {
+        menu.delegate?.menuNeedsUpdate?(menu)
+        menu.update()
     }
 
     private static func shortcutText(_ item: NSMenuItem) -> String {
@@ -949,7 +997,7 @@ enum MacDebugDriver {
         guard names.count == 2,
               let menu = NSApp.mainMenu?.items.first(where: { $0.title == names[0] })?.submenu
         else { return "item needs <menu> > <item>" }
-        menu.update()
+        refresh(menu)
         guard let index = menu.items.firstIndex(where: { $0.title.hasPrefix(names[1]) }) else { return "no \(names[1])" }
         guard menu.items[index].isEnabled else { return "\(menu.items[index].title) is disabled" }
         let title = menu.items[index].title

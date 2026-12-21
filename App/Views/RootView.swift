@@ -1071,6 +1071,11 @@ struct MainView: View {
                     .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
                     #endif
             }
+            #if os(macOS)
+            // The minimised call's pill on every page, and what keeps the call on screen
+            // (`docs/voice.md` §4.5).
+            .modifier(CallPillHost())
+            #endif
         }
         .navigationSplitViewStyle(.balanced)
         // Measured around the columns, not inside one: a column's limits taken from its own width
