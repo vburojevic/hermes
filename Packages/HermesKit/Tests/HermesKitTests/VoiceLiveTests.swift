@@ -8620,4 +8620,35 @@ struct LiveDelegationBridgeTests {
         #expect(sessionFallback.sent.first?.requestID == "srq-live-42")
         #expect(sessionFallback.sent.first?.choice == .once)
     }
+
+    @Test func voiceConfigPatchBuildsNestedPutConfigObjects() {
+        #expect(
+            VoiceConfigPatch.partial(key: "voice.voice_chat_mode", value: .string("grok-live"))
+                == .object(["voice": .object(["voice_chat_mode": .string("grok-live")])])
+        )
+        #expect(
+            VoiceConfigPatch.partial(key: "voice.gpt_live.voice", value: .string("cedar"))
+                == .object(["voice": .object(["gpt_live": .object(["voice": .string("cedar")])])])
+        )
+        #expect(
+            VoiceConfigPatch.partial(key: "voice.grok_live.auth", value: .string("api_key"))
+                == .object(["voice": .object(["grok_live": .object(["auth": .string("api_key")])])])
+        )
+        #expect(
+            VoiceConfigPatch.partial(key: "voice.gemini_live.google_search", value: .bool(true))
+                == .object(["voice": .object(["gemini_live": .object(["google_search": .bool(true)])])])
+        )
+        #expect(
+            VoiceConfigPatch.partial(key: "voice.gpt_live.api_key", value: .string("sk-live"))
+                == .object(["voice": .object(["gpt_live": .object(["api_key": .string("sk-live")])])])
+        )
+    }
+
+    @Test func voiceConfigPatchRejectsInvalidPaths() {
+        #expect(VoiceConfigPatch.partial(key: "", value: .string("x")) == nil)
+        #expect(VoiceConfigPatch.partial(key: "voice", value: .string("x")) == nil)
+        #expect(VoiceConfigPatch.partial(key: "voice.", value: .string("x")) == nil)
+        #expect(VoiceConfigPatch.partial(key: "voice..voice", value: .string("x")) == nil)
+        #expect(VoiceConfigPatch.partial(key: "tts.provider", value: .string("openai")) == nil)
+    }
 }

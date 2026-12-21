@@ -1732,9 +1732,10 @@ which checks the token the session handed out, calls `ask_hermes` for a request,
 off, and ends the call when it hears "hang up", "drop the call", "time limit" or "go away". Nothing
 reaches a vendor. In Bot chats, "approve plain" asks for a short one-line command, "approve
 multiline" a five-line rsync preview, and "approve flagged" a `smart_denied` command (`once` and
-`deny` only). `config.set` keeps the `voice.*` settings per profile, so Settings round-trips;
-`voice_aside` on `prompt.submit`, `session.redirect` and `session.steer` is checked with Hermes's
-words. `GET /api/mock/voice-live` shows the switches, releases, vendor calls and asides.
+`deny` only). `PUT /api/config` keeps the `voice.*` settings per profile so Settings round-trips
+(while `config.set` accepts only `voice.voice_chat_mode` and refuses other `voice.*` keys with 4001
+`invalid_params`, matching Hermes Agent); `voice_aside` on `prompt.submit`, `session.redirect` and
+`session.steer` is checked with Hermes's words. `GET /api/mock/voice-live` shows the switches, releases, vendor calls and asides.
 `backend.py --voice-live <mode>` starts on a mode and `--voice-live-legacy` as v1.0.2; a reset goes
 back to them. Debug launch flags for live voice screens: `-HERMES_OPEN_VOICE YES` starts Talk in
 the first open chat, `-HERMES_SETTINGS_SETUP voice.talk` opens Settings → Setup → Talk (on iPhone

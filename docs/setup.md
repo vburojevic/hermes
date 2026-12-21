@@ -658,7 +658,7 @@ and its row says so.
 
 Without Bot Mode, while the gateway is out of reach, or on a Hermes too old to answer, all three
 say Can't check (Hey Hermes too on a Hermes without `wake.*`). Fixes: Add Key… (`PUT
-/api/env?profile=` or `config.set` for `voice.<section>.api_key`, sent once, pinned by
+/api/env?profile=` or `PUT /api/config?profile=` for `voice.<section>.api_key`, sent once, pinned by
 `VoiceKeyDestination` and allowlisted by `VoiceKeyValidation`, never kept or logged; a refusal
 shows Hermes's reason), Sign In with ChatGPT… / Sign In with xAI… (device-code OAuth) and Choose a
 Voice…. The steps are `hermes config set OPENAI_API_KEY <your key>` and `hermes config set
@@ -683,7 +683,7 @@ the page shows that state on Bot Mode instead of manufacturing four "Not set up"
 |---|---|---|---|---|
 | Bot Mode | Linked, and live voice status answers | | Not set up: gateway only, or 404 (older Hermes). Can't check: status read failed | Set Up Bot Mode…, `hermes update` + `hermes gateway restart`, Check Again |
 | Hermes version | Supports all four live voice engines (`listsEngines`) and `/release` | Legacy v1.0.2 (`!listsEngines`, GPT-Live only), or a Nous-credit session observed without `/release` support (pre-1.0.4) | | `hermes update`, `hermes gateway restart` |
-| Live voice mode | A ready engine, or Auto with one ready | Auto with nothing ready (falls back to Hermes Voice) | Hermes Voice (`chained`) | Mode picker (`config.set`), `hermes config set voice.voice_chat_mode auto` (or `gpt-live` on legacy) |
+| Live voice mode | A ready engine, or Auto with one ready | Auto with nothing ready (falls back to Hermes Voice) | Hermes Voice (`chained`) | Mode picker (`PUT /api/config`), `hermes config set voice.voice_chat_mode auto` (or `gpt-live` on legacy) |
 | GPT-Live | Runs on ChatGPT sign-in or an OpenAI API key | Nous credits only (billed per second), or a 502 `api_key_rejected` key | No sign-in, key or Nous credits | Sign In with ChatGPT…, Add/Replace `OPENAI_API_KEY`…, `hermes config set OPENAI_API_KEY <your key>`, `hermes auth add openai-codex` |
 | Grok Voice | Runs on xAI sign-in or `XAI_API_KEY` | A 502 `api_key_rejected` key | Neither | Sign In with xAI…, Add/Replace `XAI_API_KEY`…, `hermes config set XAI_API_KEY <your key>`, `hermes auth add xai-oauth` |
 | Gemini Live | Runs on `GEMINI_API_KEY` with models available | Rejected key, `/gemini/models` read failed, or key reaches no Live model | No key | Add/Replace `GEMINI_API_KEY`…, `hermes config set GEMINI_API_KEY <your key>` |

@@ -1260,14 +1260,29 @@ class LiveVoice(Backend):
                          [("prompt.submit", {"spoken": True, "mode": "live"}),
                           ("session.steer", {"spoken": False, "mode": "chained"})])
 
-    def test_config_set_keeps_the_voice_settings(self):
-        for key, value in (("voice.voice_chat_mode", "grok-live"), ("voice.grok_live.auth", "api_key"),
-                           ("voice.grok_live.voice", "eve"), ("voice.gpt_live.voice", "marin"),
-                           ("voice.gemini_live.model", "gemini-2.5-flash-native-audio-latest"),
-                           ("voice.gemini_live.turn_detection", "snappy"), ("voice.gemini_live.google_search", "true"),
-                           ("voice.greeting", "false")):
-            answer = self.rpc("config.set", {"key": key, "value": value})
-            self.assertEqual(answer["result"]["key"], key, answer)
+    def test_put_config_keeps_voice_settings_and_config_set_refuses_other_voice_keys(self):
+        # Hermes Agent's `config.set` accepts only `voice.voice_chat_mode` among `voice.*` keys
+        # and refuses every other `voice.*` path with 4001 `invalid_params`.
+        answer = self.rpc("config.set", {"key": "voice.voice_chat_mode", "value": "grok-live"})
+        self.assertEqual(answer["result"]["key"], "voice.voice_chat_mode", answer)
+        for rejected in ("voice.grok_live.auth", "voice.grok_live.voice", "voice.gpt_live.voice",
+                         "voice.gemini_live.model", "voice.gemini_live.turn_detection",
+                         "voice.gemini_live.google_search", "voice.greeting", "voice.gpt_live.api_key"):
+            err = self.rpc("config.set", {"key": rejected, "value": "x"})
+            self.assertEqual(err["error"]["code"], 4001, (rejected, err))
+            self.assertEqual(err["error"]["data"]["reason"], "invalid_params", (rejected, err))
+        # PUT /api/config deep-merges all `voice.*` settings and dedicated `voice.<engine>.api_key`.
+        for patch in (
+            {"voice": {"grok_live": {"auth": "api_key"}}},
+            {"voice": {"grok_live": {"voice": "eve"}}},
+            {"voice": {"gpt_live": {"voice": "marin"}}},
+            {"voice": {"gemini_live": {"model": "gemini-2.5-flash-native-audio-latest"}}},
+            {"voice": {"gemini_live": {"turn_detection": "snappy"}}},
+            {"voice": {"gemini_live": {"google_search": True}}},
+            {"voice": {"greeting": False}},
+        ):
+            status, res = self.call("PUT", "/api/config", {"config": patch})
+            self.assertEqual((status, res.get("ok")), (200, True), (patch, res))
         body = self.status()
         self.assertEqual((body["selected"], body["mode"], body["available"], body["reason"], body["greeting"]),
                          ("grok-live", "grok-live", False, REASONS["grok-live"], False))
@@ -1283,12 +1298,18 @@ class LiveVoice(Backend):
         self.switch(xai_oauth=True)
         answer = self.session("grok-live")
         self.assertEqual((answer["voice"], answer["greeting"]), ("eve", ""))
+        # Dedicated per-engine api_key via PUT /api/config marks the engine ready.
+        status, _ = self.call("PUT", "/api/config", {"config": {"voice": {"elevenlabs_live": {"api_key": "xi-test"}}}})
+        self.assertEqual(status, 200)
+        self.assertTrue(self.status()["engines"]["elevenlabs-live"]["available"])
         # A switch written after the saved value wins.
         self.live(mode="auto", greeting=True)
         body = self.status()
         self.assertEqual((body["selected"], body["mode"], body["greeting"]), ("auto", "gpt-live", True))
-        # Another profile keeps its own settings.
-        self.rpc("config.set", {"key": "voice.voice_chat_mode", "value": "chained", "profile": "researcher"})
+        # Another profile keeps its own settings via PUT /api/config.
+        status, _ = self.call("PUT", "/api/config?profile=researcher",
+                              {"profile": "researcher", "config": {"voice": {"voice_chat_mode": "chained"}}})
+        self.assertEqual(status, 200)
         self.assertEqual(self.status()["selected"], "auto")
         status, body = self.call("GET", "/api/audio/voice-live/status?profile=researcher")
         self.assertEqual((status, body["selected"]), (200, "chained"))
