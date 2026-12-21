@@ -833,9 +833,9 @@ final class BotWorkspace: Identifiable {
             if case .bot = selection { closeSelection() }
         case (let roster?, let link?):
             if link != roster.link || stopped != nil {
-                roster.update(link: link, stopped: stopped)
+                roster.update(link: link, stopped: stopped, reloadCredential: signInChanged)
             } else if signInChanged {
-                Task { await roster.reconnectNow() }
+                Task { await roster.reconnectNow(reloadCredential: true) }
             }
         case (nil, nil):
             break

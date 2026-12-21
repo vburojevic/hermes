@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import HermesKit
 
@@ -42,5 +43,40 @@ struct TailnetVerdictTests {
         #expect(TailnetVerdict.servedBackend(ownPort: nil, root: 200, rootVersion: "0.23.1", localVersion: "1.0.7") == nil)
         #expect(TailnetVerdict.servedBackend(ownPort: nil, root: 200, rootVersion: "1.0.7", localVersion: nil) == nil)
         #expect(TailnetVerdict.servedBackend(ownPort: 400, root: 401, rootVersion: nil, localVersion: "1.0.7") == nil)
+    }
+
+    @Test func sessionTokenCandidatesPreferWebappAtServedRootAndLocalOnExplicitPort() {
+        let root = URL(string: "https://mac.tail0.ts.net")!
+        let explicitPort = URL(string: "https://mac.tail0.ts.net:9119")!
+
+        // Tailscale Serve's root fronts the persistent Webapp listener (port 9120) first.
+        #expect(
+            TailnetVerdict.sessionTokenCandidates(
+                backendURL: root,
+                localToken: "serve-9119",
+                webappToken: "webapp-9120",
+                savedToken: "saved-old"
+            ) == ["webapp-9120", "serve-9119", "saved-old"]
+        )
+
+        // An explicit port fronts that port's local serve token first.
+        #expect(
+            TailnetVerdict.sessionTokenCandidates(
+                backendURL: explicitPort,
+                localToken: "serve-9119",
+                webappToken: "webapp-9120",
+                savedToken: "saved-old"
+            ) == ["serve-9119", "saved-old", "webapp-9120"]
+        )
+
+        // Empty, whitespace-only, and duplicate candidates are dropped while preserving order.
+        #expect(
+            TailnetVerdict.sessionTokenCandidates(
+                backendURL: root,
+                localToken: "  webapp-9120 \n",
+                webappToken: "webapp-9120",
+                savedToken: "   "
+            ) == ["webapp-9120"]
+        )
     }
 }

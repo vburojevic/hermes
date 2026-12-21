@@ -352,6 +352,92 @@ struct LocalRendezvousTokenTests {
         #expect(token == nil)
     }
 
+    @Test func hermesHomeResolutionOrder() {
+        let home = URL(fileURLWithPath: "/tmp/test-home", isDirectory: true)
+        let override = LocalRendezvousToken.hermesHomeDirectory(
+            environment: ["HERMES_HOME": "/var/tmp/custom-hermes"],
+            homeDirectory: home
+        )
+        #expect(override.path == "/var/tmp/custom-hermes")
+
+        let relative = LocalRendezvousToken.hermesHomeDirectory(
+            environment: ["HERMES_HOME": "relative/hermes"],
+            homeDirectory: home
+        )
+        #expect(relative.path == "/tmp/test-home/.hermes")
+
+        let fallback = LocalRendezvousToken.hermesHomeDirectory(environment: [:], homeDirectory: home)
+        #expect(fallback.path == "/tmp/test-home/.hermes")
+    }
+
+    @Test func readsValidWebappSessionTokenAndFallsBackOnLoopback() throws {
+        let lockDir = try Self.makeTempDir()
+        let hermesHome = try Self.makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: lockDir)
+            try? FileManager.default.removeItem(at: hermesHome)
+        }
+        let webappDir = hermesHome.appendingPathComponent("webapp", isDirectory: true)
+        try FileManager.default.createDirectory(at: webappDir, withIntermediateDirectories: true)
+        try Self.writeToken(in: webappDir, name: "session-token", content: "persistent_webapp_token_43chars_ok\n", mode: 0o600)
+
+        #expect(LocalRendezvousToken.readWebappToken(hermesHome: hermesHome, uid: getuid()) == "persistent_webapp_token_43chars_ok")
+
+        // Loopback port without a host-serve record falls back to webapp/session-token.
+        let fallback = LocalRendezvousToken.read(
+            for: URL(string: "http://127.0.0.1:9120")!,
+            lockDirectory: lockDir,
+            webappHome: hermesHome,
+            uid: getuid(),
+            isProcessAlive: { _ in false }
+        )
+        #expect(fallback == "persistent_webapp_token_43chars_ok")
+
+        // Exact host-serve port match still wins over webapp/session-token.
+        try Self.writeRecord(in: lockDir, name: "host-serve.json", port: 9119, pid: 4242)
+        try Self.writeToken(in: lockDir, name: "host-serve.token", content: "serve-9119-token\n", mode: 0o600)
+        let exact = LocalRendezvousToken.read(
+            for: URL(string: "http://127.0.0.1:9119")!,
+            lockDirectory: lockDir,
+            webappHome: hermesHome,
+            uid: getuid(),
+            isProcessAlive: { $0 == 4242 }
+        )
+        #expect(exact == "serve-9119-token")
+
+        // Non-loopback hosts never read webapp/session-token.
+        let remote = LocalRendezvousToken.read(
+            for: URL(string: "https://mac.tail1234.ts.net")!,
+            lockDirectory: lockDir,
+            webappHome: hermesHome,
+            uid: getuid(),
+            isProcessAlive: { _ in true }
+        )
+        #expect(remote == nil)
+    }
+
+    @Test func rejectsWebappTokenWithUnsafePermissionsOrSymlink() throws {
+        let hermesHome = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: hermesHome) }
+        let webappDir = hermesHome.appendingPathComponent("webapp", isDirectory: true)
+        try FileManager.default.createDirectory(at: webappDir, withIntermediateDirectories: true)
+
+        try Self.writeToken(in: webappDir, name: "session-token", content: "too-open-token\n", mode: 0o644)
+        #expect(LocalRendezvousToken.readWebappToken(hermesHome: hermesHome, uid: getuid()) == nil)
+
+        try Self.writeToken(in: webappDir, name: "session-token", content: "owner-only-token\n", mode: 0o600)
+        #expect(LocalRendezvousToken.readWebappToken(hermesHome: hermesHome, uid: getuid() &+ 1) == nil)
+
+        // Symlinked session-token is refused.
+        let target = hermesHome.appendingPathComponent("real-token")
+        try Data("symlink-token\n".utf8).write(to: target)
+        #expect(chmod(target.path, 0o600) == 0)
+        let link = webappDir.appendingPathComponent("session-token")
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        #expect(LocalRendezvousToken.readWebappToken(hermesHome: hermesHome, uid: getuid()) == nil)
+    }
+
     // MARK: Helpers
 
     private static func makeTempDir() throws -> URL {

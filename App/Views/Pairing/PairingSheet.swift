@@ -119,8 +119,18 @@ struct PairingSheet: View {
             let result = await TailnetReach.check(gateway: loopback.gateway, backend: backend)
             reach = result
             if case .reachable(let address, let secure, let backendURL) = result {
-                // Hermes 1.0 hands its session token to this Mac alone, so the code carries it.
-                let token = backendURL == nil ? nil : backend.flatMap { BackendClient.defaultLocalTokenProvider?($0) }
+                // Hermes 1.0 hands its session token to this Mac alone, so verify which local
+                // token the served backend actually accepts before putting it in the code.
+                let savedToken: String? = if let bot, case .sessionToken(let value)? = app.backendCredential(for: bot) {
+                    value
+                } else {
+                    loopback.backendToken
+                }
+                let token: String? = if let backendURL {
+                    await TailnetReach.verifiedSessionToken(for: backendURL, localBackend: backend, savedToken: savedToken)
+                } else {
+                    nil
+                }
                 full = loopback.at(host: address, scheme: secure ? "https" : nil, backend: backendURL, sessionToken: token)
             }
         }

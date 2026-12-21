@@ -118,6 +118,15 @@ struct PairingLinkTests {
         let older = local.at(host: "mac.tail0.ts.net", scheme: "https", backend: root)
         #expect(older.backend == BackendLink(url: root, signIn: .automatic))
         #expect(older.backendToken == nil)
+        // A token sign-in switched onto a Tailscale Serve root adopts the verified served token
+        // instead of carrying a stale token from a different local port.
+        let tokenMode = PairingLink(
+            name: "This Mac", gateway: local.gateway, apiKey: "k",
+            backend: BackendLink(url: URL(string: "http://127.0.0.1:9119")!, signIn: .token),
+            backendToken: "stale-9119-tok"
+        ).at(host: "mac.tail0.ts.net", scheme: "https", backend: root, sessionToken: "verified-9120-tok")
+        #expect(tokenMode.backend == BackendLink(url: root, signIn: .token))
+        #expect(tokenMode.backendToken == "verified-9120-tok")
         // A password sign-in never turns into a token.
         let gated = PairingLink(
             name: "This Mac", gateway: local.gateway, apiKey: "k",

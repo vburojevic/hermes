@@ -219,8 +219,10 @@ macOS loopback (`127.0.0.1`, `localhost`, `::1`), `BackendClient.discoverSession
 to the same-user rendezvous token that `hermes dashboard` / `hermes serve` writes beside its live
 host record (`LocalRendezvousToken`: `host-serve.json` + mode-0600 `host-serve.token`, or
 `host-desktop-serve.*`, inside `$HERMES_GATEWAY_LOCK_DIR`, `$XDG_STATE_HOME/hermes/gateway-locks`
-or `~/.local/state/hermes/gateway-locks`, rejecting symlinks, wrong UIDs, group/other permissions,
-port mismatches and dead PIDs, and never reading `~/.hermes/.env`). When no HTML token and no
+or `~/.local/state/hermes/gateway-locks`, falling back to Hermes 1.0's persistent user-only
+`$HERMES_HOME/webapp/session-token` when no `host-serve` record matches the loopback port,
+rejecting symlinks, wrong UIDs, group/other permissions, port mismatches and dead PIDs, and never
+reading `~/.hermes/.env`). When no HTML token and no
 valid local rendezvous token is available (including on iOS or off loopback), Automatic propagates
 `Failure.tokenNotFound` on both initial discovery and restart re-reads, and Bot Mode stops
 (`.tokenWithheld`) and asks for the token instead of retrying or showing `bot.refused`: the

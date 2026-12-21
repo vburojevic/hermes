@@ -152,6 +152,46 @@ enum TailnetReach: Equatable, Sendable {
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         return (status, json?["version"] as? String)
     }
+
+    /// Finds a local session token that `backendURL` actually accepts (`GET /api/sessions?limit=1`
+    /// with `X-Hermes-Session-Token` -> 2xx), so a pairing code never carries a different local
+    /// port's ephemeral token when Tailscale Serve fronts Hermes 1.0's persistent Webapp listener.
+    static func verifiedSessionToken(
+        for backendURL: URL,
+        localBackend: URL?,
+        savedToken: String? = nil
+    ) async -> String? {
+        let localToken = localBackend.flatMap { BackendClient.defaultLocalTokenProvider?($0) }
+        #if os(macOS)
+        let webappToken = LocalRendezvousToken.readWebappToken()
+        #else
+        let webappToken: String? = nil
+        #endif
+        let candidates = TailnetVerdict.sessionTokenCandidates(
+            backendURL: backendURL,
+            localToken: localToken,
+            webappToken: webappToken,
+            savedToken: savedToken
+        )
+        for token in candidates {
+            if await acceptsSessionToken(token, at: backendURL) {
+                return token
+            }
+        }
+        return nil
+    }
+
+    private static func acceptsSessionToken(_ token: String, at backendURL: URL) async -> Bool {
+        var components = URLComponents(url: backendURL.appending(path: "api/sessions"), resolvingAgainstBaseURL: false)
+        components?.queryItems = [URLQueryItem(name: "limit", value: "1")]
+        guard let url = components?.url else { return false }
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(token, forHTTPHeaderField: "X-Hermes-Session-Token")
+        guard let (_, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse else { return false }
+        return (200..<300).contains(http.statusCode)
+    }
 }
 
 /// Resumes a continuation with the first answer it's given and drops the rest.
