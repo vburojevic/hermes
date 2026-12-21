@@ -50,4 +50,31 @@ public enum TailnetVerdict: Equatable, Sendable {
         if let root, (200..<300).contains(root), let localVersion, rootVersion == localVersion { return .servedRoot }
         return nil
     }
+
+    /// Ordered, deduplicated local session token candidates to test against a Tailscale-served
+    /// backend before putting a token into a pairing code (`docs/connecting-and-voice.md` §2.1).
+    ///
+    /// Tailscale Serve's https root (`port == nil`) commonly fronts Hermes 1.0's persistent Webapp
+    /// listener (`webapp/session-token`, port 9120), whereas an explicit port (`:9119`) commonly
+    /// fronts standalone `hermes serve` (`host-serve.token`). Trying the matching candidate first
+    /// avoids embedding a different local port's ephemeral token.
+    public static func sessionTokenCandidates(
+        backendURL: URL,
+        localToken: String?,
+        webappToken: String?,
+        savedToken: String?
+    ) -> [String] {
+        let raw: [String?] = backendURL.port == nil
+            ? [webappToken, localToken, savedToken]
+            : [localToken, savedToken, webappToken]
+        var seen = Set<String>()
+        var result: [String] = []
+        for candidate in raw {
+            guard let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty,
+                  seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
+    }
 }

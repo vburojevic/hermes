@@ -118,7 +118,7 @@ public struct PairingLink: Equatable, Sendable {
         var backend = backend
         var token = backendToken
         if let backendURL, let current = backend {
-            if current.signIn == .automatic, let sessionToken, !sessionToken.isEmpty {
+            if (current.signIn == .automatic || current.signIn == .token), let sessionToken, !sessionToken.isEmpty {
                 backend = BackendLink(url: backendURL, signIn: .token)
                 token = sessionToken
             } else {

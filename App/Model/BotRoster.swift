@@ -719,22 +719,39 @@ final class BotRoster {
 
     // MARK: - Connection
 
-    /// Swaps in a new address or sign-in method. `stopped` when Edit Gateway saved one that can't
-    /// work: Bot Mode starts stopped instead of connecting (`docs/setup.md` §4.1).
-    func update(link: BackendLink, stopped: BotModeStop? = nil) {
-        guard link != self.link else {
-            if let stopped { stayStopped(stopped) }
-            return
-        }
-        self.link = link
-        disconnect()
+    /// Replaces the live `BackendClient` with a fresh one carrying `credential`, invalidating the
+    /// superseded client and advancing the credential persistence gate.
+    private func replaceClient(with credential: BackendCredential?) {
         let previousClient = client
         Task { await previousClient.invalidate() }
         let generation = credentialGate.activate(url: link.url)
         client = Self.makeClient(
-            botID: botID, link: link, credential: savedCredential(), store: store,
+            botID: botID, link: link, credential: credential, store: store,
             gate: credentialGate, generation: generation
         )
+    }
+
+    /// Swaps in a new address or sign-in method. `stopped` when Edit Gateway saved one that can't
+    /// work: Bot Mode starts stopped instead of connecting (`docs/setup.md` §4.1).
+    func update(link: BackendLink, stopped: BotModeStop? = nil, reloadCredential: Bool = false) {
+        guard link != self.link else {
+            if reloadCredential {
+                disconnect()
+                replaceClient(with: savedCredential())
+                stop = nil
+                if let stopped {
+                    stayStopped(stopped)
+                } else {
+                    connectIfNeeded()
+                }
+            } else if let stopped {
+                stayStopped(stopped)
+            }
+            return
+        }
+        self.link = link
+        disconnect()
+        replaceClient(with: savedCredential())
         profiles = []
         visibleBots = []
         hiddenBots = []
@@ -826,13 +843,7 @@ final class BotRoster {
         do {
             if await client.credential == nil, let saved = savedCredential() {
                 // Unreadable as the app started (a locked Keychain), and readable now.
-                let previousClient = client
-                Task { await previousClient.invalidate() }
-                let clientGeneration = credentialGate.activate(url: link.url)
-                client = Self.makeClient(
-                    botID: botID, link: link, credential: saved, store: store,
-                    gate: credentialGate, generation: clientGeneration
-                )
+                replaceClient(with: saved)
             }
             guard isCurrent() else { return }
             if await client.credential == nil {
@@ -1313,14 +1324,24 @@ final class BotRoster {
         await reconnectNow()
     }
 
-    /// Connect again now. Also lifts a `stop`: this is Check Again, Retry and a new sign-in.
-    func reconnectNow() async {
-        let refused = await client.isRefused
-        if stop != nil || refused {
+    /// Connect again now. Also lifts a `stop` and picks up any updated Keychain credential (from
+    /// Edit Sign-In, Edit Gateway, or re-pairing): this is Check Again, Retry and a new sign-in.
+    func reconnectNow(reloadCredential: Bool = false) async {
+        let current = await client.credential
+        let saved = savedCredential()
+        let shouldReplace = reloadCredential || (saved != nil && saved != current)
+        if shouldReplace {
             stop = nil
-            await client.allowRequests()
+            disconnect()
+            replaceClient(with: saved)
+        } else {
+            let refused = await client.isRefused
+            if stop != nil || refused {
+                stop = nil
+                await client.allowRequests()
+            }
+            disconnect()
         }
-        disconnect()
         reconnectAttempts = 0
         startConnect()
         await connectTask?.value

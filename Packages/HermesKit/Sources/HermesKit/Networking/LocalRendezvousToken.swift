@@ -61,6 +61,20 @@ public enum LocalRendezvousToken {
         return homeDirectory.appendingPathComponent(".local/state/hermes/gateway-locks", isDirectory: true)
     }
 
+    /// Resolves the Hermes home directory (`HERMES_HOME` if non-empty and absolute, else
+    /// `<homeDirectory>/.hermes`) so macOS loopback can read Hermes 1.0's user-only Webapp
+    /// session token (`webapp/session-token`, never `.env` or `config.yaml`).
+    static func hermesHomeDirectory(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL {
+        if let override = environment["HERMES_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           override.hasPrefix("/") {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
+        return homeDirectory.appendingPathComponent(".hermes", isDirectory: true)
+    }
+
     private struct ValidatedFile {
         let data: Data
         let dev: dev_t
@@ -68,13 +82,66 @@ public enum LocalRendezvousToken {
     }
 
     /// Reads the live same-user rendezvous session token for `url`, or `nil` if unavailable or invalid.
+    /// Falls back to Hermes 1.0's persistent user-only Webapp session token (`webapp/session-token`)
+    /// when no `host-serve`/`host-desktop-serve` record matches `url`'s loopback port.
     public static func read(for url: URL) -> String? {
-        read(for: url, lockDirectory: lockDirectory(), uid: getuid(), isProcessAlive: defaultIsProcessAlive)
+        read(
+            for: url,
+            lockDirectory: lockDirectory(),
+            webappHome: hermesHomeDirectory(),
+            uid: getuid(),
+            isProcessAlive: defaultIsProcessAlive
+        )
+    }
+
+    /// Reads Hermes 1.0's persistent user-only Webapp session token (`<hermesHome>/webapp/session-token`),
+    /// enforcing the same symlink, ownership, and `0600` permission checks as `host-serve.token`.
+    public static func readWebappToken() -> String? {
+        readWebappToken(hermesHome: hermesHomeDirectory(), uid: getuid())
+    }
+
+    static func readWebappToken(hermesHome: URL, uid: uid_t) -> String? {
+        var webappPath = hermesHome.appendingPathComponent("webapp", isDirectory: true).path
+        while webappPath.count > 1 && webappPath.hasSuffix("/") {
+            webappPath.removeLast()
+        }
+
+        var dirStat = stat()
+        guard lstat(webappPath, &dirStat) == 0,
+              (dirStat.st_mode & S_IFMT) == S_IFDIR,
+              dirStat.st_uid == uid else { return nil }
+
+        let dirFD = open(webappPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard dirFD >= 0 else { return nil }
+        defer { close(dirFD) }
+
+        var openDirStat = stat()
+        guard fstat(dirFD, &openDirStat) == 0,
+              (openDirStat.st_mode & S_IFMT) == S_IFDIR,
+              openDirStat.st_uid == uid,
+              openDirStat.st_dev == dirStat.st_dev,
+              openDirStat.st_ino == dirStat.st_ino else { return nil }
+
+        guard let tokenFile = readRegularFile(
+            in: dirFD, name: "session-token", uid: uid, requireOwnerOnly: true, maxBytes: maxTokenBytes
+        ),
+              let token = validatedToken(from: tokenFile.data) else { return nil }
+
+        var tokenAfterStat = stat()
+        guard fstatat(dirFD, "session-token", &tokenAfterStat, AT_SYMLINK_NOFOLLOW) == 0,
+              (tokenAfterStat.st_mode & S_IFMT) == S_IFREG,
+              tokenAfterStat.st_uid == uid,
+              (tokenAfterStat.st_mode & 0o077) == 0,
+              tokenAfterStat.st_dev == tokenFile.dev,
+              tokenAfterStat.st_ino == tokenFile.ino else { return nil }
+
+        return token
     }
 
     static func read(
         for url: URL,
         lockDirectory: URL,
+        webappHome: URL? = nil,
         uid: uid_t,
         isProcessAlive: (pid_t) -> Bool
     ) -> String? {
@@ -87,53 +154,58 @@ public enum LocalRendezvousToken {
         }
 
         var dirStat = stat()
-        guard lstat(dirPath, &dirStat) == 0,
-              (dirStat.st_mode & S_IFMT) == S_IFDIR,
-              dirStat.st_uid == uid else { return nil }
+        if lstat(dirPath, &dirStat) == 0,
+           (dirStat.st_mode & S_IFMT) == S_IFDIR,
+           dirStat.st_uid == uid {
+            let dirFD = open(dirPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            if dirFD >= 0 {
+                defer { close(dirFD) }
 
-        let dirFD = open(dirPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard dirFD >= 0 else { return nil }
-        defer { close(dirFD) }
+                var openDirStat = stat()
+                if fstat(dirFD, &openDirStat) == 0,
+                   (openDirStat.st_mode & S_IFMT) == S_IFDIR,
+                   openDirStat.st_uid == uid,
+                   openDirStat.st_dev == dirStat.st_dev,
+                   openDirStat.st_ino == dirStat.st_ino {
+                    let decoder = JSONDecoder()
+                    for candidate in candidates {
+                        guard let recordBefore = readRegularFile(
+                            in: dirFD, name: candidate.record, uid: uid, requireOwnerOnly: false, maxBytes: maxRecordBytes
+                        ) else { continue }
+                        guard let record = try? decoder.decode(RendezvousRecord.self, from: recordBefore.data),
+                              record.port == targetPort,
+                              record.pid > 0,
+                              isProcessAlive(record.pid) else { continue }
+                        guard let tokenFile = readRegularFile(
+                            in: dirFD, name: candidate.token, uid: uid, requireOwnerOnly: true, maxBytes: maxTokenBytes
+                        ),
+                              let token = validatedToken(from: tokenFile.data) else { continue }
 
-        var openDirStat = stat()
-        guard fstat(dirFD, &openDirStat) == 0,
-              (openDirStat.st_mode & S_IFMT) == S_IFDIR,
-              openDirStat.st_uid == uid,
-              openDirStat.st_dev == dirStat.st_dev,
-              openDirStat.st_ino == dirStat.st_ino else { return nil }
+                        // Revalidate the record's identity, contents, token identity, and PID liveness across
+                        // the token read so a concurrent restart cannot pair record A's port/PID with server B's token.
+                        guard let recordAfter = readRegularFile(
+                            in: dirFD, name: candidate.record, uid: uid, requireOwnerOnly: false, maxBytes: maxRecordBytes
+                        ),
+                              recordAfter.dev == recordBefore.dev,
+                              recordAfter.ino == recordBefore.ino,
+                              recordAfter.data == recordBefore.data else { continue }
+                        var tokenAfterStat = stat()
+                        guard fstatat(dirFD, candidate.token, &tokenAfterStat, AT_SYMLINK_NOFOLLOW) == 0,
+                              (tokenAfterStat.st_mode & S_IFMT) == S_IFREG,
+                              tokenAfterStat.st_uid == uid,
+                              (tokenAfterStat.st_mode & 0o077) == 0,
+                              tokenAfterStat.st_dev == tokenFile.dev,
+                              tokenAfterStat.st_ino == tokenFile.ino else { continue }
+                        guard isProcessAlive(record.pid) else { continue }
 
-        let decoder = JSONDecoder()
-        for candidate in candidates {
-            guard let recordBefore = readRegularFile(
-                in: dirFD, name: candidate.record, uid: uid, requireOwnerOnly: false, maxBytes: maxRecordBytes
-            ) else { continue }
-            guard let record = try? decoder.decode(RendezvousRecord.self, from: recordBefore.data),
-                  record.port == targetPort,
-                  record.pid > 0,
-                  isProcessAlive(record.pid) else { continue }
-            guard let tokenFile = readRegularFile(
-                in: dirFD, name: candidate.token, uid: uid, requireOwnerOnly: true, maxBytes: maxTokenBytes
-            ),
-                  let token = validatedToken(from: tokenFile.data) else { continue }
+                        return token
+                    }
+                }
+            }
+        }
 
-            // Revalidate the record's identity, contents, token identity, and PID liveness across
-            // the token read so a concurrent restart cannot pair record A's port/PID with server B's token.
-            guard let recordAfter = readRegularFile(
-                in: dirFD, name: candidate.record, uid: uid, requireOwnerOnly: false, maxBytes: maxRecordBytes
-            ),
-                  recordAfter.dev == recordBefore.dev,
-                  recordAfter.ino == recordBefore.ino,
-                  recordAfter.data == recordBefore.data else { continue }
-            var tokenAfterStat = stat()
-            guard fstatat(dirFD, candidate.token, &tokenAfterStat, AT_SYMLINK_NOFOLLOW) == 0,
-                  (tokenAfterStat.st_mode & S_IFMT) == S_IFREG,
-                  tokenAfterStat.st_uid == uid,
-                  (tokenAfterStat.st_mode & 0o077) == 0,
-                  tokenAfterStat.st_dev == tokenFile.dev,
-                  tokenAfterStat.st_ino == tokenFile.ino else { continue }
-            guard isProcessAlive(record.pid) else { continue }
-
-            return token
+        if let webappHome {
+            return readWebappToken(hermesHome: webappHome, uid: uid)
         }
         return nil
     }

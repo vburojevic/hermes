@@ -176,12 +176,13 @@ loopback `hermes serve` answers 400 to a Host header that isn't its own. Behind 
 on its own port and at the name's https root (`https://<name>`, where people often share the
 dashboard through a proxy that gives `hermes serve` its own Host header). The root counts only as
 a backend's 2xx status with the same `version` as the backend on this Mac, since Serve can share
-anything there (`TailnetVerdict.servedBackend`); another Hermes of that version would pass too, and
-its backend would refuse the token (`bot.refused`). An Automatic sign-in travels as Session token
-with the token the backend has now, read from its loopback rendezvous file: Hermes 1.0 keeps the
-token out of its start page, so no other device could find it. Hermes mints a new one when the
-backend restarts (unless `HERMES_DASHBOARD_SESSION_TOKEN` pins it), and the other device then
-reads `bot.refused` until the code is scanned again.
+anything there (`TailnetVerdict.servedBackend`). Before embedding a session token in the code,
+`TailnetReach.verifiedSessionToken` tests the ordered candidates (`TailnetVerdict.sessionTokenCandidates`:
+Hermes 1.0's persistent `webapp/session-token` first on the Serve root where the Webapp listener on
+port 9120 commonly answers, else the loopback rendezvous token and the Mac's saved token) against
+`GET /api/sessions?limit=1` on the served URL so a pairing code never carries a different local
+port's ephemeral token. Updating a saved token or password (through Edit Sign-In, Edit Gateway or
+re-scanning a code) reloads the new Keychain credential into `BotRoster`'s client before reconnecting.
 
 - **Hermes answers there** (`macPairTailscale`): the code carries the name (https) or the address
   in place of the loopback one, same port and key, and the backend where it answered. Below
