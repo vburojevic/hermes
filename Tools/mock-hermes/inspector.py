@@ -6,7 +6,8 @@
   media (`MEDIA`: a short real clip, a 60 MB picture, a "video" that isn't one and a recording
   under `pairing/`), which `/api/files/stream` (audio.py) streams too; 404
   `File not found` for a missing file and 403 `Path is outside the managed read boundary` outside
-  the project, as a locked deployment answers.
+  the project, as a locked deployment answers. `list` also lists the folders above the project
+  (`/`, `/Users`, the home, `~/Code`), each holding only the next folder down toward it.
 - Git: `/api/git/status`, `/api/git/review/{list,diff,rev-parse,stage,unstage,commit,push,create-pr,
   ship-info,commit-context}`, `/api/git/gh-auth`, against that project's committed copy.
 - `llm.oneshot` (template `commit_message`) drafts a fixed message; `preview.restart` starts the dev
@@ -290,9 +291,27 @@ def q(query, name, default=""):
     return (query.get(name) or [default])[0]
 
 
+def ancestor_child(path):
+    """For a folder above the project ("/", "/Users", the home, "~/Code"), the next folder down toward it."""
+    if not path:
+        return None
+    path = path.rstrip("/")
+    if path == "~" or path.startswith("~/"):
+        path = HOME + path[1:]
+    if not ROOT.startswith(path + "/"):
+        return None
+    name = ROOT[len(path) + 1:].split("/", 1)[0]
+    return {"name": name, "path": f"{path}/{name}", "isDirectory": True}
+
+
 def fs_list(query, body):
     base = rel(q(query, "path"))
     if base is None:
+        # A real gateway lists the folders above the project too, and the File tab expands them to
+        # reach a file a reply named; here each holds only the way down to the project.
+        child = ancestor_child(q(query, "path"))
+        if child is not None:
+            return 200, {"entries": [child]}
         return 200, {"entries": [], "error": "Not a folder Hermes can read."}
     prefix = base + "/" if base else ""
     folders, files = set(), set()
