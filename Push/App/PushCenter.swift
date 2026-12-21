@@ -201,6 +201,8 @@ final class PushCenter {
     /// replaces it (`show(_:in:)`).
     @ObservationIgnored private var pendingRoute: Task<Void, Never>?
     @ObservationIgnored private var routeGeneration = 0
+    /// The gateway the tap or link still deciding holds (`BotWorkspace.outsideHold`).
+    @ObservationIgnored private weak var routeWorkspace: BotWorkspace?
     @ObservationIgnored private(set) var activities: AnyObject?
     /// Per gateway: the pending sweep of read chats' notifications, and reads on their way to the
     /// plugin with the flush that sends them (`PushCenter+Reading`).
@@ -1724,17 +1726,30 @@ final class PushCenter {
     }
 
     /// A newer tap or link replaces the one still waiting (`docs/notifications.md` §3): its
-    /// generation is the one a waiting route checks before it opens anything.
+    /// generation is the one a waiting route checks before it opens anything. It holds back its
+    /// gateway's window restore until it ends (`endRoute`).
     private func beginRoute(in workspace: BotWorkspace) -> Int {
-        cancelRoute()
-        workspace.openedFromOutside()
+        cancelRoute(replacedIn: workspace)
+        workspace.outsideRouteBegan()
+        routeWorkspace = workspace
         return routeGeneration
     }
 
-    private func cancelRoute() {
+    /// Drops the route still waiting. Its gateway's window is no longer held for it, unless the
+    /// newer tap holds that same gateway.
+    private func cancelRoute(replacedIn next: BotWorkspace? = nil) {
+        if let routeWorkspace, routeWorkspace !== next { routeWorkspace.outsideRouteEnded(opened: false) }
+        routeWorkspace = nil
         pendingRoute?.cancel()
         pendingRoute = nil
         routeGeneration += 1
+    }
+
+    /// The route decided: what it opened holds the window against its restore; nothing opened
+    /// lets the window come back where it was.
+    private func endRoute(in workspace: BotWorkspace, opened: Bool) {
+        if routeWorkspace === workspace { routeWorkspace = nil }
+        workspace.outsideRouteEnded(opened: opened)
     }
 
     private func isCurrentRoute(_ generation: Int) -> Bool {
@@ -1799,13 +1814,16 @@ final class PushCenter {
             workspace.sidebarMode = .chats
             workspace.selection = .session(key)
         default:
-            showUnknownLink(in: workspace)
+            return endRoute(in: workspace, opened: showUnknownLink(in: workspace))
         }
+        endRoute(in: workspace, opened: true)
     }
 
     /// A link to a chat the app doesn't know (`NoticeRouting.unknownLink`): the chat list on a
     /// gateway that lists chats; where the person is when Bot Mode is what works, or they're on Bots.
-    func showUnknownLink(in workspace: BotWorkspace) {
+    /// True when it showed the chat list.
+    @discardableResult
+    func showUnknownLink(in workspace: BotWorkspace) -> Bool {
         let onBots = switch workspace.selection {
         case .bot?, .botChat?, .group?: true
         default: workspace.sidebarMode == .bots
@@ -1813,9 +1831,12 @@ final class PushCenter {
         let decision = NoticeRouting.unknownLink(
             botMode: workspace.roster != nil, gatewayUnavailable: readiness(in: workspace).gatewayUnavailable, onBots: onBots)
         if decision == .chatList { workspace.showChatList() }
+        return decision == .chatList
     }
 
     private func go(to destination: NoticeDestination?, _ notice: PushNotice, in workspace: BotWorkspace) {
+        // A notice that names nothing to open (no chat and no Bot) leaves the window where it was.
+        defer { endRoute(in: workspace, opened: destination != nil) }
         switch destination {
         case .card(let card, let board, let projectID)?:
             workspace.openCard(card, board: board, projectID: projectID)

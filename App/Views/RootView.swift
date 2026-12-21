@@ -1006,6 +1006,9 @@ struct MainView: View {
     @SceneStorage("window.selectionGateway") private var storedSelectionGateway: String?
     /// iPhone: the window was back on the list, so it opens there again with the chat unpushed.
     @SceneStorage("window.onList") private var storedOnList = false
+    /// Where the window was, held back while a notice or link decided what to show: it comes back
+    /// if that opened nothing (`docs/notifications.md` §3).
+    @State private var heldRestore: String?
 
     var body: some View {
         splitView
@@ -1063,6 +1066,13 @@ struct MainView: View {
                       storedSelectionGateway == workspace.id.uuidString else { return }
                 reopen(stored)
             }
+            // The notice or link a restore waited for decided: if it opened nothing, the window
+            // comes back where it was, unless the person picked something meanwhile.
+            .onChange(of: workspace.outsideRouteSettles) {
+                guard let held = heldRestore else { return }
+                heldRestore = nil
+                if workspace.outsideRouteReleased, workspace.selection == nil { reopen(held) }
+            }
             // The gateway listed its Bots: a restored chat with a Bot that's gone falls back to
             // the list (`docs/connecting-and-voice.md` §8).
             .onChange(of: workspace.roster?.hasLiveList == true) { _, live in
@@ -1070,6 +1080,8 @@ struct MainView: View {
             }
             // Another chat, Bot or page: the composer it typed into is gone.
             .onChange(of: workspace.selection) {
+                // Something is on screen now: a restore held back for a notice or link is dropped.
+                heldRestore = nil
                 #if os(macOS)
                 router?.layout.closeSidebarOver()
                 #endif
@@ -1083,8 +1095,19 @@ struct MainView: View {
     }
 
     private func reopen(_ stored: String) {
-        // A notice or link tapped while the app started wins over where the window was.
-        guard !workspace.keepsOutsideChoice, let item = SidebarItem(storedValue: stored) else { return }
+        // A notice or link tapped while the app started wins over where the window was. One still
+        // deciding keeps the restore for when it opens nothing.
+        heldRestore = nil
+        switch workspace.outsideHold {
+        case .deciding:
+            heldRestore = stored
+            return
+        case .chosen:
+            return
+        case .free:
+            break
+        }
+        guard let item = SidebarItem(storedValue: stored) else { return }
         // The list the item lives in, since the window may have been on the other one.
         switch item {
         case .project: workspace.sidebarMode = .chats
