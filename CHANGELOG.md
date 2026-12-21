@@ -31,6 +31,30 @@ The first public beta, for iPhone, iPad and Mac.
   notifications, pairing links only Hermes opens, and content that can't approve commands or reach
   your network.
 
+### Build 2612211116 (December 21, 2026)
+
+- **Bot Mode:** Edit Gateway classifies WebSocket sign-in refusals like live connections
+- **Bot Mode:** stop an early WebSocket rejection from hanging connection setup
+- **Bots:** a window that reopens a deleted Bot's chat shows the list instead (#404)
+- **Relay:** update vite to 8.4.4 in Relay/package-lock.json
+- **Chat:** a reply page or SVG picture draws again after its network blocker fails to compile once
+- **Chat:** an approval at the largest text sizes settles into the dock at once instead of redrawing the chat for half a minute (#415)
+- **Chat:** keep the Mac chat smooth while a sent message glides to the top (#401)
+- **Chat:** a busy or restarting Hermes asks you to try again, not to send again, when it refuses your answer to an approval or question (#343)
+- **Chat:** copy individual quotes and list items with a quiet zero-reflow receipt (#367)
+- **Chat:** surface file changes, failures, and steer messages clearly with a unified motion contract (#375)
+- **Share:** Set Up in the Mac share sheet opens Settings when Hermes has a gateway (#414)
+- **Voice:** previews play every voice they can, and picked or cleared voices take effect at once (#407)
+- **Voice:** run live voice calls on GPT-Live, Grok, Gemini and ElevenLabs from Hermes (#370)
+- **Talk:** on the Mac a call always shows in its window, the pill or the Dock (#410)
+- **Widgets:** the Bot widget's reply line on the Lock Screen stays hidden until you unlock (#340)
+- **Widgets:** scrub chart values in a fixed headline slot without layout shift (#365)
+- **Widgets:** pin charts, agendas and results to their chat and jump back to the source turn (#413)
+- **Composer:** unify bottom model and effort anchor and add skill tray arrival cue (#368)
+- **Tasks:** separate failed delivery from job execution, show explicit timezones, and stage sanitized repair drafts (#377)
+- **Onboarding:** show a one-time Bot arrival encore after pairing across iPhone, iPad, and Mac (#378)
+- **Inspector:** Mac keyboard focus, ⌘K result actions and detachable result tabs (#408)
+
 ### Build 2612200650 (December 20, 2026)
 
 - **Bot Mode:** reconnects by itself after the gateway stalls, instead of saying it isn't running until Retry (#391)
