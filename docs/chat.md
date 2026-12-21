@@ -1039,7 +1039,10 @@ what a chat shows: each point says what it does instead of the work it once did 
   screen. The glide is one 0.42 s ease from where the message was sent, starting on the frame
   after the send's own (its heaviest); the chat is held by a point meanwhile, never by the end's
   id, which dragged it up as the blank room went in. The chat's shimmer and faces hold still
-  until the message lands. The blank room is what's visible now, keyboard and all, so the chat
+  until the message lands; on the Mac, the glide steps the scroll view on a display link using
+  the same ease while holding runway resizing, follow changes, face ticks and concurrent
+  send-row/composer animations still until it lands, so long chats don't re-lay out on every
+  frame. The blank room is what's visible now, keyboard and all, so the chat
   never scrolls past the message at the top into blank; when the keyboard starts to go the room
   grows first, so the message stays put, and if anything else pulls it down (the composer losing
   a line) it goes straight back up until you scroll it yourself. Nothing chases the reply; when it runs past the bottom, the jump pill shows: what the running

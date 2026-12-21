@@ -65,4 +65,57 @@ struct TranscriptScrollTests {
         // Counted from rows a page had pushed far above the view.
         #expect(!TranscriptWindow.dropsOnlyBelow(firstGoingTop: 2322, screenBottom: 11514))
     }
+
+    @Test("Send glide timing curve matches (0.32, 0, 0.12, 1) endpoints and monotonicity")
+    func sendGlideTimingCurve() {
+        #expect(SendGlideMath.timingCurve(-0.2) == 0)
+        #expect(SendGlideMath.timingCurve(0) == 0)
+        #expect(SendGlideMath.timingCurve(1) == 1)
+        #expect(SendGlideMath.timingCurve(1.4) == 1)
+
+        var previous = 0.0
+        for step in 1...100 {
+            let x = Double(step) / 100.0
+            let y = SendGlideMath.timingCurve(x)
+            #expect(y >= previous)
+            #expect(y <= 1.0)
+            previous = y
+        }
+        // Fast-out, slow-in ease: well past linear by mid-glide.
+        let mid = SendGlideMath.timingCurve(0.5)
+        #expect(mid > 0.75 && mid < 0.90)
+    }
+
+    @Test("Send glide target offset subtracts top inset and clamps to scroll bounds")
+    func sendGlideTargetOffset() {
+        // Real landing example: anchorTop 4406 - landingGap 14 = 4392, topInset 52 -> 4340.
+        let normal = SendGlideMath.targetContentOffset(
+            targetTop: 4392, topInset: 52, bottomInset: 101, contentHeight: 5051, clipHeight: 800
+        )
+        #expect(normal == 4340)
+
+        // Past the bottom of content: clamps to contentHeight - clipHeight + bottomInset.
+        let clampedBottom = SendGlideMath.targetContentOffset(
+            targetTop: 9000, topInset: 52, bottomInset: 101, contentHeight: 5051, clipHeight: 800
+        )
+        #expect(clampedBottom == 4352)
+
+        // Above the top of content: clamps to -topInset.
+        let clampedTop = SendGlideMath.targetContentOffset(
+            targetTop: -20, topInset: 52, bottomInset: 101, contentHeight: 5051, clipHeight: 800
+        )
+        #expect(clampedTop == -52)
+
+        // Content shorter than clip view: stays at -topInset.
+        let shortContent = SendGlideMath.targetContentOffset(
+            targetTop: 100, topInset: 52, bottomInset: 101, contentHeight: 300, clipHeight: 800
+        )
+        #expect(shortContent == -52)
+    }
+
+    @Test("Send glide clip origin converts content offset for flipped and non-flipped views")
+    func sendGlideClipOrigin() {
+        #expect(SendGlideMath.clipOriginY(contentOffset: 4340, contentHeight: 5051, clipHeight: 800, isFlipped: true) == 4340)
+        #expect(SendGlideMath.clipOriginY(contentOffset: 4340, contentHeight: 5051, clipHeight: 800, isFlipped: false) == -89)
+    }
 }

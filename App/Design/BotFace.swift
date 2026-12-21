@@ -91,8 +91,23 @@ final class FaceTicker {
     /// How many faces tick at each step (24ths of a second).
     @ObservationIgnored private var demand: [Int: Int] = [:]
     @ObservationIgnored private var loop: Task<Void, Never>?
+    /// Active pauses (such as a send glide) that hold every face's 24 Hz ticker still across the
+    /// whole window — toolbar and sidebar included — so face redraws never compete with a glide.
+    @ObservationIgnored private var pauseCount = 0
 
     private init() {}
+
+    func beginPause() {
+        pauseCount += 1
+        loop?.cancel()
+        loop = nil
+    }
+
+    func endPause() {
+        guard pauseCount > 0 else { return }
+        pauseCount -= 1
+        if pauseCount == 0, !demand.isEmpty { start() }
+    }
 
     /// The time a face ticking every `step` 24ths of a second draws. A clock that stood still
     /// (every face held, the window in the back) gives the time now until it ticks again.
@@ -106,7 +121,7 @@ final class FaceTicker {
     /// task is cancelled (the face holds still or goes).
     func ticks(step: Int) async {
         demand[step, default: 0] += 1
-        start()
+        if pauseCount == 0 { start() }
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(3600))
         }
@@ -115,16 +130,16 @@ final class FaceTicker {
     }
 
     private func start() {
-        guard loop == nil else { return }
+        guard loop == nil, pauseCount == 0 else { return }
         loop = Task { [weak self] in
-            while true {
-                guard let self, let step = self.demand.keys.min() else { break }
+            while !Task.isCancelled {
+                guard let self, self.pauseCount == 0, let step = self.demand.keys.min() else { break }
                 // To the next instant on the shared grid of 24ths of a second.
                 let interval = Double(step) / 24
                 let now = FaceClock.time()
                 let next = ((now / interval).rounded(.down) + 1) * interval
                 try? await Task.sleep(for: .seconds(next - now), tolerance: .milliseconds(4))
-                guard !self.demand.isEmpty else { break }
+                guard !Task.isCancelled, self.pauseCount == 0, !self.demand.isEmpty else { break }
                 if self.demand[1] != nil { self.fast = next }
                 if Int((next * 24).rounded()) % 2 == 0 { self.slow = next }
             }
@@ -183,8 +198,13 @@ struct BotFace: View, Equatable {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pausesDecorativeMotion) private var motionPaused
+    @Environment(\.motionPauseGate) private var motionPauseGate
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
+
+    private var isMotionPaused: Bool {
+        motionPaused || (motionPauseGate?.isPaused ?? false)
+    }
 
     @State private var transition = FaceTransition(target: FaceTarget(mood: .idle))
     @State private var happySince: Double?
@@ -306,8 +326,8 @@ struct BotFace: View, Equatable {
                     try? await Task.sleep(for: .seconds(wait))
                 }
             }
-            .task(id: needsYou && moves && isVisible && !motionPaused) {
-                guard needsYou, moves, isVisible, !motionPaused else { return }
+            .task(id: needsYou && moves && isVisible && !isMotionPaused) {
+                guard needsYou, moves, isVisible, !isMotionPaused else { return }
                 while !Task.isCancelled {
                     wiggles += 1
                     try? await Task.sleep(for: .seconds(6))
@@ -363,7 +383,7 @@ struct BotFace: View, Equatable {
             || (morph.map { now - $0.since < Self.morphDuration } ?? false)
             || (recolor.map { now - $0.since < Self.morphDuration } ?? false)
         let ticks = mood != .sleeping && (!holdsStill || oneOff)
-        let paused = !isVisible || motionPaused || !ticks
+        let paused = !isVisible || isMotionPaused || !ticks
         // Nothing but the mood's own motion: Core Animation plays it from a loop, and the app does
         // nothing per frame (`FaceLayers`). One-offs, a voice and held faces are drawn.
         let steady = !Self.drawsOnly && !paused && !oneOff && !holdsStill && voiceLevel == nil && happySince == nil && mood != .happy
@@ -508,7 +528,7 @@ struct BotFace: View, Equatable {
     /// A picture avatar: a rounded square with a 22% radius. Its only motion is a slow breath.
     @ViewBuilder
     private func photoFace(_ source: String) -> some View {
-        if !Self.drawsOnly, isVisible, !motionPaused, moves, let image = FaceImageCache.image(for: source) {
+        if !Self.drawsOnly, isVisible, !isMotionPaused, moves, let image = FaceImageCache.image(for: source) {
             // Breathing on layers: nothing per frame here (`PhotoFaceLayers`).
             PhotoFaceLayers(image: image, size: size, frameRate: layerFrameRate(at: FaceClock.time()))
                 .frame(width: size, height: FacePainter.height(forWidth: size), alignment: .top)
@@ -518,7 +538,7 @@ struct BotFace: View, Equatable {
     }
 
     private func drawnPhotoFace(_ source: String) -> some View {
-        FaceClockView(step: !isVisible || motionPaused || !moves ? nil : 2) { t, _ in
+        FaceClockView(step: !isVisible || isMotionPaused || !moves ? nil : 2) { t, _ in
             let breath = moves ? 1 + 0.01 * (1 - cos(t * .pi / 2)) : 1
             photo(source)
                 .frame(width: size, height: size)
