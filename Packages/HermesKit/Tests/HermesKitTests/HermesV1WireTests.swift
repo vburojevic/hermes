@@ -305,6 +305,37 @@ struct HermesV1WireTests {
         }
         #expect(try !status(#"{"version":"0.23.4"}"#).gatewayStarting)
     }
+
+    @Test("SessionWire model, reasoning and yolo configs match Hermes 1.0 session authority")
+    func sessionConfigWire() {
+        #expect(
+            SessionWire.modelMutationPayload(model: "anthropic/claude-opus-4.6", provider: "openrouter")
+                == ["model": .string("anthropic/claude-opus-4.6"), "provider": .string("openrouter")]
+        )
+        #expect(
+            SessionWire.modelMutationPayload(model: "anthropic/claude-opus-4.6", provider: "openrouter", confirmToken: "tok-1")
+                == ["model": .string("anthropic/claude-opus-4.6"), "provider": .string("openrouter"), "confirm": .string("tok-1")]
+        )
+        #expect(SessionWire.modelResetPayload == ["model": .string("reset")])
+
+        let reasoning = SessionWire.reasoningConfig(sessionID: "s1", value: "high", profile: "shopping")
+        #expect(reasoning.method == "config.set")
+        #expect(reasoning.params == [
+            "session_id": .string("s1"), "key": .string("reasoning"),
+            "value": .string("high"), "profile": .string("shopping"),
+        ])
+
+        let authorityYolo = SessionWire.yoloConfig(sessionID: "s1", on: true, profile: "shopping", sessionAuthority: true)
+        #expect(authorityYolo.method == "config.set")
+        #expect(authorityYolo.params["scope"] == nil)
+        #expect(authorityYolo.params["profile"] == .string("shopping"))
+        #expect(authorityYolo.params["value"] == .string("on"))
+
+        let legacyYolo = SessionWire.yoloConfig(sessionID: "s1", on: false, profile: nil, sessionAuthority: false)
+        #expect(legacyYolo.params["scope"] == .string("session"))
+        #expect(legacyYolo.params["profile"] == nil)
+        #expect(legacyYolo.params["value"] == .string("off"))
+    }
 }
 
 /// `HermesDate.fromISO` reads every timestamp the gateway sends exactly as the formatter it

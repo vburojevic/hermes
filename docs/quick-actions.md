@@ -246,7 +246,7 @@ reordering characters show as their codes (`⟨U+202E⟩`) and the person sees w
 | Copy Command | copies `command` |
 | Ask Hermes to Explain | denies, then sends "Explain what this command does and why you need it." as a steer (or a new message if the turn has ended) |
 | Deny with a Note… | denies, then sends the note the same way |
-| Allow Everything in This Chat… | after a confirmation, `config.set {key: "yolo", value: "on", session_id, scope: "session"}`, and allows the command on the card once |
+| Allow Everything in This Chat… | after a confirmation, `config.set {key: "yolo", value: "on", session_id, profile?}` (adding `scope: "session"` only on pre-authority gateways, since Hermes 1.0 refuses `scope != "global"` with 4001), and allows the command on the card once |
 | Chat Permissions | opens the permissions sheet (`qaPermissions`) |
 
 - Receipts: "Allowed once · …", "Denied · …", "Always allowed · …", and for a session allow

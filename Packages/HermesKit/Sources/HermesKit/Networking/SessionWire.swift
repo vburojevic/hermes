@@ -95,4 +95,69 @@ public enum SessionWire {
         if let profile { params["profile"] = .string(profile) }
         return params
     }
+
+    /// `session.mutate` `operation: "model"` payload for switching a chat's model under the
+    /// session authority (`gateway/session_mutation_model.py`). `confirmToken` is the exact
+    /// token Hermes returned with `status: "confirmation_required"`.
+    public static func modelMutationPayload(model: String, provider: String, confirmToken: String? = nil) -> [String: JSONValue] {
+        var payload: [String: JSONValue] = ["model": .string(model)]
+        if !provider.isEmpty { payload["provider"] = .string(provider) }
+        if let confirmToken, !confirmToken.isEmpty { payload["confirm"] = .string(confirmToken) }
+        return payload
+    }
+
+    /// `session.mutate` `operation: "model"` payload for resetting a chat to its profile default.
+    public static let modelResetPayload: [String: JSONValue] = ["model": .string("reset")]
+
+    /// Legacy `config.set` `key: "model"` call for gateways without the session authority
+    /// (Hermes 1.0 refuses `config.set` `key: "model"` with 4001 `use_session_mutation_model`).
+    public static func legacyModelConfig(sessionID: String, model: String, provider: String,
+                                         profile: String?, confirmExpensive: Bool = false) -> SessionCall {
+        var params: [String: JSONValue] = [
+            "session_id": .string(sessionID),
+            "key": .string("model"),
+            "value": .string(provider.isEmpty ? model : "\(model) --provider \(provider)"),
+        ]
+        if let profile { params["profile"] = .string(profile) }
+        if confirmExpensive { params["confirm_expensive_model"] = .bool(true) }
+        return SessionCall(method: "config.set", params: params)
+    }
+
+    /// Legacy `config.set` `key: "model"` reset call for gateways without the session authority.
+    public static func legacyModelResetConfig(sessionID: String, profile: String?) -> SessionCall {
+        var params: [String: JSONValue] = [
+            "session_id": .string(sessionID),
+            "key": .string("model"),
+            "value": .string("reset"),
+        ]
+        if let profile { params["profile"] = .string(profile) }
+        return SessionCall(method: "config.set", params: params)
+    }
+
+    /// `config.set` `key: "reasoning"` (`value` is a concrete level or `"reset"` on Hermes 1.0),
+    /// always carrying `profile` so secondary Bot chats route to the Bot's own authority.
+    public static func reasoningConfig(sessionID: String, value: String, profile: String?) -> SessionCall {
+        var params: [String: JSONValue] = [
+            "session_id": .string(sessionID),
+            "key": .string("reasoning"),
+            "value": .string(value),
+        ]
+        if let profile { params["profile"] = .string(profile) }
+        return SessionCall(method: "config.set", params: params)
+    }
+
+    /// `config.set` `key: "yolo"` for one session. Under the session authority, `scope` is
+    /// omitted because passing `scope: "session"` routes to `_set_command_setting` which refuses
+    /// any scope other than `"global"` with 4001 `invalid_params` (`gateway/session_tui_config.py`).
+    public static func yoloConfig(sessionID: String, on: Bool, profile: String?,
+                                  sessionAuthority: Bool) -> SessionCall {
+        var params: [String: JSONValue] = [
+            "session_id": .string(sessionID),
+            "key": .string("yolo"),
+            "value": .string(on ? "on" : "off"),
+        ]
+        if let profile { params["profile"] = .string(profile) }
+        if !sessionAuthority { params["scope"] = .string("session") }
+        return SessionCall(method: "config.set", params: params)
+    }
 }
