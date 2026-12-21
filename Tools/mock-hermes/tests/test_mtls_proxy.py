@@ -21,15 +21,11 @@ import threading
 import time
 import unittest
 
+from test_audio import free_port, printed, start_owned
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 MTLS_PROXY = os.path.join(os.path.dirname(HERE), "mtls_proxy.py")
 PASSWORD = "test-password-0123"
-
-
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 class Upstream(http.server.BaseHTTPRequestHandler):
@@ -60,27 +56,22 @@ class MTLSProxyTests(unittest.TestCase):
         threading.Thread(target=cls.upstream.serve_forever, daemon=True).start()
         cls.proxies = {}
         for name, flags in (("1.3", ["--tls-max", "1.3"]), ("1.2", ["--tls-max", "1.2"]), ("keep-alive", ["--keep-alive"])):
-            port = free_port()
-            process = subprocess.Popen(
-                [sys.executable, "-I", MTLS_PROXY, "--route", f"{port}={cls.upstream.server_address[1]}",
-                 "--certs", cls.certs, "--password", PASSWORD, *flags, "--log", cls.log_path],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-            cls.proxies[name] = (port, process)
-            cls.wait_for(port, process)
+            stderr_path = os.path.join(cls.folder.name, f"{name}.stderr")
+            ports = []
 
-    @classmethod
-    def wait_for(cls, port, process):
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
-            if process.poll() is not None:
-                raise RuntimeError("the proxy didn't start")
-            try:
-                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
-                return
-            except OSError:
-                time.sleep(0.1)
-        raise RuntimeError("the proxy didn't start in time")
+            def launch():
+                ports.append(free_port())
+                with open(stderr_path, "w") as stderr:
+                    process = subprocess.Popen(
+                        [sys.executable, "-I", MTLS_PROXY, "--route", f"{ports[-1]}={cls.upstream.server_address[1]}",
+                         "--certs", cls.certs, "--password", PASSWORD, *flags, "--log", cls.log_path],
+                        stdout=subprocess.DEVNULL, stderr=stderr,
+                    )
+                # Printed once the port is bound (after the certificates are made), so it's this
+                # process's, not another run's.
+                return process, printed(stderr_path, f"TLS proxy on 127.0.0.1:{ports[-1]} ->")
+            process = start_owned(launch, timeout=60)
+            cls.proxies[name] = (ports[-1], process)
 
     @classmethod
     def tearDownClass(cls):
@@ -120,8 +111,12 @@ class MTLSProxyTests(unittest.TestCase):
     def log(self):
         # The proxy writes each line as it happens; give the last one a moment to land.
         time.sleep(0.2)
-        with open(self.log_path, encoding="utf-8") as file:
-            return file.read()
+        try:
+            with open(self.log_path, encoding="utf-8") as file:
+                return file.read()
+        except FileNotFoundError:
+            return ""  # nothing has reached a proxy yet: the start no longer knocks on its port
+
 
     def test_it_makes_the_files_the_docs_name(self):
         for name in ("ca.pem", "issuing-ca.pem", "client.p12", "expired.p12", "other.p12", "server.pem"):

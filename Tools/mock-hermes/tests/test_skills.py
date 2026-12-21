@@ -11,12 +11,13 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 import urllib.error
 import urllib.request
 
-from test_audio import Socket, free_port
-from test_sending import KEY, TOKEN, MockCase, wait_for
+from test_audio import Socket, free_port, printed, start_owned, stop
+from test_sending import KEY, TOKEN, MockCase
 
 SERVER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server.py")
 
@@ -143,12 +144,20 @@ class GatewayOnlySkills(unittest.TestCase):
     """server.py on its own, as a gateway without Bot Mode: its built-in list, or none with `--skills-empty`."""
 
     def start(self, *flags):
-        port = free_port()
-        server = subprocess.Popen([sys.executable, "-I", SERVER, "--port", str(port), "--key", KEY, *flags],
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(server.wait, timeout=10)
-        self.addCleanup(server.terminate)
-        wait_for(f"http://127.0.0.1:{port}/health", server)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        out = os.path.join(folder.name, "stdout")
+        ports = []
+
+        def launch():
+            ports.append(free_port())
+            with open(out, "w") as stdout:
+                server = subprocess.Popen([sys.executable, "-I", SERVER, "--port", str(ports[-1]), "--key", KEY, *flags],
+                                          stdout=stdout, stderr=subprocess.DEVNULL)
+            return server, printed(out, f"listening on http://127.0.0.1:{ports[-1]} ")
+        server = start_owned(launch)
+        port = ports[-1]
+        self.addCleanup(stop, server)
         request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/skills")
         request.add_header("Authorization", f"Bearer {KEY}")
         with urllib.request.urlopen(request, timeout=20) as response:
