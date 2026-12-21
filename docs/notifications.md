@@ -628,7 +628,10 @@ Rules:
   gateway: the tap waits and asks, as above.
 - Only the newest tap or chat link opens: one still waiting is dropped when another comes in. A
   window that restores where it was (the Mac does that after the window appears) leaves what a
-  tap chose in place. Reopening a Bot, a Bot Chat or a group chat puts the sidebar on Bots.
+  tap chose in place: it holds back while the tap decides and for 45 s from the tap once it opened
+  something (`OutsideChoice`). A tap or link that opens nothing (a chat link that leaves the window
+  where it is, §4) lets the window come back where it was at once, unless the person picked
+  something meanwhile. Reopening a Bot, a Bot Chat or a group chat puts the sidebar on Bots.
 - A reply or message it opens is fetched at once (`ConversationModel.notificationOpened`), not
   when the roster next notices the chat moved: on a busy Mac that waited for the socket, then
   `profiles.list`, then the whole page. Until the newest row is Hermes's, stored no earlier than

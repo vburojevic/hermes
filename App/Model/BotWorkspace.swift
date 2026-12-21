@@ -363,19 +363,34 @@ final class BotWorkspace: Identifiable {
         return RestoredSelection.verdict(for: item, botMode: roster != nil, listed: listed, isLive: roster?.hasLiveList == true)
     }
 
-    /// When a notice or chat link last chose what this gateway shows (`docs/notifications.md` §3).
-    @ObservationIgnored private var openedFromOutsideAt: ContinuousClock.Instant?
+    /// Whether a notice or chat link holds what this gateway shows (`docs/notifications.md` §3).
+    @ObservationIgnored private var outsideChoice = OutsideChoice()
+
+    /// Counts the notices and links that finished deciding, so a window that held its restore
+    /// back for one settles it: brought back when the route released the window, dropped otherwise.
+    private(set) var outsideRouteSettles = 0
+    /// Whether the last route to finish opened nothing and left the window free.
+    @ObservationIgnored private(set) var outsideRouteReleased = false
 
     /// A notice or chat link is choosing what to show: a window's restored selection, which the
     /// Mac can hand over after the tap, must not replace it.
-    func openedFromOutside() {
-        openedFromOutsideAt = .now
+    func outsideRouteBegan() {
+        outsideChoice.began(at: .now)
     }
 
-    /// Whether a window restoring its last selection should leave it alone, because a notice or
-    /// link chose what to show while the app was starting (its wait ends within 30 s).
-    var keepsOutsideChoice: Bool {
-        openedFromOutsideAt.map { .now - $0 < .seconds(45) } ?? false
+    /// The notice or link chose: it opened something, which a restore must not replace, or it
+    /// opened nothing (a link to a chat the app doesn't know, with the window staying where it
+    /// is), which leaves the window free to come back where it was.
+    func outsideRouteEnded(opened: Bool) {
+        guard let settled = outsideChoice.ended(opened: opened, at: .now) else { return }
+        outsideRouteReleased = settled == .released
+        outsideRouteSettles += 1
+    }
+
+    /// What a window restoring its last selection does now: restores it, waits for a notice or
+    /// link still choosing what to show, or leaves alone what one chose while the app was starting.
+    var outsideHold: OutsideChoice.Hold {
+        outsideChoice.hold(at: .now)
     }
 
     /// The gateway answered (or gave up): the detail resolves what the window opened on again,
