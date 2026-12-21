@@ -25,6 +25,9 @@ final class TalkCenter {
 
     /// Type: the call's composer takes the cursor (`ChatScreen` follows this).
     var typeRequests = 0
+    /// The pill, Show Call, the waveform on the call's chat or ⌥⌘V asked for the call: the Mac
+    /// brings its window to the front, even from the Dock or behind other windows (§4.5).
+    private(set) var showRequests = 0
 
     /// A call asked for from outside the app (a Shortcut, the control, Hey Hermes) that can't start
     /// yet (`docs/voice.md` §4.4): it shows as waiting, ends by itself after a minute, and says why
@@ -201,10 +204,17 @@ final class TalkCenter {
         }
     }
 
+    /// Opens the call, or the one waiting to start, wherever it was minimised.
+    func show() {
+        guard session != nil || pending.call != nil else { return }
+        isExpanded = true
+        showRequests += 1
+    }
+
     /// Calls the chat, or brings the call back if it's already this chat's.
     func start(conversation: ConversationModel, workspace: BotWorkspace) {
         if let session, session.conversation === conversation {
-            isExpanded = true
+            show()
             return
         }
         end()
@@ -221,6 +231,8 @@ final class TalkCenter {
         #endif
         session.begin()
         TalkActivity.shared.start(for: session)
+        // In front, even when an earlier call's window was behind other windows.
+        showRequests += 1
         Self.logger.info("call started")
     }
 

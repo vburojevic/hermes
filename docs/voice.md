@@ -365,8 +365,9 @@ A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (t
   turn, which Hermes answers in a new turn) moves the read to that new live turn from its first
   sentence, so the redirected reply is read too.
 - **Minimised** (the chevron, or swipe down; `talkMinimised`): the pill at the top of the chat
-  (`callPill`) with Mute and End; the field says "Type into the call", and a typed message is a
-  turn of the call (its reply is read). Spoken messages are marked Spoken.
+  (`callPill`; on the Mac at the top of every page of the chats window, §4.5) with Mute and End;
+  the field says "Type into the call", and a typed message is a turn of the call (its reply is
+  read). Spoken messages are marked Spoken.
 - **Type** minimises and puts the cursor in the call's field.
 - **Ended** (`talkEnded`): the call's turns fold into one `callSummary` card in the chat (length,
   turns, approvals, steps, Transcript to open the turns in place, Talk Again). The summary is
@@ -399,7 +400,8 @@ A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (t
   what was playing is read on. The route button shows the current output (AirPods, Speaker,
   iPhone) and opens the system picker (`AVRoutePickerView`).
 - **Entry points:**
-  - the composer's waveform and ⌥⌘V (Chat → Talk; End Call while one runs);
+  - the composer's waveform and ⌥⌘V (Chat → Talk; End Call while one runs, and on the Mac Show
+    Call first while its window is down, §4.5);
   - Siri and Shortcuts: "Talk to Hermes", "Call Hermes", "Talk to <Bot> in Hermes"
     (`StartTalkIntent`, `HermesShortcuts`; the Bots are kept in the App Group for Shortcuts);
   - a control (`TalkControl`) for Control Center, the Lock Screen and the Action button.
@@ -440,12 +442,32 @@ A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (t
   its background runs under the Duo's side bar and the home indicator, its controls stay in the
   safe area.
 - **Tabletop** (the Duo half folded, the call split at the fold) is pending.
-- **Mac:** its own small window (`macTalk`), floating over every app, opened and closed with the
-  call, and also while a call from outside the app waits to start (§4.4); Space mutes while it's
-  focused, ⌥⌘V starts and ends. ActivityKit doesn't run in Mac apps, so the call also shows in the
-  menu bar (`TalkMenuBar`: who, the state, Mute, Show Call, End Call; Show Call and Cancel Call
-  while it waits). No `AVAudioSession`: voice processing on the engine, with other audio ducked moderately.
-  Every state has its buttons, including Try Again and Open Settings.
+- **Mac:** its own small window (`macTalk`), floating over every app and on every Space, full
+  screen apps included, opened with the call, and also while a call from outside the app waits to
+  start (§4.4); Space mutes while it's focused. A live call always shows somewhere, so the
+  microphone is never on behind nothing (`CallWindowPlan` in HermesKit, run by
+  `TalkWindowDriver`):
+  - Closing the window (its close button, ⌘W), and Type Instead or a setup link when the
+    microphone is missing, minimise the call to its pill at the top of the chats window, on every
+    page there (Bots, groups, projects, the Board, Tasks, Skills), not only the call's chat. With
+    no chats window open, one opens to show the pill; if none comes, or the last one closes, the
+    call goes back to its window.
+  - Minimising the window puts the call in the Dock; clicking its tile brings it back.
+  - The pill, Show Call in the menu bar, the waveform on the call's chat and ⌥⌘V bring the window
+    back, from the Dock or from behind other windows, and put it in front.
+  - ⌥⌘V reads Show Call while the window of a live or waiting call is down and End Call once it
+    shows a live call, so it never ends a call the person can't see.
+  - Hidden with ⌘H, the call stays in the menu bar and its window comes back with the app; Show
+    Call and ⌥⌘V bring the app back with it.
+  - Opening the window by hand (Window → Talk) shows the call there; with no call it closes again.
+  - Show Call and ⌥⌘V work with no chats window open, the welcome window included, and so does a
+    call started from outside the app.
+  - ActivityKit doesn't run in Mac apps, so the call also shows in the menu bar (`TalkMenuBar`:
+    who, the state, Mute, Show Call, End Call; Show Call and Cancel Call while it waits). The menu
+    bar item comes and goes with the call alone: macOS 26 tells the app it was removed just after
+    inserting it, which ended the call, so the app no longer listens.
+  - No `AVAudioSession`: voice processing on the engine, with other audio ducked moderately.
+    Every state has its buttons, including Try Again and Open Settings.
 - **Both:** the panel and the window show the same problem card, setup note and Type Instead as
   the iPhone layout (§4.3).
 
