@@ -357,6 +357,9 @@ struct LearnedSkillEditor: View {
 
     @State private var draft = ""
     @State private var error: String?
+    /// What the draft changed, worked out off the main thread a moment after typing stops, as the
+    /// Inspector's file editor does, so a keystroke never waits on the diff.
+    @State private var changes = TextChanges.none
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -371,8 +374,9 @@ struct LearnedSkillEditor: View {
                         .background(Theme.dangerWash)
                 }
                 CodeTextView(text: $draft, language: "markdown", isEditable: true,
-                             changedLines: CodeTextView.changedLines(from: text ?? "", to: draft))
+                             changedLines: changes.lines)
             }
+            .task(id: Edit(original: text ?? "", draft: draft)) { await recount() }
             .navigationTitle(skill.label)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -398,6 +402,25 @@ struct LearnedSkillEditor: View {
         #if os(macOS)
         .frame(minWidth: 520, idealWidth: 640, minHeight: 420, idealHeight: 560)
         #endif
+    }
+
+    /// The texts the changes are worked out between.
+    private struct Edit: Equatable {
+        let original: String
+        let draft: String
+    }
+
+    private func recount() async {
+        let original = text ?? "", draft = draft
+        guard original != draft else {
+            changes = .none
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(150))
+        guard !Task.isCancelled else { return }
+        let changes = await TextChanges.working(from: original, to: draft)
+        guard !Task.isCancelled else { return }
+        self.changes = changes
     }
 
     private func save() async {
