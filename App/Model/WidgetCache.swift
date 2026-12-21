@@ -54,6 +54,8 @@ nonisolated enum WidgetCache {
 
     /// The gateway was removed: its widgets go too.
     static func removeAll(gateway: UUID) {
+        // The gateway's chat pins go with it (`docs/widgets.md` §4.1).
+        UserDefaults.standard.removeObject(forKey: pinsKey(gateway))
         guard let folder = folder(gateway) else { return }
         writes.async { try? FileManager.default.removeItem(at: folder) }
     }
@@ -88,6 +90,23 @@ nonisolated enum WidgetCache {
     static func saveMine(_ mids: Set<String>, gateway: UUID) {
         UserDefaults.standard.set(Array(mids.prefix(400)), forKey: "widgets.mine.\(gateway.uuidString)")
     }
+
+    /// Widgets pinned to their chats (`docs/widgets.md` §4.1): references only (gateway, profile,
+    /// chat, turn, widget id, revisions and times, a title that stays empty for a private widget),
+    /// never a payload, so nothing a widget showed is kept here. The card is read from the store.
+    static func loadPins(gateway: UUID) -> [PinnedWidgetRef] {
+        guard let data = UserDefaults.standard.data(forKey: pinsKey(gateway)),
+              let pins = try? JSONDecoder().decode([PinnedWidgetRef].self, from: data) else { return [] }
+        return pins.scoped(gatewayID: gateway)
+    }
+
+    static func savePins(_ pins: [PinnedWidgetRef], gateway: UUID) {
+        let kept = pins.scoped(gatewayID: gateway)
+        guard !kept.isEmpty else { return UserDefaults.standard.removeObject(forKey: pinsKey(gateway)) }
+        UserDefaults.standard.set(try? JSONEncoder().encode(Array(kept.suffix(200))), forKey: pinsKey(gateway))
+    }
+
+    private static func pinsKey(_ gateway: UUID) -> String { "widgets.pins.\(gateway.uuidString)" }
 
     /// What the person has typed and picked in cards so far, sealed like private payloads: a form's
     /// draft answers are the private part of a private widget (security scan F35). Builds before

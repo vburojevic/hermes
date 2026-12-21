@@ -609,6 +609,9 @@ struct RootView: View {
         let draftText = LaunchFlags.take("HERMES_DRAFT")
         let sendText = LaunchFlags.take("HERMES_SEND")
         let sendFirst = LaunchFlags.take("HERMES_SEND_FIRST")
+        if let pins = LaunchFlags.take("HERMES_PINS") {
+            Task { await seedDebugPins(pins, in: workspace) }
+        }
         // `-HERMES_STUCK_TURN <s>`: that long after launch, the open chat holds as if it never heard
         // a turn end (`docs/chat.md` §4b): Send queues, and the chat settles from the gateway.
         if let stuckAfter {
@@ -745,6 +748,37 @@ struct RootView: View {
         // sends it, or `<seconds>` after typing it). Several follow-ups go one after another,
         // separated by `|`.
         await sendDebugFollowUp(in: conversation, workspace: workspace)
+    }
+
+    /// `-HERMES_PINS all,missing,offline,expired,access,open` (`docs/widgets.md` §4.1): for 90 s,
+    /// `all` pins every widget the open chat shows that can be pinned, as it arrives; the state
+    /// names add made-up pins in those states once the chat has a reply; `open` opens Pins once two
+    /// are in. `-HERMES_PINS_JUMP <s>`: that long after launch, Jump to Source on the first updated pin,
+    /// or else the first that can return to its reply.
+    private func seedDebugPins(_ spec: String, in workspace: BotWorkspace) async {
+        let parts = spec.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+        let jumpAfter = LaunchFlags.takeSeconds("HERMES_PINS_JUMP")
+        let start = ContinuousClock.now
+        var added = false
+        var opened = false
+        var jumped = false
+        while ContinuousClock.now - start < .seconds(90) {
+            try? await Task.sleep(for: .seconds(1))
+            let conversation = workspace.currentConversation
+            guard let host = conversation.widgetHost else { continue }
+            if parts.contains("all") { host.debugPinAll() }
+            if !added { added = host.debugAddPins(parts) }
+            if parts.contains("open"), !opened, host.chatPins.count >= 2 {
+                conversation.inspector.openPins()
+                opened = true
+            }
+            if let jumpAfter, !jumped, ContinuousClock.now - start >= .seconds(jumpAfter),
+               let first = host.chatPins.first(where: { host.state(of: $0)?.isUpdated == true })
+                ?? host.chatPins.first(where: { host.state(of: $0)?.allowsSourceReturn == true }) {
+                conversation.inspector.jumpToSource(first, state: host.state(of: first))
+                jumped = true
+            }
+        }
     }
 
     /// `-HERMES_SEND_FIRST <text>` sends that first, in the chat `-HERMES_SEND` then goes to, and

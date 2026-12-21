@@ -57,6 +57,9 @@ final class WidgetStore {
     @ObservationIgnored private var lifecycle: [any NSObjectProtocol] = []
     /// Widgets hidden on this device (the widget menu's Hide).
     private(set) var hidden: Set<String> = []
+    /// Widgets pinned to their chats on this gateway (`docs/widgets.md` §4.1): references only,
+    /// kept apart from the Inspector's workspace pins. A card is always read from `results`.
+    private(set) var pins: [PinnedWidgetRef] = []
 
     /// Each card's last height, by id, revision and column width: a reopened chat holds the
     /// space until the card draws, so the transcript doesn't jump while scrolling back.
@@ -69,6 +72,12 @@ final class WidgetStore {
     private(set) var missing: Set<String> = []
     /// Why each missing widget couldn't load, for its card (`docs/errors.md` §13.3 `widget.missing`).
     private(set) var missingProblem: [String: Problem] = [:]
+    /// Missing widgets the gateway refused to read back: the key or the profile no longer reaches
+    /// that chat, so a pin of one says Access removed (`docs/widgets.md` §4.1).
+    private(set) var refused: Set<String> = []
+    /// Missing widgets the chat's rows were read without: the reply is gone, so a pin of one says
+    /// Source missing. A read that failed for any other reason leaves a pin unverified.
+    private(set) var notInChat: Set<String> = []
     /// Chats told to the plugin as the app's this run (`docs/widgets.md` §11).
     @ObservationIgnored private var marked: Set<String> = []
     /// Widgets whose payload came from a reply's text (an inline block), not from the plugin.
@@ -77,6 +86,7 @@ final class WidgetStore {
     init(gatewayID: UUID) {
         self.gatewayID = gatewayID
         mine = WidgetCache.loadMine(gateway: gatewayID)
+        pins = WidgetCache.loadPins(gateway: gatewayID)
         // Unsealing the saved view state reads the Keychain: off the main thread, after launch.
         WidgetCache.loadViewsInBackground(gateway: gatewayID) { [weak self] saved in
             Task { @MainActor in self?.restoreViews(saved) }
@@ -143,6 +153,8 @@ final class WidgetStore {
         let result = WidgetReader.read(json)
         let previous = results[id]?.payload
         missing.remove(id)
+        refused.remove(id)
+        notInChat.remove(id)
         results[id] = result
         // Widgets inside a stack are widgets of their own: an update to a child replaces just it.
         if case .stack(let stack)? = result.payload?.content {
@@ -158,6 +170,7 @@ final class WidgetStore {
             }
         }
         if let previous, previous.rev < rev { revisionArrived(id, from: previous, to: result.payload) }
+        if let payload = result.payload { reconcilePins(with: payload) }
         if persist { WidgetCache.save(json, result: result, gateway: gatewayID) }
         return result
     }
@@ -182,6 +195,8 @@ final class WidgetStore {
             let failure = await conversation?.fetchWidgetRows(limit: 200)
             if results[id] == nil, missing.insert(id).inserted {
                 missingProblem[id] = .widgetMissing(failure, in: conversation?.problemContext(.gateway) ?? Problem.Context(name: workspace?.bot.name))
+                if Self.isRefusal(failure) { refused.insert(id) }
+                if failure == nil, conversation?.sessionID != nil { notInChat.insert(id) }
                 // The id alone: a directive's alt is the agent's words and stays out of logs.
                 WidgetStore.logger.notice("widgets: no stored widget for directive \(id, privacy: .public)")
             }
@@ -192,7 +207,36 @@ final class WidgetStore {
     func retryMissing(_ id: String, conversation: ConversationModel?) {
         missing.remove(id)
         missingProblem[id] = nil
+        refused.remove(id)
+        notInChat.remove(id)
         loadMissing(id, conversation: conversation)
+    }
+
+    /// Retry on a pin: the chat's rows read again even when this device holds the widget, so a
+    /// newer revision, a refusal or a lost reply shows (`docs/widgets.md` §4.1).
+    func recheckPin(_ id: String, conversation: ConversationModel?) {
+        guard results[id] != nil else {
+            retryMissing(id, conversation: conversation)
+            return
+        }
+        guard let conversation, loading.insert(id).inserted else { return }
+        Task {
+            defer { loading.remove(id) }
+            let failure = await conversation.fetchWidgetRows(limit: 200)
+            if Self.isRefusal(failure) {
+                refused.insert(id)
+            } else if failure == nil {
+                refused.remove(id)
+            }
+        }
+    }
+
+    private static func isRefusal(_ error: (any Error)?) -> Bool {
+        switch error as? HermesError {
+        case .unauthorized?, .accessRefused?: true
+        case .server(let status, _, _)?: status == 403
+        default: false
+        }
     }
 
     private func revisionArrived(_ id: String, from previous: WidgetPayload, to payload: WidgetPayload?) {
@@ -204,6 +248,70 @@ final class WidgetStore {
             self.ticks[id] = rebased.unsent.isEmpty ? nil : rebased
         }
         if payload?.envelope.resolution != nil { ratings[id] = nil }
+    }
+
+    // MARK: - Chat pins (`docs/widgets.md` §4.1)
+
+    /// The pins of one chat, in the order they were pinned.
+    func pins(profileID: String?, chatID: String) -> [PinnedWidgetRef] {
+        pins.scoped(gatewayID: gatewayID, profileID: profileID, chatID: chatID)
+    }
+
+    /// The pin of a widget in a chat, if it has one.
+    func pin(for widgetID: String, profileID: String?, chatID: String) -> PinnedWidgetRef? {
+        pins(profileID: profileID, chatID: chatID).first { $0.widgetID == widgetID }
+    }
+
+    /// Pins (or re-pins) a widget to its chat. A widget can be pinned once per chat: pinning it
+    /// from another turn moves the pin there.
+    func pin(_ ref: PinnedWidgetRef) {
+        guard ref.gatewayID == gatewayID else { return }
+        pins = pins.filter { !($0.matchesScope(gatewayID: gatewayID, profileID: ref.profileID, chatID: ref.chatID) && $0.widgetID == ref.widgetID) }
+            .pinning(ref)
+        WidgetCache.savePins(pins, gateway: gatewayID)
+    }
+
+    func unpin(_ key: PinnedWidgetRef.Key) {
+        let kept = pins.unpinning(key)
+        guard kept.count != pins.count else { return }
+        pins = kept
+        WidgetCache.savePins(pins, gateway: gatewayID)
+    }
+
+    /// A chat that's gone takes its pins with it.
+    func purgePins(profileID: String?, chatID: String) {
+        let kept = pins.purging(gatewayID: gatewayID, profileID: profileID, chatID: chatID)
+        guard kept.count != pins.count else { return }
+        pins = kept
+        WidgetCache.savePins(pins, gateway: gatewayID)
+    }
+
+    /// What a pin shows now: `nil` while its widget is still being read on this device. Read from
+    /// the store and the connection, never by running a tool again; an expired, private or
+    /// offline widget never shows its last payload as live.
+    func pinState(_ ref: PinnedWidgetRef, isOnline: Bool, sourceExists: Bool?, now: Date = .now) -> PinnedWidgetState? {
+        let id = ref.widgetID
+        let payload = payload(id)
+        if payload == nil, isOnline, !missing.contains(id) { return nil }
+        // A read that failed in transit says nothing about the reply: the pin stays unverified,
+        // as offline, until Retry reads the chat again.
+        let unverified = payload == nil && !notInChat.contains(id) && !refused.contains(id)
+        let check = PinnedWidgetCheck.from(
+            payload: payload, hasAccess: !refused.contains(id), isOnline: isOnline && !unverified,
+            sourceExists: isOnline && notInChat.contains(id) ? false : sourceExists, now: now
+        )
+        return ref.evaluateState(check)
+    }
+
+    /// A newer revision of a pinned widget: the pin learns it (and its privacy and expiry), so
+    /// the Pins tab says Updated. The revision it was pinned at stays.
+    private func reconcilePins(with payload: WidgetPayload) {
+        guard pins.contains(where: { $0.widgetID == payload.id }) else { return }
+        let now = Date.now
+        let reconciled = pins.map { $0.widgetID == payload.id ? $0.reconciling(with: payload, checkedAt: now) : $0 }
+        guard reconciled != pins else { return }
+        pins = reconciled
+        WidgetCache.savePins(pins, gateway: gatewayID)
     }
 
     // MARK: - Support

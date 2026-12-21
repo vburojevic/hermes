@@ -62,6 +62,13 @@ struct TranscriptView: View {
     /// A search result landed here: its row flashes once (`surface` → `canvas`).
     @State private var flashKey: String?
     @State private var flashOn = false
+    /// Jump to Source just landed: the outline's halo settles over 0.6 s (`docs/inspector.md` §2.11).
+    @State private var sourceSettling = false
+    /// VoiceOver moves to the reply Jump to Source landed on.
+    @AccessibilityFocusState private var sourceFocused: Bool
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
 
     /// The first row shown. The chat opens on the latest `pageSize` rows; new rows only add below,
     /// and scrolling near the top shows a page more. (Counting from the end instead, each new row
@@ -135,6 +142,8 @@ struct TranscriptView: View {
     /// leaves this one alone.
     @Environment(WindowRouter.self) private var router: WindowRouter?
     private var isReadingWindow: Bool { windowState == .key }
+    /// A sidebar or Inspector over the chat keeps Esc for itself.
+    @Environment(\.panelOverChat) private var panelOverChat
     #else
     private var isReadingWindow: Bool { true }
     #endif
@@ -337,7 +346,13 @@ struct TranscriptView: View {
                 }
             }
             .scrollTargetLayout()
-            .background { ScrollHoldFinder(hold: hold) }
+            .background {
+                ScrollHoldFinder(hold: hold)
+                // Esc for the source outline rides here: one more modifier on the body type-checks too slowly.
+                #if os(macOS)
+                SourceReturnEscape(conversation: conversation, panelOverChat: panelOverChat)
+                #endif
+            }
             .environment(\.motionPauseGate, glidePause)
             // No animation on the whole stack: each card above brings its own, so a reload or a
             // reply streaming in the same moment doesn't move every row with it.
@@ -355,6 +370,8 @@ struct TranscriptView: View {
         .environment(\.checkpoints, conversation.usesGateway ? conversation.checkpoints : nil)
         // Opened from search: land on the message that matched (`docs/search.md`).
         .task(id: conversation.searchFocus?.id) { await landOnSearchMatch() }
+        // Jump to Source from Pins: the reply the pin came from (`docs/inspector.md` §2.11).
+        .task(id: conversation.shownInspector?.sourceReturn?.generation) { await landOnSourceReturn() }
         // ⌘F: the shown match.
         .onChange(of: findTarget) { _, id in
             guard let id, let item = conversation.rows.first(where: { $0.id == id }) else { return }
@@ -550,6 +567,15 @@ struct TranscriptView: View {
                     .transition(reduceMotion ? .opacity : .offset(y: 12).combined(with: .scale(scale: 0.9)).combined(with: .opacity))
             }
         }
+        #if os(iOS)
+        // `pinStrip`: the chat's pins over the composer on iPhone, where Pins is a sheet. Outside
+        // the jump pill's overlay, so the pill rides above the strip.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if sizeClass == .compact, let host = conversation.widgetHost {
+                PinStrip(host: host) { conversation.inspector.openPins() }
+            }
+        }
+        #endif
         #if os(macOS)
         .overlay { SelectionReplyOverlay(words: conversation.selectedWords) }
         .onChange(of: conversation.isWorking, initial: true) { _, working in conversation.selectedWords.streaming = working }
@@ -699,6 +725,8 @@ struct TranscriptView: View {
         switch phase {
         case .tracking, .interacting, .decelerating:
             if !isScrolledByHand { isScrolledByHand = true }
+            // Scrolling by hand ends a Jump to Source: the outline goes and nothing pulls back.
+            if conversation.shownInspector?.sourceReturn != nil { conversation.shownInspector?.clearSourceReturn() }
             edge.pinned = false // where the person scrolls it, it stays
             #if DEBUG
             if SendFrameTiming.enabled { recordSendUserTakeover() }
@@ -843,6 +871,63 @@ struct TranscriptView: View {
         // Rows that came in on the way and are well off screen go again.
         dropBelow()
         dropAbove()
+    }
+
+    /// The outline's state for a row: set only on the reply Jump to Source landed on.
+    private func sourceReturn(on item: TranscriptItem) -> InspectorModel.SourceReturn? {
+        guard case .assistant = item, let returned = conversation.shownInspector?.sourceReturn,
+              returned.target.turnID == item.id else { return nil }
+        return returned
+    }
+
+    /// Jump to Source: the reply comes into the window and to the middle, its outline's halo
+    /// settles, and VoiceOver moves to it. Under Reduce Motion it's there at once, outline still.
+    private func landOnSourceReturn() async {
+        guard let returned = conversation.shownInspector?.sourceReturn else { return }
+        let all = conversation.rows
+        guard let index = all.firstIndex(where: { $0.id == returned.target.turnID }) else { return }
+        let key = conversation.displayID(for: all[index])
+        bringIntoWindow(index, of: all)
+        isFollowing = false
+        holdsTurn = false
+        sourceSettling = !reduceMotion
+        edge.sourceFrame = nil
+        // The row takes its outline (and a sheet goes) before the view moves to it.
+        try? await Task.sleep(for: .milliseconds(150))
+        guard !Task.isCancelled else { return }
+        func move(_ scroll: () -> Void) {
+            if reduceMotion {
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant, scroll)
+            } else {
+                withAnimation(.smooth(duration: 0.45), scroll)
+            }
+        }
+        // A reply taller than the chat lands with its top under the bar, so the outline's header
+        // and badge show; centred, they'd be above the window.
+        if let top = tallSourceTop() {
+            move { position.scrollTo(y: top) }
+        } else {
+            move { position.scrollTo(id: key, anchor: .center) }
+        }
+        if !reduceMotion { withAnimation(.easeOut(duration: 0.6)) { sourceSettling = false } }
+        try? await Task.sleep(for: .milliseconds(reduceMotion ? 50 : 500))
+        guard !Task.isCancelled else { return }
+        // A reply measured only once the scroll laid it out: its top, if it turned out too tall.
+        if let top = tallSourceTop() { move { position.scrollTo(y: top) } }
+        sourceFocused = true
+    }
+
+    /// Where to put a reply Jump to Source landed on that doesn't fit the chat, or nil when it
+    /// fits (or hasn't been laid out yet).
+    private func tallSourceTop() -> CGFloat? {
+        guard let frame = edge.sourceFrame, edge.container > 0,
+              frame.height > edge.container - Self.landingGap * 2 else { return nil }
+        let top = max(0, frame.minY - Self.landingGap)
+        // Already there (the second check after a first scroll that landed it).
+        if abs(edge.top - top) < 2 { return nil }
+        return top
     }
 
     /// Fixes the window's top once there are rows, so later rows only add below it.
@@ -1282,9 +1367,19 @@ struct TranscriptView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     DeliveryReplyCaption(answering: answers, botName: { conversation.botTitle($0) })
                     row(for: item, extraTeams: extraTeams, spokenReplies: spokenReplies, latestReply: latestReply)
+                        .modifier(SourceReturnFrame(returned: sourceReturn(on: item), settling: sourceSettling, focus: $sourceFocused))
                 }
             } else {
                 row(for: item, extraTeams: extraTeams, spokenReplies: spokenReplies, latestReply: latestReply)
+                    .modifier(SourceReturnFrame(returned: sourceReturn(on: item), settling: sourceSettling, focus: $sourceFocused))
+            }
+        }
+        .background {
+            if sourceReturn(on: item) != nil {
+                Color.clear
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.contentSpace)) } action: { frame in
+                        edge.sourceFrame = frame
+                    }
             }
         }
     }
@@ -1437,6 +1532,8 @@ struct TranscriptView: View {
         var glide = 0
         /// Where the New Messages line is, in the content's coordinates.
         var dividerTop: CGFloat?
+        /// Where the reply Jump to Source landed on is, in the content's coordinates.
+        var sourceFrame: CGRect?
         /// Where the rows in `measuredKeys` are, in the content's coordinates.
         var frames: [String: CGRect] = [:]
         /// Where the row in `dropCheckKey` starts, in the content's coordinates.
@@ -2967,6 +3064,185 @@ struct VoiceOverLandingTarget: ViewModifier {
     }
 }
 
+/// `pinSourceJumpHighlight`: the reply Jump to Source landed on, on a raised card with a 1.5 pt
+/// ink outline, where it came from above it (`docs/inspector.md` §2.11). Applied to every reply,
+/// so a row keeps its identity as the outline comes and goes.
+private struct SourceReturnFrame: ViewModifier {
+    let returned: InspectorModel.SourceReturn?
+    /// The halo around the outline, fading out over 0.6 s after the jump.
+    let settling: Bool
+    let focus: AccessibilityFocusState<Bool>.Binding
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+        let on = returned != nil
+        VStack(alignment: .leading, spacing: on ? 8 : 0) {
+            if let returned {
+                Text(returned.label)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondaryText)
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: on ? 10 : 0) {
+                if let returned {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            SourceReturnHeader(returned: returned)
+                            Spacer(minLength: 8)
+                            if let badge = returned.badge { PinBadge(text: badge, isUpdated: true) }
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            SourceReturnHeader(returned: returned)
+                            if let badge = returned.badge { PinBadge(text: badge, isUpdated: true) }
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel([returned.label, returned.badge].compactMap { $0 }.joined(separator: ", "))
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityFocused(focus)
+                }
+                content
+            }
+            .padding(on ? 12 : 0)
+            .background {
+                if on { shape.fill(Theme.surfaceRaised) }
+            }
+            .overlay {
+                if on {
+                    ZStack {
+                        shape.stroke(Theme.ink.opacity(0.2), lineWidth: 8).opacity(settling ? 1 : 0)
+                        shape.strokeBorder(Theme.ink, lineWidth: 1.5)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+}
+
+private struct SourceReturnHeader: View {
+    let returned: InspectorModel.SourceReturn
+
+    var body: some View {
+        Label("Source turn · \(returned.turnLabel)", systemImage: "pin.fill")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Theme.primaryText)
+    }
+}
+
+#if os(iOS)
+/// `pinStrip`: two or more pins in this chat, on one glass bar over the composer. The chips are
+/// opaque (no glass on glass); any of them, or Open Pins, opens the Pins sheet.
+private struct PinStrip: View {
+    let host: WidgetHost
+    let openPins: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let pins = host.chatPins
+        if pins.count >= 2, typeSize.isAccessibilitySize {
+            // At accessibility sizes the chips would truncate to initials and the strip would
+            // cover half the chat, so it folds into one full-width button; the sheet lists them.
+            Button(action: openPins) {
+                Label("Open Pins · \(pins.count)", systemImage: "pin.fill")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+        } else if pins.count >= 2 {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Label("Pinned in this chat · \(pins.count)", systemImage: "pin.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.primaryText)
+                    Spacer(minLength: 8)
+                    Button("Open Pins", action: openPins)
+                        .buttonStyle(WidgetActionButtonStyle(role: .secondary, fillsWidth: false))
+                }
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(pins) { ref in
+                            PinStripChip(host: host, ref: ref, action: openPins)
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+            .padding(12)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+        }
+    }
+}
+
+private struct PinStripChip: View {
+    let host: WidgetHost
+    let ref: PinnedWidgetRef
+    let action: () -> Void
+
+    var body: some View {
+        let current = host.current(ref)
+        let state = host.state(of: current.ref)
+        let payload = state?.showsLiveContent == true ? host.store.payload(ref.widgetID) : nil
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(state.map { current.ref.displayTitle(for: $0) } ?? ref.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.primaryText)
+                    Text("· \(current.label)")
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                    if let state {
+                        Text(state.compactStatusText)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(tint(state))
+                    }
+                }
+                .lineLimit(1)
+                Text(detail(payload: payload))
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: 220, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens Pins")
+        .task(id: ref.widgetID) { if state == nil { host.load(ref) } }
+    }
+
+    private func tint(_ state: PinnedWidgetState) -> Color {
+        switch state.tone {
+        case .live: Theme.success
+        case .updated: Theme.info
+        case .caution: Theme.caution
+        case .neutral: Theme.secondaryText
+        }
+    }
+
+    /// "8,796 avg · rev 2": the value as it reads now; nothing of a private or gone widget.
+    private func detail(payload: WidgetPayload?) -> String {
+        let revision = String(localized: "rev \(ref.latestRevision ?? ref.savedRevision)")
+        guard let payload, !payload.isPrivate else { return revision }
+        let value = payload.envelope.summary ?? payload.envelope.fallbackText
+        return "\(value) · \(revision)"
+    }
+}
+#endif
+
 /// A transcript row, as proposed, with its edges its own frame's. The transcript's stack lines its
 /// rows up by their leading edge and asks each where that is; a row answers by asking its own
 /// stacks all the way down, measuring their text, on every layout pass. Rows that grew in had
@@ -3309,6 +3585,25 @@ private struct SendLiveProbe: View {
             .onChange(of: hasProse, initial: true) { _, arrived in
                 if arrived { edge.recordFirstProse(for: turnID) }
             }
+    }
+}
+#endif
+
+#if os(macOS)
+/// Esc clears the source outline from anywhere in the window (`docs/widgets.md` §4.1). An
+/// approval's Deny, or a panel over the chat, keeps Esc while it shows.
+private struct SourceReturnEscape: View {
+    let conversation: ConversationModel
+    let panelOverChat: Bool
+
+    var body: some View {
+        if conversation.shownInspector?.sourceReturn != nil, conversation.pendingApproval == nil, !panelOverChat {
+            Button("Clear Highlight") { conversation.shownInspector?.clearSourceReturn() }
+                .keyboardShortcut(.cancelAction)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
     }
 }
 #endif

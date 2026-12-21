@@ -712,6 +712,381 @@ struct SourcesTabView: View {
     }
 }
 
+// MARK: - Pins
+
+/// The Pins tab (`docs/inspector.md` §2.11): the widgets pinned to this chat, each checked against
+/// the gateway as it shows now. A live pin shows its value with Jump to Source and Unpin; one that
+/// can't be checked says why and offers its one fix, never its last value as if it were fresh.
+struct PinsTabView: View {
+    let inspector: InspectorModel
+    let conversation: ConversationModel
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let pins = inspector.chatPins
+        // The Mac's key hints sit below the list, never over it, so no card scrolls under them.
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Chat-scoped live references · Never copied to workspace pins")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if pins.isEmpty {
+                        Text("Pin a chart, agenda or result in this chat to keep it here.")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.secondaryText)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 40)
+                    } else {
+                        ForEach(pins) { ref in
+                            PinRow(inspector: inspector, conversation: conversation, ref: ref)
+                        }
+                    }
+                }
+                .padding(12)
+                // Reduce Motion: the list changes in one step (`docs/inspector.md` §2.11).
+                .animation(reduceMotion ? nil : Theme.snappy, value: pins.map(\.key))
+            }
+            #if os(macOS)
+                Text("↩ Jump to Source · ⌥⌘I Inspector · ⌘⌫ Unpin · Esc Clear highlight")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Theme.controlFill, in: RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous))
+                    .padding(12)
+                    .accessibilityHidden(true)
+            #endif
+        }
+    }
+}
+
+/// One pin: its card while it checks out, else the row that says why it doesn't.
+private struct PinRow: View {
+    let inspector: InspectorModel
+    let conversation: ConversationModel
+    let ref: PinnedWidgetRef
+
+    var body: some View {
+        let host = conversation.widgetHost
+        let current: (ref: PinnedWidgetRef, label: String) = host?.current(ref) ?? (ref, ref.sourceLabel)
+        Group {
+            if let host, let state = host.state(of: current.ref) {
+                if state.showsLiveContent, let payload = host.store.payload(ref.widgetID) {
+                    PinCard(ref: current.ref, label: current.label, state: state, payload: payload,
+                            jump: { inspector.jumpToSource(ref, state: state) },
+                            unpin: { host.unpin(ref) },
+                            clearHighlight: inspector.sourceReturn == nil ? nil : { inspector.clearSourceReturn() })
+                } else {
+                    PinUnavailableRow(ref: current.ref, state: state) {
+                        switch state.recoveryAction {
+                        case .retry?: host.recheck(ref)
+                        case .openSource?: inspector.jumpToSource(ref, state: state)
+                        case .unpin?: host.unpin(ref)
+                        case nil: break
+                        }
+                    }
+                }
+            } else {
+                SkeletonRows(count: 1, twoLines: true)
+                    .padding(14)
+                    .modifier(PinSurface(radius: Theme.Radius.card))
+                    .task(id: ref.widgetID) { host?.load(ref) }
+            }
+        }
+        .transition(.opacity)
+    }
+}
+
+/// `pinInspectorCard`: the title and its revision badge, the value as it reads now, where it
+/// came from, Jump to Source and Unpin. At the largest sizes the buttons stack full width.
+private struct PinCard: View {
+    let ref: PinnedWidgetRef
+    let label: String
+    let state: PinnedWidgetState
+    let payload: WidgetPayload
+    let jump: () -> Void
+    let unpin: () -> Void
+    /// Esc on the Mac while the transcript outlines a reply.
+    let clearHighlight: (() -> Void)?
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    title
+                    Spacer(minLength: 8)
+                    PinBadge(state: state)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    title
+                    PinBadge(state: state)
+                }
+            }
+            value
+            Text(sourceLine)
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            buttons
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(PinSurface(radius: Theme.Radius.card))
+        .overlay {
+            if focused {
+                RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                    .strokeBorder(Theme.ink, lineWidth: 1.5)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        #if os(macOS)
+        // The card takes focus, so the keys in the hint line act on it (`docs/inspector.md` §2.11).
+        .focusable()
+        .focused($focused)
+        .focusEffectDisabled()
+        .onKeyPress(.return) {
+            jump()
+            return .handled
+        }
+        .onKeyPress(.delete, phases: .down) { press in
+            guard press.modifiers.contains(.command) else { return .ignored }
+            unpin()
+            return .handled
+        }
+        .onKeyPress(.escape) {
+            // Without a highlight Esc goes on to the Inspector as before.
+            guard let clearHighlight else { return .ignored }
+            clearHighlight()
+            return .handled
+        }
+        #endif
+    }
+
+    private var title: some View {
+        Text(ref.displayTitle(for: state))
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Theme.primaryText)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    /// The value as the widget reads now: its summary, beside the subtitle.
+    private var value: some View {
+        let main = payload.envelope.summary ?? payload.envelope.fallbackText
+        let trailing = payload.envelope.subtitle.flatMap { $0.isEmpty ? nil : $0 }
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(main).font(.headline).lineLimit(2)
+                Spacer(minLength: 8)
+                if let trailing { Text(trailing).font(.caption).foregroundStyle(Theme.secondaryText).lineLimit(1) }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(main).font(.headline).lineLimit(3)
+                if let trailing { Text(trailing).font(.caption).foregroundStyle(Theme.secondaryText).lineLimit(2) }
+            }
+        }
+        .foregroundStyle(Theme.primaryText)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(PinSurface(radius: Theme.Radius.row, fill: Theme.canvas))
+    }
+
+    /// "Source: Turn 4 · Saved 09:14 (rev 1) · Last checked 14:20 (rev 2)".
+    private var sourceLine: String {
+        let saved = ref.savedAt.formatted(date: .omitted, time: .shortened)
+        var parts = [String(localized: "Source: \(label)"), String(localized: "Saved \(saved) (rev \(ref.savedRevision))")]
+        if ref.hasRevisionUpdate, let latest = ref.latestRevision {
+            let checked = (ref.lastCheckedAt ?? .now).formatted(date: .omitted, time: .shortened)
+            parts.append(String(localized: "Last checked \(checked) (rev \(latest))"))
+        } else {
+            parts.append(String(localized: "Unchanged"))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(spacing: 8) {
+                jumpButton
+                unpinButton(fillsWidth: true)
+            }
+        } else {
+            HStack(spacing: 8) {
+                jumpButton
+                unpinButton(fillsWidth: false)
+            }
+        }
+    }
+
+    private var jumpButton: some View {
+        Button(action: jump) {
+            Label("Jump to Source", systemImage: "arrow.turn.up.right")
+        }
+        .buttonStyle(WidgetActionButtonStyle(role: .primary))
+        .disabled(!state.allowsSourceReturn)
+    }
+
+    private func unpinButton(fillsWidth: Bool) -> some View {
+        Button(action: unpin) {
+            Label("Unpin", systemImage: "pin.slash")
+        }
+        .buttonStyle(WidgetActionButtonStyle(role: .secondary, fillsWidth: fillsWidth))
+    }
+}
+
+/// `pinUnavailableStates`: a pin that can't show its value, why, and its one fix.
+private struct PinUnavailableRow: View {
+    let ref: PinnedWidgetRef
+    let state: PinnedWidgetState
+    let recover: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let caution = state.tone == .caution
+        // At the largest sizes the fix goes below the words, full width, so neither is squeezed.
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    words
+                    recoverButton(fillsWidth: true)
+                }
+                .padding(.vertical, 6)
+            } else {
+                HStack(alignment: .center, spacing: 10) {
+                    words
+                    recoverButton(fillsWidth: false)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background {
+            if caution {
+                RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
+                    .fill(Theme.cautionTint)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
+                            .strokeBorder(Theme.caution.opacity(0.5), lineWidth: 1)
+                    }
+            } else {
+                Color.clear.modifier(PinSurface(radius: Theme.Radius.row))
+            }
+        }
+        // The words read as one; the fix stays its own button.
+        .accessibilityElement(children: .contain)
+    }
+
+    private var words: some View {
+        let caution = state.tone == .caution
+        return HStack(alignment: .center, spacing: 10) {
+            Image(systemName: state.unavailableSymbol ?? "pin")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(caution ? Theme.caution : Theme.secondaryText)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func recoverButton(fillsWidth: Bool) -> some View {
+        if let label = state.recoveryActionLabel {
+            if fillsWidth {
+                Button(action: recover) {
+                    Text(label).multilineTextAlignment(.center).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(WidgetActionButtonStyle(role: .secondary, fillsWidth: true))
+            } else {
+                Button(label, action: recover)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                    .buttonStyle(.plain)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+        }
+    }
+
+    /// "Steps this week · Offline", "Pin expired · 16:00", "Private result hidden".
+    private var title: String {
+        switch state {
+        case .offline:
+            return "\(ref.displayTitle(for: state)) · \(state.unavailableTitle ?? "")"
+        case .expired(let at?):
+            return "\(ref.displayTitle(for: state)) · \(at.formatted(date: .omitted, time: .shortened))"
+        default:
+            return ref.displayTitle(for: state)
+        }
+    }
+
+    /// "Can't verify latest revision · Last checked 14:10".
+    private var detail: String {
+        let detail = state.unavailableDetail ?? ""
+        if case .offline(let checked?) = state {
+            return "\(detail) · " + String(localized: "Last checked \(checked.formatted(date: .omitted, time: .shortened))")
+        }
+        return detail
+    }
+}
+
+/// `pinUpdatedBadge`: Live on the success tint, Updated on the info tint.
+struct PinBadge: View {
+    let text: String
+    let isUpdated: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(state: PinnedWidgetState) {
+        self.init(text: state.badgeText, isUpdated: state.isUpdated)
+    }
+
+    init(text: String, isUpdated: Bool) {
+        self.text = text
+        self.isUpdated = isUpdated
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.system(size: 10, weight: .semibold))
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.caption.weight(.medium))
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+        }
+        .foregroundStyle(isUpdated ? Theme.info : Theme.success)
+        .padding(.horizontal, 8)
+        .padding(.vertical, typeSize.isAccessibilitySize ? 4 : 0)
+        .frame(minHeight: 22)
+        .background(isUpdated ? Theme.infoTint : Theme.successTint,
+                    in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        // At the accessibility sizes the badge wraps instead of widening the card past the screen.
+        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+    }
+}
+
 extension EnvironmentValues {
     /// Helper views inside the Inspector's Team tab: no header of their own (the tab names it).
     @Entry var inInspectorTab = false
@@ -730,4 +1105,18 @@ struct ChatInspector: Equatable {
     var shown: InspectorModel? { conversation.shownInspector }
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.conversation === rhs.conversation }
+}
+
+/// A pin's card or row: opaque, so the chat behind a glass Inspector never shows through, with a
+/// hairline edge (`polish-pins`).
+private struct PinSurface: ViewModifier {
+    let radius: CGFloat
+    var fill: Color = Theme.surface
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .background(fill, in: shape)
+            .overlay { shape.strokeBorder(Theme.hairline, lineWidth: 0.5) }
+    }
 }
