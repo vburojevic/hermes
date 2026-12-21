@@ -74,9 +74,10 @@ Live voice calls (hermes_cli/web_routers/audio.py, tools/voice_live*.py in v1.0.
     "hang up" closes 1000, "drop the call" cuts the socket, "time limit" sends session_expired
     then closes, and "go away" sends Gemini's goAway with a resumption handle.
   - prompt.submit, session.redirect and session.steer check voice_aside ({spoken: bool, mode:
-    live | chained}, error 4002 with Hermes's words) and keep it; config.set keeps voice.* keys
-    (voice_chat_mode, greeting, <engine>.auth, .voice, gemini_live.model, .turn_detection,
-    .google_search) per profile, and GET /api/config shows them over the engines' defaults.
+    live | chained}, error 4002 with Hermes's words) and keep it; config.set accepts only
+    voice.voice_chat_mode among voice.* keys and refuses every other voice.* key with 4001
+    invalid_params (matching Hermes's gateway/session_tui_config.py), while PUT /api/config
+    keeps all voice.* settings per profile, and GET /api/config shows them over defaults.
   - Switches: POST /api/mock/voice-live {legacy, mode, engines: {<engine>: {available, auth,
     reason}}, greeting, protocol, auth_fallback: {reason, from, to}, release_id: true | str,
     release_outcome, session_error: {<engine>: missing | rejected | failed}, status_fail,
@@ -1869,20 +1870,18 @@ def install_live_methods():
 
     def config_set(params):
         key = str((params or {}).get("key") or "")
-        path = key.split(".")[1:] if key.startswith("voice.") else []
-        if path and all(path):
-            value = params.get("value")
-            if path[-1] in ("greeting", "google_search"):
-                value = truthy(value)
-            elif path == ["voice_chat_mode"]:
-                value = str(value or "").strip().lower()
+        if key.startswith("voice."):
+            if key != "voice.voice_chat_mode":
+                # Hermes Agent's session authority (`gateway/session_tui_config.py`) only allows
+                # `voice.voice_chat_mode` via `config.set`; all other `voice.*` keys return 4001.
+                raise B["RPCError"](4001, "invalid_params", {"reason": "invalid_params"})
+            raw_mode = str(params.get("value") or "").strip().lower().replace("_", "-")
+            if raw_mode not in MODES:
+                raise B["RPCError"](4001, "invalid_params", {"reason": "invalid_params"})
             with LOCK:
                 section = PROFILE_CONFIG.setdefault(params.get("profile") or "default", {}).setdefault("voice", {})
-                for part in path[:-1]:
-                    if not isinstance(section.get(part), dict):
-                        section[part] = {}
-                    section = section[part]
-                section[path[-1]] = value
+                section["voice_chat_mode"] = raw_mode
+            return {"key": key, "value": raw_mode, "scope": "global"}
         return previous_set(params) if previous_set else {"key": key, "value": params.get("value"), "scope": "global"}
 
     methods["config.set"] = config_set

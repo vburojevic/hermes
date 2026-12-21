@@ -8,7 +8,7 @@ import UIKit
 #endif
 
 /// Per-profile live voice settings read from `GET /api/config?profile=` (`voice.*` section) and
-/// updated through `config.set`.
+/// updated through `PUT /api/config?profile=`.
 struct LiveVoiceConfig: Equatable {
     var voiceChatMode: String = "auto"
     var greeting: Bool = true
@@ -360,23 +360,26 @@ final class VoiceSetup {
         (profile == gatewayProfile ? nil : profile) ?? ""
     }
 
-    /// Writes a `voice.*` config key per profile via `config.set`, then re-reads status.
+    /// Writes a `voice.*` config key per profile via `PUT /api/config` (Hermes's `config.set` only
+    /// accepts `voice.voice_chat_mode` and refuses all other `voice.*` keys with 4001), then re-reads status.
     func setVoiceConfig(key: String, value: JSONValue, profile: String?) async {
         guard let roster = workspace?.roster, roster.isConnected else {
             fixError = changeProblem(nil)
             return
         }
+        guard let partial = VoiceConfigPatch.partial(key: key, value: value) else {
+            fixError = changeProblem(BackendClient.Failure.http(400, String(localized: "Unsupported voice setting: \(key)")))
+            return
+        }
         let asked = profile ?? gatewayProfile
-        var params: [String: JSONValue] = ["key": .string(key), "value": value]
-        if let asked, !asked.isEmpty { params["profile"] = .string(asked) }
         do {
-            _ = try await roster.request("config.set", params, timeout: .seconds(20))
+            try await roster.backendClient.updateConfig(partial, profile: asked)
             if let workspaceID = workspace?.id {
                 LiveVoiceGrantStore.shared.noteCredentialOrConfigChanged(workspaceID: workspaceID)
             }
             await check(profile: profile)
         } catch {
-            Self.logger.error("voice config.set failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
+            Self.logger.error("voice PUT /api/config failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
             fixError = changeProblem(error)
         }
     }
@@ -813,7 +816,7 @@ final class VoiceSetup {
     }
 
     /// Saves a provider key for `profile` (`profile ?? gatewayProfile`, matching `read` and
-    /// `config.set`). Verifies `pinnedDestination` still matches the live workspace/profile/backend
+    /// `PUT /api/config`). Verifies `pinnedDestination` still matches the live workspace/profile/backend
     /// so `BotWorkspace.update` cannot retarget Save while the sheet is open, and validates env
     /// names and dotted `voice.<section>.api_key` paths strictly against `engine`.
     func saveKey(
@@ -840,9 +843,10 @@ final class VoiceSetup {
         case .refused(let reason):
             throw BackendClient.Failure.http(400, reason)
         case .saveConfigPath:
-            var params: [String: JSONValue] = ["key": .string(name), "value": .string(value)]
-            if let effectiveProfile, !effectiveProfile.isEmpty { params["profile"] = .string(effectiveProfile) }
-            _ = try await roster.request("config.set", params, timeout: .seconds(20))
+            guard let partial = VoiceConfigPatch.partial(key: name, value: .string(value)) else {
+                throw BackendClient.Failure.http(400, String(localized: "Unsupported config key path: \(name)"))
+            }
+            try await roster.backendClient.updateConfig(partial, profile: effectiveProfile)
         case .saveEnv:
             try await roster.backendClient.setEnv(key: name, value: value, profile: effectiveProfile)
         }

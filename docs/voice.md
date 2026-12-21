@@ -234,8 +234,9 @@ remains the brain for delegated work:
 
 - Which engine runs comes from the profile's server-backed `voice.voice_chat_mode` (`auto`,
   `chained`, `gpt-live`, `grok-live`, `gemini-live`, `elevenlabs-live`) and each engine's
-  `voice.<engine>.auth` (`auto`, `subscription`, `api_key`, `nous`), stored via `config.set` like
-  Hermes Desktop. Auto tries ready engines in order: GPT-Live, Grok Voice, Gemini Live (never
+  `voice.<engine>.auth` (`auto`, `subscription`, `api_key`, `nous`), stored via `PUT /api/config`
+  (Hermes's `config.set` only accepts `voice.voice_chat_mode` and refuses all other `voice.*` keys
+  with 4001 `invalid_params`). Auto tries ready engines in order: GPT-Live, Grok Voice, Gemini Live (never
   ElevenLabs). Only "Use Hermes Voice on this device" (`TalkPreferences.useHermesVoiceOnThisDevice`)
   stays local to this device (§6.2).
 - Readiness comes from `GET /api/audio/voice-live/status` (`engines.<engine>`). While the
@@ -756,7 +757,7 @@ Voice & Audio, and counts them):
 
 | Status | Ready | Partly set up (falls back) | How to fix |
 |---|---|---|---|
-| Talk (`voice.talk`) | A live voice engine is ready ("Auto · GPT-Live, 2 of 4 engines"), or mode is Hermes Voice | Hermes Voice answers in the gateway's or device's voice when no live engine is ready, a key was rejected, Gemini models failed, or calls run on Nous credits | Sign In with ChatGPT… / Sign In with xAI…, Add or Replace Key… (`PUT /api/env` or `config.set`), Mode picker, or `hermes config set <KEY> <your key>` |
+| Talk (`voice.talk`) | A live voice engine is ready ("Auto · GPT-Live, 2 of 4 engines"), or mode is Hermes Voice | Hermes Voice answers in the gateway's or device's voice when no live engine is ready, a key was rejected, Gemini models failed, or calls run on Nous credits | Sign In with ChatGPT… / Sign In with xAI…, Add or Replace Key… (`PUT /api/env` or `PUT /api/config`), Mode picker, or `hermes config set <KEY> <your key>` |
 | Listen (`voice.listen`) | The provider and voice (`tts.provider`, `tts.<provider>.<voice key>`) | This device's voice: the provider has no key or sign-in, or it failed last time | Choose a provider and voice; add the provider's key; `hermes config set tts.provider edge` |
 | Voice messages (`voice.messages`) | Transcribed on this device | When the device hears nothing the gateway transcribes (`stt.provider`); its key (or sign-in) may be missing | Add the key, or `hermes config set stt.provider local` |
 | Transcribe on the gateway (`voice.transcription`, only while it's chosen) | The provider, "OpenAI, as you speak" (voice-config `stt.streaming`) | This device hears the call: the provider can't stream (only OpenAI, xAI and ElevenLabs can), its key is missing (a sign-in never streams), `stt.streaming` is off, or a call just failed | Add the key; Turn On (`PUT /api/config {stt: {streaming: true}}`); `hermes config set stt.provider openai`, `… stt.streaming true` |
@@ -780,7 +781,7 @@ refreshes and clears on explicit Check Again or key/sign-in repair). A provider 
 direct verdict or a sign-in that covers it is never asked for a key: an xAI gateway signed in to
 xAI Grok speaks through `speak-stream`/`POST /api/audio/speak` and transcribes voice messages
 through `POST /api/audio/transcribe`. Keys typed in the app go straight to `PUT /api/env` (or
-`config.set` for `voice.<section>.api_key`, pinned by `VoiceKeyDestination` and allowlisted by
+`PUT /api/config` for `voice.<section>.api_key`, pinned by `VoiceKeyDestination` and allowlisted by
 `VoiceKeyValidation`) and are kept nowhere. Can't reach Bot Mode: "Can't check", with how to turn
 it on. Steps name the `hermes` command (`hermes -p <bot> …` for a Bot) and link the Hermes docs
 (`user-guide/features/tts`, `voice-mode`), with Check Again. A key or change Hermes refuses (400: a
@@ -910,7 +911,7 @@ one-time `?ticket=`; a Bot is `?profile=`.
 | The Bot's voice | `WS /api/audio/speak-stream?profile=` (one sentence a socket: `{text, done}`, `{stop}`), `POST /api/audio/speak`, `POST /api/audio/tts-lease` |
 | Live voice | `POST /api/audio/voice-live/session {engine?, sdp?, history, model?, voice?, resume_handle?, no_search?}` (WebRTC to GPT-Live, or vendor WebSocket to Grok Voice, Gemini Live or ElevenLabs), `POST /api/audio/voice-live/release {engine, release_id}` on hang-up; delegations as `prompt.submit` / `session.redirect` / `session.steer` (`surface: "voice-live"`, `voice_context`, `voice_aside?`) |
 | Steer while working, interrupt | `session.steer`, `session.redirect`, `session.interrupt` |
-| Voices and live config | `PUT /api/config?profile=`, `config.set {key, value, profile?}` (`voice.*`), `GET /api/audio/elevenlabs/voices` |
+| Voices and live config | `PUT /api/config?profile=` (`tts.*`, `stt.*`, `voice.*`), `GET /api/audio/elevenlabs/voices` |
 | Hey Hermes | `wake.status`, `wake.start {surface: "gui", client_capture: true, persist?}`, `wake.feed {pcm, sample_rate: 16000}`, `wake.resume`, `wake.stop`; event `wake.detected {phrase, profile, start_new_session}` |
 | Talk's words from the gateway | `WS /api/audio/transcribe-stream?profile=` (one utterance a socket: `{sample_rate}`, int16 PCM, `{eos}` → `partial {text}`, `final {transcript}`, `error {message}`); `POST /api/audio/transcribe` for a turn it lost |
 | Voice messages | `file.attach {session_id, data_url, name: "voice-<uuid>.m4a"}` → `{path, ref_text}`; `POST /api/audio/transcribe {data_url, mime_type}` when the device heard nothing |

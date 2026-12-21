@@ -472,6 +472,24 @@ public enum VoiceKeyValidation {
     }
 }
 
+/// Converts a dotted `voice.*` config path (such as `voice.gpt_live.voice` or
+/// `voice.gpt_live.api_key`) into the nested JSON object that `PUT /api/config` deep-merges.
+///
+/// Hermes Agent's `config.set` only accepts `voice.voice_chat_mode` among `voice.*` keys and
+/// refuses every other `voice.*` path with 4001 `invalid_params` (`gateway/session_tui_config.py`),
+/// so live voice settings and dedicated `voice.<section>.api_key` writes go through `PUT /api/config`.
+public enum VoiceConfigPatch {
+    public static func partial(key: String, value: JSONValue) -> JSONValue? {
+        let segments = key.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard segments.count >= 2, segments.first == "voice", segments.allSatisfy({ !$0.isEmpty }) else {
+            return nil
+        }
+        return segments.reversed().reduce(value) { inner, segment in
+            .object([segment: inner])
+        }
+    }
+}
+
 /// Tracks rejected live-voice API keys per `(profile, engine)`. Preserved across automatic
 /// background refreshes, cleared on an explicit user-initiated recheck (including Setup's main
 /// Check Again / pull-to-refresh) or when that engine's credential is repaired.
