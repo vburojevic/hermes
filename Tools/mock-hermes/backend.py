@@ -4099,6 +4099,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlparse(self.path)
+        if url.path == "/api/mock/pid":
+            # Mock-only, no token and ahead of every scenario: a test harness checks that the port it
+            # drew answers from the backend it started, not another run's that took the port first.
+            return self.send_json(200, {"pid": os.getpid()})
         if CONFIG.get("api_server_only"):
             return self.answer_as_api_server(url)
         query = parse_qs(url.query)

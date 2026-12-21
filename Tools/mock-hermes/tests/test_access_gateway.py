@@ -22,18 +22,14 @@ import time
 import unittest
 import urllib.parse
 
+from test_audio import free_port, printed, start_owned
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ACCESS_GATEWAY = os.path.join(os.path.dirname(HERE), "access_gateway.py")
 CLIENT_ID = "test-client.access"
 CLIENT_SECRET = "test-secret-do-not-log-0123"
 KEY = "test-hermes-key-do-not-log"
 TOKEN = {"CF-Access-Client-Id": CLIENT_ID, "CF-Access-Client-Secret": CLIENT_SECRET}
-
-
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 def read_status_line(sock, limit=1024):
@@ -158,24 +154,24 @@ class GatewayTestCase(unittest.TestCase):
     def setUpClass(cls):
         cls.upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
         threading.Thread(target=cls.upstream.serve_forever, daemon=True).start()
-        cls.port = free_port()
-        cls.sign_in_port = free_port()
         cls.log_dir = tempfile.TemporaryDirectory()
         cls.log_path = os.path.join(cls.log_dir.name, "access.log")
-        cls.process = subprocess.Popen(
-            [sys.executable, "-I", ACCESS_GATEWAY, "--route", f"{cls.port}={cls.upstream.server_address[1]}",
-             "--sign-in-port", str(cls.sign_in_port), "--client-id", CLIENT_ID, "--client-secret", CLIENT_SECRET,
-             "--session-seconds", str(cls.session_seconds), "--log", cls.log_path, *cls.extra_args],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        deadline = time.time() + 10
-        while time.time() < deadline:
-            try:
-                socket.create_connection(("127.0.0.1", cls.port), timeout=1).close()
-                socket.create_connection(("127.0.0.1", cls.sign_in_port), timeout=1).close()
-                break
-            except OSError:
-                time.sleep(0.1)
+        stderr_path = os.path.join(cls.log_dir.name, "stderr")
+
+        def launch():
+            cls.port = free_port()
+            cls.sign_in_port = free_port()
+            with open(stderr_path, "w") as stderr:
+                process = subprocess.Popen(
+                    [sys.executable, "-I", ACCESS_GATEWAY, "--route", f"{cls.port}={cls.upstream.server_address[1]}",
+                     "--sign-in-port", str(cls.sign_in_port), "--client-id", CLIENT_ID, "--client-secret",
+                     CLIENT_SECRET, "--session-seconds", str(cls.session_seconds), "--log", cls.log_path,
+                     *cls.extra_args],
+                    stdout=subprocess.DEVNULL, stderr=stderr,
+                )
+            # Printed once both ports are bound, so they're this process's, not another run's.
+            return process, printed(stderr_path, f"sign-in page on localhost:{cls.sign_in_port}\n")
+        cls.process = start_owned(launch, timeout=10)
 
     @classmethod
     def tearDownClass(cls):

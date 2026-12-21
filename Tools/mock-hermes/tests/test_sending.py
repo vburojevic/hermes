@@ -19,26 +19,12 @@ import unittest
 import urllib.error
 import urllib.request
 
-from test_audio import Socket, free_port
+from test_audio import Socket, backend_owns, free_port, start_owned
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BACKEND = os.path.join(os.path.dirname(HERE), "backend.py")
 TOKEN = "sending-test-token"
 KEY = "dev-key-0123456789abcdef"
-
-
-def wait_for(url, server):
-    deadline = time.time() + 20
-    while time.time() < deadline:
-        try:
-            urllib.request.urlopen(url, timeout=1)
-            return
-        except urllib.error.HTTPError:
-            return
-        except (urllib.error.URLError, ConnectionError, OSError):
-            time.sleep(0.2)
-    server.kill()
-    raise RuntimeError("the mock didn't start")
 
 
 class MockCase(unittest.TestCase):
@@ -48,13 +34,16 @@ class MockCase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.port, cls.gateway = free_port(), free_port()
-        cls.server = subprocess.Popen(
-            [sys.executable, "-I", BACKEND, "--port", str(cls.port), "--gateway-port", str(cls.gateway), "--token", TOKEN,
-             "--quiet-world", "--push-relay", cls.relay, "--gateway-key", KEY, *cls.flags],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        wait_for(f"http://127.0.0.1:{cls.port}/", cls.server)
-        wait_for(f"http://127.0.0.1:{cls.gateway}/health", cls.server)
+        def launch():
+            cls.port, cls.gateway = free_port(), free_port()
+            process = subprocess.Popen(
+                [sys.executable, "-I", BACKEND, "--port", str(cls.port), "--gateway-port", str(cls.gateway),
+                 "--token", TOKEN, "--quiet-world", "--push-relay", cls.relay, "--gateway-key", KEY, *cls.flags],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return process, backend_owns(cls.port, process)
+        # The backend binds the gateway's port before its own, so its own answering with its pid
+        # means both ports are this run's.
+        cls.server = start_owned(launch)
 
     @classmethod
     def tearDownClass(cls):
