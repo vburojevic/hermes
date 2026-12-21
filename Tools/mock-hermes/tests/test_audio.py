@@ -329,6 +329,110 @@ class AudioRoutes(unittest.TestCase):
         self.assertEqual((body["tts"]["mode"], body["tts"]["wire"], body["tts"]["api_key"]), ("direct", "elevenlabs-tts", "mock-key-not-real"))
         self.assertEqual((body["stt"]["mode"], body["stt"]["provider"]), ("direct", "groq"))
 
+    def test_realtime_status_names_the_voice_the_profile_saved(self):
+        _, body = self.call("GET", "/api/audio/voice-live/status?profile=researcher")
+        self.assertEqual((body["voice"], body["model"]), ("marin", "gpt-live-1"))
+        self.call("PUT", "/api/config?profile=researcher", {"config": {"voice": {"gpt_live": {"voice": "cedar"}}}})
+        for realtime in (False, True):
+            with self.subTest(realtime=realtime):
+                self.switch(realtime=realtime)
+                _, body = self.call("GET", "/api/audio/voice-live/status?profile=researcher")
+                self.assertEqual(body["voice"], "cedar")
+        _, body = self.call("GET", "/api/audio/voice-live/status")
+        self.assertEqual(body["voice"], "marin", "another profile keeps its own voice")
+
+    def test_direct_sides_carry_the_voice_model_and_speed_the_profile_saved(self):
+        self.switch(direct=True)
+        _, config = self.call("GET", "/api/config?profile=researcher")
+        self.assertEqual(config["tts"]["provider"], "openai", "the config agrees with the direct side")
+        _, body = self.call("GET", "/api/audio/voice-config?profile=researcher")
+        self.assertEqual((body["tts"]["provider"], body["tts"]["voice"], body["tts"]["speed"]), ("openai", "alloy", 1.0))
+        # OpenAI reads its own speed, then tts.speed.
+        self.call("PUT", "/api/config?profile=researcher", {"config": {"tts": {"speed": 1.5, "openai": {"voice": "nova"}}}})
+        _, body = self.call("GET", "/api/audio/voice-config?profile=researcher")
+        self.assertEqual((body["tts"]["voice"], body["tts"]["speed"]), ("nova", 1.5))
+        self.call("PUT", "/api/config?profile=researcher", {"config": {"tts": {"openai": {"speed": 1.25}}}})
+        _, body = self.call("GET", "/api/audio/voice-config?profile=researcher")
+        self.assertEqual(body["tts"]["speed"], 1.25)
+
+        self.call("PUT", "/api/config?profile=researcher", {"config": {"tts": {
+            "provider": "elevenlabs", "elevenlabs": {"voice_id": "voice-a", "model_id": "eleven_flash_v2_5"}}}})
+        _, body = self.call("GET", "/api/audio/voice-config?profile=researcher")
+        tts = body["tts"]
+        self.assertEqual((tts["provider"], tts["wire"], tts["voice"], tts["model"], tts["speed"]),
+                         ("elevenlabs", "elevenlabs-tts", "voice-a", "eleven_flash_v2_5", None))
+        self.assertTrue(tts["base_url"].endswith("/mock-provider/elevenlabs/v1"))
+
+        self.call("PUT", "/api/config?profile=researcher", {"config": {"tts": {"provider": "deepinfra", "deepinfra": {"voice": "am_adam"}}}})
+        _, body = self.call("GET", "/api/audio/voice-config?profile=researcher")
+        tts = body["tts"]
+        self.assertEqual((tts["provider"], tts["wire"], tts["voice"], tts["model"], tts["speed"]),
+                         ("deepinfra", "openai-speech", "am_adam", "hexgrad/Kokoro-82M", None))
+        self.assertTrue(tts["base_url"].endswith("/mock-provider/deepinfra/v1/openai"))
+        _, body = self.call("GET", "/api/audio/voice-config")
+        self.assertEqual(body["tts"]["voice"], "alloy", "another profile keeps its own voice")
+
+    def test_a_new_voice_takes_effect_on_the_next_speech(self):
+        self.call("PUT", "/api/config?profile=researcher", {"config": {"tts": {"edge": {"voice": "en-GB-RyanNeural"}}}})
+        status, _ = self.call("POST", "/api/audio/speak?profile=researcher", {"text": "Hi."})
+        self.assertEqual(status, 200)
+        self.call("PUT", "/api/config?profile=researcher", {"config": {"tts": {"speed": 1.2, "edge": {"voice": "en-US-GuyNeural"}}}})
+        self.call("POST", "/api/audio/speak?profile=researcher", {"text": "Hi again."})
+        ws = self.socket("/api/audio/speak-stream?profile=researcher")
+        ws.send({"text": "Hello."})
+        ws.send({"done": True})
+        self.assertEqual(ws.messages()[-1], {"type": "end"})
+        _, turns = self.call("GET", "/api/mock/audio/turns")
+        self.assertEqual([(said["provider"], said["voice"], said["speed"]) for said in turns["speaks"]],
+                         [("edge", "en-GB-RyanNeural", 1.0), ("edge", "en-US-GuyNeural", 1.2)])
+        self.assertEqual(turns["spoken"][-1]["voice"], "en-US-GuyNeural")
+        # A provider that ignores speed records none.
+        self.call("PUT", "/api/env?profile=researcher", {"key": "GEMINI_API_KEY", "value": "test-not-real"})
+        self.call("PUT", "/api/config?profile=researcher", {"config": {"tts": {"provider": "gemini", "gemini": {"voice": "Kore"}}}})
+        self.call("POST", "/api/audio/speak?profile=researcher", {"text": "Hi."})
+        _, turns = self.call("GET", "/api/mock/audio/turns")
+        self.assertEqual(turns["speaks"][-1], {"profile": "researcher", "provider": "gemini", "voice": "Kore", "speed": None, "text": "Hi."})
+
+    def test_an_empty_saved_voice_fails_speech_like_hermes(self):
+        # Edge reads its voice with `.get("voice", DEFAULT)`, so a saved "" is no voice at all.
+        self.call("PUT", "/api/config?profile=researcher", {"config": {"tts": {"provider": "edge", "edge": {"voice": ""}}}})
+        status, body = self.call("POST", "/api/audio/speak?profile=researcher", {"text": "Hi."})
+        self.assertEqual(status, 400)
+        self.assertEqual(body["detail"], "TTS generation failed (edge): no voice named ''")
+        # The provider's default voice, written out, speaks.
+        self.call("PUT", "/api/config?profile=researcher", {"config": {"tts": {"edge": {"voice": "en-US-AriaNeural"}}}})
+        status, _ = self.call("POST", "/api/audio/speak?profile=researcher", {"text": "Hi."})
+        self.assertEqual(status, 200)
+        _, turns = self.call("GET", "/api/mock/audio/turns")
+        self.assertEqual(turns["speaks"][-1]["voice"], "en-US-AriaNeural")
+
+    def test_the_mock_provider_answers_previews_with_what_they_asked_for(self):
+        base = f"http://127.0.0.1:{self.port}/mock-provider"
+
+        def preview(path, body, headers):
+            request = urllib.request.Request(base + path, data=json.dumps(body).encode(), method="POST")
+            request.add_header("Content-Type", "application/json")
+            for name, value in headers.items():
+                request.add_header(name, value)
+            try:
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    return response.status, response.headers.get("Content-Type"), response.read()
+            except urllib.error.HTTPError as error:
+                return error.code, error.headers.get("Content-Type"), error.read()
+
+        status, kind, data = preview("/deepinfra/v1/openai/audio/speech",
+                                     {"model": "hexgrad/Kokoro-82M", "voice": "am_adam", "input": "Hi.", "response_format": "wav"},
+                                     {"Authorization": "Bearer mock-key-not-real"})
+        self.assertEqual((status, kind, data[:4]), (200, "audio/wav", b"RIFF"))
+        status, _, _ = preview("/elevenlabs/v1/text-to-speech/voice-a", {"text": "Hi.", "model_id": "eleven_flash_v2_5"},
+                               {"xi-api-key": "mock-key-not-real"})
+        self.assertEqual(status, 200)
+        status, _, data = preview("/openai/v1/audio/speech", {"voice": "nova", "input": "Hi."}, {"Authorization": "Bearer sk-wrong"})
+        self.assertEqual((status, json.loads(data)["error"]["message"]), (401, "Incorrect API key provided"))
+        _, turns = self.call("GET", "/api/mock/audio/turns")
+        self.assertEqual([(seen["voice"], seen["model"]) for seen in turns["previews"]],
+                         [("am_adam", "hexgrad/Kokoro-82M"), ("voice-a", "eleven_flash_v2_5")])
+
     def test_speech_without_a_key_is_refused_in_hermes_words_for_every_provider(self):
         # text_to_speech_tool's error, as Hermes's own source gives it with no credentials at all.
         words = {

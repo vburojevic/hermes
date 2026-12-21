@@ -4,12 +4,15 @@ transcribe-stream sockets, /api/files/stream, and the voice fields of prompt.sub
 Shaped like `hermes serve` (hermes_cli/web_routers/audio.py, tools/voice_live.py,
 tools/voice_client_config.py, tools/tts_streaming.py):
   - GET /api/audio/voice-live/status: {ok, mode, available, reason, model, voice}; chained unless
-    Realtime is switched on ("no OpenAI API key (…)" when it's gpt-live without a key).
+    Realtime is switched on ("no OpenAI API key (…)" when it's gpt-live without a key). The voice and
+    model are the profile's voice.gpt_live ones (marin and gpt-live-1 by default).
   - GET /api/audio/voice-config: Hermes's verdict for the profile's providers
     (tools/voice_client_config.py): relay with its reason ("local provider", "no credentials",
     "provider 'edge' has no client wire", "xai oauth (server-managed) or no credentials"), or
     direct for a provider with a key and a wire, pointing at this mock with a fake key
-    ("mock-key-not-real"), never a real one. "direct" hands out OpenAI's whatever is configured.
+    ("mock-key-not-real"), never a real one. "direct" acts as if OpenAI, ElevenLabs and DeepInfra
+    had their keys, with OpenAI the provider for replies until a Bot saves another. Every direct
+    side carries the voice, model and speed the profile saved, as Hermes resolves them.
   - POST /api/audio/voice-live/session {sdp, history}: 400 without an offer, 503 without a key,
     else a fake SDP answer (WebRTC can't connect to it: Talk falls back to Hermes Voice).
   - WS /api/audio/speak-stream: {"text"}/{"done"}/{"stop"} in; {"type":"start","sample_rate":24000,
@@ -76,10 +79,13 @@ may); "empty" says `start` and `end` with no audio; "pcm-before-start" sends the
 `start`; "close-no-end" speaks and closes with 1011 instead of `end`; "ogg-speak" answers
 `fallback` and makes /api/audio/speak return Ogg the app can't decode.
 
-Voices: GET/PUT /api/config keep each Bot's `tts` and `voice` sections. With "direct" on,
-voice-config points the client at this mock's /mock-provider/openai/v1 (or elevenlabs/v1 when
-that's the Bot's provider), which answers previews with a WAV and lists them in
-GET /api/mock/audio/turns ("previews"): nothing reaches a real provider.
+Voices: GET/PUT /api/config keep each Bot's `tts` and `voice` sections. With "direct" on (or a
+provider's key set with PUT /api/env), voice-config points the client at this mock's
+/mock-provider/openai/v1 (elevenlabs/v1 or deepinfra/v1/openai when that's the Bot's provider),
+which answers previews with a WAV and lists them in GET /api/mock/audio/turns ("previews"):
+nothing reaches a real provider. GET /api/mock/audio/turns also lists "speaks", the provider,
+voice and speed each POST /api/audio/speak used, and each "spoken" sentence carries the voice too,
+so a test sees a new voice take effect.
 """
 
 import base64
@@ -103,7 +109,8 @@ FILES = {}       # path -> bytes: what file.attach staged
 TURNS = []       # the voice fields of each prompt.submit
 LIVE = []        # each transcribe-stream turn: sample_rate, bytes, and how it ended
 WHOLE = []       # each POST /api/audio/transcribe
-SPOKEN = []      # what speak-stream was asked to say, in order
+SPOKEN = []      # what speak-stream was asked to say, in order, with the voice it used
+SPEAKS = []      # each POST /api/audio/speak: the profile, provider, voice and speed it used
 LEASES = {}      # lease -> active
 PROFILE_CONFIG = {}  # profile -> {"tts": {...}, "voice": {...}}: what PUT /api/config saved
 PREVIEWS = []    # voice previews asked of the mock provider
@@ -124,6 +131,7 @@ def reset():
         LIVE.clear()
         WHOLE.clear()
         SPOKEN.clear()
+        SPEAKS.clear()
         LEASES.clear()
         PROFILE_CONFIG.clear()
         PREVIEWS.clear()
@@ -194,11 +202,15 @@ def voice_live_status(query, body):
     with LOCK:
         live = STATE["realtime"]
         key = STATE["key"]
+        gpt_live = saved_config(profile_name(query))["voice"].get("gpt_live") or {}
+    # tools/voice_live.py resolve_gpt_live_status: the saved voice and model, else its defaults.
+    model = str(gpt_live.get("model") or "gpt-live-1")
+    voice = str(gpt_live.get("voice") or "marin")
     if not live:
-        return 200, {"ok": True, "mode": "chained", "available": True, "reason": None, "model": "gpt-live-1", "voice": "marin"}
+        return 200, {"ok": True, "mode": "chained", "available": True, "reason": None, "model": model, "voice": voice}
     return 200, {"ok": True, "mode": "gpt-live", "available": key,
                  "reason": None if key else "no OpenAI API key (set OPENAI_API_KEY or voice.gpt_live.api_key)",
-                 "model": "gpt-live-1", "voice": "marin"}
+                 "model": model, "voice": voice}
 
 
 LIVE_STT_KEYS = {"openai": ("OPENAI_API_KEY", "VOICE_TOOLS_OPENAI_KEY"), "xai": ("XAI_API_KEY",),
@@ -228,13 +240,67 @@ STT_WIRES = {"openai": "openai-multipart", "groq": "openai-multipart", "mistral"
              "xai": "xai-stt", "elevenlabs": "elevenlabs-stt", "deepinfra": "openai-multipart"}
 
 
+def default_tts_provider():
+    """Edge, Hermes's default; OpenAI while "direct" is on (call with LOCK held)."""
+    return "openai" if STATE["direct"] else "edge"
+
+
+def saved_config(profile):
+    """The profile's `tts`, `stt` and `voice` sections as GET /api/config shows them: Hermes's
+    defaults with what PUT /api/config saved merged in (call with LOCK held)."""
+    saved = json.loads(json.dumps(PROFILE_CONFIG.get(profile, {})))
+    tts = {"provider": default_tts_provider(), "speed": 1.0, "edge": {"voice": "en-US-AriaNeural"}}
+    merge(tts, saved.get("tts") or {})
+    stt = {"enabled": True, "provider": "local", "streaming": False}
+    merge(stt, saved.get("stt") or {})
+    voice = {"gpt_live": {"voice": "marin"}}
+    merge(voice, saved.get("voice") or {})
+    return {"tts": tts, "stt": stt, "voice": voice}
+
+
+# Each provider's voice field and default voice (tools/tts_tool*.py), and where its speed comes
+# from: its own section then tts.speed, its own only, or nowhere (the provider ignores speed).
+TTS_VOICE_FIELDS = {"openai": "voice", "edge": "voice", "gemini": "voice", "deepinfra": "voice",
+                    "kittentts": "voice", "piper": "voice", "elevenlabs": "voice_id", "xai": "voice_id",
+                    "minimax": "voice_id", "mistral": "voice_id"}
+TTS_DEFAULT_VOICES = {"openai": "alloy", "edge": "en-US-AriaNeural", "elevenlabs": "pNInz6obpgDQGcFmaJgB",
+                      "deepinfra": "af_bella"}
+# The providers that read their voice with `.get(key, DEFAULT)`, so a saved "" reaches the
+# provider as a voice and synthesis fails.
+TTS_EMPTY_VOICE_FAILS = ("edge", "openai", "elevenlabs", "minimax", "kittentts", "deepinfra")
+TTS_SHARED_SPEED = ("openai", "deepinfra", "edge", "xai")
+TTS_OWN_SPEED = ("minimax", "kittentts")
+
+
+def tts_voice(profile):
+    """(provider, voice, speed) the profile speaks with, as Hermes resolves them (call with LOCK held)."""
+    tts = saved_config(profile)["tts"]
+    provider = str(tts.get("provider") or "edge").strip().lower()
+    section = tts.get(provider) if isinstance(tts.get(provider), dict) else {}
+    field = TTS_VOICE_FIELDS.get(provider)
+    # A key that's there wins even when it's "", as in Hermes; only a missing one is the default.
+    voice = section.get(field, TTS_DEFAULT_VOICES.get(provider)) if field else None
+    if provider in TTS_SHARED_SPEED:
+        speed = float(section.get("speed", tts.get("speed", 1.0)))
+    elif provider in TTS_OWN_SPEED:
+        speed = float(section.get("speed", 1.0))
+    else:
+        speed = None
+    return provider, voice, speed
+
+
 def providers(profile):
     """The profile's (tts, stt) providers, as GET /api/config shows them (call with LOCK held)."""
     saved = PROFILE_CONFIG.get(profile, {})
-    return ((saved.get("tts") or {}).get("provider", "edge"), (saved.get("stt") or {}).get("provider", "local"))
+    return ((saved.get("tts") or {}).get("provider", default_tts_provider()),
+            (saved.get("stt") or {}).get("provider", "local"))
 
 
 def has_key(profile, keys):
+    """Whether PUT /api/env set one of the keys; "direct" stands in for the keys of the providers
+    voice-config can hand out (call with LOCK held)."""
+    if STATE["direct"] and any(keys == TTS_KEYS.get(provider) for provider in TTS_WIRES):
+        return True
     return any(key in ENV_SET.get(profile, set()) for key in keys)
 
 
@@ -293,12 +359,8 @@ def resolved_verdicts(profile, base):
     elif not has_key(profile, TTS_KEYS[tts_provider]):
         tts = ({"mode": "relay", "reason": "openai resolution failed: no OpenAI API key or managed gateway"}
                if tts_provider == "openai" else {"mode": "relay", "reason": "no credentials"})
-    elif tts_provider == "elevenlabs":
-        tts = {"mode": "direct", "wire": "elevenlabs-tts", "provider": "elevenlabs", "base_url": f"{base}/elevenlabs/v1",
-               "api_key": "mock-key-not-real", "model": "eleven_multilingual_v2", "voice": "pNInz6obpgDQGcFmaJgB"}
     else:
-        tts = {"mode": "direct", "wire": "openai-speech", "provider": tts_provider, "base_url": f"{base}/openai/v1",
-               "api_key": "mock-key-not-real", "model": "gpt-4o-mini-tts", "voice": "alloy", "speed": 1.0}
+        tts = direct_tts(profile, tts_provider, base)
     if stt_provider in ("local", "local_command"):
         stt = {"mode": "relay", "reason": "local provider"}
     elif stt_provider not in STT_WIRES:
@@ -314,6 +376,24 @@ def resolved_verdicts(profile, base):
     return stt, tts
 
 
+def direct_tts(profile, provider, base):
+    """A direct TTS side as tools/voice_client_config.py builds it: the provider's saved model and
+    voice, else its defaults; only OpenAI's carries a speed (call with LOCK held)."""
+    section = saved_config(profile)["tts"].get(provider) or {}
+    _, voice, speed = tts_voice(profile)
+    if provider == "elevenlabs":
+        return {"mode": "direct", "wire": "elevenlabs-tts", "provider": "elevenlabs", "base_url": f"{base}/elevenlabs/v1",
+                "api_key": "mock-key-not-real", "model": section.get("model_id") or "eleven_multilingual_v2",
+                "voice": voice, "speed": None}
+    if provider == "deepinfra":
+        return {"mode": "direct", "wire": "openai-speech", "provider": "deepinfra", "base_url": f"{base}/deepinfra/v1/openai",
+                "api_key": "mock-key-not-real", "model": section.get("model") or "hexgrad/Kokoro-82M",
+                "voice": voice, "speed": None}
+    return {"mode": "direct", "wire": "openai-speech", "provider": "openai", "base_url": f"{base}/openai/v1",
+            "api_key": "mock-key-not-real", "model": section.get("model") or "gpt-4o-mini-tts",
+            "voice": voice, "speed": speed}
+
+
 def voice_config(query, body):
     refusal = profile_or_404(query)
     if refusal:
@@ -324,16 +404,9 @@ def voice_config(query, body):
     with LOCK:
         direct = STATE["direct"]
         streaming = live_stt(profile)
-        if not direct:
-            stt, tts = resolved_verdicts(profile, base)
+        stt, tts = resolved_verdicts(profile, base)
     if not direct:
         return 200, {"ok": True, "stt": dict(stt, streaming=streaming), "tts": tts}
-    tts_provider = (PROFILE_CONFIG.get(profile_name(query), {}).get("tts") or {}).get("provider", "openai")
-    tts = ({"mode": "direct", "wire": "elevenlabs-tts", "provider": "elevenlabs", "base_url": f"{base}/elevenlabs/v1",
-            "api_key": "mock-key-not-real", "model": "eleven_multilingual_v2", "voice": "pNInz6obpgDQGcFmaJgB"}
-           if tts_provider == "elevenlabs" else
-           {"mode": "direct", "wire": "openai-speech", "provider": "openai", "base_url": f"{base}/openai/v1",
-            "api_key": "mock-key-not-real", "model": "gpt-4o-mini-tts", "voice": "alloy", "speed": 1.0})
     return 200, {"ok": True,
                  "stt": {"mode": "direct", "wire": "openai-multipart", "provider": "openai", "base_url": f"{base}/openai/v1",
                          "api_key": "mock-key-not-real", "model": "gpt-4o-mini-transcribe", "streaming": streaming},
@@ -371,7 +444,12 @@ def speak(query, body):
         broken = STATE["tts"] == "broken"
         ogg = STATE["tts"] == "ogg-speak"
         refusal = None if can_speak(profile) else speech_refusal(profile)
-        provider, _ = providers(profile)
+        provider, voice, speed = tts_voice(profile)
+        if not refusal and voice == "" and provider in TTS_EMPTY_VOICE_FAILS:
+            # text_to_speech_tool's failure envelope, which speak answers with 400.
+            refusal = f"TTS generation failed ({provider}): no voice named ''"
+        if not broken and not refusal:
+            SPEAKS.append({"profile": profile, "provider": provider, "voice": voice, "speed": speed, "text": text})
     if broken:
         return 500, {"detail": "Speech synthesis failed"}
     if refusal:
@@ -607,7 +685,7 @@ def wake_state(query, body):
 
 def mock_turns(query, body):
     with LOCK:
-        return 200, {"turns": list(TURNS), "spoken": list(SPOKEN), "previews": list(PREVIEWS),
+        return 200, {"turns": list(TURNS), "spoken": list(SPOKEN), "speaks": list(SPEAKS), "previews": list(PREVIEWS),
                      "files": sorted(FILES), "live": list(LIVE), "whole": list(WHOLE)}
 
 
@@ -763,7 +841,8 @@ def speak_stream(handler, query):
             pending = []   # the provider answered with no audio for words it should have said
         for text in pending:
             with LOCK:
-                SPOKEN.append({"text": text, "profile": (query.get("profile") or [None])[0], "at": time.time()})
+                _, voice, _ = tts_voice(profile_name(query))
+                SPOKEN.append({"text": text, "profile": (query.get("profile") or [None])[0], "voice": voice, "at": time.time()})
             pcm = speechlike(text)
             offset = 0
             if not started:
@@ -927,16 +1006,7 @@ def install_config():
         status, payload = previous_get(query, body) if previous_get else (200, {})
         payload = dict(payload or {})
         with LOCK:
-            saved = json.loads(json.dumps(PROFILE_CONFIG.get(profile_name(query, body), {})))
-        tts = {"provider": "edge", "speed": 1.0, "edge": {"voice": "en-US-AriaNeural"}}
-        merge(tts, saved.get("tts") or {})
-        stt = {"enabled": True, "provider": "local", "streaming": False}
-        merge(stt, saved.get("stt") or {})
-        payload["stt"] = stt
-        voice = {"gpt_live": {"voice": "marin"}}
-        merge(voice, saved.get("voice") or {})
-        payload["tts"] = tts
-        payload["voice"] = voice
+            payload.update(saved_config(profile_name(query, body)))
         return status, payload
 
     def put_config(query, body):
@@ -1037,7 +1107,9 @@ def mock_provider(handler, path, body):
     if not (path.endswith("/audio/speech") or "/text-to-speech/" in path):
         return handler.send_json(404, {"detail": "Not Found"})
     with LOCK:
-        PREVIEWS.append({"path": path, "voice": body.get("voice") or path.rsplit("/", 1)[-1], "text": body.get("input") or body.get("text") or ""})
+        PREVIEWS.append({"path": path, "voice": body.get("voice") or path.rsplit("/", 1)[-1],
+                         "model": body.get("model") or body.get("model_id"), "speed": body.get("speed"),
+                         "text": body.get("input") or body.get("text") or ""})
     data = wav_bytes(speechlike(body.get("input") or body.get("text") or "Hello"))
     handler.send_response(200)
     handler.send_header("Content-Type", "audio/wav")

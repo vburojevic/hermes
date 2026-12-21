@@ -7,7 +7,8 @@ import os
 /// A Bot's voice (`docs/voice.md` §6, `botVoicePicker`): it lives in the Bot's gateway profile,
 /// read with `GET /api/config?profile=` and written with `PUT /api/config?profile=` (Hermes
 /// deep-merges what's sent). Realtime's voice is `voice.gpt_live.voice`; replies and voice
-/// messages use `tts.provider` with that provider's voice key, at `tts.speed`.
+/// messages use `tts.provider` with that provider's voice key, at `tts.speed` or the provider's
+/// own `tts.<provider>.speed` (`VoiceProfile`).
 @MainActor
 @Observable
 final class BotVoiceModel {
@@ -39,8 +40,9 @@ final class BotVoiceModel {
         Provider(id: "mistral", title: "Mistral", voiceKey: "voice_id", voices: []),
         Provider(id: "deepinfra", title: "DeepInfra", voiceKey: "voice", voices: []),
         Provider(id: "neutts", title: "NeuTTS", voiceKey: nil, voices: []),
-        Provider(id: "kittentts", title: "KittenTTS", voiceKey: nil, voices: []),
-        Provider(id: "piper", title: "Piper", voiceKey: nil, voices: []),
+        // KittenTTS and Piper name theirs under `voice` too (Jasper, en_US-lessac-medium by default).
+        Provider(id: "kittentts", title: "KittenTTS", voiceKey: "voice", voices: []),
+        Provider(id: "piper", title: "Piper", voiceKey: "voice", voices: []),
     ]
 
     /// Realtime's voices, hard-coded on the gateway too (`tools/voice_live.py`).
@@ -57,29 +59,37 @@ final class BotVoiceModel {
 
     private(set) var isLoading = true
     private(set) var failure: String?
-    private(set) var realtimeVoice = "marin"
-    private(set) var providerID = "edge"
+    private(set) var realtimeVoice = VoiceProfile.defaultRealtimeVoice
+    private(set) var providerID = VoiceProfile.defaultProvider
     /// The provider's voice: a name, or ElevenLabs' id.
     private(set) var voice: String?
     private(set) var speed: Double = 1
     private(set) var elevenLabsVoices: [Voice] = []
-    /// Previews are made straight with the provider when the gateway hands out its voice
-    /// (client-direct); otherwise there's nothing to preview with.
-    private(set) var canPreview = false
     private(set) var previewing: String?
-    @ObservationIgnored private var direct: VoiceConfig.Side?
+    /// The speech side of voice-config, read again whenever the provider changes: previews go
+    /// straight to the provider with it when the gateway hands it out (client-direct).
+    private(set) var direct: VoiceConfig.Side?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
+    /// The clip the current preview plays, its own each time, so stopping an old preview never
+    /// stops a newer one of the same voice.
+    @ObservationIgnored private var previewClip: String?
+    /// The gateway's voice setup, told when the voice changes so its statuses follow.
+    @ObservationIgnored private(set) weak var setup: VoiceSetup?
+    /// The setup's saved-keys count when voice-config was last read.
+    @ObservationIgnored private var keysSeen = 0
 
     static let logger = Logger(subsystem: "co.caffeinatedcode.hermes", category: "audio")
 
-    init(backend: BackendClient, profile: String?, title: String) {
+    init(backend: BackendClient, profile: String?, title: String, setup: VoiceSetup?) {
         self.backend = backend
         self.profile = profile
         self.title = title
+        self.setup = setup
+        keysSeen = setup?.keysSaved ?? 0
     }
 
     var provider: Provider {
-        Self.providers.first { $0.id == providerID } ?? Provider(id: providerID, title: providerID, voiceKey: "voice", voices: [])
+        Self.providers.first { $0.id == providerID } ?? Provider(id: providerID, title: providerID, voiceKey: VoiceProfile.voiceKey(for: providerID), voices: [])
     }
 
     /// What's offered for the provider: its bundled list, ElevenLabs' own, else typed.
@@ -105,26 +115,52 @@ final class BotVoiceModel {
         defer { isLoading = false }
         do {
             let config = try await backend.config(profile: profile)
-            realtimeVoice = config["voice"]?["gpt_live"]?["voice"]?.stringValue ?? "marin"
-            let tts = config["tts"]
-            providerID = tts?["provider"]?.stringValue?.lowercased() ?? "edge"
-            if let key = provider.voiceKey { voice = tts?[providerID]?[key]?.stringValue }
-            speed = tts?["speed"]?.doubleValue ?? 1
+            read(config)
             failure = nil
         } catch {
-            failure = String(localized: "Couldn't read the voice from the gateway.")
+            failure = String(localized: "Couldn't read the voice from the gateway.") + " " + cause(of: error)
             Self.logger.error("voice config: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
         }
-        if let config = try? await backend.voiceConfig(profile: profile) {
+        await loadDirect()
+        if providerID == "elevenlabs" { await loadElevenLabs() }
+    }
+
+    private func read(_ config: JSONValue) {
+        realtimeVoice = VoiceProfile.realtimeVoice(in: config)
+        let tts = config["tts"]
+        providerID = VoiceProfile.provider(in: tts)
+        voice = VoiceProfile.voice(in: tts, provider: providerID)
+        speed = VoiceProfile.speed(in: tts, provider: providerID)
+    }
+
+    /// Voice-config for the provider saved now. Without it previews go through the gateway, so a
+    /// failed read costs only the other voices' previews.
+    private func loadDirect() async {
+        do {
+            let config = try await backend.voiceConfig(profile: profile)
             direct = config.tts.isDirect ? config.tts : nil
-            canPreview = direct != nil
+        } catch {
+            direct = nil
+            Self.logger.error("voice-config: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
         }
+    }
+
+    /// A provider key was saved since voice-config was read: what the gateway hands out may have
+    /// changed, so previews and ElevenLabs' voices are read again.
+    func refreshAccessIfKeysSaved() async {
+        guard let setup, setup.keysSaved != keysSeen else { return }
+        keysSeen = setup.keysSaved
+        await loadDirect()
         if providerID == "elevenlabs" { await loadElevenLabs() }
     }
 
     private func loadElevenLabs() async {
-        guard let result = try? await backend.elevenLabsVoices(profile: profile) else { return }
-        elevenLabsVoices = result.voices.map { Voice(id: $0.id, name: $0.name, detail: $0.label) }
+        do {
+            let result = try await backend.elevenLabsVoices(profile: profile)
+            elevenLabsVoices = result.voices.map { Voice(id: $0.id, name: $0.name, detail: $0.label) }
+        } catch {
+            Self.logger.error("elevenlabs voices: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
+        }
     }
 
     // MARK: Saving
@@ -132,42 +168,66 @@ final class BotVoiceModel {
     func setRealtimeVoice(_ id: String) async {
         let old = realtimeVoice
         realtimeVoice = id
-        await save(.object(["voice": .object(["gpt_live": .object(["voice": .string(id)])])])) { self.realtimeVoice = old }
-    }
-
-    func setProvider(_ id: String) async {
-        let old = (providerID, voice)
-        providerID = id
-        voice = nil
-        await save(.object(["tts": .object(["provider": .string(id)])])) { (self.providerID, self.voice) = old }
-        if id == "elevenlabs", elevenLabsVoices.isEmpty { await loadElevenLabs() }
-        // The voice the profile already had for this provider, if any.
-        if let key = provider.voiceKey, let config = try? await backend.config(profile: profile) {
-            voice = config["tts"]?[id]?[key]?.stringValue
+        if await save(VoiceProfile.realtimeVoicePartial(id), undo: { self.realtimeVoice = old }) {
+            await setup?.voiceChanged(profile: profile)
         }
     }
 
-    func setVoice(_ id: String) async {
-        guard let key = provider.voiceKey else { return }
+    /// Saves the provider, then reads back the voice and speed the profile has for it and the
+    /// voice-config that now applies, so previews and the rows follow the new provider.
+    func setProvider(_ id: String) async {
+        stopPreview()
+        let old = (providerID, voice, speed)
+        providerID = id
+        voice = nil
+        guard await save(VoiceProfile.providerPartial(id), undo: { (self.providerID, self.voice, self.speed) = old }) else { return }
+        if let config = try? await backend.config(profile: profile), VoiceProfile.provider(in: config["tts"]) == id {
+            read(config)
+        }
+        await loadDirect()
+        if id == "elevenlabs", elevenLabsVoices.isEmpty { await loadElevenLabs() }
+        await setup?.voiceChanged(profile: profile)
+    }
+
+    /// Saves `typed` as `provider`'s voice, and only while `provider` is still the one picked, so a
+    /// voice typed for one provider never lands on the next. An empty one saves the provider's
+    /// default (`VoiceProfile.savedVoice`), which the row then shows.
+    func setVoice(_ typed: String, for provider: String) async {
+        guard provider == providerID, let id = VoiceProfile.savedVoice(typed, provider: provider),
+              let partial = VoiceProfile.voicePartial(id, provider: provider), id != (voice ?? "") else { return }
         let old = voice
         voice = id
-        await save(.object(["tts": .object([providerID: .object([key: .string(id)])])])) { self.voice = old }
+        stopPreview()
+        guard await save(partial, undo: { if self.providerID == provider { self.voice = old } }) else { return }
+        if providerID == provider { await loadDirect() }
+        await setup?.voiceChanged(profile: profile)
     }
 
     func setSpeed(_ value: Double) async {
         let old = speed
         speed = value
-        await save(.object(["tts": .object(["speed": .number(value)])])) { self.speed = old }
+        if await save(VoiceProfile.speedPartial(value, provider: providerID), undo: { self.speed = old }) {
+            await loadDirect()
+            await setup?.voiceChanged(profile: profile)
+        }
     }
 
-    private func save(_ partial: JSONValue, undo: () -> Void) async {
+    @discardableResult
+    private func save(_ partial: JSONValue, undo: () -> Void) async -> Bool {
         do {
             try await backend.updateConfig(partial, profile: profile)
             failure = nil
+            return true
         } catch {
             undo()
-            failure = String(localized: "Couldn't save the voice. Check the gateway and try again.")
+            failure = String(localized: "Couldn't save the voice. Check the gateway and try again.") + " " + cause(of: error)
+            Self.logger.error("voice save: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
+            return false
         }
+    }
+
+    private func cause(of error: any Error) -> String {
+        Problem.shortCause(of: Problem.of(error, in: Problem.Context(place: .backend, device: VoiceSetup.deviceKind)))
     }
 
     // MARK: Previews
@@ -180,68 +240,102 @@ final class BotVoiceModel {
         return URLSession(configuration: configuration, delegate: SameOriginRedirects.shared, delegateQueue: nil)
     }()
 
-    /// Says the preview sentence in `voice`, straight from the provider with the gateway's
-    /// client-direct settings (the key is used for this one request and kept nowhere).
+    /// How `voiceID` would preview now (`docs/voice.md` §6).
+    func previewRoute(_ voiceID: String, realtime: Bool) -> VoicePreview.Route {
+        VoicePreview.route(voice: voiceID, kind: realtime ? .realtime : .replies, savedProvider: providerID,
+                           savedVoice: voice, direct: direct, text: Self.previewSentence)
+    }
+
+    func canPreview(_ voiceID: String, realtime: Bool) -> Bool {
+        if case .unavailable = previewRoute(voiceID, realtime: realtime) { false } else { true }
+    }
+
+    /// Says the preview sentence in `voiceID`: straight from the provider with the gateway's
+    /// client-direct settings (the key is used for this one request and kept nowhere), or through
+    /// the gateway for the saved voice. A preview that can't play says why.
     func preview(_ voiceID: String, realtime: Bool) {
         if previewing == voiceID {
             stopPreview()
             return
         }
         stopPreview()
-        guard let direct else { return }
+        let route = previewRoute(voiceID, realtime: realtime)
+        // The row has no preview button then; the section's footer says why.
+        if case .unavailable = route { return }
+        let providerTitle = realtime ? "OpenAI" : provider.title
+        // The key the route was made with, so a voice-config read meanwhile can't swap it.
+        let side = direct
+        failure = nil
         previewing = voiceID
+        let clipID = "preview:\(voiceID):\(UUID().uuidString)"
+        previewClip = clipID
         previewTask = Task {
-            defer { if previewing == voiceID { previewing = nil } }
+            var file: URL?
+            defer {
+                // Stopped while the player was still starting: nothing of it plays on.
+                if Task.isCancelled { ClipPlayer.shared.stop(ifPlaying: clipID) }
+                if let file { try? FileManager.default.removeItem(at: file) }
+                // Only this run's own state: a newer preview of the same voice keeps its own.
+                if previewClip == clipID {
+                    previewing = nil
+                    previewClip = nil
+                }
+            }
             do {
-                let audio = try await Self.synthesise(Self.previewSentence, voice: voiceID, realtime: realtime, with: direct)
-                guard !Task.isCancelled, previewing == voiceID else { return }
-                let url = URL.temporaryDirectory.appending(path: "voice-preview-\(voiceID).\(audio.fileExtension)")
+                let audio = try await audio(for: route, side: side)
+                guard !Task.isCancelled, previewClip == clipID else { return }
+                // Its own file each time, so a preview never plays another's audio.
+                let url = URL.temporaryDirectory.appending(path: "voice-preview-\(UUID().uuidString).\(audio.fileExtension)")
+                file = url
                 try audio.data.write(to: url)
-                await ClipPlayer.shared.play("preview:\(voiceID)", url: url, from: 0)
-                while ClipPlayer.shared.isPlaying("preview:\(voiceID)"), !Task.isCancelled {
+                await ClipPlayer.shared.play(clipID, url: url, from: 0)
+                // Stopped, or another preview started, while the player waited for the audio session.
+                guard !Task.isCancelled, previewClip == clipID else {
+                    ClipPlayer.shared.stop(ifPlaying: clipID)
+                    return
+                }
+                if let played = ClipPlayer.shared.failure, played.id == clipID {
+                    failure = String(localized: "Couldn't play the preview.") + " " + Problem.shortCause(of: played.problem)
+                    return
+                }
+                while ClipPlayer.shared.isPlaying(clipID), !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(200))
                 }
+            } catch is CancellationError {
             } catch {
+                guard !Task.isCancelled else { return }
                 Self.logger.error("voice preview: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
-                failure = String(localized: "Couldn't play the preview.")
+                failure = VoicePreview.failureText(error, provider: providerTitle) { self.cause(of: $0) }
             }
         }
     }
 
     func stopPreview() {
         previewTask?.cancel()
-        if let previewing { ClipPlayer.shared.stop(ifPlaying: "preview:\(previewing)") }
+        if let previewClip { ClipPlayer.shared.stop(ifPlaying: previewClip) }
+        previewClip = nil
         previewing = nil
     }
 
-    /// One sentence from the provider the gateway named (`openai-speech` or `elevenlabs-tts`). A
-    /// Realtime voice is previewed with OpenAI's speech model, which has the same voices.
-    @concurrent static func synthesise(_ text: String, voice: String, realtime: Bool, with side: VoiceConfig.Side) async throws -> (data: Data, fileExtension: String) {
-        guard let base = side.baseURL else { throw URLError(.badURL) }
-        var request: URLRequest
-        switch side.wire {
-        case "elevenlabs-tts" where !realtime:
-            request = URLRequest(url: base.appending(path: "text-to-speech/\(voice)"))
-            side.withKey { request.setValue($0, forHTTPHeaderField: "xi-api-key") }
-            request.httpBody = try JSONSerialization.data(withJSONObject: ["text": text, "model_id": side.model ?? "eleven_multilingual_v2"])
-        case "openai-speech":
-            request = URLRequest(url: base.appending(path: "audio/speech"))
-            side.withKey { request.setValue("Bearer \($0)", forHTTPHeaderField: "Authorization") }
-            request.httpBody = try JSONSerialization.data(withJSONObject: [
-                "model": realtime ? "gpt-4o-mini-tts" : (side.model ?? "gpt-4o-mini-tts"),
-                "voice": voice, "input": text, "response_format": "wav",
-            ])
-        default:
-            throw URLError(.unsupportedURL)
+    private func audio(for route: VoicePreview.Route, side: VoiceConfig.Side?) async throws -> (data: Data, fileExtension: String) {
+        switch route {
+        case .direct(let request):
+            guard let urlRequest = try side?.withKey({ try request.urlRequest(key: $0) }) else { throw VoicePreview.Failure.noKey }
+            return try await Self.fetch(urlRequest)
+        case .gateway:
+            let spoken = try await backend.speak(Self.previewSentence, profile: profile)
+            guard !spoken.data.isEmpty else { throw VoicePreview.Failure.noAudio }
+            return (spoken.data, VoicePreview.fileExtension(contentType: spoken.mimeType, data: spoken.data))
+        case .unavailable:
+            // `preview` says why and never asks for these.
+            throw CancellationError()
         }
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        // A key never follows a redirect to another server (AGENTS.md).
+    }
+
+    /// One sentence from the provider. A key never follows a redirect to another server (AGENTS.md).
+    @concurrent private static func fetch(_ request: URLRequest) async throws -> (data: Data, fileExtension: String) {
         let (data, response) = try await previewSession.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty else {
-            throw URLError(.badServerResponse)
-        }
-        let type = http.value(forHTTPHeaderField: "Content-Type") ?? ""
-        return (data, type.contains("wav") ? "wav" : "mp3")
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        return try VoicePreview.audio(from: data, status: http.statusCode, contentType: http.value(forHTTPHeaderField: "Content-Type"))
     }
 }
