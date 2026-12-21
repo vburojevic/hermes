@@ -887,6 +887,31 @@ def script(text, session="", producer=None):
                                      {"id": "products", "label": "Break it down by product"},
                                      {"id": "month", "label": "What will this month end at?"}]})
         return steps + [("text", "Revenue is up today.\n\n" + directive(first) + "\n\n" + directive(follow))]
+    if re.search(r"\bwidget chart bare\b", lower):
+        named = dict(examples())
+        chart = create(named["chart-2"])
+        agenda = create(named["agenda-1"])
+        # Two directives with no prose and no alt attribute (`AssistantTurn.landing == .reply`).
+        return steps + [("text", f'::widget{{id="{chart["id"]}"}}\n\n::widget{{id="{agenda["id"]}"}}')]
+    if re.search(r"\bwidget chart delayed\b", lower):
+        named = dict(examples())
+        chart = create(named["chart-2"])
+        approval = create(publish_approval())
+        # Stream all three directives before agenda-1's tool result arrives so the approval card
+        # below is interactive before the chart+agenda pair resolves.
+        agenda_raw = named["agenda-1"]
+        agenda_outcome = op_create({**agenda_raw, "__producer": producer} if producer else agenda_raw, session)
+        agenda = agenda_outcome["payload"]
+        return steps + [
+            ("text", directive(chart) + "\n\n" + directive(agenda) + "\n\n" + directive(approval)),
+            ("sleep", 6.0),
+            ("tool", {"op": "create", "payload": agenda_raw}, dump(agenda_outcome)),
+        ]
+    if re.search(r"\bwidget chart (?:pair|agenda)\b", lower):
+        named = dict(examples())
+        chart = create(named["chart-2"])
+        agenda = create(named["agenda-1"])
+        return steps + [("text", "Here is this week's installs beside today's schedule.\n\n" + directive(chart) + "\n\n" + directive(agenda))]
     if re.search(r"\bwidget wide table\b", lower):
         return steps + [("text", wide_table_reply(create))]
     if re.search(r"\bwidget wide\b", lower):

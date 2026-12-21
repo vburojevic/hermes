@@ -368,6 +368,25 @@ widgets.
   scrolls over it, and VoiceOver adjusts it as a slider. A form's date reads as words ("Fri 30
   Oct") with a calendar glyph and opens a calendar over the field; a menu fills its well, with
   up-down chevrons at the end.
+- **Chart scrubbing** (`blocks/polish-chart-scrub.elyx`, `ChartScrubState`): `bar`, `line`, `area`
+  and `stacked` charts keep a reserved fixed-height headline slot (`52 pt` at Large, `160 pt` at
+  accessibility text sizes) above the plot using tabular figures (`.monospacedDigit()`). Scrubbing
+  replaces the aggregate summary in place with the active sample and clears back to the aggregate
+  without floating tooltips over bars or shifting any card below. Chart and adjacent agenda cards
+  carry a 0.5 pt `hairline` border (1 pt with Increase Contrast); on wide iPad layouts (`760 pt`
+  column, non-accessibility text sizes), immediately adjacent chart and agenda cards sit side by
+  side (flexible chart, `14 pt` gap, `310 pt` agenda), while narrow layouts, Mac (`720 pt` column)
+  and intervening prose keep them stacked. A selected bar shows an `ink` bar, a `controlFill`
+  vertical band, a top dot and a bold axis label while peer bars mute to `textPlaceholder`; an
+  explicit payload callout stays visible at rest and after clearing, yielding while scrubbing.
+  Missing slots read "No data · not recorded" with a dashed baseline instead of 0, a single
+  recorded point shows its own real value rather than inventing an average, signed bar charts keep
+  negative values and targets around a zero baseline (summing positive and negative stacks per
+  slot), supplied countdown headlines keep ticking live at rest and restore current remaining time
+  on clear, and multi-series charts keep each series's label and gaps intact across scrub and AX5.
+  On iPhone and iPad, drag sideways or tap a bar to select and tap it again to clear while vertical
+  scrolling stays with the transcript; on the Mac, hover, click or step with `←`/`→` and clear with
+  `Esc`. All data comes from the supplied widget payload only.
 
 ### 9.1 The viewer
 
@@ -465,18 +484,22 @@ only as long as the view that streams it.
 
 - **VoiceOver:** each card is one container labelled with its title and badge; bodies speak whole
   sentences ("Revenue today, 1,240 euros, up 12 percent on last Monday, good"), not fragments.
-  Charts carry an `AXChartDescriptor` for Audio Graphs.
+  Charts carry an `AXChartDescriptor` for Audio Graphs, an adjustable scrub action that reads each
+  point (including missing slots as "no data, not recorded"), and a "Clear selection" / escape
+  action to return to the rest headline.
 - **Listen:** a reply or a routine's delivery read aloud reads each widget as its `fallback_text`,
   and a scheduled report (`stack`) as a brief: an intro with its weekday, then each widget in order
   (`SpokenWidgets`, [voice.md](voice.md) §3).
 - **Dynamic Type:** rows that sit side by side stack at accessibility sizes (`AnyLayout`); nothing
-  truncates silently.
+  truncates silently. Scrubbable charts reserve a scaled `160 pt` headline slot and switch to a
+  compact 3-label x axis (start, active or middle, end) at accessibility sizes.
 - **Targets:** buttons are at least 44 pt tall.
 - **Skeleton shimmer:** the blocks fade halfway toward what's right behind them and back every
   1.4 s: the card's surface, or the code well under a code skeleton's lines, which stays still.
   Never toward the canvas behind a card, which is darker than the card in dark.
-- **Reduce Motion:** skeleton shimmer, resolution springs and chart scrubbing animations turn off;
-  decorative loops use `DecorativeLoop`, so they stop when off screen.
+- **Reduce Motion:** skeleton shimmer, resolution springs and chart scrubbing transitions turn off
+  (scrubbing swaps headline and bar states immediately at 0 ms); decorative loops use
+  `DecorativeLoop`, so they stop when off screen.
 - **RTL and localisation:** layouts use leading and trailing; phrases are localised whole, never
   built from pieces.
 
