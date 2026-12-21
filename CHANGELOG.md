@@ -31,6 +31,12 @@ The first public beta, for iPhone, iPad and Mac.
   notifications, pairing links only Hermes opens, and content that can't approve commands or reach
   your network.
 
+### Build 2612211344 (December 21, 2026)
+
+- **Notifications:** a Live Activity link that leaves the window where it is no longer stops it from reopening where it was (#417)
+- **Voice:** save live voice settings and per-engine keys via PUT /api/config instead of config.set (#418)
+- **Chat:** use session.mutate for model switches and pass profile on reasoning and yolo settings (#419)
+
 ### Build 2612211116 (December 21, 2026)
 
 - **Bot Mode:** Edit Gateway classifies WebSocket sign-in refusals like live connections
