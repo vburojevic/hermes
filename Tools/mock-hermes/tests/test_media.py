@@ -12,14 +12,13 @@ import json
 import os
 import subprocess
 import sys
-import time
 import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
 
-from test_audio import Socket, free_port
+from test_audio import Socket, backend_owns, free_port, start_owned
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BACKEND = os.path.join(os.path.dirname(HERE), "backend.py")
@@ -30,20 +29,14 @@ ROOT = "/Users/studio/Code/hermes-site"
 class MediaRoutes(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.port = free_port()
-        cls.server = subprocess.Popen(
-            [sys.executable, "-I", BACKEND, "--port", str(cls.port), "--gateway-port", str(free_port()), "--token", TOKEN,
-             "--quiet-world", "--push-relay", "none"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            try:
-                urllib.request.urlopen(f"http://127.0.0.1:{cls.port}/", timeout=1)
-                return
-            except OSError:
-                time.sleep(0.2)
-        cls.server.terminate()
-        raise RuntimeError("the backend didn't start")
+        def launch():
+            cls.port = free_port()
+            process = subprocess.Popen(
+                [sys.executable, "-I", BACKEND, "--port", str(cls.port), "--gateway-port", str(free_port()),
+                 "--token", TOKEN, "--quiet-world", "--push-relay", "none"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return process, backend_owns(cls.port, process)
+        cls.server = start_owned(launch)
 
     @classmethod
     def tearDownClass(cls):
