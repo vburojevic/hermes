@@ -632,6 +632,10 @@ private struct ShareDestinationsSection: View {
             line = "Starts a new chat with \(destination.title) on \(destination.gatewayName)"
         case .chat:
             line = "Goes to \(destination.title) on \(destination.gatewayName)"
+        case .gateway, .newChat:
+            line = "Starts a new chat on \(destination.gatewayName)"
+        case .room:
+            line = "Goes to the \(destination.title) group chat on \(destination.gatewayName)"
         }
         if destination.id == model.suggested?.id {
             return line + ", the chat you picked in the share sheet."
@@ -673,7 +677,7 @@ private struct ShareDestinationTile<Avatar: View>: View {
     }
 }
 
-/// A Bot's face, or the chat bubble for a chat, on the same footprint.
+/// A Bot's face, or a glyph for a chat, a New chat or a team, on the same footprint.
 private struct ShareAvatar: View {
     let destination: ShareDestination
     let face: ShareImage?
@@ -698,7 +702,11 @@ private struct ShareAvatar: View {
                 .frame(width: diameter, height: diameter)
                 .accessibilityHidden(true)
         } else {
-            ShareGlyphCircle(systemName: "bubble.left", diameter: diameter)
+            switch destination.kind {
+            case .newChat: ShareGlyphCircle(systemName: "square.and.pencil", diameter: diameter)
+            case .room: ShareGlyphCircle(systemName: "person.3", diameter: diameter)
+            default: ShareGlyphCircle(systemName: "bubble.left", diameter: diameter)
+            }
         }
     }
 }
@@ -727,12 +735,12 @@ private struct SharePickerPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 ShareSearchField(text: $model.search, onSubmit: model.chooseFirstMatch)
-                if sections.bots.isEmpty, sections.chats.isEmpty {
+                if sections.bots.isEmpty, sections.rooms.isEmpty, sections.chats.isEmpty {
                     VStack(spacing: 6) {
                         Text("No Bots or chats match “\(model.search.trimmingCharacters(in: .whitespacesAndNewlines))”")
                             .font(.headline)
                             .foregroundStyle(Palette.textPrimary)
-                        Text("Try a different word. New chats start in Hermes.")
+                        Text("Try a different word.")
                             .font(.footnote)
                             .foregroundStyle(Palette.textSecondary)
                     }
@@ -744,8 +752,11 @@ private struct SharePickerPage: View {
                     if !sections.bots.isEmpty {
                         ShareSection(title: "Bots") { rows(sections.bots) }
                     }
+                    if !sections.rooms.isEmpty {
+                        ShareSection(title: "Group chats") { rows(sections.rooms) }
+                    }
                     if !sections.chats.isEmpty {
-                        ShareSection(title: "Recent chats") { rows(sections.chats) }
+                        ShareSection(title: "Chats") { rows(sections.chats) }
                     }
                 }
             }
@@ -891,11 +902,15 @@ private enum ShareRowCopy {
         switch destination.kind {
         case .bot(_, let sessionID) where sessionID?.isEmpty == false:
             return "Bot chat · \(destination.gatewayName)"
-        case .bot:
+        case .bot, .gateway:
             return "New chat · \(destination.gatewayName)"
         case .chat:
             guard let date = destination.updatedAt else { return destination.gatewayName }
             return "\(destination.gatewayName) · \(day(date))"
+        case .newChat:
+            return destination.gatewayName
+        case .room:
+            return "Group chat · \(destination.gatewayName)"
         }
     }
 
@@ -906,10 +921,14 @@ private enum ShareRowCopy {
         switch destination.kind {
         case .bot(_, let sessionID) where sessionID?.isEmpty == false:
             return "\(destination.title), Bot chat on \(destination.gatewayName)"
-        case .bot:
+        case .bot, .gateway:
             return "\(destination.title), new chat on \(destination.gatewayName)"
         case .chat:
             return "\(destination.title), chat on \(destination.gatewayName)"
+        case .newChat:
+            return "New chat on \(destination.gatewayName)"
+        case .room:
+            return "\(destination.title), group chat on \(destination.gatewayName)"
         }
     }
 
@@ -917,6 +936,7 @@ private enum ShareRowCopy {
         switch reason {
         case .cantReadPhotos: "Can’t read photos"
         case .cantTakeFiles: "Can’t take files"
+        case .textOnly: "Text and links only"
         }
     }
 

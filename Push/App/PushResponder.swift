@@ -309,6 +309,7 @@ enum PushResponder {
                 let reply = PromptSubmitContract(sessionID: try await resume(), text: text, queued: false, profile: profile)
                 return try await PromptSubmitContract.submittingOnce(reply, send: submit, resume: resume)
             })
+            if let roster = workspace.roster { ShareSuggestions.sent(toBot: profile, in: roster) }
             return
         }
         guard let apiKey else { throw Failure.unknownGateway }
@@ -316,6 +317,7 @@ enum PushResponder {
         _ = try await client.startRun(
             sessionID: chat, input: text, model: nil, reasoningEffort: nil, idempotencyKey: UUID().uuidString
         )
+        ShareSuggestions.sent(toGateway: workspace)
     }
 
     // MARK: - Connections

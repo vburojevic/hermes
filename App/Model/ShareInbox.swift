@@ -78,9 +78,51 @@ final class ShareInbox {
                 }
             }
 
-            let recent = workspace.sessions
-                .filter { !$0.archived }
-                .prefix(25)
+            let live = workspace.sessions.filter { !$0.archived }
+            let recent = live.prefix(25)
+            if workspace.bot.backend == nil {
+                destinations.append(ShareDestination(
+                    gatewayID: workspace.id,
+                    gatewayName: gatewayName,
+                    installationID: installationID,
+                    kind: .gateway,
+                    title: gatewayName,
+                    botHandle: ShareSuggestionID.gatewayHandle(profileName: workspace.bot.profileName),
+                    updatedAt: live.compactMap { $0.lastActive ?? $0.startedAt }.max(),
+                    supportsImages: supportsImages,
+                    supportsBinaryFiles: supportsBinaryFiles,
+                    isPrimaryBot: false
+                ))
+            } else {
+                destinations.append(ShareDestination(
+                    gatewayID: workspace.id,
+                    gatewayName: gatewayName,
+                    installationID: installationID,
+                    kind: .newChat,
+                    title: String(localized: "New chat"),
+                    botHandle: nil,
+                    updatedAt: nil,
+                    supportsImages: supportsImages,
+                    supportsBinaryFiles: supportsBinaryFiles,
+                    isPrimaryBot: false
+                ))
+                if let rooms = workspace.roster?.groupRooms, rooms.isAvailable {
+                    for room in rooms.rooms {
+                        destinations.append(ShareDestination(
+                            gatewayID: workspace.id,
+                            gatewayName: gatewayName,
+                            installationID: installationID,
+                            kind: .room(roomID: room.id),
+                            title: room.name,
+                            botHandle: nil,
+                            updatedAt: rooms.lines[room.id]?.at ?? room.updatedAt,
+                            supportsImages: false,
+                            supportsBinaryFiles: false,
+                            isPrimaryBot: false
+                        ))
+                    }
+                }
+            }
             for session in recent {
                 let rawTitle = session.title?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let rawPreview = session.preview?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -102,11 +144,32 @@ final class ShareInbox {
             }
         }
 
+        reconcileSuggestions(in: app)
+
         let preferred = app.selectedBotID
         guard destinations != lastSyncedDestinations || preferred != lastPreferredGatewayID else { return }
         lastSyncedDestinations = destinations
         lastPreferredGatewayID = preferred
         store.saveCatalog(ShareCatalog(destinations: destinations, preferredGatewayID: preferred))
+    }
+
+    /// A Bot Mode roster counts only once its live list arrived with any Bot, so a reconnect or a
+    /// failed read deletes nothing.
+    private func reconcileSuggestions(in app: AppModel) {
+        // The gateways load with the app; when they couldn't be read, none counts as gone.
+        if app.storageError == nil {
+            ShareSuggestions.forgetGateways(notIn: Set(app.workspaces.keys))
+        }
+        for workspace in app.workspaces.values {
+            if workspace.bot.backend == nil {
+                ShareSuggestions.forgetMissing(
+                    gateway: workspace.id,
+                    present: [ShareSuggestionID.gatewayHandle(profileName: workspace.bot.profileName)]
+                )
+            } else if let roster = workspace.roster, roster.hasLiveList, !roster.profiles.isEmpty {
+                ShareSuggestions.forgetMissing(gateway: workspace.id, present: Set(roster.visibleBots.map(\.name)))
+            }
+        }
     }
 
     /// Opens the Bot or chat a staged share names and stages it in that chat's composer, unsent.
@@ -184,7 +247,9 @@ final class ShareInbox {
         app.select(share.destination.gatewayID, in: window)
 
         let loading = {
-            (workspace.roster.map { !$0.hasLiveList } == true) || !workspace.hasFetchedSessions
+            if (workspace.roster.map { !$0.hasLiveList } == true) || !workspace.hasFetchedSessions { return true }
+            if case .room = share.destination.kind, workspace.roster?.groupRooms.hasListed != true { return true }
+            return false
         }
         for _ in 0..<20 where loading() {
             try? await Task.sleep(for: .milliseconds(250))
@@ -197,6 +262,23 @@ final class ShareInbox {
         case .chat(let sessionKey):
             workspace.sidebarMode = .chats
             workspace.selection = .session(sessionKey)
+        case .gateway, .newChat:
+            workspace.sidebarMode = .chats
+            workspace.startNewChat()
+        case .room(let roomID):
+            if share.attachments.isEmpty, let chat = workspace.roster?.groupRooms.chat(for: roomID) {
+                // Switched only once the team takes it: a detour through Bots would reopen, and mark
+                // read, whatever was last selected there.
+                workspace.sidebarMode = .bots
+                workspace.selection = .group(roomID)
+                store.remove(id: share.id)
+                chat.receiveShared(text: share.composedText)
+                return
+            }
+            // The team was disbanded, or the share carries what a team can't take: a new chat on
+            // the gateway gets it instead, so nothing is lost.
+            workspace.sidebarMode = .chats
+            workspace.startNewChat()
         }
 
         let loaded = await loadAttachments(for: share)
