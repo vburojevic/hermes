@@ -1622,16 +1622,19 @@ failed turn. Voice messages: hold Dictate with `-HERMES_VOICE_INPUT` set (the cl
 when recording starts); ask any Bot for something "as audio" (or a "voice note") and it answers
 with a `text_to_speech` voice message (`[[audio_as_voice]]` + `MEDIA:`), served by the mock's
 `/api/files/stream` like the recordings `file.attach` staged (an "audio digest" is 20 s, enough
-to skip through). Voices: GET/PUT `/api/config` keep each
-Bot's `tts` and `voice` sections; with `{"direct": true}` voice-config points previews at the mock's
-own `/mock-provider/…` (never a real provider), and `GET /api/mock/audio/turns` lists them. Setup:
-`GET /api/env` lists the voice keys per profile; `{"env_refusal": "…"}` makes `PUT /api/env` refuse
-with Hermes's 400; `{"tts": "broken"}` makes the gateway's voice fail so Talk and Listen say why.
-voice-config answers Hermes's verdict for the profile's providers (set them with `PUT /api/config`);
-a provider without credentials is refused as Hermes refuses it (`speak` 400, `speak-stream`
-`fallback`, `transcribe` "No STT provider available. …"). `{"xai_oauth": true}` signs the gateway in
-to xAI Grok (`GET /api/providers/oauth` lists `xai-oauth`): with `tts.provider` and `stt.provider`
-`xai` and no key, it speaks and transcribes voice messages, never live.
+to skip through). Voices: GET/PUT `/api/config` keep each Bot's `tts` and `voice` sections, and
+voice-live status, voice-config and `speak` all use the voice saved there; with `{"direct": true}`
+(OpenAI by default, as if OpenAI, ElevenLabs and DeepInfra had keys) voice-config points previews at
+the mock's own `/mock-provider/…` (never a real provider), and `GET /api/mock/audio/turns` lists
+them, with the provider, voice and speed each `speak` used (`speaks`) and the voice of each spoken
+sentence. A saved empty voice makes `speak` fail as Hermes does ("TTS generation failed (edge): …").
+Setup: `GET /api/env` lists the voice keys per profile; `{"env_refusal": "…"}` makes `PUT /api/env`
+refuse with Hermes's 400; `{"tts": "broken"}` makes the gateway's voice fail so Talk and Listen say
+why. voice-config answers Hermes's verdict for the profile's providers (set them with `PUT
+/api/config`); a provider without credentials is refused as Hermes refuses it (`speak` 400,
+`speak-stream` `fallback`, `transcribe` "No STT provider available. …"). `{"xai_oauth": true}` signs
+the gateway in to xAI Grok (`GET /api/providers/oauth` lists `xai-oauth`): with `tts.provider` and
+`stt.provider` `xai` and no key, it speaks and transcribes voice messages, never live.
 Transcribe on: The gateway (launch with `-voice.transcribeOn gateway`): `{"stt_streaming": true,
 "transcript": "…"}` makes `transcribe-stream` answer with those words (or set `stt.provider` to
 openai, xai or elevenlabs and `stt.streaming: true` with `PUT /api/config`, plus the key with

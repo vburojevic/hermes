@@ -25,6 +25,9 @@ final class VoiceSetup {
     private(set) var botFacts: [String: VoiceFacts] = [:]
     /// A fix that didn't take, for an alert (`docs/errors.md` §9.4).
     var fixError: Problem?
+    /// Counts the provider keys saved here, so a voice page reads again what the gateway hands
+    /// out (previews, ElevenLabs' voices) after a key it lacked is saved.
+    private(set) var keysSaved = 0
     @ObservationIgnored private var checkedAt: Date?
     @ObservationIgnored private weak var workspace: BotWorkspace?
     /// When the gateway's voice last failed, by profile ("" for the gateway's own).
@@ -118,6 +121,15 @@ final class VoiceSetup {
         Task { await check(profile: profile) }
     }
 
+    /// A voice, provider or speed for `profile` was just saved: the fallback noted before was for
+    /// the old one, so it's dropped and the setup is read again.
+    func voiceChanged(profile: String?) async {
+        let bot = profile == gatewayProfile ? nil : profile
+        failures[bot ?? ""] = nil
+        failures[profile ?? ""] = nil
+        await check(profile: profile)
+    }
+
     /// Talk had to transcribe on the device: the setup says why until it works again.
     func noteTranscriptionFailure(_ message: String, profile: String?) {
         let key = profile ?? ""
@@ -163,6 +175,7 @@ final class VoiceSetup {
         try await backend.setEnv(key: name, value: value, profile: profile == gatewayProfile ? nil : profile)
         failures[profile ?? ""] = nil
         transcriptionFailures[profile ?? ""] = nil
+        keysSaved += 1
         await check(profile: profile)
     }
 

@@ -575,15 +575,47 @@ VoiceOver reads the row as
 partial config sent):
 
 - Realtime: `voice.gpt_live.voice`, from Hermes's own list (marin, cedar, quartz, … bundled).
-- Replies and voice messages: `tts.provider` (Hermes's built-in providers), that provider's
-  voice key (`tts.openai.voice`, `tts.elevenlabs.voice_id`, `tts.edge.voice`, …) and
-  `tts.speed`. OpenAI's voices are bundled, ElevenLabs' come from
-  `GET /api/audio/elevenlabs/voices`, others are typed.
-- Previews say one sentence straight from the provider, only when `GET /api/audio/voice-config`
-  hands out client-direct settings (`openai-speech` or `elevenlabs-tts`, at the `base_url` it
-  names); the key is used for that request only, through a session that never follows a
-  redirect to another server. A Realtime voice previews with OpenAI's speech model. Without
-  client-direct there are no preview buttons.
+  `GET /api/audio/voice-live/status` names the saved voice, and Talk reads it fresh each call.
+- Replies and voice messages: `tts.provider` (Hermes's built-in providers) and that provider's
+  voice key (`VoiceProfile`): `voice` for OpenAI, Edge, Gemini, DeepInfra, KittenTTS and Piper,
+  `voice_id` for ElevenLabs, xAI, MiniMax and Mistral, none for NeuTTS. OpenAI's voices are
+  bundled, ElevenLabs' come from `GET /api/audio/elevenlabs/voices`, others are typed. A typed
+  voice is saved on Return and when the field loses focus or the screen closes.
+- Speed: OpenAI, DeepInfra, Edge and xAI read their own `tts.<provider>.speed` before
+  `tts.speed`; MiniMax and KittenTTS read only their own; the others ignore it. The picker shows
+  what the provider reads and saves both keys, so a provider's own speed never hides a pick.
+- Every save is optimistic and undone with "Couldn't save the voice. Check the gateway and try
+  again." and the short cause. After a save the model reads `GET /api/audio/voice-config` again,
+  so previews never use the settings of a provider the Bot left. Talk, Listen and voice messages
+  read the profile's config on each use, so a new voice takes effect on the next sentence.
+
+Previews (`VoicePreview` in HermesKit) say one sentence. Each tap plays out loud or says why it
+can't, under the picker, in the provider's own words when it refused:
+
+- **Direct**: when `GET /api/audio/voice-config` hands out client-direct settings for the saved
+  provider (`openai-speech` for OpenAI and DeepInfra, `elevenlabs-tts`, at the `base_url` it
+  names), any voice in the list previews straight from the provider, with the saved model and
+  speed. The key is used for that request only, through a session that never follows a redirect
+  to another server.
+- **Gateway**: otherwise the saved voice previews through `POST /api/audio/speak`, which takes
+  no voice and speaks with the profile's own. Other voices show no preview button, and the
+  footer says "Previews come from the gateway, so only the saved voice plays."
+- **Realtime**: Marin and Cedar preview with OpenAI's speech model (`gpt-4o-mini-tts`) when
+  OpenAI is the direct provider for replies. The other Realtime voices exist only in a live
+  session, so they show no preview button. The section's footer says which voices preview.
+
+A voice without a preview never shows a button that does nothing: its row has none, and the
+section's footer says which voices play and from where. A new preview stops the one playing, and
+leaving the page or picking another voice stops it too. A preview reads the provider's key once
+when it starts, so a key saved meanwhile is used from the next preview on.
+
+A typed voice belongs to the provider it was typed for: switching the provider saves a pending
+name for the old one first and never carries it over. A cleared name saves the provider's default
+voice (the one Hermes ships, such as `en-US-AriaNeural` for Edge), because Hermes reads a saved
+empty name as the voice and its Edge, OpenAI, ElevenLabs, MiniMax, KittenTTS and DeepInfra
+speech then fails. After every saved change (provider, voice, speed, Realtime voice) the page
+checks the gateway's voice setup again (`VoiceSetup`, §6.1), so a fallback note clears or
+appears at once; a key saved from a setup row reloads the direct previews.
 
 ### 6.1 What the gateway has (setup)
 

@@ -171,7 +171,7 @@ struct VoiceSettingsView: View {
             guard let roster = workspace?.roster, roster.isConnected else { return }
             let backend = roster.backendClient
             let profile = workspace?.bot.profileName
-            let model = BotVoiceModel(backend: backend, profile: profile, title: "Hermes")
+            let model = BotVoiceModel(backend: backend, profile: profile, title: "Hermes", setup: workspace.map(VoiceSetup.of))
             hermesVoice = model
             await model.load()
             realtimeAvailable = (try? await backend.voiceLiveStatus(profile: profile))?.isRealtime
@@ -208,6 +208,9 @@ struct BotVoiceView: View {
     /// This Bot's (or the gateway's) Talk, Listen and voice messages, when known.
     var setup: VoiceSetup?
     @State private var typedVoice = ""
+    /// The provider `typedVoice` was typed for, so it's never saved as another's.
+    @State private var typedFor = ""
+    @FocusState private var typingVoice: Bool
     @State private var keyEntry: VoiceKeyEntry?
 
     var body: some View {
@@ -222,19 +225,23 @@ struct BotVoiceView: View {
                         .foregroundStyle(Theme.danger)
                 }
             }
-            Section("Realtime (Talk)") {
+            Section {
                 ForEach(BotVoiceModel.realtimeVoices) { voice in
                     VoiceChoiceRow(
                         voice: voice, kind: String(localized: "realtime"),
                         isSelected: model.realtimeVoice == voice.id,
-                        canPreview: model.canPreview, isPreviewing: model.previewing == voice.id,
+                        canPreview: model.canPreview(voice.id, realtime: true), isPreviewing: model.previewing == voice.id,
                         onSelect: { Task { await model.setRealtimeVoice(voice.id) } },
                         onPreview: { model.preview(voice.id, realtime: true) }
                     )
                 }
+            } header: {
+                Text("Realtime (Talk)")
+            } footer: {
+                Text(realtimePreviewNote)
             }
             Section {
-                Picker("Provider", selection: Binding(get: { model.providerID }, set: { id in Task { await model.setProvider(id) } })) {
+                Picker("Provider", selection: Binding(get: { model.providerID }, set: { id in pickProvider(id) })) {
                     ForEach(BotVoiceModel.providers) { provider in
                         Text(provider.title).tag(provider.id)
                     }
@@ -243,11 +250,26 @@ struct BotVoiceView: View {
                     if model.voices.isEmpty {
                         // Providers without a list: the voice's name, as the provider spells it.
                         LabeledContent("Voice") {
-                            TextField("Voice", text: $typedVoice, prompt: Text(model.voice ?? String(localized: "Default")))
-                                .multilineTextAlignment(.trailing)
-                                .onSubmit { Task { await model.setVoice(typedVoice.trimmingCharacters(in: .whitespaces)) } }
-                                .autocorrectionDisabled()
+                            HStack(spacing: 12) {
+                                // The row's own label names it; inside the stack the Mac would show the field's too.
+                                TextField("Voice", text: $typedVoice, prompt: Text(String(localized: "Default")))
+                                    .labelsHidden()
+                                    .multilineTextAlignment(.trailing)
+                                    .focused($typingVoice)
+                                    .onSubmit { saveTypedVoice() }
+                                    .autocorrectionDisabled()
+                                if model.canPreview(typedVoice, realtime: false) {
+                                    VoicePreviewButton(name: model.voiceTitle, isPreviewing: model.previewing == typedVoice) {
+                                        model.preview(typedVoice, realtime: false)
+                                    }
+                                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                                }
+                            }
                         }
+                        // The saved voice, as it is now, until the person types another.
+                        .onAppear { showSavedVoice() }
+                        .onChange(of: model.voice) { if !typingVoice { showSavedVoice() } }
+                        .onChange(of: typingVoice) { _, typing in if !typing { saveTypedVoice() } }
                     } else {
                         NavigationLink {
                             ProviderVoicesView(model: model)
@@ -266,15 +288,68 @@ struct BotVoiceView: View {
                 Text("Replies and Voice Messages")
             } footer: {
                 Text("Saved to \(model.title)’s profile on the gateway (tts.provider, tts.\(model.providerID).\(model.provider.voiceKey ?? "voice")).")
+                if model.direct == nil {
+                    Text("Previews come from the gateway, so only the saved voice plays.")
+                }
             }
         }
         .formStyle(.grouped)
         .voiceSetup(setup, profile: model.profile, keyEntry: $keyEntry)
+        // A key saved here or on Voice & Audio can change what previews and lists the gateway gives.
+        .task(id: model.setup?.keysSaved) { await model.refreshAccessIfKeysSaved() }
+        // Another provider's voice replaces the typed one.
+        .onChange(of: model.providerID) { showSavedVoice() }
         .navigationTitle("\(model.title)’s Voice")
         .overlay {
             if model.isLoading { Spinner(size: .regular) }
         }
-        .onDisappear { model.stopPreview() }
+        .onDisappear {
+            model.stopPreview()
+            saveTypedVoice()
+        }
+    }
+
+    /// Which Realtime voices preview, and with what (`docs/voice.md` §6).
+    private var realtimePreviewNote: String {
+        model.canPreview(VoiceProfile.defaultRealtimeVoice, realtime: true)
+            ? String(localized: "Marin and Cedar preview with OpenAI’s speech model. The others play only in Talk.")
+            : String(localized: "Realtime voices preview with OpenAI’s speech model when OpenAI is the voice for replies. They all play in Talk.")
+    }
+
+    private func showSavedVoice() {
+        typedVoice = model.voice ?? ""
+        typedFor = model.providerID
+    }
+
+    /// A typed voice is saved when the field is left, not only on Return, and only as the voice
+    /// of the provider it was typed for.
+    private func saveTypedVoice() {
+        guard let typed = pendingTypedVoice() else { return }
+        // A cleared field saves the provider's default, and shows it.
+        if typed.trimmingCharacters(in: .whitespaces).isEmpty, let fallback = VoiceProfile.savedVoice(typed, provider: typedFor) {
+            typedVoice = fallback
+        }
+        Task { await model.setVoice(typed, for: typedFor) }
+    }
+
+    private func pendingTypedVoice() -> String? {
+        guard model.provider.voiceKey != nil, model.voices.isEmpty, typedFor == model.providerID,
+              typedVoice.trimmingCharacters(in: .whitespaces) != (model.voice ?? "") else { return nil }
+        return typedVoice
+    }
+
+    /// A voice still being typed is saved for its own provider first, then the new provider.
+    private func pickProvider(_ id: String) {
+        let typed = pendingTypedVoice()
+        let provider = typedFor
+        typedFor = ""
+        typingVoice = false
+        Task {
+            if let typed { await model.setVoice(typed, for: provider) }
+            await model.setProvider(id)
+            // Also when the provider didn't change (a refused save), so the field saves again.
+            showSavedVoice()
+        }
     }
 }
 
@@ -283,14 +358,29 @@ private struct ProviderVoicesView: View {
     let model: BotVoiceModel
 
     var body: some View {
-        List(model.voices) { voice in
-            VoiceChoiceRow(
-                voice: voice, kind: model.provider.title,
-                isSelected: model.voice == voice.id,
-                canPreview: model.canPreview, isPreviewing: model.previewing == voice.id,
-                onSelect: { Task { await model.setVoice(voice.id) } },
-                onPreview: { model.preview(voice.id, realtime: false) }
-            )
+        List {
+            // A preview or a pick that failed says why here too, not only on the page below.
+            if let failure = model.failure {
+                Section {
+                    Label(failure, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(Theme.danger)
+                }
+            }
+            Section {
+                ForEach(model.voices) { voice in
+                    VoiceChoiceRow(
+                        voice: voice, kind: model.provider.title,
+                        isSelected: model.voice == voice.id,
+                        canPreview: model.canPreview(voice.id, realtime: false), isPreviewing: model.previewing == voice.id,
+                        onSelect: { Task { await model.setVoice(voice.id, for: model.providerID) } },
+                        onPreview: { model.preview(voice.id, realtime: false) }
+                    )
+                }
+            } footer: {
+                if model.direct == nil {
+                    Text("Previews come from the gateway, so only the saved voice plays.")
+                }
+            }
         }
         .navigationTitle("Voice")
         .onDisappear { model.stopPreview() }
@@ -383,7 +473,7 @@ struct BotVoiceRow: View {
             LabeledContent("Voice", value: "")
                 .task {
                     guard roster.isConnected else { return }
-                    let model = BotVoiceModel(backend: roster.backendClient, profile: profile, title: title)
+                    let model = BotVoiceModel(backend: roster.backendClient, profile: profile, title: title, setup: workspace.map(VoiceSetup.of))
                     self.model = model
                     await model.load()
                 }
