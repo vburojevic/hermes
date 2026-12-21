@@ -279,6 +279,9 @@ struct VersionHistoryWindow: View {
     @AppStorage(PreferenceKey.appearance) private var appearance = AppearancePreference.system
     @State private var page: Page?
     @State private var scrollTarget: String?
+    /// Counts requests for the page already shown, which change neither the page nor always the
+    /// target, so the detail still scrolls back to the build asked for.
+    @State private var focusRevision = 0
 
     private let changelog = AppChangelog.shared
     private let current = AppChangelog.currentBuild?.number
@@ -336,11 +339,11 @@ struct VersionHistoryWindow: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .onChange(of: scrollTarget) { _, target in
-                    if let target { proxy.scrollTo(target, anchor: .top) }
-                }
                 // A new page opens at its start, or at the build asked for, never under its heading.
                 .onChange(of: page) { _, _ in
+                    proxy.scrollTo(scrollTarget ?? Self.pageTop, anchor: .top)
+                }
+                .onChange(of: focusRevision) { _, _ in
                     proxy.scrollTo(scrollTarget ?? Self.pageTop, anchor: .top)
                 }
             }
@@ -369,11 +372,20 @@ struct VersionHistoryWindow: View {
         guard let focus else { return }
         if let day = changelog.days.first(where: { $0.builds.contains { $0.number == focus } }) {
             // The first build of a day starts with the day's heading, so the page opens at its start.
-            scrollTarget = day.builds.first?.number == focus ? nil : focus
-            page = .day(day.date)
+            show(.day(day.date), at: day.builds.first?.number == focus ? nil : focus)
         } else if page == nil, let version = changelog.versions.first {
-            scrollTarget = nil
-            page = .overview(version.title)
+            show(.overview(version.title), at: nil)
+        }
+    }
+
+    /// Opens a page at a build, or at its start when `target` is nil. Asking for the page already
+    /// shown scrolls back too, even when the person has scrolled away from the build since.
+    private func show(_ newPage: Page, at target: String?) {
+        scrollTarget = target
+        if page == newPage {
+            focusRevision += 1
+        } else {
+            page = newPage
         }
     }
 

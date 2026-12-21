@@ -1519,31 +1519,33 @@ notification state, whether its stop is kept, the badge's count and the Dock's l
 setting, so one run can show a page both ways; `light+contrast` and `dark+contrast` add Increase
 Contrast. `talk` logs where the call shows (live or waiting, its window, the pill), and `talk
 close|miniaturize|minimise|show|end|hide` closes or minimises its window, takes it down to the
-pill, shows it as the pill does, ends it, or hides the app (`docs/voice.md` §4.5). In a File
-tab, `edittype <text>` types at the editor's caret, a character every 40 ms,
-and `editcaret <offset>` moves the caret; the frames log says when the change count is worked out
-("file editor: changes counted") and how the code was coloured ("code colored at once" or "off
-main"), so a run shows a caret move or a resize counting nothing. Each step (`App/Support/MacDebugDriver.swift`) logs `HERMES_MAC_DRIVE` with the Settings
-window's title, so the page shown can be checked without a screenshot, on standard output and in
-`-HERMES_MAC_DRIVE_LOG <file>` when it's given; `tabs` logs how many Settings tabs show, of how
-many, and `maintabs` which of the chats window's toolbar items show. Capture with
+pill, shows it as the pill does, ends it, or hides the app (`docs/voice.md` §4.5). In the Version
+History window, `history frame <width> <height>` resizes it, `history scroll <points>` scrolls its
+page that far down and `history` logs how far down the page is. In a File tab, `edittype <text>`
+types at the editor's caret, a character every 40 ms, and `editcaret <offset>` moves the caret; the
+frames log says when the change count is worked out ("file editor: changes counted") and how the
+code was coloured ("code colored at once" or "off main"), so a run shows a caret move or a resize
+counting nothing. Each step (`App/Support/MacDebugDriver.swift`) logs `HERMES_MAC_DRIVE` with the
+Settings window's title, so the page shown can be checked without a screenshot, on standard output
+and in `-HERMES_MAC_DRIVE_LOG <file>` when it's given; `tabs` logs how many Settings tabs show, of
+how many, and `maintabs` which of the chats window's toolbar items show. Capture with
 `screencapture -x -o -l <window id>`. `-HERMES_SETTINGS_TABS_START <width>` starts the Settings
 tabs' width too narrow, to watch the toolbar check widen it. `-HERMES_LAUNCH_AGENTS_DIR <folder>`
 points Run at Full Priority (Setup → Priority) at a stand-in LaunchAgents folder and only logs its
-`launchctl` calls (`HERMES_LAUNCHCTL …`); the mock's `throttled-here` and `priority-here` states use
-`build/mock-launch-agents`. The main window's bars (the sidebar's footer, the composer) don't draw
-in an off-Space capture, so `-HERMES_GALLERY priority` shows the footer with its priority notice (at
-the sidebar's narrowest and usual widths, and with large text where SwiftUI scales it) and the
-update's result for the connected gateway; `priority:update` updates Hermes first, and
+`launchctl` calls (`HERMES_LAUNCHCTL …`); the mock's `throttled-here` and `priority-here` states
+use `build/mock-launch-agents`. The main window's bars (the sidebar's footer, the composer) don't
+draw in an off-Space capture, so `-HERMES_GALLERY priority` shows the footer with its priority
+notice (at the sidebar's narrowest and usual widths, and with large text where SwiftUI scales it)
+and the update's result for the connected gateway; `priority:update` updates Hermes first, and
 `priority:update:fix` then runs Run at Full Priority (docs/setup.md §4.17). With `priority-here`,
 `priority:update` shows the app putting the gateway back at full priority by itself, and
 `priority:restart` does the same after Plugins' Restart Gateway (the mock's plist in
 `build/mock-launch-agents` says Interactive again; pointed at another folder, it stays without).
 `priority:states` draws each of the Mac line's states (`macPriorityNotice`, its next start,
-restarting and restored variants, and the connection alone) at the same widths and sizes from sample
-reads, with no Bot Mode. `-appearance light` or `dark` picks the gallery's look,
-`-HERMES_GALLERY_LOOK light+contrast` or `dark+contrast` adds Increase Contrast, and `+reducemotion`
-(`light+reducemotion`) Reduce Motion, which holds the restarting spinner still.
+restarting and restored variants, and the connection alone) at the same widths and sizes from
+sample reads, with no Bot Mode. `-appearance light` or `dark` picks the gallery's look,
+`-HERMES_GALLERY_LOOK light+contrast` or `dark+contrast` adds Increase Contrast, and
+`+reducemotion` (`light+reducemotion`) Reduce Motion, which holds the restarting spinner still.
 
 The Mac's result tabs (docs/inspector.md §2.10) have drive steps of their own. `result <command>`
 runs a result command in the first chat window as its menu item would, after making that window the

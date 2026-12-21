@@ -50,7 +50,9 @@ import OSLog
 /// windows and detached tabs, `result focuschat` makes the first chat window the one in front,
 /// `result closechat` closes the chat window (a detached tab's stale source), `result
 /// detachedfront` brings the detached tab's window in front and `result detachedframe <width>
-/// <height>` sizes that window. Each step logs `HERMES_MAC_DRIVE` with its result and the Settings
+/// <height>` sizes that window. The Version History window: `history frame <width> <height>`
+/// resizes it, `history scroll <points>` scrolls its page that far down, and `history` logs how
+/// far down the page is. Each step logs `HERMES_MAC_DRIVE` with its result and the Settings
 /// window's title, which is the page it shows, to `-HERMES_MAC_DRIVE_LOG <file>` too when it's
 /// given.
 ///
@@ -237,6 +239,8 @@ enum MacDebugDriver {
                 result = await editType(argument)
             case "editcaret":
                 result = editCaret(argument)
+            case "history":
+                result = history(argument)
             default:
                 result = "unknown step"
             }
@@ -863,6 +867,45 @@ enum MacDebugDriver {
             window.sendEvent(event)
         }
         return "tapped \(location)"
+    }
+
+    /// `history frame <width> <height>`, `history scroll <points>` and `history`: the Version
+    /// History window's size and its page's scroll, so a run can scroll away from a build and see
+    /// whether choosing What's New… again brings it back (`docs/onboarding.md` §5.3).
+    private static func history(_ argument: String) -> String {
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.title == "Version History" }) else {
+            return "no Version History window"
+        }
+        // The sidebar's list is a table; the page beside it is the widest other scroll view.
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            let own = (view as? NSScrollView).map { [$0] } ?? []
+            return own + view.subviews.flatMap(scrollViews)
+        }
+        guard let page = window.contentView.map(scrollViews)?
+            .filter({ !($0.documentView is NSTableView) })
+            .max(by: { $0.frame.width < $1.frame.width })
+        else { return "no page" }
+        let words = argument.split(separator: " ")
+        let numbers = words.dropFirst().compactMap { Double($0) }
+        switch words.first {
+        case "frame" where numbers.count == 2:
+            var frame = window.frame
+            frame.origin.y += frame.height - numbers[1]
+            frame.size = NSSize(width: numbers[0], height: numbers[1])
+            window.setFrame(frame, display: true)
+        case "scroll" where numbers.count == 1:
+            // Held inside the page, as a scroll wheel would be.
+            var bounds = page.contentView.bounds
+            bounds.origin.y = numbers[0]
+            page.contentView.scroll(to: page.contentView.constrainBoundsRect(bounds).origin)
+            page.reflectScrolledClipView(page.contentView)
+        case nil:
+            break
+        default:
+            return "history needs frame <width> <height>, scroll <points> or nothing"
+        }
+        let height = page.documentView?.frame.height ?? 0
+        return "window \(Int(window.frame.width))×\(Int(window.frame.height)), page at \(Int(page.contentView.bounds.origin.y)) of \(Int(height)) pt"
     }
 
     /// `rightmenu <x> <y>` (or `rightmenu <x> <y> popup` or `rightmenu <x> <y> pick <title>`):
