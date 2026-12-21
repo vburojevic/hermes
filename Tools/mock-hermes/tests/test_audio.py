@@ -35,11 +35,12 @@ def free_port():
 class Socket:
     """A minimal WebSocket client: text and binary frames, masked as a client's must be."""
 
-    def __init__(self, port, path):
+    def __init__(self, port, path, headers=()):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=10)
         key = base64.b64encode(os.urandom(16)).decode()
+        extra = "".join(f"{name}: {value}\r\n" for name, value in headers)
         self.sock.sendall((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                           f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+                           f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n{extra}\r\n").encode())
         head = b""
         while b"\r\n\r\n" not in head:
             chunk = self.sock.recv(1)
@@ -47,6 +48,7 @@ class Socket:
                 raise ConnectionError("closed during the upgrade")
             head += chunk
         self.status = int(head.split(b" ")[1])
+        self.head = head.decode(errors="replace")
         expected = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
         assert self.status != 101 or expected in head, "wrong Sec-WebSocket-Accept"
         self.close_code = None
@@ -118,14 +120,18 @@ class Socket:
             pass
 
 
-class AudioRoutes(unittest.TestCase):
+class Backend(unittest.TestCase):
+    """A backend of its own on a free port, started with ARGS, and the helpers that talk to it."""
+
+    ARGS = ()
+
     @classmethod
     def setUpClass(cls):
         cls.port = free_port()
         # The audio routes come with the gateway, as on a real Hermes.
         cls.server = subprocess.Popen(
             [sys.executable, "-I", BACKEND, "--port", str(cls.port), "--gateway-port", str(free_port()), "--token", TOKEN,
-             "--quiet-world", "--push-relay", "none"],
+             "--quiet-world", "--push-relay", "none", *cls.ARGS],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         deadline = time.time() + 20
         while time.time() < deadline:
@@ -180,6 +186,18 @@ class AudioRoutes(unittest.TestCase):
                 return message
         self.fail(f"{method}: the socket closed without an answer")
 
+    def live(self, **settings):
+        status, state = self.call("POST", "/api/mock/voice-live", settings)
+        self.assertEqual(status, 200, state)
+        return state
+
+    def status(self):
+        status, body = self.call("GET", "/api/audio/voice-live/status")
+        self.assertEqual(status, 200, body)
+        return body
+
+
+class AudioRoutes(Backend):
     # ------------------------------------------------------------ REST
 
     def test_realtime_status_is_chained_until_switched_on(self):
@@ -208,7 +226,7 @@ class AudioRoutes(unittest.TestCase):
         self.assertEqual(status, 503)
         self.assertIn("OpenAI API key", body["detail"])
         self.switch(key=True)
-        status, body = self.call("POST", "/api/audio/voice-live/session", {"sdp": "v=0", "history": []})
+        status, body = self.call("POST", "/api/audio/voice-live/session", {"sdp": "v=0\r\n", "history": []})
         self.assertEqual((status, body["transport"]["type"]), (200, "webrtc"))
         self.assertTrue(body["transport"]["sdp"].startswith("v=0"))
 
@@ -331,15 +349,15 @@ class AudioRoutes(unittest.TestCase):
 
     def test_realtime_status_names_the_voice_the_profile_saved(self):
         _, body = self.call("GET", "/api/audio/voice-live/status?profile=researcher")
-        self.assertEqual((body["voice"], body["model"]), ("marin", "gpt-live-1"))
-        self.call("PUT", "/api/config?profile=researcher", {"config": {"voice": {"gpt_live": {"voice": "cedar"}}}})
+        self.assertEqual((body["voice"], body["model"]), ("cedar", "gpt-live-1.1"))
+        self.call("PUT", "/api/config?profile=researcher", {"config": {"voice": {"gpt_live": {"voice": "marin"}}}})
         for realtime in (False, True):
             with self.subTest(realtime=realtime):
                 self.switch(realtime=realtime)
                 _, body = self.call("GET", "/api/audio/voice-live/status?profile=researcher")
-                self.assertEqual(body["voice"], "cedar")
+                self.assertEqual(body["voice"], "marin")
         _, body = self.call("GET", "/api/audio/voice-live/status")
-        self.assertEqual(body["voice"], "marin", "another profile keeps its own voice")
+        self.assertEqual(body["voice"], "cedar", "another profile keeps its own voice")
 
     def test_direct_sides_carry_the_voice_model_and_speed_the_profile_saved(self):
         self.switch(direct=True)
@@ -719,6 +737,657 @@ class AudioRoutes(unittest.TestCase):
         fed = self.rpc("wake.feed", {"pcm": base64.b64encode(bytes(2560)).decode(), "sample_rate": 16000})
         self.assertIn("result", fed, fed)
         self.assertTrue(self.rpc("wake.stop")["result"]["stopped"])
+
+
+ENGINES = ("gpt-live", "grok-live", "gemini-live", "elevenlabs-live")
+OFFER = "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n"
+GREETING = "Hey, what can I do?"
+NO_ENGINE = "no realtime voice credential (OpenAI, xAI or Gemini)"
+REASONS = {
+    "gpt-live": "no OpenAI API key (set OPENAI_API_KEY or voice.gpt_live.api_key)",
+    "grok-live": "Sign in with your xAI account (SuperGrok / X Premium+) or add an xAI API key",
+    "gemini-live": "no Gemini API key (set GEMINI_API_KEY, GOOGLE_API_KEY, or voice.gemini_live.api_key)",
+    "elevenlabs-live": "no ElevenLabs API key (set ELEVENLABS_API_KEY or voice.elevenlabs_live.api_key)",
+}
+ASIDE_SHAPE = "voice_aside must be {spoken: bool, mode: 'live' | 'chained'}"
+ASIDE_MODE = "voice_aside.mode must be 'live' or 'chained'"
+VENDOR_NAMES = {"grok-live": "grok", "elevenlabs-live": "elevenlabs", "gemini-live": "gemini"}
+
+
+class LiveVoice(Backend):
+    """Live voice calls as Hermes v1.0.4 answers them, and the vendors' sockets on the mock."""
+
+    # ------------------------------------------------------------ helpers
+
+    def session(self, engine, **body):
+        status, answer = self.call("POST", "/api/audio/voice-live/session", dict(body, engine=engine))
+        self.assertEqual(status, 200, answer)
+        return answer
+
+    def vendor(self, engine, token, protocols=None):
+        path = f"/api/mock/voice-vendor/{VENDOR_NAMES[engine]}"
+        if protocols is None:
+            protocols = {"grok-live": [f"xai-client-secret.{token}"],
+                         "elevenlabs-live": ["realtime", f"openai-insecure-api-key.{token}"],
+                         "gemini-live": []}[engine]
+        if engine == "gemini-live" and token:
+            path += f"?access_token={token}"
+        headers = [("Sec-WebSocket-Protocol", ", ".join(protocols))] if protocols else []
+        opened = Socket(self.port, path, headers)
+        self.addCleanup(opened.close)
+        opened.sock.settimeout(10)
+        return opened
+
+    def until(self, ws, match, limit=400):
+        """Messages up to and including the first that matches."""
+        seen = []
+        for _ in range(limit):
+            message = ws.recv()
+            if message is None:
+                self.fail(f"the socket closed first; last messages: {seen[-4:]}")
+            seen.append(message)
+            if match(message):
+                return seen
+        self.fail(f"no match in {limit} messages")
+
+    def say(self, ws, text):
+        """What the person says, as a user text item: the mock hears it like speech."""
+        ws.send({"type": "conversation.item.create",
+                 "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}})
+
+    def vendor_records(self):
+        _, state = self.call("GET", "/api/mock/voice-live")
+        return state["vendor"]
+
+    # ------------------------------------------------------------ status
+
+    def test_status_lists_every_engine_and_auto_takes_the_first_ready(self):
+        body = self.status()
+        self.assertEqual((body["ok"], body["selected"], body["mode"], body["available"], body["reason"], body["greeting"]),
+                         (True, "chained", "chained", True, None, True))
+        self.assertEqual(sorted(body["engines"]), sorted(ENGINES))
+        self.assertEqual(body["engines"]["gpt-live"], {"available": True, "reason": None, "model": "gpt-live-1.1",
+                                                       "voice": "cedar", "auth": "auto",
+                                                       "credentials": {"subscription": False, "api_key": True, "nous": False},
+                                                       "source": "OpenAI API key"})
+        self.assertEqual(body["engines"]["grok-live"], {"available": False, "reason": REASONS["grok-live"],
+                                                        "model": "grok-voice-latest", "voice": "ara", "auth": "auto",
+                                                        "credentials": {"subscription": False, "api_key": False},
+                                                        "source": None})
+        self.assertEqual(body["engines"]["gemini-live"], {"available": False, "reason": REASONS["gemini-live"],
+                                                          "model": "gemini-3.8-live", "voice": "Kore",
+                                                          "credentials": {"subscription": False, "api_key": False},
+                                                          "source": None})
+        self.assertEqual(body["engines"]["elevenlabs-live"], {"available": False, "reason": REASONS["elevenlabs-live"],
+                                                              "model": "eleven_realtime_v1_mini", "voice": "brian",
+                                                              "credentials": {"subscription": False, "api_key": False},
+                                                              "source": None})
+        self.live(mode="auto")
+        body = self.status()
+        self.assertEqual((body["selected"], body["mode"], body["available"], body["model"], body["voice"]),
+                         ("auto", "gpt-live", True, "gpt-live-1.1", "cedar"))
+        self.switch(key=False)
+        body = self.status()
+        self.assertEqual((body["mode"], body["available"], body["reason"]), ("chained", False, NO_ENGINE))
+        self.assertEqual(body["engines"]["gpt-live"]["reason"], REASONS["gpt-live"])
+        status, _ = self.call("PUT", "/api/env", {"key": "GEMINI_API_KEY", "value": "gm-test-not-real"})
+        self.assertEqual(status, 200)
+        body = self.status()
+        self.assertEqual((body["mode"], body["available"], body["model"], body["voice"]),
+                         ("gemini-live", True, "gemini-3.8-live", "Kore"))
+        # Grok comes before Gemini; signing in to xAI is enough.
+        self.switch(xai_oauth=True)
+        self.assertEqual(self.status()["mode"], "grok-live")
+        # Auto never picks ElevenLabs, as upstream.
+        self.live(engines={"grok-live": {"available": False}, "gemini-live": {"available": False},
+                           "elevenlabs-live": {"available": True}})
+        body = self.status()
+        self.assertEqual((body["mode"], body["available"], body["reason"]), ("chained", False, NO_ENGINE))
+        self.live(mode="elevenlabs-live")
+        body = self.status()
+        self.assertEqual((body["selected"], body["mode"], body["available"], body["voice"]),
+                         ("elevenlabs-live", "elevenlabs-live", True, "brian"))
+
+    def test_status_switches_set_auth_reasons_greeting_and_failure(self):
+        self.live(mode="grok-live", greeting=False,
+                  engines={"grok-live": {"auth": "subscription", "reason": "Your SuperGrok plan has no voice minutes left"}})
+        body = self.status()
+        self.assertEqual((body["selected"], body["mode"], body["available"], body["reason"], body["greeting"]),
+                         ("grok-live", "grok-live", False, "Your SuperGrok plan has no voice minutes left", False))
+        self.assertEqual(body["engines"]["grok-live"]["auth"], "subscription")
+        self.live(engines={"grok-live": {"available": True}})
+        body = self.status()
+        self.assertEqual((body["available"], body["reason"]), (True, None))
+        self.live(status_fail=True)
+        status, body = self.call("GET", "/api/audio/voice-live/status")
+        self.assertEqual((status, body), (500, {"detail": "Voice live status failed"}))
+        for settings in ({"engines": {"siri-live": {}}}, {"release_outcome": "maybe"}, {"vendor_close": "explode"}):
+            status, _ = self.call("POST", "/api/mock/voice-live", settings)
+            self.assertEqual(status, 400, settings)
+        _, state = self.call("GET", "/api/mock/voice-live")
+        self.assertEqual((state["mode"], state["status_fail"], state["greeting"]), ("grok-live", True, False))
+        # A missing profile is refused before anything else, as upstream.
+        status, body = self.call("GET", "/api/audio/voice-live/status?profile=nobody")
+        self.assertEqual((status, body["detail"]), (404, "Profile 'nobody' does not exist."))
+        self.call("POST", "/api/mock/audio/reset", {})
+        self.assertEqual(self.status()["selected"], "chained")
+
+    # ------------------------------------------------------------ session
+
+    def test_gpt_live_answers_an_offer_with_greeting_protocol_release_and_fallback(self):
+        status, body = self.call("POST", "/api/audio/voice-live/session", {"engine": "gpt-live", "sdp": OFFER.rstrip()})
+        self.assertEqual((status, body["detail"]), (502, "failed to unmarshal SDP: EOF"))
+        status, body = self.call("POST", "/api/audio/voice-live/session", {"engine": "gpt-live"})
+        self.assertEqual((status, body["detail"]), (400, "An SDP offer is required"))
+        answer = self.session("gpt-live", sdp=OFFER, history=[])
+        self.assertEqual(sorted(answer), ["engine", "greeting", "ok", "session", "transport"])
+        self.assertEqual((answer["engine"], answer["greeting"], answer["transport"]["type"]), ("gpt-live", GREETING, "webrtc"))
+        self.assertTrue(answer["session"]["id"].startswith("sess_mock_"))
+        self.assertTrue(answer["transport"]["sdp"].startswith("v=0\r\n") and answer["transport"]["sdp"].endswith("\r\n"))
+        self.live(protocol="frameless_bidi", release_id=True, greeting=False,
+                  auth_fallback={"reason": "quota", "from": "subscription", "to": "api_key"})
+        answer = self.session("gpt-live", sdp=OFFER)
+        self.assertEqual((answer["protocol"], answer["greeting"]), ("frameless_bidi", ""))
+        self.assertTrue(answer["release_id"].startswith("rel_mock_"))
+        self.assertEqual(answer["auth_fallback"], {"reason": "quota", "status": 429, "detail": "voice allowance used up",
+                                                   "from": "subscription", "to": "api_key"})
+        self.live(release_id="rel_fixed", protocol=None, auth_fallback=None)
+        answer = self.session("gpt-live", sdp=OFFER)
+        self.assertEqual(answer["release_id"], "rel_fixed")
+        self.assertNotIn("protocol", answer)
+        self.assertNotIn("auth_fallback", answer)
+        # gpt-live is the engine when none is named, as in Hermes's request model.
+        status, answer = self.call("POST", "/api/audio/voice-live/session", {"sdp": OFFER})
+        self.assertEqual((status, answer["engine"]), (200, "gpt-live"))
+
+    def test_session_errors_come_in_hermes_shapes_for_every_engine(self):
+        missing = {
+            "gpt-live": "GPT-Live needs an OpenAI API key (OPENAI_API_KEY or voice.gpt_live.api_key)",
+            "grok-live": "Grok Voice needs an xAI credential: " + REASONS["grok-live"],
+            "gemini-live": "Gemini Live needs a Gemini API key (set GEMINI_API_KEY, GOOGLE_API_KEY, or "
+                           "voice.gemini_live.api_key)",
+            "elevenlabs-live": "ElevenLabs needs an API key: " + REASONS["elevenlabs-live"],
+        }
+        rejected = {"gpt-live": ("GPT-Live", "OpenAI", "OPENAI_API_KEY"), "grok-live": ("Grok Voice", "xAI", "XAI_API_KEY"),
+                    "gemini-live": ("Gemini Live", "Gemini", "GEMINI_API_KEY"),
+                    "elevenlabs-live": ("ElevenLabs", "ElevenLabs", "ELEVENLABS_API_KEY")}
+        failed = {
+            "gpt-live": "GPT-Live: could not reach OpenAI (timed out). Check your connection and try again.",
+            "grok-live": "xAI returned no realtime client secret",
+            "gemini-live": "Gemini did not return an ephemeral session token.",
+            "elevenlabs-live": "ElevenLabs refused the realtime session (429): too many concurrent sessions",
+        }
+        self.switch(key=False)
+        for engine in ENGINES:
+            status, body = self.call("POST", "/api/audio/voice-live/session", {"engine": engine, "sdp": OFFER})
+            self.assertEqual((status, body["detail"]), (503, missing[engine]), engine)
+        self.live(engines={engine: {"available": True} for engine in ENGINES})
+        for engine in ENGINES:
+            self.live(session_error={engine: "rejected"})
+            status, body = self.call("POST", "/api/audio/voice-live/session", {"engine": engine, "sdp": OFFER})
+            name, vendor, key = rejected[engine]
+            self.assertEqual((status, body["detail"]["kind"], body["detail"]["key"]), (502, "api_key_rejected", key))
+            self.assertEqual(body["detail"]["message"], f"{name}: {vendor} rejected the API key (401: invalid key). "
+                                                        f"Replace {key} in Settings → Providers → API keys.")
+            self.live(session_error={engine: "failed"})
+            status, body = self.call("POST", "/api/audio/voice-live/session", {"engine": engine, "sdp": OFFER})
+            self.assertEqual((status, body["detail"]), (502, failed[engine]), engine)
+            self.live(session_error={engine: "missing"})
+            status, body = self.call("POST", "/api/audio/voice-live/session", {"engine": engine, "sdp": OFFER})
+            self.assertEqual((status, body["detail"]), (503, missing[engine]), engine)
+        self.live(session_error={})
+        status, body = self.call("POST", "/api/audio/voice-live/session", {"engine": "siri-live"})
+        self.assertEqual((status, body["detail"]), (400, "unknown live voice engine: 'siri-live'"))
+        status, body = self.call("POST", "/api/audio/voice-live/session", {"engine": "grok-live", "profile": "nobody"})
+        self.assertEqual((status, body["detail"]), (404, "Profile 'nobody' does not exist."))
+
+    def test_socket_engines_get_a_token_and_the_vendor_address(self):
+        self.live(engines={engine: {"available": True} for engine in ENGINES},
+                  auth_fallback={"reason": "refused", "from": "subscription", "to": "api_key"})
+        now = time.time()
+        grok = self.session("grok-live", voice="rex", history=[])
+        self.assertEqual(sorted(grok), sorted(["token", "expires_at", "url", "model", "voice", "session_update",
+                                               "auth_fallback", "engine", "greeting"]))
+        self.assertEqual(grok["url"], f"ws://127.0.0.1:{self.port}/api/mock/voice-vendor/grok?model=grok-voice-latest")
+        self.assertEqual((grok["engine"], grok["voice"], grok["greeting"]), ("grok-live", "rex", GREETING))
+        self.assertTrue(now + 290 <= grok["expires_at"] <= now + 310)
+        update = grok["session_update"]
+        self.assertEqual((update["type"], update["session"]["voice"]), ("session.update", "rex"))
+        self.assertEqual([tool["name"] for tool in update["session"]["tools"]], ["ask_hermes", "steer_hermes", "cancel_hermes"])
+        self.assertEqual(update["session"]["audio"]["input"]["format"]["rate"], 16000)
+        self.assertEqual(update["session"]["turn_detection"], {"type": "server_vad", "silence_duration_ms": 700})
+        self.assertEqual((grok["auth_fallback"]["reason"], grok["auth_fallback"]["status"]), ("refused", 403))
+        eleven = self.session("elevenlabs-live")
+        self.assertEqual(sorted(eleven), sorted(["token", "expires_at", "url", "model", "voice", "session_update",
+                                                 "engine", "greeting"]))
+        self.assertEqual(eleven["url"], f"ws://127.0.0.1:{self.port}/api/mock/voice-vendor/elevenlabs")
+        self.assertEqual(eleven["session_update"]["session"]["audio"]["output"]["format"]["rate"], 24000)
+        self.assertEqual(eleven["session_update"]["session"]["turn_detection"], {"type": "semantic_vad"})
+        gemini = self.session("gemini-live", model="gemini-2.5-flash-native-audio-latest", resume_handle="mock-resume-unknown")
+        self.assertEqual(sorted(gemini), sorted(["token", "ws_url", "model", "voice", "expires_at", "resumed", "engine",
+                                                 "greeting"]))
+        self.assertEqual((gemini["ws_url"], gemini["model"], gemini["voice"], gemini["resumed"]),
+                         (f"ws://127.0.0.1:{self.port}/api/mock/voice-vendor/gemini",
+                          "gemini-2.5-flash-native-audio-latest", "Kore", False))
+        self.assertTrue(now + 1790 <= gemini["expires_at"] <= now + 1810)
+
+    # ------------------------------------------------------------ release and Gemini models
+
+    def test_release_reports_how_the_call_was_settled(self):
+        self.live(release_id=True)
+        first = self.session("gpt-live", sdp=OFFER)["release_id"]
+        status, body = self.call("POST", "/api/audio/voice-live/release", {"engine": "gpt-live", "release_id": first})
+        self.assertEqual((status, body), (200, {"ok": True, "outcome": "confirmed", "usage": {"seconds": 42, "credits": 0.035}}))
+        _, body = self.call("POST", "/api/audio/voice-live/release", {"engine": "gpt-live", "release_id": first})
+        self.assertEqual((body["outcome"], body["usage"]), ("unconfirmed", None))
+        self.live(release_outcome="handed_off")
+        second = self.session("gpt-live", sdp=OFFER)["release_id"]
+        _, body = self.call("POST", "/api/audio/voice-live/release", {"engine": "gpt-live", "release_id": second})
+        self.assertEqual(body["outcome"], "handed_off")
+        self.assertIsNotNone(body["usage"])
+        _, body = self.call("POST", "/api/audio/voice-live/release", {"engine": "grok-live", "release_id": "anything"})
+        self.assertEqual(body, {"ok": True, "outcome": "unknown", "usage": None})
+        status, body = self.call("POST", "/api/audio/voice-live/release", {"engine": "siri-live", "release_id": "x"})
+        self.assertEqual((status, body["detail"]), (400, "unknown live voice engine: 'siri-live'"))
+        _, state = self.call("GET", "/api/mock/voice-live")
+        self.assertEqual([(r["engine"], r["release_id"], r["outcome"]) for r in state["releases"]],
+                         [("gpt-live", first, "confirmed"), ("gpt-live", first, "unconfirmed"),
+                          ("gpt-live", second, "handed_off"), ("grok-live", "anything", "unknown")])
+
+    def test_gemini_models_need_a_key_and_can_fail(self):
+        status, body = self.call("GET", "/api/audio/voice-live/gemini/models")
+        self.assertEqual((status, body), (200, {"ok": True, "available": False, "models": [], "default": "gemini-3.8-live"}))
+        self.call("PUT", "/api/env", {"key": "GEMINI_API_KEY", "value": "gm-test-not-real"})
+        _, body = self.call("GET", "/api/audio/voice-live/gemini/models")
+        self.assertEqual((body["available"], body["models"], body["default"]),
+                         (True, ["gemini-3.8-live", "gemini-2.5-flash-native-audio-latest"], "gemini-3.8-live"))
+        self.live(gemini_models="fail")
+        status, body = self.call("GET", "/api/audio/voice-live/gemini/models")
+        self.assertEqual(status, 502)
+        self.assertIn("Gemini", body["detail"])
+        status, _ = self.call("GET", "/api/audio/voice-live/gemini/models?profile=nobody")
+        self.assertEqual(status, 404)
+
+    def test_legacy_hermes_answers_gpt_live_only(self):
+        self.live(legacy=True)
+        body = self.status()
+        self.assertEqual(sorted(body), ["available", "mode", "model", "ok", "reason", "voice"])
+        self.assertEqual((body["mode"], body["model"], body["voice"]), ("chained", "gpt-live-1", "marin"))
+        status, answer = self.call("POST", "/api/audio/voice-live/session", {"sdp": "v=0", "engine": "grok-live"})
+        self.assertEqual((status, answer["transport"]["type"]), (200, "webrtc"))
+        self.assertNotIn("engine", answer)
+        for method, path in (("POST", "/api/audio/voice-live/release"), ("GET", "/api/audio/voice-live/gemini/models")):
+            status, body = self.call(method, path, {"engine": "gpt-live", "release_id": "x"} if method == "POST" else None)
+            self.assertEqual((status, body), (404, {"detail": "Not Found"}), path)
+        _, config = self.call("GET", "/api/config")
+        self.assertEqual(config["voice"], {"gpt_live": {"voice": "marin"}})
+
+    # ------------------------------------------------------------ the vendors' sockets
+
+    def test_vendor_sockets_refuse_a_token_they_did_not_mint(self):
+        self.live(engines={engine: {"available": True} for engine in ENGINES})
+        grok = self.session("grok-live")["token"]
+        eleven = self.session("elevenlabs-live")["token"]
+        self.assertEqual(self.vendor("grok-live", "mock-grok-nope").status, 401)
+        self.assertEqual(self.vendor("elevenlabs-live", grok).status, 401)
+        # ElevenLabs reads its token only next to the realtime subprotocol.
+        self.assertEqual(self.vendor("elevenlabs-live", eleven, [f"openai-insecure-api-key.{eleven}"]).status, 401)
+        self.assertEqual(self.vendor("gemini-live", "").status, 401)
+        bearer = Socket(self.port, "/api/mock/voice-vendor/grok", [("Authorization", f"Bearer {grok}")])
+        self.addCleanup(bearer.close)
+        self.assertEqual(bearer.status, 101)
+        self.assertNotIn("Sec-WebSocket-Protocol", bearer.head)
+
+    def test_grok_hears_speech_asks_hermes_and_says_what_it_is_told(self):
+        self.switch(xai_oauth=True)
+        answer = self.session("grok-live")
+        ws = self.vendor("grok-live", answer["token"])
+        self.assertEqual(ws.status, 101)
+        self.assertIn(f"Sec-WebSocket-Protocol: xai-client-secret.{answer['token']}\r\n", ws.head)
+        self.assertEqual(ws.recv()["type"], "session.created")
+        ws.send(answer["session_update"])
+        self.assertEqual(ws.recv()["type"], "session.updated")
+        silence = base64.b64encode(bytes(3200)).decode()  # 100 ms at 16 kHz
+        for _ in range(15):
+            ws.send({"type": "input_audio_buffer.append", "audio": silence})
+        seen = self.until(ws, lambda m: m["type"] == "response.function_call_arguments.done")
+        types = [m["type"] for m in seen]
+        self.assertEqual(types[:3], ["input_audio_buffer.speech_started", "input_audio_buffer.speech_stopped",
+                                     "input_audio_buffer.committed"])
+        heard = "".join(m["delta"] for m in seen if m["type"] == "conversation.item.input_audio_transcription.delta")
+        self.assertEqual(heard, "What's on my calendar today?")
+        call = seen[-1]
+        self.assertEqual((call["name"], json.loads(call["arguments"])), ("ask_hermes", {"request": heard}))
+        self.assertEqual(ws.recv()["type"], "response.done")
+        ws.send({"type": "conversation.item.create",
+                 "item": {"type": "function_call_output", "call_id": call["call_id"], "output": "{\"status\": \"working\"}"}})
+        ws.send({"type": "response.create"})
+        seen = self.until(ws, lambda m: m["type"] == "response.done")
+        self.assertEqual("".join(m["delta"] for m in seen if m["type"] == "response.output_audio_transcript.delta"), "On it.")
+        frames = [base64.b64decode(m["delta"]) for m in seen if m["type"] == "response.output_audio.delta"]
+        self.assertTrue(frames and all(len(frame) == 3200 and not any(frame) for frame in frames))
+        self.assertEqual(seen[-1]["response"]["status"], "completed")
+        # Grok says a force_message item at once.
+        ws.send({"type": "conversation.item.create", "item": {"type": "force_message", "role": "assistant",
+                                                              "content": [{"type": "output_text", "text": "Your 3 pm moved to 4."}]}})
+        seen = self.until(ws, lambda m: m["type"] == "response.done")
+        self.assertEqual("".join(m["delta"] for m in seen if m["type"] == "response.output_audio_transcript.delta"),
+                         "Your 3 pm moved to 4.")
+        record = self.vendor_records()[-1]
+        self.assertEqual((record["engine"], record["audio_bytes"]), ("grok-live", 48000))
+        kinds = [event["type"] for event in record["events"]]
+        for kind in ("session.update", "tool_call", "function_call_output", "response.create", "force_message"):
+            self.assertIn(kind, kinds)
+
+    def test_elevenlabs_says_hermes_words_and_stops_when_cut_off(self):
+        self.live(engines={"elevenlabs-live": {"available": True}})
+        answer = self.session("elevenlabs-live")
+        ws = self.vendor("elevenlabs-live", answer["token"])
+        self.assertIn("Sec-WebSocket-Protocol: realtime\r\n", ws.head)
+        self.assertEqual(ws.recv()["type"], "session.created")
+        self.say(ws, "Steer it to the blue one instead")
+        seen = self.until(ws, lambda m: m["type"] == "response.done")
+        call = next(m for m in seen if m["type"] == "response.function_call_arguments.done")
+        self.assertEqual((call["name"], json.loads(call["arguments"])),
+                         ("steer_hermes", {"instruction": "Steer it to the blue one instead"}))
+        self.say(ws, "Actually cancel that")
+        seen = self.until(ws, lambda m: m["type"] == "response.done")
+        self.assertEqual(next(m for m in seen if m["type"] == "response.function_call_arguments.done")["name"],
+                         "cancel_hermes")
+        words = "The blue one is booked for Friday at noon, and I added it to your calendar with a reminder."
+        ws.send({"type": "conversation.item.create", "item": {"type": "message", "role": "user", "content": [
+            {"type": "input_text", "text": f"<system>Say this to the user now, word for word, then stop: {words}</system>"}]}})
+        ws.send({"type": "response.create"})
+        seen = self.until(ws, lambda m: m["type"] == "response.output_audio.delta")
+        self.assertEqual(len(base64.b64decode(seen[-1]["delta"])), 4800)  # 100 ms at 24 kHz
+        item = seen[-1]["item_id"]
+        ws.send({"type": "conversation.item.truncate", "item_id": item, "content_index": 0, "audio_end_ms": 100})
+        seen = self.until(ws, lambda m: m["type"] == "response.done")
+        truncated = next(m for m in seen if m["type"] == "conversation.item.truncated")
+        self.assertEqual((truncated["item_id"], truncated["audio_end_ms"]), (item, 100))
+        self.assertEqual(seen[-1]["response"]["status"], "cancelled")
+        said = "".join(m["delta"] for m in seen if m["type"] == "response.output_audio_transcript.delta")
+        self.assertTrue(words.startswith(said.strip()) and len(said) < len(words), said)
+        events = self.vendor_records()[-1]["events"]
+        self.assertIn({"type": "say", "text": words}, events)
+
+    def test_gemini_sets_up_calls_tools_hears_results_and_resumes_after_go_away(self):
+        self.live(engines={"gemini-live": {"available": True}})
+        answer = self.session("gemini-live")
+        ws = self.vendor("gemini-live", answer["token"])
+        ws.send({"realtimeInput": {"text": "hello"}})
+        self.assertEqual(ws.messages(timeout=5), [])
+        self.assertEqual(ws.close_code, 1007)
+        ws = self.vendor("gemini-live", answer["token"])
+        ws.send({"setup": {"model": "models/gemini-3.8-live", "sessionResumption": {}}})
+        self.assertEqual(ws.recv(), {"setupComplete": {}})
+        self.assertTrue(ws.recv()["sessionResumptionUpdate"]["newHandle"].startswith("mock-resume-"))
+        ws.send({"realtimeInput": {"text": "Find my notes from Monday"}})
+        seen = self.until(ws, lambda m: "toolCall" in m)
+        heard = "".join(m["serverContent"]["inputTranscription"]["text"] for m in seen
+                        if "inputTranscription" in m.get("serverContent", {}))
+        self.assertEqual(heard, "Find my notes from Monday")
+        call = seen[-1]["toolCall"]["functionCalls"][0]
+        self.assertEqual((call["name"], call["args"]), ("ask_hermes", {"request": "Find my notes from Monday"}))
+        ws.send({"toolResponse": {"functionResponses": [{"id": call["id"], "name": "ask_hermes",
+                                                         "response": {"status": "working"}, "scheduling": "SILENT"}]}})
+        ws.send({"clientContent": {"turns": [{"role": "user", "parts": [{"text": "[Task result] Your notes are in Drafts."}]}],
+                                   "turnComplete": True}})
+        seen = self.until(ws, lambda m: m.get("serverContent", {}).get("turnComplete"))
+        said = "".join(m["serverContent"]["outputTranscription"]["text"] for m in seen
+                       if "outputTranscription" in m.get("serverContent", {}))
+        self.assertEqual(said, "Your notes are in Drafts.")
+        parts = [m["serverContent"]["modelTurn"]["parts"][0]["inlineData"] for m in seen if "modelTurn" in m.get("serverContent", {})]
+        self.assertTrue(parts and all(p["mimeType"] == "audio/pcm;rate=24000" for p in parts))
+        ws.send({"realtimeInput": {"text": "Go away for now"}})
+        seen = self.until(ws, lambda m: "goAway" in m)
+        handle = ws.recv()["sessionResumptionUpdate"]["newHandle"]
+        self.assertEqual(ws.messages(timeout=5), [])
+        self.assertEqual(ws.close_code, 1000)
+        self.assertTrue(self.session("gemini-live", resume_handle=handle)["resumed"])
+        events = self.vendor_records()[-1]["events"]
+        self.assertIn({"type": "toolResponse", "id": call["id"], "name": "ask_hermes", "scheduling": "SILENT"}, events)
+        self.assertEqual(self.vendor_records()[-1]["closed"], "go_away")
+
+    def test_quiet_finished_notes_do_not_interrupt_spoken_results(self):
+        self.live(engines={engine: {"available": True} for engine in ENGINES})
+        # Grok: force_message immediately followed by a quiet <system> finished note.
+        grok_ws = self.vendor("grok-live", self.session("grok-live")["token"])
+        self.assertEqual(grok_ws.recv()["type"], "session.created")
+        grok_ws.send({"type": "conversation.item.create", "item": {
+            "type": "force_message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "Your backups finished cleanly."}]}})
+        grok_ws.send({"type": "conversation.item.create", "item": {
+            "type": "message", "role": "user",
+            "content": [{"type": "input_text", "text": "<system>Hermes finished the task.</system>"}]}})
+        seen = self.until(grok_ws, lambda m: m["type"] == "response.done")
+        self.assertEqual(seen[-1]["response"]["status"], "completed")
+        self.assertEqual("".join(m["delta"] for m in seen if m["type"] == "response.output_audio_transcript.delta"),
+                         "Your backups finished cleanly.")
+        self.assertFalse(any(m["type"] == "input_audio_buffer.speech_started" for m in seen))
+        self.assertIn({"type": "system_note", "text": "Hermes finished the task."}, self.vendor_records()[-1]["events"])
+
+        # ElevenLabs: <system>Say this...</system> + response.create immediately followed by quiet <system> note.
+        el_ws = self.vendor("elevenlabs-live", self.session("elevenlabs-live")["token"])
+        self.assertEqual(el_ws.recv()["type"], "session.created")
+        el_ws.send({"type": "conversation.item.create", "item": {
+            "type": "message", "role": "user",
+            "content": [{"type": "input_text",
+                         "text": "<system>Say this to the user now, word for word, then stop: Backup size is 12 GB.</system>"}]}})
+        el_ws.send({"type": "response.create"})
+        el_ws.send({"type": "conversation.item.create", "item": {
+            "type": "message", "role": "user",
+            "content": [{"type": "input_text", "text": "<system>Hermes finished checking backups.</system>"}]}})
+        seen = self.until(el_ws, lambda m: m["type"] == "response.done")
+        self.assertEqual(seen[-1]["response"]["status"], "completed")
+        self.assertEqual("".join(m["delta"] for m in seen if m["type"] == "response.output_audio_transcript.delta"),
+                         "Backup size is 12 GB.")
+        self.assertFalse(any(m["type"] == "input_audio_buffer.speech_started" for m in seen))
+        self.assertIn({"type": "system_note", "text": "Hermes finished checking backups."},
+                      self.vendor_records()[-1]["events"])
+
+        # Resumed Gemini: [Task result] (turnComplete: true) immediately followed by [Task status] (turnComplete: false).
+        g1 = self.vendor("gemini-live", self.session("gemini-live")["token"])
+        g1.send({"setup": {"model": "models/gemini-3.8-live", "sessionResumption": {}}})
+        self.assertEqual(g1.recv(), {"setupComplete": {}})
+        g1.recv()  # initial handle
+        g1.send({"realtimeInput": {"text": "Go away for now"}})
+        self.until(g1, lambda m: "goAway" in m)
+        handle = g1.recv()["sessionResumptionUpdate"]["newHandle"]
+        g1.messages(timeout=5)
+        resumed = self.session("gemini-live", resume_handle=handle)
+        self.assertTrue(resumed["resumed"])
+        g2 = self.vendor("gemini-live", resumed["token"])
+        g2.send({"setup": {"model": "models/gemini-3.8-live", "sessionResumption": {"handle": handle}}})
+        self.assertEqual(g2.recv(), {"setupComplete": {}})
+        g2.recv()  # refreshed handle
+        g2.send({"clientContent": {"turns": [{"role": "user", "parts": [{"text": "[Task result] All four drives are healthy."}]}],
+                                   "turnComplete": True}})
+        g2.send({"clientContent": {"turns": [{"role": "user", "parts": [{"text": "[Task status] Hermes finished the check."}]}],
+                                   "turnComplete": False}})
+        seen = self.until(g2, lambda m: m.get("serverContent", {}).get("turnComplete"))
+        self.assertFalse(any(m.get("serverContent", {}).get("interrupted") for m in seen))
+        self.assertFalse(any("inputTranscription" in m.get("serverContent", {}) for m in seen))
+        said = "".join(m["serverContent"]["outputTranscription"]["text"] for m in seen
+                       if "outputTranscription" in m.get("serverContent", {}))
+        self.assertEqual(said, "All four drives are healthy.")
+        self.assertIn({"type": "clientContent", "text": "[Task status] Hermes finished the check.", "turn_complete": False},
+                      self.vendor_records()[-1]["events"])
+
+    def test_vendor_sockets_end_calls_the_way_vendors_do(self):
+        self.switch(xai_oauth=True)
+        for words, code, how in (("Okay, hang up", 1000, "closed"), ("Drop the call", None, "drop"),
+                                 ("We hit the time limit", 1000, "session_limit")):
+            ws = self.vendor("grok-live", self.session("grok-live")["token"])
+            ws.recv()
+            self.say(ws, words)
+            rest = ws.messages(timeout=5)
+            self.assertEqual(ws.close_code, code, words)
+            errors = [m for m in rest if m["type"] == "error"]
+            if how == "session_limit":
+                self.assertEqual(errors[0]["error"]["code"], "session_expired")
+            else:
+                self.assertEqual(errors, [])
+            self.assertEqual(self.vendor_records()[-1]["closed"], how)
+        self.live(vendor_close="closed", close_after=0.3)
+        ws = self.vendor("grok-live", self.session("grok-live")["token"])
+        started = time.time()
+        self.assertEqual([m["type"] for m in ws.messages(timeout=5)], ["session.created"])
+        self.assertEqual(ws.close_code, 1000)
+        self.assertLess(time.time() - started, 3)
+
+    # ------------------------------------------------------------ JSON-RPC
+
+    def test_voice_asides_are_checked_and_kept(self):
+        session = self.rpc("session.create", {})["result"]["session_id"]
+        for aside, message in (({"spoken": "yes", "mode": "live"}, ASIDE_SHAPE), ("live", ASIDE_SHAPE),
+                               ({"mode": "live"}, ASIDE_SHAPE), ({"spoken": True, "mode": "push"}, ASIDE_MODE),
+                               ({"spoken": True}, ASIDE_MODE)):
+            for method in ("prompt.submit", "session.redirect", "session.steer"):
+                answer = self.rpc(method, {"session_id": session, "text": "Also check the garage.", "voice_aside": aside})
+                self.assertEqual((answer.get("error") or {}).get("code"), 4002, (method, aside, answer))
+                self.assertEqual(answer["error"]["message"], message)
+        answer = self.rpc("prompt.submit", {"session_id": session, "text": "Also check the garage.", "surface": "voice-live",
+                                            "voice_aside": {"spoken": True, "mode": "live"}})
+        self.assertIn("result", answer, answer)
+        _, turns = self.call("GET", "/api/mock/audio/turns")
+        self.assertEqual(turns["turns"][-1]["voice_aside"], {"spoken": True, "mode": "live"})
+        self.rpc("session.steer", {"session_id": session, "text": "Make it quick.",
+                                   "voice_aside": {"spoken": False, "mode": "chained"}})
+        self.rpc("session.redirect", {"session_id": session, "text": "Skip the garage.", "voice_aside": None})
+        _, state = self.call("GET", "/api/mock/voice-live")
+        self.assertEqual([(a["method"], a["voice_aside"]) for a in state["asides"]],
+                         [("prompt.submit", {"spoken": True, "mode": "live"}),
+                          ("session.steer", {"spoken": False, "mode": "chained"})])
+
+    def test_config_set_keeps_the_voice_settings(self):
+        for key, value in (("voice.voice_chat_mode", "grok-live"), ("voice.grok_live.auth", "api_key"),
+                           ("voice.grok_live.voice", "eve"), ("voice.gpt_live.voice", "marin"),
+                           ("voice.gemini_live.model", "gemini-2.5-flash-native-audio-latest"),
+                           ("voice.gemini_live.turn_detection", "snappy"), ("voice.gemini_live.google_search", "true"),
+                           ("voice.greeting", "false")):
+            answer = self.rpc("config.set", {"key": key, "value": value})
+            self.assertEqual(answer["result"]["key"], key, answer)
+        body = self.status()
+        self.assertEqual((body["selected"], body["mode"], body["available"], body["reason"], body["greeting"]),
+                         ("grok-live", "grok-live", False, REASONS["grok-live"], False))
+        self.assertEqual((body["engines"]["grok-live"]["auth"], body["engines"]["grok-live"]["voice"]), ("api_key", "eve"))
+        self.assertEqual(body["engines"]["gpt-live"]["voice"], "marin")
+        _, config = self.call("GET", "/api/config")
+        voice = config["voice"]
+        self.assertEqual((voice["voice_chat_mode"], voice["greeting"]), ("grok-live", False))
+        self.assertEqual(voice["gemini_live"], {"model": "gemini-2.5-flash-native-audio-latest", "voice": "Kore",
+                                                "google_search": True, "turn_detection": "snappy"})
+        self.assertEqual(voice["elevenlabs_live"], {"model": "eleven_realtime_v1_mini", "voice": "brian"})
+        self.assertEqual(voice["grok_live"]["auth"], "api_key")
+        self.switch(xai_oauth=True)
+        answer = self.session("grok-live")
+        self.assertEqual((answer["voice"], answer["greeting"]), ("eve", ""))
+        # A switch written after the saved value wins.
+        self.live(mode="auto", greeting=True)
+        body = self.status()
+        self.assertEqual((body["selected"], body["mode"], body["greeting"]), ("auto", "gpt-live", True))
+        # Another profile keeps its own settings.
+        self.rpc("config.set", {"key": "voice.voice_chat_mode", "value": "chained", "profile": "researcher"})
+        self.assertEqual(self.status()["selected"], "auto")
+        status, body = self.call("GET", "/api/audio/voice-live/status?profile=researcher")
+        self.assertEqual((status, body["selected"]), (200, "chained"))
+
+    def test_gemini_accepts_google_api_key_and_close_after_validates(self):
+        self.call("PUT", "/api/env", {"key": "GOOGLE_API_KEY", "value": "test-google-key"})
+        body = self.status()
+        self.assertTrue(body["engines"]["gemini-live"]["available"])
+        status, models = self.call("GET", "/api/audio/voice-live/gemini/models")
+        self.assertEqual((status, models["available"]), (200, True))
+        for bad in ("not-a-number", [], {}):
+            status, err = self.call("POST", "/api/mock/voice-live", {"close_after": bad})
+            self.assertEqual(status, 400, (bad, err))
+            self.assertIn("close_after", err["detail"])
+
+
+class LiveVoiceFlags(Backend):
+    """--voice-live-legacy and --voice-live set what the gateway starts with, and a reset goes back to it."""
+
+    ARGS = ("--voice-live-legacy", "--voice-live", "grok-live")
+
+    def test_the_flags_start_on_v1_0_2_and_the_named_mode(self):
+        body = self.status()
+        self.assertNotIn("engines", body)
+        status, _ = self.call("POST", "/api/audio/voice-live/release", {"engine": "gpt-live", "release_id": "x"})
+        self.assertEqual(status, 404)
+        self.live(legacy=False)
+        body = self.status()
+        self.assertEqual((body["selected"], body["mode"]), ("grok-live", "grok-live"))
+        self.call("POST", "/api/mock/audio/reset", {})
+        self.assertNotIn("engines", self.status())
+
+    def test_oauth_device_code_for_codex_and_xai_updates_live_readiness(self):
+        self.switch(key=False, xai_oauth=False)
+        self.live(legacy=False, mode="auto", oauth_prefill=False)
+        before = self.status()
+        self.assertFalse(before["engines"]["gpt-live"]["available"])
+        self.assertFalse(before["engines"]["grok-live"]["available"])
+
+        status, started = self.call("POST", "/api/providers/oauth/xai-oauth/start", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(started["user_code"], "XAI-4R9K")
+        self.assertNotIn("code=", started["verification_url"])
+        _, first_poll = self.call("GET", f"/api/providers/oauth/xai-oauth/poll/{started['session_id']}")
+        self.assertEqual(first_poll["status"], "pending")
+        _, second_poll = self.call("GET", f"/api/providers/oauth/xai-oauth/poll/{started['session_id']}")
+        self.assertEqual(second_poll["status"], "approved")
+        grok_after = self.status()["engines"]["grok-live"]
+        self.assertTrue(grok_after["available"])
+        self.assertEqual(grok_after["credentials"], {"subscription": True, "api_key": False})
+        self.assertEqual(grok_after["source"], "xAI sign-in")
+
+        status, codex = self.call("POST", "/api/providers/oauth/openai-codex/start", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(codex["user_code"], "CDX-7Q2M")
+        self.assertNotIn("code=", codex["verification_url"])
+        self.call("GET", f"/api/providers/oauth/openai-codex/poll/{codex['session_id']}")
+        _, codex_done = self.call("GET", f"/api/providers/oauth/openai-codex/poll/{codex['session_id']}")
+        self.assertEqual(codex_done["status"], "approved")
+        gpt_after = self.status()["engines"]["gpt-live"]
+        self.assertTrue(gpt_after["available"])
+        self.assertEqual(gpt_after["credentials"], {"subscription": True, "api_key": False, "nous": False})
+        self.assertEqual(gpt_after["source"], "ChatGPT sign-in")
+
+    def test_startup_window_redirects_join_consecutive_text_envelopes(self):
+        # Mirror real Hermes `methods_session_interrupt.py` + `session_auto_continue.py`:
+        # two text-only redirects queued during agent build join into one head envelope.
+        import importlib.util
+        import time
+        from pathlib import Path
+
+        spec = importlib.util.spec_from_file_location(
+            "mock_backend_unit",
+            Path(__file__).resolve().parents[1] / "backend.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sid = "startup-join-test"
+        with mod.LOCK:
+            mod.RUNTIME[sid] = {
+                "profile": "default",
+                "running": True,
+                "turn_started": time.time(),
+                "agent_build_s": 5.0,
+                "queue": [],
+                "steers": [],
+            }
+        try:
+            r1 = mod.method_session_redirect({"session_id": sid, "text": "Check disk"})
+            r2 = mod.method_session_redirect({"session_id": sid, "text": "Check memory"})
+            self.assertEqual(r1["status"], "queued")
+            self.assertEqual(r2["status"], "queued")
+            with mod.LOCK:
+                queue = list(mod.RUNTIME[sid]["queue"])
+            self.assertEqual(len(queue), 1)
+            self.assertEqual(queue[0]["text"], "Check disk\n\nCheck memory")
+        finally:
+            with mod.LOCK:
+                mod.RUNTIME.pop(sid, None)
 
 
 if __name__ == "__main__":

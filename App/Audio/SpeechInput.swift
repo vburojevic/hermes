@@ -112,6 +112,9 @@ actor SpeechInput {
         // The simulated microphone needs no permission (and a Mac build started from a shell
         // can't be given one).
         if AudioGraph.isSimulated { return true }
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "HERMES_REALTIME_LOOPBACK") { return true }
+        #endif
         return await AVAudioApplication.requestRecordPermission()
     }
 

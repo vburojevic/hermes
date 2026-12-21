@@ -7,10 +7,11 @@ project (`docs/voice.md`, `blocks/audio.elyx`, `screens/iphone/talk.elyx`,
 `flows/voice.elyx`). Section numbers here match it, so code can cite `docs/voice.md §n`.
 
 Code: `App/Audio/` (the engine paths: `SpeechInput`, `SpokenPlayer`, `DeviceVoice`,
-`HermesVoiceEngine`), `Packages/HermesKit/Sources/HermesKit/Audio/` (`AudioCoordinator`,
-`AudioGraph`, `AudioPlatform`), `Packages/HermesKit/Sources/HermesKit/Voice/` (turn-taking,
-spoken answers, which reply is read), `Packages/HermesKit/Sources/HermesMarkdown/SpokenText.swift`
-(what a reply sounds like).
+`HermesVoiceEngine`, `RealtimeTalk`, `RealtimeSocketTalk`, `GeminiLiveTalk`),
+`Packages/HermesKit/Sources/HermesKit/Audio/` (`AudioCoordinator`, `AudioGraph`, `AudioPlatform`),
+`Packages/HermesKit/Sources/HermesKit/Voice/` (live engines, wire protocol, delegation, approval
+gate, turn-taking, spoken answers, which reply is read),
+`Packages/HermesKit/Sources/HermesMarkdown/SpokenText.swift` (what a reply sounds like).
 
 ## 1. Principles
 
@@ -179,34 +180,135 @@ reply's language reads on (`DeviceVoice`).
 
 A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (the one call),
 `TalkSession.swift` (its states and turns), `App/Audio/HermesVoiceEngine.swift`,
-`RealtimeTalk.swift`, `GraphAudioDevice.swift`, `App/Views/Talk/`.
+`RealtimeTalk.swift`, `RealtimeSocketTalk.swift`, `GeminiLiveTalk.swift`, `GraphAudioDevice.swift`,
+`App/Views/Talk/`.
 
-### 4.1 Two engines, one experience
+### 4.1 Two paths, one experience
 
-| Engine | When | How |
+| Path | When | How |
 |---|---|---|
-| **Realtime** | Settings → Voice & Audio → Talk engine is Realtime (the default) and the gateway reports it (`GET /api/audio/voice-live/status` → `mode: "gpt-live", available: true`) | WebRTC to OpenAI's GPT-Live (`stasel/WebRTC`). The app makes the SDP offer (with the `oai-events` data channel in it) and `POST /api/audio/voice-live/session {sdp, history}` returns the answer (the gateway holds the key). `history` is the recent chat as GPT-Live items (24 messages, 6000 characters, each cut to 1200). Each `session.delegation.created` becomes `prompt.submit {surface: "voice-live", voice_context}` with what was said last; tool progress goes back as `session.thinking.append` ("Hermes is working: … Not done yet."), the reply as `session.commentary.append` in pieces of up to 1400 characters, cut after a sentence or a space and never losing a word (`RealtimeChunks`). A piece the data channel refuses isn't counted as said: the delegation stays open and goes again when the channel is live. Captions come from `session.input_transcript.delta` / `output_transcript.delta`. A newer request stops the turn still running |
-| **Hermes Voice** | Otherwise | On-device transcription and endpointing (§4.2). Each turn is `prompt.submit {text, voice_turn: true, surface: "voice-live", voice_context, interrupted?}`. The reply is read as it streams in the Bot's voice: one `WS /api/audio/speak-stream?profile=<bot>` per sentence (`{text, done}` in; `start {sample_rate}`, int16 PCM and `end` back; `fallback` → `POST /api/audio/speak`), played through the call's engine. `POST /api/audio/tts-lease {lease: "app:talk"}` keeps the voice warm for the call |
+| **Live voice** (§4.1a) | The gateway profile's `voice.voice_chat_mode` picks a live engine (or `auto` with one ready), "Use Hermes Voice on this device" is off, and `GET /api/audio/voice-live/status` reports an available engine | Direct audio to one of four official Hermes live voice engines: GPT-Live over WebRTC (`RealtimeTalk`), or Grok Voice, Gemini Live and ElevenLabs over vendor WebSockets (`RealtimeSocketTalk`, `GeminiLiveTalk`). `POST /api/audio/voice-live/session` returns the SDP answer or a short-lived vendor token (keys stay on the gateway). `history` carries the recent chat (24 messages, 6000 characters, each cut to 1200). Tasks hand off to Hermes through `ask_hermes`, `steer_hermes` and `cancel_hermes` (or GPT-Live's `session.delegation.created`), progress returns as silent notes, and finished replies read back verbatim (`RealtimeChunks` cuts long pieces without losing a word). A newer request stops or steers the turn still running. |
+| **Hermes Voice** (`chained`) | Mode is `chained`, "Use Hermes Voice on this device" is on, or no live engine can start | On-device transcription and endpointing (§4.2). Each turn is `prompt.submit {text, voice_turn: true, surface: "voice-live", voice_context, interrupted?}`. The reply is read as it streams in the Bot's voice: one `WS /api/audio/speak-stream?profile=<bot>` per sentence (`{text, done}` in; `start {sample_rate}`, int16 PCM and `end` back; `fallback` → `POST /api/audio/speak`), played through the call's engine. `POST /api/audio/tts-lease {lease: "app:talk"}` keeps the voice warm for the call. |
 
-- The header says which engine runs ("2:14 · Realtime").
-- The first Realtime call says the audio goes to OpenAI through the gateway's key.
-- If Realtime can't start, or drops mid-call, the call carries on as Hermes Voice ("Switched to
-  Hermes Voice") on the same audio.
-- Without Bot Mode there's no gateway voice or Realtime: the device's voice reads, and turns go
+- The header names the running engine ("Listening · 2:14 · GPT-Live", "Grok Voice", "Gemini Live",
+  "ElevenLabs", or "Hermes Voice").
+- The first call on each live engine and credential shows a privacy disclosure naming the vendor
+  and billing source (`LiveVoiceStartNotice`), marked seen only once displayed on a Talk surface.
+- If a live engine can't start (or Auto has no ready engine left), the call carries on as Hermes
+  Voice with a dismissible notice naming Hermes's reason and its fix (§4.1a).
+- Without Bot Mode there's no gateway voice or live voice: the device's voice reads, and turns go
   as normal messages.
 - `voice_context` is the spoken exchange so far, "User: …" / "Voice assistant: …", newest 6000
   characters (`VoiceTurn`).
+
+### 4.1a Live voice (official engines)
+
+Designed in `screens/iphone/talk.elyx` (second row), `talk-live-ax5.elyx`, and the live frames in
+`screens/ipad/talk.elyx` and `screens/mac/talk.elyx`. Hermes Agent 1.0+ runs a live call with one
+of four official engines (`VoiceLiveEngine`), straight from the app to the vendor while Hermes
+remains the brain for delegated work:
+
+- **GPT-Live** (`RealtimeTalk`, WebRTC via `stasel/WebRTC`): sends the SDP offer with the
+  `oai-events` data channel to `POST /api/audio/voice-live/session {sdp, history}` and applies the
+  SDP answer. Supports the standard `live` wire dialect and ChatGPT sign-in's `frameless_bidi`
+  (`VoiceLiveWire`: maps `delegation.created` ↔ `session.delegation.created`,
+  `input_transcript.added` / `output_transcript.added`, and UTF-8-chunked `session.context.append`
+  and `delegation.context.append`). On hang-up, calls `POST /api/audio/voice-live/release` with
+  `release_id` when present (Nous credits; outcomes `confirmed`, `handed_off`, `unconfirmed`,
+  `unknown`).
+- **Grok Voice** (`RealtimeSocketTalk`): opens `wss://api.x.ai` with subprotocol
+  `xai-client-secret.<token>`, sends `session_update` first, and streams 16 kHz PCM16 audio through
+  `LiveSocketAudioIO` on the shared `AudioGraph` (`AudioRole.liveSocket`, with voice processing).
+- **ElevenLabs** (`RealtimeSocketTalk`): opens `wss://api.elevenlabs.io` with subprotocols
+  `realtime` and `openai-insecure-api-key.<token>`, streams 24 kHz PCM16 through
+  `LiveSocketAudioIO`, sends an empty audio keep-alive every 45 s so idle sockets stay open, and
+  enforces ElevenLabs' 10-minute `session_limit`. Auto never picks ElevenLabs.
+- **Gemini Live** (`GeminiLiveTalk`): opens `wss://generativelanguage.googleapis.com`
+  (`BidiGenerateContentConstrained`, `?access_token=<token>`), sends `{setup: ...}` first, captures
+  16 kHz PCM16 and plays 24 kHz PCM16 through `LiveSocketAudioIO`, uses `scheduling: "SILENT"` tool
+  responses and `[Task result]` / `[Task status]` turns, auto-reconnects on `goAway` or drop using
+  `resume_handle` (up to 4 attempts showing `talkReconnecting`), and falls back on startup quota
+  errors (first `no_search: true`, then `gemini-2.5-flash-native-audio-latest`).
+
+**Selection, pre-warming and legacy compatibility:**
+
+- Which engine runs comes from the profile's server-backed `voice.voice_chat_mode` (`auto`,
+  `chained`, `gpt-live`, `grok-live`, `gemini-live`, `elevenlabs-live`) and each engine's
+  `voice.<engine>.auth` (`auto`, `subscription`, `api_key`, `nous`), stored via `config.set` like
+  Hermes Desktop. Auto tries ready engines in order: GPT-Live, Grok Voice, Gemini Live (never
+  ElevenLabs). Only "Use Hermes Voice on this device" (`TalkPreferences.useHermesVoiceOnThisDevice`)
+  stays local to this device (§6.2).
+- Readiness comes from `GET /api/audio/voice-live/status` (`engines.<engine>`). While the
+  microphone and audio session spin up for a known socket engine, `LiveVoiceGrantStore` pre-warms
+  its token grant in memory and discards it on end or failure.
+- **Legacy v1.0.2 gateways** (Hermes 0.21.6–1.0.2, whose status omits `engines`): the app builds
+  the GPT-Live row from the top-level `mode`/`available`/`reason`/`model`/`voice` fields, sends the
+  plain `{sdp, history}` session body, keeps GPT-Live key-only (no provider sign-in or Runs On
+  picker), and skips `/api/audio/voice-live/release`.
+- **Host and token safety:** `VoiceLiveHosts` allows only each engine's `wss://` vendor host (and
+  `ws://`/`wss://` on `127.0.0.1`/`localhost` in Debug builds against a local mock). Tokens stay in
+  memory as `VoiceLiveToken` (printing and reflecting as `<redacted>`).
+
+**Delegation, greeting, approvals and call end:**
+
+- **Greeting:** when a session answer carries `greeting`, the engine speaks it once when the
+  channel or socket opens.
+- **Delegation (`VoiceLiveDelegation`, `LiveDelegationBridge`):** `ask_hermes`, `steer_hermes` and
+  `cancel_hermes` (plus GPT-Live's `session.delegation.created`) submit, steer or cancel chat turns
+  on Hermes, carrying `voice_aside` when a turn is running. Progress reaches the voice only as
+  silent `<system>` notes (at most every 12 s); finished replies speak back verbatim, cut past 90
+  words to roughly 60 words plus "The full answer is in the chat.".
+- **Spoken approvals vs flagged cards (`LiveApprovalGate`):** a plain approval whose full
+  `VisibleText`-decoded command fits unobstructed, unclipped and without scrolling (up to 1,200
+  characters) in the foreground on a transport with verifiable speech-onset correlation (GPT-Live,
+  Grok Voice, ElevenLabs) is read out and accepts a spoken yes or no after a 2.0 s reading delay
+  from fresh user speech only (never from model tool arguments or after hang-up). Gemini Live does
+  not emit verifiable speech-onset events (`supportsVerifiedSpokenAnswers == false`), so its
+  approvals and clarifications stay tap-only on the card. Flagged (`smart_denied`) commands are
+  never answered by voice on any engine: the card shows "Flagged: answer on the card".
+
+| State | What shows | Design |
+|---|---|---|
+| Engine | The header's meta line names the engine: "Listening · 2:14 · GPT-Live" (Grok Voice, Gemini Live, ElevenLabs, Hermes Voice) | `talkLiveEngine` |
+| Billing moved | A start answer with `auth_fallback` shows one notice under the header: "Your ChatGPT voice allowance is used up, so this GPT-Live call runs on your OpenAI API key (billed per minute)."; on Nous credits it says "billed per second". ✕ hides it for the call | `talkLiveFallback`, `liveNotice`, `liveNoticeNous` |
+| Auto moved on | "GPT-Live didn't start with your OpenAI account, so Auto is using Grok Voice for this call.", with Open Keys (first-use vendor disclosure included when unseen) | `talkAutoMovedOn`, `liveNoticeMovedOn` |
+| Live unavailable | The call runs on Hermes Voice and says why, with Hermes's reason: "Live voice isn't available: no realtime voice credential (OpenAI, xAI or Gemini). Using Hermes Voice instead.", with Set Up Live Voice (Voice & Audio) | `talkLiveUnavailable`, `liveNoticeUnavailable` |
+| Key rejected | A 502 `api_key_rejected` at start: Hermes's sentence plus "Using Hermes Voice for this call.", with Replace Key (the key named in `detail.key`) | `talkLiveKeyRejected`, `liveNoticeKeyRejected` |
+| Needs your OK, spoken | A plain approval whose whole command shows (`VisibleText`, unobstructed, non-overflowing) is read out and takes a spoken yes or no, or a tap: "Say yes or no" under the question | `talkLiveApproval`, `liveAnswerHint` |
+| Needs your OK, flagged | A `smart_denied` command is never answered by voice: the flagged card and "Flagged: answer on the card" | `talkLiveApprovalFlagged`, `liveAnswerHintFlagged` |
+| Ended by the call | Lost connection, closed by the service, or ElevenLabs' 10-minute limit (`VoiceLiveCall.EndReason`): the summary card says why ("The live voice session lost its connection."), with the length and engine ("3 min 08 s · GPT-Live"), and Call Again. Talk Again stays for calls the person ended | `talkEndedReason`, `callSummaryEnded` |
+| Reconnecting | Gemini Live resuming its session (up to 4 attempts): the face without rings, the spinner (after 0.5 s) and "Reconnecting to Gemini Live · 4:31", "The call picks up where it left off." | `talkReconnecting` |
+
+- Notices are solid `surface` cards, never glass, under the header on iPhone and under the name in
+  the iPad and Mac panels (`ipadTalkLiveFallback`, `macTalkLiveFallback`). The glyph is amber
+  `caution`, as billing and fallbacks are degraded, not needs-you; the action is `ink`.
+- On iPad and Mac the approval card docks above the composer beside the panel, and the panel shows
+  the question and the hint (`ipadTalkLiveApproval`, `macTalkLiveApproval`); reconnecting is
+  `ipadTalkReconnecting` and `macTalkReconnecting`. The ended summary lands in the chat there, as
+  `callSummaryEnded`, with no frame of its own.
+- At the largest text sizes (`talkLiveUnavailableAx5`, `talkLiveApprovalAx5`) the header keeps its
+  size, the notice's button takes the whole width and the controls drop their labels (§4.5). On
+  iPad at AX5 the panel grows to 420 pt and scrolls inside, the face shrinks and the hints wrap
+  (`ipadTalkPanelLiveFallbackAx5`, `ipadTalkPanelLiveApprovalAx5`, `ipadTalkPanelReconnectingAx5`
+  in `screens/ipad/talk-live-ax5.elyx`). On the Mac's largest size the words wrap inside the panel,
+  which keeps its width (`macTalkLiveFallbackLargest`, `macTalkLiveApprovalLargest`,
+  `macTalkReconnectingLargest` in `screens/mac/talk-live-largest.elyx`).
 
 ### 4.2 The audio graph (Hermes Voice)
 
 - One engine for the whole call, with voice processing on the input (echo cancellation, noise
   suppression, gain control). The reply plays on a player node in the same engine, so the echo
   canceller hears it and removes it. There is no text-level echo filter.
-- On iPhone and iPad Realtime uses the same engine: a custom WebRTC audio device
+- On iPhone and iPad GPT-Live uses the same engine: a custom WebRTC audio device
   (`GraphAudioDevice`) feeds the microphone's tap to WebRTC as 48 kHz 16-bit PCM and renders its
-  playout in a source node. WebRTC's Mac SDK has no custom audio device, so on the Mac Realtime
+  playout in a source node. WebRTC's Mac SDK has no custom audio device, so on the Mac GPT-Live
   uses WebRTC's own Core Audio module and echo canceller, and its levels come from WebRTC's
   statistics.
+- Grok Voice, Gemini Live and ElevenLabs run on both iOS and macOS through `LiveSocketAudioIO` on
+  the shared `AudioGraph` under `AudioRole.liveSocket` (with hardware/OS voice processing enabled,
+  so echo cancellation hears the playout). Capture resampling, mute gating and PCM16 chunking run
+  inside one `Mutex` on the audio thread (`LivePCMChunkBuffer`) with live RMS levels driving
+  `BotFace(voiceLevel:)` and the listening rings.
 - Kept alive between turns: the coordinator's Talk role is held from start to end, and one
   `SpeechAnalyzer` (a `SpeechTranscriber` where the device has it, else a `DictationTranscriber`)
   runs throughout. `SpeechInput.endTurn()` settles a turn's words without stopping it. Bot names
@@ -352,6 +454,8 @@ A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (t
 | Didn't start: no Bot Mode | A Bot named on a gateway without Bot Mode: "Bot Mode isn't set up", "Talk with Hermes works without it."; Set Up Bot Mode (the gateway's sheet) and Cancel | `talkNotSetUp` |
 | Didn't start: no gateway | Hermes asleep: "No gateway yet"; Add Gateway and Cancel | `talkNoGateway` |
 
+- **Live voice** adds its own states (engine, notices, spoken approvals, ended by the call,
+  reconnecting): §4.1a.
 - **Cards:** the table or code a reply put in the chat rises above the controls ("Hermes showed
   you a card") and stays in the chat (`talkCard`). The card is as tall as what it shows, up to
   204 pt (less when the screen has no more room); anything longer scrolls inside it. Widgets will
@@ -470,6 +574,8 @@ A call with Hermes or a Bot (`talk.elyx`). Code: `App/Model/TalkCenter.swift` (t
     Every state has its buttons, including Try Again and Open Settings.
 - **Both:** the panel and the window show the same problem card, setup note and Type Instead as
   the iPhone layout (§4.3).
+- **Live voice** on both: the notice under the name, the approval card docked beside the panel,
+  and reconnecting (§4.1a).
 
 ### 4.6 "Hey Hermes"
 
@@ -520,16 +626,17 @@ ends the call (`EndCallIntent`, in HermesKit).
   a closing is at most 10 words. Thanks alone, "okay" and the stop words never end a call.
 - **Heard when:** only on the person's settled turns (`EndCallTracker`, in HermesKit, with
   tests). With Hermes Voice, never on words heard while the Bot speaks (its echo could say
-  goodbye). With Realtime, on the person's turn once GPT-Live starts answering it, or on its
-  delegation; never on words that start after GPT-Live has spoken for 2.5 s (a barge-in or its
-  echo; a turn's transcript often arrives just after GPT-Live starts answering it).
+  goodbye). With GPT-Live and the other live voice engines, on the person's turn once the engine
+  starts answering it, or on its delegation; never on words that start after the engine has spoken
+  for 2.5 s (a barge-in or its echo; a turn's transcript often arrives just after the voice starts
+  answering it).
 - **Then:** the words aren't sent to Hermes. The call says "Ending the call" and waits 0.6 s
-  (1.2 s with Realtime, and up to 2.5 s more while GPT-Live says goodbye), then ends as the End
-  button does, with the end tone.
-- **Called off:** with Realtime, the rest of the turn's transcript is judged with the start,
-  so "Thanks, bye. Actually, check my calendar first" carries on. A turn or a GPT-Live request
-  that arrives while the call waits calls the ending off and goes ahead, unless it is a goodbye
-  too. The notice goes, and the call carries on as before.
+  (1.2 s with a live voice engine, and up to 2.5 s more while the voice says goodbye), then ends as
+  the End button does, with the end tone.
+- **Called off:** with a live voice engine, the rest of the turn's transcript is judged with the
+  start, so "Thanks, bye. Actually, check my calendar first" carries on. A turn or a delegated
+  request that arrives while the call waits calls the ending off and goes ahead, unless it is a
+  goodbye too. The notice goes, and the call carries on as before.
 - English only, like the stop words. With the setting off, a closing is an ordinary turn.
 
 ## 5. Dictation
@@ -556,7 +663,9 @@ Pickers are menus.
 
 | Section | Row | Stored | Values |
 |---|---|---|---|
-| Talk voice | Talk engine | device | Realtime / Hermes Voice (the choice is kept when Realtime is missing; the footer says Hermes Voice answers instead) |
+| Live Voice | Mode | gateway profile | Auto / GPT-Live / Grok Voice / Gemini Live / ElevenLabs / Hermes Voice (`voice.voice_chat_mode`, §6.2) |
+| Live Voice | Use Hermes Voice on this device | device | off; on overrides the gateway's live voice mode on this device only |
+| Engines | GPT-Live, Grok Voice, Gemini Live, ElevenLabs | read | Ready / Partly set up / Not set up; each opens its engine page (§6.2) |
 | Talk voice | Hermes’s voice | gateway profile | the Bot voice picker for the gateway's own profile |
 | Talk voice | Answer after a pause of | device | Short / Normal / Long |
 | During a call | Working sound | device | on (`talk.workingSound`; off with Sounds and haptics, §4.2) |
@@ -574,9 +683,8 @@ Pickers are menus.
 The settings section is "Talk voice" so it doesn't repeat the "Talk" status above it. The states
 are drawn in `screens/iphone/voice-settings-states.elyx`:
 
-- **No Realtime** (`voiceRealtimeUnavailable`): Talk is Partly set up, "Hermes Voice · ElevenLabs
-  · Adam", with Add OpenAI Key…, `hermes config set OPENAI_API_KEY <your key>`, Check Again and
-  Learn More. Talk engine still reads Realtime.
+- **No live voice** (`voiceRealtimeUnavailable`): Talk is Partly set up on Hermes Voice, Mode reads
+  "Auto · none ready", and the Engines section shows each engine's fix (§6.2).
 - **Gateway transcription** (`voiceGatewayTranscription`): Transcribe on is The Gateway and
   "Transcribe on the gateway" joins the statuses ("OpenAI, as you speak"). With live
   transcription off on the gateway (`voiceGatewayTranscriptionOff`) it is Partly set up, "On this
@@ -648,34 +756,79 @@ Voice & Audio, and counts them):
 
 | Status | Ready | Partly set up (falls back) | How to fix |
 |---|---|---|---|
-| Talk (`voice.talk`) | Realtime and its voice | Hermes Voice in the gateway's voice when there's no Realtime (Hermes's reason, e.g. no OpenAI key); in this device's voice when the gateway can't speak either | Add the OpenAI key (in the app, `PUT /api/env`), or `hermes config set voice.gpt_live.api_key …` |
+| Talk (`voice.talk`) | A live voice engine is ready ("Auto · GPT-Live, 2 of 4 engines"), or mode is Hermes Voice | Hermes Voice answers in the gateway's or device's voice when no live engine is ready, a key was rejected, Gemini models failed, or calls run on Nous credits | Sign In with ChatGPT… / Sign In with xAI…, Add or Replace Key… (`PUT /api/env` or `config.set`), Mode picker, or `hermes config set <KEY> <your key>` |
 | Listen (`voice.listen`) | The provider and voice (`tts.provider`, `tts.<provider>.<voice key>`) | This device's voice: the provider has no key or sign-in, or it failed last time | Choose a provider and voice; add the provider's key; `hermes config set tts.provider edge` |
 | Voice messages (`voice.messages`) | Transcribed on this device | When the device hears nothing the gateway transcribes (`stt.provider`); its key (or sign-in) may be missing | Add the key, or `hermes config set stt.provider local` |
 | Transcribe on the gateway (`voice.transcription`, only while it's chosen) | The provider, "OpenAI, as you speak" (voice-config `stt.streaming`) | This device hears the call: the provider can't stream (only OpenAI, xAI and ElevenLabs can), its key is missing (a sign-in never streams), `stt.streaming` is off, or a call just failed | Add the key; Turn On (`PUT /api/config {stt: {streaming: true}}`); `hermes config set stt.provider openai`, `… stt.streaming true` |
 
 Code: `VoiceSetup` (one per gateway, `VoiceSetup.of(workspace)`), `VoiceSetupRules` and
 `VoiceFacts` in HermesKit, `VoiceSetupSections` and `VoiceKeySheet` (its sheet hangs off the
-page's Form through `voiceSetup(_:profile:keyEntry:)`: on the sections it would repeat per row); the notes are `VoiceSetupNote`
-on the Talk screen (when the gateway can't speak) and over Listen's mini player.
+page's Form through `voiceSetup(_:profile:keyEntry:showsSignIn:)`: on the sections it would repeat
+per row); the notes are `VoiceSetupNote` on the Talk screen (when the gateway can't speak) and over
+Listen's mini player.
 
-What's read: `GET /api/config?profile=` (providers and voices), `GET /api/env?profile=` (which keys
-are set, by name only), `GET /api/audio/voice-live/status` (Realtime and why not),
+What's read: `GET /api/config?profile=` (providers, voices and `voice.*`), `GET /api/env?profile=`
+(which keys are set, by name only), `GET /api/audio/voice-live/status` (all four live engines and
+reasons, or legacy GPT-Live), `GET /api/audio/voice-live/gemini/models` (when Gemini has a key),
 `GET /api/audio/voice-config` (its verdicts: `direct` means the gateway has the provider's
 credentials, whatever their source; its keys aren't read), `GET /api/providers/oauth` (sign-ins:
 `xai-oauth` covers xAI's speech and whole-recording transcription, as Hermes's
 `resolve_xai_http_credentials` falls back to it, but never live transcription, which is API key
-only in `transcription_streaming`), and failures seen while speaking (the gateway's voice didn't
-answer). A provider with a key, a direct verdict or a sign-in that covers it is never asked for a
-key: an xAI gateway signed in to xAI Grok speaks through `speak-stream`/`POST /api/audio/speak` and
-transcribes voice messages through `POST /api/audio/transcribe`. Keys typed in the app go straight to
-`PUT /api/env` and are kept nowhere. Can't reach Bot Mode: "Can't check", with how to turn it on.
-Steps name the `hermes` command (`hermes -p <bot> …` for a Bot) and link the Hermes docs
+only in `transcription_streaming`), and failures seen while speaking or starting a live call
+(`LiveKeyRejectionStore` records 502 `api_key_rejected` per `(profile, engine)` across automatic
+refreshes and clears on explicit Check Again or key/sign-in repair). A provider with a key, a
+direct verdict or a sign-in that covers it is never asked for a key: an xAI gateway signed in to
+xAI Grok speaks through `speak-stream`/`POST /api/audio/speak` and transcribes voice messages
+through `POST /api/audio/transcribe`. Keys typed in the app go straight to `PUT /api/env` (or
+`config.set` for `voice.<section>.api_key`, pinned by `VoiceKeyDestination` and allowlisted by
+`VoiceKeyValidation`) and are kept nowhere. Can't reach Bot Mode: "Can't check", with how to turn
+it on. Steps name the `hermes` command (`hermes -p <bot> …` for a Bot) and link the Hermes docs
 (`user-guide/features/tts`, `voice-mode`), with Check Again. A key or change Hermes refuses (400: a
 pinned key, a name it won't take) shows Hermes's own sentence; one made while the gateway is down
 says "Can't reach <gateway>. Nothing changed", and one without Bot Mode says to set it up
 (`docs/errors.md` §9.4). Only a gateway without the method is told it may need a newer Hermes
 Agent; any other failed read says what happened. Checked when a chat or call opens (at most
 every ten minutes), on Check Again, and again whenever Talk or Listen falls back.
+
+### 6.2 Live Voice settings (official engines)
+
+Built in `LiveVoiceSettingsSection` (`App/Views/Settings/VoiceSettingsView.swift`), designed in
+`screens/iphone/voice-settings.elyx`, `screens/iphone/voice-settings-states.elyx`,
+`screens/ipad/voice-live.elyx`, `screens/mac/settings-panes.elyx` (`macSettingsVoice`) and
+`screens/mac/voice-live.elyx`, with the rows in `blocks/live-voice.elyx`. It replaces the old
+device-only Talk engine row. What a call does with the choice is §4.1a.
+
+| Section | Row | Stored | Values |
+|---|---|---|---|
+| Live Voice | Mode (`liveModeRow`) | gateway profile | Auto / GPT-Live / Grok Voice / Gemini Live / ElevenLabs / Hermes Voice (`voice.voice_chat_mode`: `auto`, the engine, `chained`); Auto shows the engine it picks ("Auto · GPT-Live") |
+| Live Voice | Use Hermes Voice on this device | device | off; on overrides `voice.voice_chat_mode` on this device only |
+| Engines | GPT-Live, Grok Voice, Gemini Live, ElevenLabs (`liveEngineRow`) | read | Ready with "Runs on …", or Not set up and Partly set up with "Needs: …" / "Replace …"; each opens its page |
+
+- **Prerequisite states (`VoiceLiveEnginesState`):** when Bot Mode is disconnected, the route
+  answers 404 (older Hermes), the status read failed, or status is still loading, the Engines
+  section shows that state (with Check Again or update steps) instead of fabricating four "Not set
+  up" rows. On a legacy v1.0.2 gateway (`!listsEngines`), only GPT-Live appears alongside an update
+  note for the other engines and provider sign-in.
+- **Engine page** (`voiceLiveEngine`; Mac `macVoiceLiveEngine`): Access shows the engine's state
+  and fixes (Sign In with ChatGPT… or Sign In with xAI… via a device-code sheet, Add or Replace
+  Key… pinned to the gateway and profile by `VoiceKeyDestination`, Check Again, Learn More). Runs
+  On (`liveChoiceRow`, shown when `supportsAuthChoice` is true) saves `voice.<engine>.auth`: Auto,
+  ChatGPT / SuperGrok sign-in, vendor API key (billed per minute), or Nous credits (billed per
+  second, GPT-Live). Voice & Model (`liveVoiceRow`) saves `voice.<engine>.voice` and `.model`.
+  GPT-Live's voice list (`voiceLiveVoices`) defaults to Cedar; with ChatGPT sign-in it speaks in
+  the sign-in's own voices (Sol, Arbor, Breeze and others), and the footer says so.
+- **Gemini Live** (`voiceLiveGemini`): Voice (Kore), Model from `GET
+  /api/audio/voice-live/gemini/models`, Turn Detection (Patient, Balanced, Snappy) and Google
+  Search (off).
+- **ElevenLabs** (`voiceLiveElevenLabs`): Voice (Brian), Model Mini or Max; the footer says Auto
+  never picks it, and calls end after 10 minutes, billed per minute.
+- **Key rejected** (`voiceLiveKeyRejected`): Partly set up, naming the vendor and key (such as
+  "OpenAI rejected OPENAI_API_KEY"), with Replace `<KEY>`….
+- **Nothing ready** (`voiceRealtimeUnavailable`): Mode reads "Auto · none ready", Talk is Partly
+  set up on Hermes Voice, and each engine row shows what it needs.
+- **Dark and largest text**: the `…Dark` frames, `voiceSettingsAX5` and `voiceLiveEngineAX5`; iPad
+  puts the page in the Settings detail column (`ipadVoiceLive`, `ipadVoiceLiveEngine`,
+  `ipadVoiceLivePortrait`).
 
 ## 7. One audio coordinator
 
@@ -735,13 +888,14 @@ when the role changes. On 27 the analyzer's input is converted by `AnalyzerInput
 - The microphone is asked for on first use, in context, never at launch. On-device
   transcription (`SpeechAnalyzer`) needs no speech-recognition permission.
 - Nothing said leaves the device until it's sent: transcription is on the device.
-  - Realtime sends the call's audio to OpenAI (through the gateway's key); the first Realtime call
-    says so.
+  - Live voice calls send audio directly to the chosen engine's vendor (OpenAI, xAI, Google or
+    ElevenLabs) using the gateway's credential; the first call on each engine and credential shows
+    a disclosure notice before marking it seen (`LiveVoiceStartNotice`).
 - Replies spoken in the Bot's voice send the reply text to the gateway's speech provider.
-- Calls keep text only (`CallRecord` holds counts and a summary).
-- The client-direct keys from `voice-config` are kept in memory for the one request that needs
-  them: `VoiceConfig` prints, dumps and reflects them as `<redacted>`, and they're never logged or
-  stored.
+- Calls keep text only (`CallRecord` holds counts, engine title, end reason and a summary).
+- The client-direct keys from `voice-config` and short-lived vendor tokens (`VoiceLiveToken`) live
+  only in memory for the request or call that needs them: both print, dump and reflect as
+  `<redacted>`, and are never logged or stored. Socket URLs are checked against `VoiceLiveHosts`.
 
 ## 10. Gateway mapping
 
@@ -751,12 +905,12 @@ one-time `?ticket=`; a Bot is `?profile=`.
 
 | Feature | Call |
 |---|---|
-| What's available | `GET /api/audio/voice-live/status`, `GET /api/audio/voice-config`, `GET /api/providers/oauth` (sign-ins) |
-| Talk turn (Hermes Voice) | `prompt.submit {text, voice_turn: true, surface: "voice-live", voice_context, interrupted}` → `{status, user_row_id}` |
+| What's available | `GET /api/audio/voice-live/status`, `GET /api/audio/voice-live/gemini/models`, `GET /api/audio/voice-config`, `GET /api/providers/oauth` (sign-ins) |
+| Talk turn (Hermes Voice) | `prompt.submit {text, voice_turn: true, surface: "voice-live", voice_context, interrupted, voice_aside?}` → `{status, user_row_id}` |
 | The Bot's voice | `WS /api/audio/speak-stream?profile=` (one sentence a socket: `{text, done}`, `{stop}`), `POST /api/audio/speak`, `POST /api/audio/tts-lease` |
-| Realtime | `POST /api/audio/voice-live/session {sdp, history}` + WebRTC to OpenAI; delegations as `prompt.submit {surface: "voice-live", voice_context}` |
-| Steer while working, interrupt | `session.steer`, `session.interrupt` |
-| Voices | `PUT /api/config?profile=`, `GET /api/audio/elevenlabs/voices` |
+| Live voice | `POST /api/audio/voice-live/session {engine?, sdp?, history, model?, voice?, resume_handle?, no_search?}` (WebRTC to GPT-Live, or vendor WebSocket to Grok Voice, Gemini Live or ElevenLabs), `POST /api/audio/voice-live/release {engine, release_id}` on hang-up; delegations as `prompt.submit` / `session.redirect` / `session.steer` (`surface: "voice-live"`, `voice_context`, `voice_aside?`) |
+| Steer while working, interrupt | `session.steer`, `session.redirect`, `session.interrupt` |
+| Voices and live config | `PUT /api/config?profile=`, `config.set {key, value, profile?}` (`voice.*`), `GET /api/audio/elevenlabs/voices` |
 | Hey Hermes | `wake.status`, `wake.start {surface: "gui", client_capture: true, persist?}`, `wake.feed {pcm, sample_rate: 16000}`, `wake.resume`, `wake.stop`; event `wake.detected {phrase, profile, start_new_session}` |
 | Talk's words from the gateway | `WS /api/audio/transcribe-stream?profile=` (one utterance a socket: `{sample_rate}`, int16 PCM, `{eos}` → `partial {text}`, `final {transcript}`, `error {message}`); `POST /api/audio/transcribe` for a turn it lost |
 | Voice messages | `file.attach {session_id, data_url, name: "voice-<uuid>.m4a"}` → `{path, ref_text}`; `POST /api/audio/transcribe {data_url, mime_type}` when the device heard nothing |
@@ -794,7 +948,9 @@ one-time `?ticket=`; a Bot is `?profile=`.
   sentence skipped), `SpokenHoldTests` (what's queued while a stop fades or the engine
   restarts), `SpokenFetchTests` (play, fall back or skip; the sentence deadline),
   `GatewayAudioTests` (speak-stream frames, audio before `start`, error frames),
-  `RealtimeChunksTests` (long results cut without losing a word).
+  `RealtimeChunksTests` (long results cut without losing a word), `VoiceLiveTests` (live engines,
+  `frameless_bidi`, release, delegation, approval gate, setup rules, errors) and
+  `VoiceLiveSocketTests` (Grok, ElevenLabs and Gemini socket framing, reconnect and PCM gating).
 - The mock's voice can fail on purpose (`POST /api/mock/audio {"tts": <mode>}`, with `"n"` for
   `fail-nth`): `fallback`, `broken`, `slow`, `fail-nth` (the nth stream sends `fallback`), `stall`
   (`start`, then nothing), `error` (an error frame and close 1011), `empty` (`start` and `end`

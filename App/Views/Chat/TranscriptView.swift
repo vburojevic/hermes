@@ -287,6 +287,17 @@ struct TranscriptView: View {
                         .transition(isPrepending || isAppending ? .identity : Self.insertion(for: shown.item, holding: holdsTurn))
                 }
                 if reachesEnd {
+                    // Live calls ended by the service before any delegated turn still show their
+                    // `callSummaryEnded` card with the reason and Call Again (`docs/voice.md` §4.1a).
+                    // Restrict strictly to zero-turn records so paged-out older calls never reappear.
+                    let placedCalls = Set(folds.cardAfter.values)
+                    ForEach(calls.filter { $0.turns == 0 && $0.endReason != nil && !placedCalls.contains($0.id) }) { record in
+                        CallSummaryCard(
+                            record: record,
+                            showsTurns: .constant(false),
+                            onTalkAgain: { TalkCenter.shared.start(conversation: conversation, workspace: workspace) }
+                        )
+                    }
                     ForEach(conversation.asides) { aside in
                         AsideCard(aside: aside) { conversation.dismissAside(aside) }
                             .transition(.growIn.combined(with: .opacity).animation(Theme.spring))

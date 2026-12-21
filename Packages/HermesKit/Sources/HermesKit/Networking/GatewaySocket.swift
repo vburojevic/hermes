@@ -455,6 +455,7 @@ public actor GatewaySocket {
     }
 
     private func send(_ method: String, _ params: [String: JSONValue], timeout: Duration) async throws -> JSONValue {
+        try Task.checkCancellation()
         guard let task else { throw Failure.notConnected }
         nextID += 1
         let id = "r\(nextID)"
@@ -462,6 +463,7 @@ public actor GatewaySocket {
             "jsonrpc": .string("2.0"), "id": .string(id), "method": .string(method), "params": .object(params),
         ])
         let text = String(decoding: try encoder.encode(frame), as: UTF8.self)
+        try Task.checkCancellation()
 
         let timeoutTask = Task { [weak self] in
             try? await Task.sleep(for: timeout)
@@ -471,6 +473,10 @@ public actor GatewaySocket {
         defer { timeoutTask.cancel() }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONValue, any Error>) in
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 pending[id] = continuation
                 task.send(.string(text)) { error in
                     guard let error else { return }

@@ -1,9 +1,94 @@
 import Foundation
 import HermesKit
 import HermesMarkdown
+import HermesPush
 import LocalAuthentication
 import Observation
 import SwiftUI
+
+/// Connection state of a live voice engine transport (`RealtimeTalk`, socket engines).
+enum LiveVoiceTransportState: Equatable {
+    case idle
+    case connecting
+    case live
+    case reconnecting
+    case ended(VoiceLiveCall.EndReason)
+}
+
+/// Engine transport seam for `TalkSession` (`docs/voice.md` §4.1a): GPT-Live (`RealtimeTalk`) runs
+/// over WebRTC; Grok Voice, ElevenLabs and Gemini Live plug in here without touching `RealtimeTalk`
+/// or Voice Settings.
+@MainActor
+protocol LiveVoiceTransport: AnyObject, Observable, Sendable {
+    var engine: VoiceLiveEngine { get }
+    var state: LiveVoiceTransportState { get }
+    var heard: String { get }
+    var saying: String { get }
+    var isSpeaking: Bool { get }
+    var outputLevel: Float { get }
+    var inputLevel: Float { get }
+    var isLoudRoom: Bool { get }
+    var heardOverBot: Bool { get }
+    var lastResponseSpoke: Bool { get }
+    var authFallback: VoiceLiveAuthFallback? { get }
+    /// Whether this transport emits verifiable speech-onset events so spoken yes/no approvals and
+    /// voice clarifications can be authorized through `LiveApprovalGate`.
+    var supportsVerifiedSpokenAnswers: Bool { get }
+    /// Bounded recent spoken exchange (excluding consumed approval/clarify turns) for delegation.
+    var recentSpokenContext: String { get }
+
+    /// GPT-Live client delegation (`session.delegation.created`): delegation id, prompt, voice context.
+    var onDelegation: ((String, String, String) -> Void)? { get set }
+    /// Tool call (`ask_hermes`, `steer_hermes`, `cancel_hermes`): name, call id, arguments.
+    var onToolCall: ((String, String, JSONValue?) -> Void)? { get set }
+    /// Fresh user speech began with a monotonic `utteranceID`.
+    var onUserSpeechStarted: ((UInt64) -> Void)? { get set }
+    /// Settled user speech: verified utterance id (nil if no speech_started preceded it), words,
+    /// heard over bot. Returns true if consumed.
+    var onPersonTurn: ((UInt64?, String, Bool) -> Bool)? { get set }
+    /// Incremental user transcript words.
+    var onPersonWords: ((String) -> Void)? { get set }
+    /// Observed whether the gateway supports `POST /api/audio/voice-live/release`.
+    var onReleaseSupportObserved: ((Bool) -> Void)? { get set }
+    /// Service ended the call (not user hang-up), classified as `EndReason`.
+    var onEnded: ((VoiceLiveCall.EndReason) -> Void)? { get set }
+
+    func start(graph: AudioGraph, backend: BackendClient, profile: String?, history: [JSONValue]) async throws
+    func close()
+    func setMuted(_ muted: Bool)
+    func engineRestarted()
+    func sendSystemNote(_ text: String, delegationID: String?)
+    @discardableResult
+    func speakVerbatim(_ text: String, delegationID: String?) -> Bool
+    func sendToolOutput(callID: String, output: JSONValue, respond: Bool)
+}
+
+extension LiveVoiceTransport {
+    var supportsVerifiedSpokenAnswers: Bool { true }
+    var recentSpokenContext: String { "" }
+}
+
+/// A dismissible live-call notice shown under the header (`liveNotice`, `liveNoticeNous`,
+/// `liveNoticeMovedOn`, `liveNoticeUnavailable`, `liveNoticeKeyRejected`; `docs/voice.md` §4.1a).
+struct LiveNotice: Equatable, Identifiable {
+    enum Action: Equatable {
+        case openKeys(VoiceLiveEngine?)
+        case setUpLiveVoice
+        case replaceKey(engine: VoiceLiveEngine, key: String?)
+    }
+
+    let id = UUID()
+    let message: String
+    var actionTitle: String?
+    var action: Action?
+}
+
+/// Spoken-answer guidance shown under an approval question in a live call (`liveAnswerHint`,
+/// `liveAnswerHintFlagged`).
+enum LiveApprovalHint: Equatable {
+    case sayYesOrNo
+    case flagged
+}
 
 /// A call with Hermes or a Bot (`docs/voice.md` §4, `screens/iphone/talk.elyx`). It lives in
 /// `TalkCenter`, not in a screen: leaving the chat, minimising or locking the phone keeps it going.
@@ -13,14 +98,20 @@ import SwiftUI
 @Observable
 final class TalkSession: Identifiable, TalkDisplay {
     enum Engine: Equatable {
-        /// GPT-Live over WebRTC (`docs/voice.md` §4.1).
-        case realtime
+        /// Official live voice engine (GPT-Live, Grok Voice, Gemini Live, ElevenLabs; `docs/voice.md` §4.1a).
+        case live(VoiceLiveEngine)
         /// On-device transcription and endpointing, the Bot's gateway voice.
         case hermesVoice
+
+        var isLive: Bool {
+            if case .live = self { true } else { false }
+        }
     }
 
     enum Phase: Equatable {
         case connecting
+        /// Live engine resuming a dropped session (`talkReconnecting`).
+        case reconnecting(VoiceLiveEngine)
         case listening
         /// A turn is running; speaking now steers it.
         case working
@@ -47,19 +138,24 @@ final class TalkSession: Identifiable, TalkDisplay {
     /// Why the gateway lost the last turn's words (`voice.transcribeLost`); its audio is kept for
     /// Try Again, and nothing empty is sent.
     private(set) var lostWords: String?
-    /// A short note above the caption ("Switched to Hermes Voice"), for 6 s.
+    /// Dismissible live-voice notice (auth fallback, Auto moved on, key rejected, live unavailable).
+    private(set) var liveNotice: LiveNotice?
+    /// A short note above the caption ("Ending the call", or first-use privacy disclosure).
+    /// Non-privacy notices clear after 6 s; a first-use privacy notice waits until it has
+    /// actually rendered on screen before marking seen and starting its 6 s clear timer.
     private(set) var notice: String? {
         didSet {
-            guard let notice else { return }
             noticeClear?.cancel()
-            noticeClear = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(6))
-                guard !Task.isCancelled, self?.notice == notice else { return }
-                self?.notice = nil
+            noticeClear = nil
+            guard let notice else { return }
+            if pendingPrivacyDisclosure?.message == notice {
+                return
             }
+            scheduleNoticeClear(for: notice)
         }
     }
     @ObservationIgnored private var noticeClear: Task<Void, Never>?
+    @ObservationIgnored private var pendingPrivacyDisclosure: (key: String, message: String)?
     var showsCaptions = UserDefaults.standard.object(forKey: "voiceCaptions") as? Bool ?? true {
         didSet { UserDefaults.standard.set(showsCaptions, forKey: "voiceCaptions") }
     }
@@ -87,8 +183,8 @@ final class TalkSession: Identifiable, TalkDisplay {
     private(set) var stepsRun = 0
 
     let voice = HermesVoiceEngine()
-    /// Realtime, while it carries the call.
-    private(set) var realtime: RealtimeTalk?
+    /// Live voice transport while an official live engine carries the call.
+    private(set) var liveTransport: (any LiveVoiceTransport)?
 
     @ObservationIgnored private var watchers: [Task<Void, Never>] = []
     /// Which reply is read, by turn id, and which are still to come (`docs/voice.md` §11).
@@ -105,19 +201,44 @@ final class TalkSession: Identifiable, TalkDisplay {
     @ObservationIgnored private var announcement: Task<Void, Never>?
     @ObservationIgnored private var speechEndedAt: TimeInterval?
     @ObservationIgnored private var ended = false
-    /// Realtime's delegation being worked on, and how much of its reply has gone back.
-    @ObservationIgnored private var delegation: (id: String, turnID: String?, sent: Int, lastTool: String?)?
-    /// The chat as last followed, so a result the data channel refused can go again once it opens.
-    @ObservationIgnored private var lastConversation: ConversationSnapshot?
+    @ObservationIgnored private var startGuard = CallStartGuard()
+    /// Safety gate for spoken approvals and single-use clarify utterances in live mode.
+    private var approvalGate = LiveApprovalGate()
+    /// Coordinates measured vs pending approval layout so each approval emits at most one
+    /// consistent spoken prompt once foreground eligibility settles.
+    @ObservationIgnored private var approvalPromptCoordinator = LiveApprovalPromptCoordinator()
+    private static let cardOnlyApprovalHint = String(localized: "Answer on the card.")
+    /// Bridge between `VoiceLiveDelegation` and `ConversationModel` turn ownership.
+    @ObservationIgnored private var delegationBridge = LiveDelegationBridge()
+    @ObservationIgnored private var lastVoiceContext = ""
     /// The quiet working sound's timing, and the loop that drives it while Hermes works.
     @ObservationIgnored private var workingCue = WorkingCue()
     @ObservationIgnored private var workingLoop: Task<Void, Never>?
     /// The person said goodbye: the call is waiting to end, unless more words call it off.
     @ObservationIgnored private var closing = EndCallTracker()
+    /// Pinned workspace/profile/backend captured when this call was created so Open Keys / Replace
+    /// Key actions cannot retarget if `BotWorkspace.update` changes the gateway in place.
+    @ObservationIgnored private let callDestination: VoiceKeyDestination
+
+    /// Creates the transport for `engine` (WebRTC for GPT-Live; WebSocket PCM with AEC for Grok
+    /// Voice, Gemini Live, and ElevenLabs).
+    static func makeLiveTransport(for engine: VoiceLiveEngine) -> (any LiveVoiceTransport)? {
+        switch engine {
+        case .gptLive: RealtimeTalk()
+        case .grokLive: RealtimeSocketTalk(engine: .grokLive)
+        case .elevenLabsLive: RealtimeSocketTalk(engine: .elevenLabsLive)
+        case .geminiLive: GeminiLiveTalk()
+        }
+    }
 
     init(conversation: ConversationModel, workspace: BotWorkspace) {
         self.conversation = conversation
         self.workspace = workspace
+        self.callDestination = VoiceKeyDestination(
+            workspaceID: workspace.bot.id,
+            profile: conversation.botName ?? workspace.bot.profileName,
+            backendIdentity: workspace.bot.backend?.url.absoluteString ?? ""
+        )
     }
 
     // MARK: What the screen shows
@@ -149,13 +270,182 @@ final class TalkSession: Identifiable, TalkDisplay {
         return nil
     }
 
-    /// "Realtime" or the Bot's voice, for the header ("2:14 · Realtime").
+    /// "GPT-Live", "Grok Voice", "Gemini Live", "ElevenLabs" or "Hermes Voice", for the header.
     var engineName: String {
-        engine == .realtime ? String(localized: "Realtime") : String(localized: "Hermes Voice")
+        switch engine {
+        case .live(let liveEngine): liveEngine.title
+        case .hermesVoice: String(localized: "Hermes Voice")
+        }
+    }
+
+    var isLiveMode: Bool { engine.isLive }
+
+    private var liveSupportsSpokenAnswers: Bool {
+        liveTransport?.supportsVerifiedSpokenAnswers ?? true
+    }
+
+    var liveApprovalHint: LiveApprovalHint? {
+        guard phase == .approval, let approval = conversation.pendingApproval else { return nil }
+        if approval.smartDenied { return .flagged }
+        let disallowed = approval.isPaymentFill || SpokenAnswers.isIrreversible(approval)
+        let canSpeak = approval.transportRequestID.map { approvalGate.canSpeakApproval(id: $0) } ?? false
+        guard LiveSpokenPromptPolicy.approvalMode(
+            isLive: engine.isLive,
+            supportsVerifiedSpokenAnswers: liveSupportsSpokenAnswers,
+            isFlagged: approval.smartDenied,
+            isDisallowed: disallowed,
+            canSpeakApproval: canSpeak
+        ) == .spokenYesOrNo, engine.isLive else { return nil }
+        return .sayYesOrNo
+    }
+
+    func reportApprovalPresentation(
+        id: String,
+        presentationToken: UUID,
+        visibleCommand: String,
+        commandOverflows: Bool,
+        isForegroundVisible: Bool,
+        isCovered: Bool,
+        isClippedByAncestor: Bool,
+        isMeasurementPending: Bool
+    ) {
+        guard let approval = conversation.pendingApproval,
+              approval.id == id,
+              let transportID = approval.transportRequestID else {
+            approvalGate.updatePresentation(nil)
+            return
+        }
+        let disallowed = approval.smartDenied || approval.isPaymentFill || SpokenAnswers.isIrreversible(approval)
+        approvalGate.updatePresentation(
+            LiveApprovalGate.Presentation(
+                requestID: transportID,
+                presentationToken: presentationToken,
+                isFlagged: disallowed,
+                visibleCommand: visibleCommand,
+                commandOverflows: commandOverflows || isMeasurementPending,
+                isForegroundVisible: isForegroundVisible,
+                isCovered: isCovered,
+                isClippedByAncestor: isClippedByAncestor || isMeasurementPending
+            )
+        )
+        guard engine.isLive else { return }
+        let canSpeak = approvalGate.canSpeakApproval(id: transportID)
+        let decision = approvalPromptCoordinator.evaluate(
+            approvalID: approval.id,
+            transportID: transportID,
+            presentationToken: presentationToken,
+            isMeasurementPending: isMeasurementPending,
+            supportsVerifiedSpokenAnswers: liveSupportsSpokenAnswers,
+            isFlagged: approval.smartDenied,
+            isDisallowed: disallowed,
+            canSpeakApproval: canSpeak,
+            target: canSpeak ? spokenApprovalTarget(approval) : ""
+        )
+        applyApprovalPromptDecision(decision, approvalID: approval.id)
+    }
+
+    func clearApprovalPresentation(id: String, presentationToken: UUID) {
+        approvalPromptCoordinator.clearPresentation(token: presentationToken)
+        if approvalGate.presentation?.presentationToken == presentationToken {
+            approvalGate.updatePresentation(nil)
+        }
+    }
+
+    private func applyApprovalPromptDecision(_ decision: LiveApprovalPromptCoordinator.Decision, approvalID: String) {
+        switch decision {
+        case .wait:
+            return
+        case .none(let clearCardOnlyHint):
+            if clearCardOnlyHint, approvalHint == Self.cardOnlyApprovalHint {
+                approvalHint = nil
+            }
+        case .speak(let prompt, let clearCardOnlyHint):
+            if clearCardOnlyHint, approvalHint == Self.cardOnlyApprovalHint {
+                approvalHint = nil
+            }
+            announced.insert(approvalID)
+            switch prompt {
+            case .speakWithYesOrNo(let target):
+                speakPrompt(String(localized: "Hermes wants to \(target). Should it go ahead? Say yes or no."))
+            case .speakCardOnly(let target):
+                approvalHint = Self.cardOnlyApprovalHint
+                speakPrompt(String(localized: "Hermes wants to \(target). Answer on the card."))
+            case .genericCardOnly:
+                approvalHint = Self.cardOnlyApprovalHint
+                speakPrompt(String(localized: "Hermes needs your OK on the card."))
+            case .flaggedCardOnly:
+                break
+            }
+        }
+    }
+
+    func dismissLiveNotice() {
+        if let pending = pendingPrivacyDisclosure, liveNotice?.message == pending.message {
+            UserDefaults.standard.set(true, forKey: pending.key)
+            pendingPrivacyDisclosure = nil
+        }
+        liveNotice = nil
+    }
+
+    /// Marks the active first-use privacy disclosure seen only after a Talk surface has actually
+    /// rendered it on screen, then starts the pill auto-clear timer when applicable.
+    func notePrivacyDisclosureShown() {
+        guard let pending = pendingPrivacyDisclosure else { return }
+        let shownInPill = (notice == pending.message)
+        let shownInBanner = (liveNotice?.message == pending.message)
+        guard shownInPill || shownInBanner else { return }
+        UserDefaults.standard.set(true, forKey: pending.key)
+        pendingPrivacyDisclosure = nil
+        if shownInPill {
+            scheduleNoticeClear(for: pending.message, seconds: 8)
+        }
+    }
+
+    private func scheduleNoticeClear(for message: String, seconds: Int = 6) {
+        noticeClear?.cancel()
+        noticeClear = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, self?.notice == message else { return }
+            self?.notice = nil
+        }
+    }
+
+    func performLiveNoticeAction() {
+        guard let action = liveNotice?.action else { return }
+        TalkCenter.shared.isExpanded = false
+        let profile = callDestination.profile.isEmpty ? nil : callDestination.profile
+        let target: TalkCenter.VoiceSettingsTarget = switch action {
+        case .openKeys(let engine):
+            TalkCenter.VoiceSettingsTarget(
+                workspaceID: callDestination.workspaceID,
+                profile: profile,
+                backendIdentity: callDestination.backendIdentity,
+                engine: engine,
+                replaceKey: nil
+            )
+        case .setUpLiveVoice:
+            TalkCenter.VoiceSettingsTarget(
+                workspaceID: callDestination.workspaceID,
+                profile: profile,
+                backendIdentity: callDestination.backendIdentity,
+                engine: nil,
+                replaceKey: nil
+            )
+        case .replaceKey(let engine, let key):
+            TalkCenter.VoiceSettingsTarget(
+                workspaceID: callDestination.workspaceID,
+                profile: profile,
+                backendIdentity: callDestination.backendIdentity,
+                engine: engine,
+                replaceKey: key
+            )
+        }
+        TalkCenter.shared.pendingVoiceTarget = target
+        TalkCenter.shared.setupRequest = .voiceSettings(target)
     }
 
     var route: AudioRoute { voice.route }
-    var heard: String { voice.heard }
+    var heard: String { liveTransport?.heard ?? voice.heard }
     var chat: ConversationModel? { conversation }
 
     /// The call's lines so far, for the transcript sheet.
@@ -176,13 +466,13 @@ final class TalkSession: Identifiable, TalkDisplay {
     }
 
     var isMuted: Bool { voice.isMuted }
-    var inputLevel: Float { realtime?.inputLevel ?? voice.inputLevel }
-    var outputLevel: Float { realtime?.outputLevel ?? voice.outputLevel }
+    var inputLevel: Float { liveTransport?.inputLevel ?? voice.inputLevel }
+    var outputLevel: Float { liveTransport?.outputLevel ?? voice.outputLevel }
     var isHearingSpeech: Bool { voice.isHearingSpeech }
     /// A room as loud as the person (`docs/voice.md` §4.2): the call says to tap, and offers Voice
     /// Isolation.
-    var isLoudRoom: Bool { realtime?.isLoudRoom ?? voice.isLoudRoom }
-    private var isSpeaking: Bool { realtime?.isSpeaking ?? voice.isSpeaking }
+    var isLoudRoom: Bool { liveTransport?.isLoudRoom ?? voice.isLoudRoom }
+    private var isSpeaking: Bool { liveTransport?.isSpeaking ?? voice.isSpeaking }
 
     /// The state's name under the face.
     var status: String {
@@ -192,12 +482,20 @@ final class TalkSession: Identifiable, TalkDisplay {
                 return String(localized: "Downloading speech model · \(Int(progress * 100))%")
             }
             return String(localized: "Connecting")
+        case .reconnecting(let liveEngine): return String(localized: "Reconnecting to \(liveEngine.title)")
         case .listening: return isMuted ? String(localized: "Muted") : String(localized: "Listening")
         case .working: return String(localized: "Working")
         case .speaking: return String(localized: "Speaking")
         case .approval: return String(localized: "Needs your OK")
         case .question: return String(localized: "Question")
-        case .needsTyping: return String(localized: "Needs you to type")
+        case .needsTyping:
+            if let kind = pendingRequest?.kind {
+                switch kind {
+                case .clarify, .choose: return String(localized: "Needs your answer")
+                default: break
+                }
+            }
+            return String(localized: "Needs you to type")
         case .onHold: return String(localized: "On hold")
         // The card under the face says what failed; the state's name stays a word.
         case .offline: return problem?.status ?? String(localized: "Offline")
@@ -243,27 +541,40 @@ final class TalkSession: Identifiable, TalkDisplay {
         switch phase {
         case .listening, .connecting:
             if isMuted, let at = voice.mutedSpeechAt, Date.now.timeIntervalSince(at) < 3 {
-                return (String(localized: "You're muted"), "")
+                return (String(localized: "You’re muted"), "")
             }
-            if let realtime { return realtime.heard.isEmpty ? nil : (realtime.heard, "") }
+            if let liveTransport { return liveTransport.heard.isEmpty ? nil : (liveTransport.heard, "") }
             let settled = voice.heardFinal.trimmingCharacters(in: .whitespaces)
             let changing = voice.heardVolatile.trimmingCharacters(in: .whitespaces)
             guard SpokenAnswers.hasWords(settled + changing) else { return nil }
             return (settled, settled.isEmpty ? changing : " " + changing)
+        case .reconnecting:
+            return ("", String(localized: "The call picks up where it left off."))
         case .working:
             if SpokenAnswers.hasWords(voice.heard) { return (voice.heard, "") }
             return workingLine.map { ("", $0) }
         case .speaking:
-            if let realtime { return realtime.saying.isEmpty ? nil : (String(realtime.saying.suffix(160)), "") }
+            if let liveTransport { return liveTransport.saying.isEmpty ? nil : (String(liveTransport.saying.suffix(160)), "") }
             guard let player = voice.player, let index = player.current, index < player.queued.count else { return nil }
             let next = index + 1 < player.queued.count ? " " + player.queued[index + 1].text : ""
             return (player.queued[index].text, next)
         case .approval:
-            return (String(localized: "I need your OK to \(approvalSubject)."), "")
+            return (String(localized: "I need your OK to \(VisibleText.of(approvalSubject))."), "")
         case .question:
-            return clarifyingQuestion.map { ($0, "") }
+            return clarifyingQuestion.map { (VisibleText.of($0), "") }
         case .needsTyping:
-            return (String(localized: "I need you to type that. It's on the card below."), "")
+            if let kind = pendingRequest?.kind {
+                switch kind {
+                case .clarify(let questions):
+                    if let first = questions.first {
+                        return (VisibleText.of(first.question), String(localized: " Answer on the card below."))
+                    }
+                case .choose(let choice):
+                    return (VisibleText.of(choice.question), String(localized: " Answer on the card below."))
+                default: break
+                }
+            }
+            return (String(localized: "I need you to type that. It’s on the card below."), "")
         case .onHold:
             return ("", String(localized: "The call carries on when the other audio ends."))
         case .offline, .noMicrophone, .failed:
@@ -275,13 +586,16 @@ final class TalkSession: Identifiable, TalkDisplay {
     var hint: String? {
         if let approvalHint, phase == .approval { return approvalHint }
         return switch phase {
-        case .listening: isMuted ? String(localized: "Tap Mute to talk again") : String(localized: "Pause when you're done")
+        case .listening: isMuted ? String(localized: "Tap Mute to talk again") : String(localized: "Pause when you’re done")
         case .working: String(localized: "Keep talking to steer")
         case .speaking:
-            // GPT-Live takes turns itself: only talking stops it.
-            realtime != nil ? String(localized: "Talk to interrupt")
-                : isLoudRoom ? String(localized: "It's loud here. Tap to interrupt.") : String(localized: "Talk or tap to interrupt")
-        case .approval: String(localized: "Say “allow once” or “deny”")
+            // Live engines take turns themselves: only talking stops them.
+            liveTransport != nil ? String(localized: "Talk to interrupt")
+                : isLoudRoom ? String(localized: "It’s loud here. Tap to interrupt.") : String(localized: "Talk or tap to interrupt")
+        case .approval:
+            // Live mode shows its own `liveAnswerHint` capsule when spoken answering is eligible
+            // (or flagged); never show generic spoken instructions when live answering is unavailable.
+            (liveApprovalHint != nil || engine.isLive) ? nil : String(localized: "Say “allow once” or “deny”")
         case .question: String(localized: "Say your answer, or tap it")
         default: nil
         }
@@ -339,16 +653,34 @@ final class TalkSession: Identifiable, TalkDisplay {
     }
 
     var pendingApproval: ApprovalRequest? { conversation.pendingApproval }
-    /// The request on the card while one waits (a secret, a sign-in), docked in the call.
-    var pendingRequest: HermesRequest? { conversation.requests.first }
+    /// The request on the card while one waits (a secret, a sign-in, or a card-only question), docked in the call.
+    var pendingRequest: HermesRequest? {
+        conversation.requests.first(where: { !canAnswerRequestByVoice($0) }) ?? conversation.requests.first
+    }
 
     @ObservationIgnored private var knownAtStart: Set<String> = []
 
     private var approvalSubject: String {
         guard let approval = conversation.pendingApproval else { return String(localized: "go on") }
         if let description = approval.description, !description.isEmpty {
-            return description.prefix(1).lowercased() + description.dropFirst()
+            let visible = VisibleText.of(description)
+            return visible.prefix(1).lowercased() + visible.dropFirst()
         }
+        if let command = approval.command, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return String(localized: "run \(VisibleText.of(command))")
+        }
+        return String(localized: "run a command")
+    }
+
+    /// What a plain live approval speaks aloud: its decoded description and command (`VisibleText`).
+    private func spokenApprovalTarget(_ approval: ApprovalRequest) -> String {
+        let description = approval.description.map { VisibleText.of($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        let command = approval.command.map { VisibleText.of($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        if !description.isEmpty, !command.isEmpty, !description.localizedCaseInsensitiveContains(command) {
+            return "\(description.prefix(1).lowercased() + description.dropFirst()) (\(command))"
+        }
+        if !description.isEmpty { return description.prefix(1).lowercased() + description.dropFirst() }
+        if !command.isEmpty { return String(localized: "run \(command)") }
         return String(localized: "run a command")
     }
 
@@ -389,8 +721,8 @@ final class TalkSession: Identifiable, TalkDisplay {
         voice.onBargeIn = { [weak self] in self?.bargedIn() }
         voice.onFirstAudio = { [weak self] at in self?.firstAudio(at: at) }
         voice.onInterruption = { [weak self] began in self?.interruption(began) }
-        voice.onMuteChanged = { [weak self] muted in self?.realtime?.setMuted(muted) }
-        voice.onEngineRestarted = { [weak self] in self?.realtime?.engineRestarted() }
+        voice.onMuteChanged = { [weak self] muted in self?.liveTransport?.setMuted(muted) }
+        voice.onEngineRestarted = { [weak self] in self?.liveTransport?.engineRestarted() }
         voice.onVoiceFellBack = { [weak self] why in
             guard let self else { return }
             VoiceSetup.of(self.workspace).noteSpeechFailure(why, profile: self.conversation.botName)
@@ -406,14 +738,23 @@ final class TalkSession: Identifiable, TalkDisplay {
             Task { [weak self] in await self?.startEngine() },
             Task { [weak self] in
                 guard let conversation = self?.conversation else { return }
-                // The reply, approvals and requests: followed as they change, never polled.
+                // The reply, approvals, queue, redirect resolutions and requests: followed as they change.
                 let changes = Observations { [conversation] in
                     ConversationSnapshot(
                         live: conversation.liveTurn, latest: conversation.latestAssistantTurn,
                         approval: conversation.pendingApproval?.id, requests: conversation.requests.map(\.id),
                         isWorking: conversation.isWorking, sentTurns: conversation.sentTurns,
                         redirects: conversation.redirects, latestBeforeSent: conversation.latestBeforeSent,
-                        status: conversation.liveStatus
+                        status: conversation.liveStatus,
+                        queuedIDs: conversation.queuedTurnIDs,
+                        promotedFromQueuedID: conversation.lastPromotedQueuedID,
+                        promotedQueuedTurns: conversation.promotedQueuedTurns,
+                        withdrawnQueuedIDs: conversation.withdrawnQueuedIDs,
+                        redirectResolutions: conversation.redirectResolutions,
+                        promotedHeldTurns: conversation.promotedHeldTurns,
+                        withdrawnHeldTokens: conversation.withdrawnHeldTokens,
+                        repurposedProvisionalTurns: conversation.repurposedProvisionalTurns,
+                        unconfirmedCancelledTurnIDs: conversation.unconfirmedCancelledTurnIDs
                     )
                 }
                 for await snapshot in changes {
@@ -435,13 +776,12 @@ final class TalkSession: Identifiable, TalkDisplay {
             Task { [weak self] in
                 guard let voice = self?.voice else { return }
                 let changes = Observations { [weak self, voice] in
-                    EngineSnapshot(state: voice.state, speaking: self?.realtime?.isSpeaking ?? voice.isSpeaking, muted: voice.isMuted,
-                                   interrupted: voice.isInterrupted, realtimeConnecting: self?.realtime?.state == .connecting)
+                    EngineSnapshot(state: voice.state, speaking: self?.liveTransport?.isSpeaking ?? voice.isSpeaking, muted: voice.isMuted,
+                                   interrupted: voice.isInterrupted, liveState: self?.liveTransport?.state)
                 }
                 for await _ in changes {
                     guard let self, !self.ended else { return }
                     self.updatePhase()
-                    self.resendDelegation()
                 }
             },
         ]
@@ -449,9 +789,15 @@ final class TalkSession: Identifiable, TalkDisplay {
 
     /// Ends the call: what's said stops, the audio goes back, and the call is summed up.
     @discardableResult
-    func end() -> CallRecord? {
+    func end(reason: VoiceLiveCall.EndReason? = nil) -> CallRecord? {
         guard !ended else { return nil }
         ended = true
+        startGuard.endCall()
+        approvalGate.setCallActive(false)
+        approvalPromptCoordinator.reset()
+        noticeClear?.cancel()
+        noticeClear = nil
+        pendingPrivacyDisclosure = nil
         watchers.forEach { $0.cancel() }
         watchers = []
         workingLoop?.cancel()
@@ -460,8 +806,16 @@ final class TalkSession: Identifiable, TalkDisplay {
         stepNote?.cancel()
         announcement?.cancel()
         follower.end()
-        realtime?.close()
+        let hadTransport = liveTransport != nil
+        let endedEngineTitle: String? = if case .live(let liveEngine) = engine { liveEngine.title } else { nil }
+        liveTransport?.close()
+        liveTransport = nil
+        delegationBridge.reset()
+        conversation.clearUnconfirmedCancels()
         let backend = conversation.audioBackend
+        if !hadTransport {
+            LiveVoiceGrantStore.shared.invalidate(workspaceID: workspace.id, profile: backend?.profile)
+        }
         Task {
             await voice.stopSpeaking()
             voice.cue(.end)
@@ -472,7 +826,8 @@ final class TalkSession: Identifiable, TalkDisplay {
         guard let startedAt else { return nil }
         return CallRecord(
             id: id, session: conversation.sessionID, botName: conversation.botName, title: speakerName,
-            startedAt: startedAt, endedAt: .now, turns: spokenTurns, approvals: approvalsAnswered, steps: stepsRun
+            startedAt: startedAt, endedAt: .now, turns: spokenTurns, approvals: approvalsAnswered, steps: stepsRun,
+            engineTitle: endedEngineTitle, endReasonRaw: reason?.rawValue
         )
     }
 
@@ -484,7 +839,7 @@ final class TalkSession: Identifiable, TalkDisplay {
 
     /// A tap while the Bot speaks: stop it, and stop the turn if it's still writing.
     func interrupt() {
-        guard voice.isSpeaking, realtime == nil else { return }
+        guard voice.isSpeaking, liveTransport == nil else { return }
         Task { await voice.stopSpeaking(fade: true) }
         bargedIn()
     }
@@ -528,101 +883,469 @@ final class TalkSession: Identifiable, TalkDisplay {
     // MARK: Engine
 
     private func startEngine() async {
-        // Bot Mode still connecting (a cold launch): the Bot's voice and Realtime come from it,
+        let token = startGuard.beginStart()
+        // Bot Mode still connecting (a cold launch): the Bot's voice and live voice come from it,
         // so give it a moment.
         if conversation.audioBackend == nil, let roster = workspace.roster, !roster.isConnected {
-            for _ in 0..<20 where !roster.isConnected && !ended {
+            for _ in 0..<20 where !roster.isConnected && startGuard.isCurrent(token) && !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
+        guard startGuard.isCurrent(token), !Task.isCancelled else { return }
         let backend = conversation.audioBackend
         // Keeps the Bot's voice warm for the call; nothing waits for it.
         if let backend { Task { await backend.client.ttsLease("app:talk", active: true, profile: backend.profile) } }
-        // Whether Realtime runs is asked while the microphone and the audio session get ready.
-        async let realtimeOffered = Self.realtimeOffered(backend)
+        // Whether live voice runs is asked while the microphone and the audio session get ready.
+        let useDeviceHermesVoice = TalkPreferences.useHermesVoiceOnThisDevice
+        async let liveStatusRead = Self.readLiveStatus(backend, overrideOff: useDeviceHermesVoice)
+        // If setup already knows a socket engine is ready for this profile — and debug loopback is
+        // not blocking external vendor sessions — pre-warm its token grant in memory while the
+        // microphone and AEC audio session spin up.
+        if let backend, !useDeviceHermesVoice {
+            let setup = VoiceSetup.of(workspace)
+            if let knownStatus = setup.liveStatus(for: conversation.botName),
+               let knownEngine = knownStatus.engine,
+               knownStatus.available,
+               knownEngine.usesSocket,
+               Self.socketDispatchPlan(backend: backend.client, candidates: [knownEngine]).canPrewarmSocket {
+                let config = setup.liveConfig(for: conversation.botName)
+                LiveVoiceGrantStore.shared.prewarm(
+                    workspace: workspace,
+                    profile: backend.profile,
+                    backend: backend.client,
+                    engine: knownEngine,
+                    status: knownStatus,
+                    config: config,
+                    history: realtimeHistory,
+                    allowLocalHosts: Self.allowLocalVendorHosts(for: backend.client)
+                )
+            }
+        }
         guard await voice.takeAudio(speaker: prefersSpeaker) else {
-            _ = await realtimeOffered
+            LiveVoiceGrantStore.shared.invalidate(workspaceID: workspace.id, profile: backend?.profile)
+            _ = await liveStatusRead
             updatePhase()
             return
         }
-        if let backend, await realtimeOffered, await startRealtime(backend: backend) { return }
-        await startHermesVoice()
+        guard startGuard.isCurrent(token), !Task.isCancelled else { return }
+        if let backend, !useDeviceHermesVoice, let status = await liveStatusRead {
+            if await startConfiguredLiveVoice(status: status, backend: backend, token: token) { return }
+        }
+        guard startGuard.isCurrent(token), !Task.isCancelled else { return }
+        await startHermesVoice(token: token)
     }
 
-    /// Realtime is chosen and the gateway offers it (`GET /api/audio/voice-live/status`).
-    private static func realtimeOffered(_ backend: (client: BackendClient, profile: String?)?) async -> Bool {
-        guard let backend, TalkPreferences.engine == .realtime else { return false }
-        return (try? await backend.client.voiceLiveStatus(profile: backend.profile))?.isRealtime == true
+    private static func readLiveStatus(_ backend: (client: BackendClient, profile: String?)?, overrideOff: Bool) async -> VoiceLiveStatus? {
+        guard let backend, !overrideOff else { return nil }
+        return try? await backend.client.voiceLiveStatus(profile: backend.profile)
     }
 
-    private func startHermesVoice() async {
+    /// Starts the server-configured live engine (`voice.voice_chat_mode`), walking Auto's order on
+    /// failure and surfacing real structured errors or fallback notices. Returns false to fall back
+    /// to Hermes Voice.
+    private func startConfiguredLiveVoice(status: VoiceLiveStatus, backend: (client: BackendClient, profile: String?), token: UInt64) async -> Bool {
+        // Explicitly set to Hermes Voice (`chained`) on the server: no notice, just run Hermes Voice.
+        if status.selected == "chained" || (status.engine == nil && status.available) { return false }
+        let isAuto = status.selected == "auto"
+        let rawCandidates = Self.liveCandidates(for: status)
+        guard !rawCandidates.isEmpty else {
+            let reason = status.reason ?? status.engine.flatMap { status.engines[$0]?.reason }
+                ?? String(localized: "no realtime voice credential (OpenAI, xAI or Gemini)")
+            liveNotice = LiveNotice(
+                message: String(localized: "Live voice isn’t available: \(reason). Using Hermes Voice instead."),
+                actionTitle: String(localized: "Set Up Live Voice"),
+                action: .setUpLiveVoice
+            )
+            return false
+        }
+        let dispatchPlan = Self.socketDispatchPlan(backend: backend.client, candidates: rawCandidates)
+        let candidates = dispatchPlan.candidates
+        guard !candidates.isEmpty else {
+            if let refusal = dispatchPlan.refusalMessage {
+                liveNotice = LiveNotice(
+                    message: String(localized: "\(refusal) Using Hermes Voice instead."),
+                    actionTitle: String(localized: "Set Up Live Voice"),
+                    action: .setUpLiveVoice
+                )
+            }
+            return false
+        }
+
+        var firstFailed: VoiceLiveEngine?
+        var lastError: (engine: VoiceLiveEngine, error: any Error)?
+        for candidate in candidates {
+            guard startGuard.isCurrent(token), !Task.isCancelled else { return true }
+            guard let transport = Self.makeLiveTransport(for: candidate) else {
+                if firstFailed == nil { firstFailed = candidate }
+                continue
+            }
+            if let realtime = transport as? RealtimeTalk {
+                realtime.expectsNousRelease = status.engines[.gptLive]?.runsOnNous == true
+            } else if candidate.usesSocket {
+                let allowLocal = Self.allowLocalVendorHosts(for: backend.client)
+                let config = VoiceSetup.of(workspace).liveConfig(for: conversation.botName)
+                let prewarmed = await LiveVoiceGrantStore.shared.take(
+                    workspace: workspace,
+                    profile: backend.profile,
+                    backend: backend.client,
+                    engine: candidate,
+                    status: status,
+                    config: config,
+                    history: realtimeHistory
+                )
+                guard startGuard.isCurrent(token), !Task.isCancelled else { return true }
+                if let socketTalk = transport as? RealtimeSocketTalk {
+                    socketTalk.allowLocalHosts = allowLocal
+                    socketTalk.prewarmedAnswer = prewarmed
+                } else if let geminiTalk = transport as? GeminiLiveTalk {
+                    geminiTalk.allowLocalHosts = allowLocal
+                    geminiTalk.prewarmedAnswer = prewarmed
+                    geminiTalk.configuredModel = status.engines[.geminiLive]?.model ?? config.geminiModel
+                    geminiTalk.configuredVoice = status.engines[.geminiLive]?.voice ?? config.geminiVoice
+                    geminiTalk.turnDetection = config.geminiTurnDetection
+                    geminiTalk.googleSearch = config.geminiGoogleSearch
+                }
+            }
+            do {
+                try await startLive(candidate, transport: transport, backend: backend, token: token)
+                guard startGuard.isCurrent(token), !Task.isCancelled else { return true }
+                let row = status.engines[candidate]
+                let startNotice = LiveVoiceStartNotice.resolve(
+                    engine: candidate,
+                    baseExplainedKey: TalkPreferences.liveExplainedKey(for: candidate),
+                    row: row,
+                    authFallback: transport.authFallback,
+                    autoFallbackFrom: isAuto ? firstFailed : nil,
+                    alreadyExplained: { UserDefaults.standard.bool(forKey: $0) }
+                )
+                switch startNotice {
+                case .banner(let message, let openKeysEngine, let privacyKey):
+                    if let privacyKey {
+                        pendingPrivacyDisclosure = (key: privacyKey, message: message)
+                    }
+                    liveNotice = LiveNotice(
+                        message: message,
+                        actionTitle: openKeysEngine == nil ? nil : String(localized: "Open Keys"),
+                        action: openKeysEngine.map { .openKeys($0) }
+                    )
+                case .pill(let message, let privacyKey):
+                    pendingPrivacyDisclosure = (key: privacyKey, message: message)
+                    notice = message
+                case .none:
+                    break
+                }
+                return true
+            } catch {
+                LiveVoiceGrantStore.shared.invalidate(workspaceID: workspace.id, profile: backend.profile, engine: candidate)
+                TalkCenter.logger.error("live voice \(candidate.rawValue, privacy: .public) didn't start: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
+                if firstFailed == nil { firstFailed = candidate }
+                lastError = (candidate, error)
+                if case .apiKeyRejected(let message, let key)? = VoiceLiveError.classify(error) {
+                    VoiceSetup.of(workspace).noteLiveKeyRejected(
+                        APIKeyRejected(status: 502, message: message, key: key),
+                        engine: candidate,
+                        profile: conversation.botName
+                    )
+                }
+                if !isAuto { break }
+            }
+        }
+        guard startGuard.isCurrent(token), !Task.isCancelled else { return true }
+        if let lastError {
+            liveNotice = Self.failureNotice(for: lastError.error, engine: lastError.engine)
+        } else if let firstFailed {
+            liveNotice = LiveNotice(
+                message: String(localized: "\(firstFailed.title) isn’t available in this build yet. Using Hermes Voice instead."),
+                actionTitle: String(localized: "Set Up Live Voice"),
+                action: .setUpLiveVoice
+            )
+        }
+        return false
+    }
+
+    private static func liveCandidates(for status: VoiceLiveStatus) -> [VoiceLiveEngine] {
+        if status.selected == "auto" {
+            var order: [VoiceLiveEngine] = []
+            if let primary = status.engine, status.available { order.append(primary) }
+            for engine in VoiceLiveEngine.autoOrder where !order.contains(engine) && status.engines[engine]?.available == true {
+                order.append(engine)
+            }
+            return order
+        }
+        guard let engine = status.engine, status.available else { return [] }
+        return [engine]
+    }
+
+    private static func failureNotice(for error: any Error, engine: VoiceLiveEngine) -> LiveNotice {
+        switch VoiceLiveError.classify(error) {
+        case .apiKeyRejected(let message, let key)?:
+            return LiveNotice(
+                message: String(localized: "\(message) Using Hermes Voice for this call."),
+                actionTitle: String(localized: "Replace Key"),
+                action: .replaceKey(engine: engine, key: key ?? VoiceProviders.live(engine).keys.first)
+            )
+        case .missingCredential(let message)?:
+            return LiveNotice(
+                message: String(localized: "Live voice isn’t available: \(message). Using Hermes Voice instead."),
+                actionTitle: String(localized: "Set Up Live Voice"),
+                action: .setUpLiveVoice
+            )
+        case .refused(let message)?, .badRequest(let message)?:
+            return LiveNotice(
+                message: String(localized: "\(message) Using Hermes Voice instead."),
+                actionTitle: String(localized: "Set Up Live Voice"),
+                action: .setUpLiveVoice
+            )
+        case .noAnswer?, .hostNotAllowed?, nil:
+            let cause = Problem.liveCall(error, engine: engine)?.cause ?? String(localized: "\(engine.title) couldn’t connect.")
+            return LiveNotice(
+                message: String(localized: "\(cause) Using Hermes Voice instead."),
+                actionTitle: String(localized: "Set Up Live Voice"),
+                action: .setUpLiveVoice
+            )
+        }
+    }
+
+    private static func socketDispatchPlan(
+        backend: BackendClient,
+        candidates: [VoiceLiveEngine]
+    ) -> VoiceLiveSocketDispatchPolicy.Plan {
+        #if DEBUG
+        return VoiceLiveSocketDispatchPolicy.plan(
+            isDebug: true,
+            loopbackEnabled: RealtimeLoopback.isOn,
+            mockHandshakeEnabled: RealtimeLoopback.allowsMockHandshake,
+            backendURL: backend.baseURL,
+            candidates: candidates
+        )
+        #else
+        return VoiceLiveSocketDispatchPolicy.plan(
+            isDebug: false,
+            loopbackEnabled: false,
+            mockHandshakeEnabled: false,
+            backendURL: backend.baseURL,
+            candidates: candidates
+        )
+        #endif
+    }
+
+    private static func allowLocalVendorHosts(for backend: BackendClient) -> Bool {
+        #if DEBUG
+        let raw = ProcessInfo.processInfo.environment["HERMES_BOOTSTRAP_BACKEND"]
+            ?? UserDefaults.standard.string(forKey: "HERMES_BOOTSTRAP_BACKEND")
+        let bootstrap = raw.flatMap(BackendLink.normalizedURL(from:))
+        return VoiceLiveLocalHostPolicy.allows(
+            isDebug: true,
+            backendURL: backend.baseURL,
+            bootstrapBackendURL: bootstrap
+        )
+        #else
+        return false
+        #endif
+    }
+
+    private func startHermesVoice(token: UInt64) async {
+        guard startGuard.isCurrent(token), !Task.isCancelled else { return }
         engine = .hermesVoice
+        approvalGate.setCallActive(false)
+        approvalPromptCoordinator.reset()
+        noticeClear?.cancel()
+        noticeClear = nil
+        pendingPrivacyDisclosure = nil
         let backend = conversation.audioBackend
         let device = DeviceVoice(language: DeviceVoice.language(of: conversation.latestAssistantTurn?.answer ?? ""))
         let gateway = backend.map { GatewayVoice(backend: $0.client, profile: $0.profile) }
-        let transcription = await gatewayTranscription(backend)
+        let transcription = await gatewayTranscription(backend, token: token)
+        guard startGuard.isCurrent(token), !Task.isCancelled else { return }
         if voice.state == .running {
-            // Taking over from Realtime: the audio is already ours.
+            // Taking over from live voice: the audio is already ours.
             await voice.listen(voice: gateway ?? device, fallback: gateway == nil ? nil : device, contextualStrings: contextualStrings,
                                transcription: transcription)
         } else {
             await voice.start(voice: gateway ?? device, fallback: gateway == nil ? nil : device,
                               contextualStrings: contextualStrings, speaker: prefersSpeaker, transcription: transcription)
         }
+        guard startGuard.isCurrent(token), !Task.isCancelled else { return }
         if voice.state == .running { voice.cue(.start) }
         updatePhase()
     }
 
     /// Transcribe on: The gateway, when the gateway says it can transcribe as you speak
     /// (voice-config `stt.streaming`). Otherwise the device hears the words and the call says why.
-    private func gatewayTranscription(_ backend: (client: BackendClient, profile: String?)?) async -> HermesVoiceEngine.GatewayTranscription? {
+    private func gatewayTranscription(_ backend: (client: BackendClient, profile: String?)?, token: UInt64) async -> HermesVoiceEngine.GatewayTranscription? {
         guard TalkPreferences.transcribeOn == .gateway else { return nil }
         guard let backend, (try? await backend.client.voiceConfig(profile: backend.profile))?.stt.streaming == true else {
+            guard startGuard.isCurrent(token), !Task.isCancelled else { return nil }
             transcribesOnDevice = true
             await VoiceSetup.of(workspace).check(profile: conversation.botName)
             return nil
         }
+        guard startGuard.isCurrent(token), !Task.isCancelled else { return nil }
         return HermesVoiceEngine.GatewayTranscription(backend: backend.client, profile: backend.profile)
     }
 
-    /// Realtime: the call's audio through WebRTC to GPT-Live. `false` when it can't start, so the
-    /// call goes on as Hermes Voice.
-    private func startRealtime(backend: (client: BackendClient, profile: String?)) async -> Bool {
-        guard let graph = voice.runRealtime() else { return voice.state == .denied }
-        let realtime = RealtimeTalk()
-        realtime.onDelegation = { [weak self] id, prompt, context in self?.delegated(id, prompt: prompt, context: context) }
-        realtime.onEnded = { [weak self] reason in self?.realtimeEnded(reason) }
-        realtime.onPersonTurn = { [weak self] words, overBot in _ = self?.endsByVoice(words, overBot: overBot) }
-        realtime.onPersonWords = { [weak self] words in self?.closing.transcribed(words) }
-        self.realtime = realtime
-        engine = .realtime
+    /// Connects a `LiveVoiceTransport` and wires its delegation, turn and end callbacks.
+    private func startLive(
+        _ liveEngine: VoiceLiveEngine,
+        transport: any LiveVoiceTransport,
+        backend: (client: BackendClient, profile: String?),
+        token: UInt64
+    ) async throws {
+        let graph: AudioGraph?
+        if liveEngine.usesSocket {
+            graph = await voice.runLiveSocket()
+            guard startGuard.isCurrent(token), !Task.isCancelled else { return }
+        } else {
+            graph = voice.runRealtime()
+        }
+        guard let graph else {
+            if voice.state == .denied { return }
+            throw VoiceLiveError.noAnswer(liveEngine)
+        }
+        let voiceSetup = VoiceSetup.of(workspace)
+        let botProfile = conversation.botName
+        transport.onReleaseSupportObserved = { [weak voiceSetup] supported in
+            voiceSetup?.noteLiveReleaseSupport(supported, profile: botProfile)
+        }
+        transport.onDelegation = { [weak self, weak transport] id, prompt, context in
+            guard let self, let transport, self.liveTransport === transport else { return }
+            self.delegated(id, prompt: prompt, context: context)
+        }
+        transport.onToolCall = { [weak self, weak transport] name, callID, arguments in
+            guard let self, let transport, self.liveTransport === transport else { return }
+            self.handleLiveToolCall(name: name, callID: callID, arguments: arguments)
+        }
+        transport.onUserSpeechStarted = { [weak self, weak transport] utteranceID in
+            guard let self, let transport, self.liveTransport === transport else { return }
+            self.approvalGate.noteSpeechStarted(utteranceID: utteranceID)
+        }
+        transport.onEnded = { [weak self, weak transport] reason in
+            guard let self, let transport, self.liveTransport === transport else { return }
+            self.liveEnded(reason)
+        }
+        transport.onPersonTurn = { [weak self, weak transport] utteranceID, words, overBot in
+            guard let self, let transport, self.liveTransport === transport else { return false }
+            return self.livePersonTurn(utteranceID: utteranceID, words: words, overBot: overBot)
+        }
+        transport.onPersonWords = { [weak self, weak transport] words in
+            guard let self, let transport, self.liveTransport === transport else { return }
+            self.closing.transcribed(words)
+        }
+        self.liveTransport = transport
+        self.engine = .live(liveEngine)
+        // Propagate any mute state toggled before installation or between Auto attempts before
+        // capture and audio send loops start.
+        transport.setMuted(voice.isMuted)
         do {
-            try await realtime.start(graph: graph, backend: backend.client, profile: backend.profile, history: realtimeHistory)
+            try await transport.start(graph: graph, backend: backend.client, profile: backend.profile, history: realtimeHistory)
+            guard startGuard.isCurrent(token), !Task.isCancelled else {
+                if self.liveTransport === transport { self.liveTransport = nil }
+                transport.close()
+                return
+            }
         } catch {
-            TalkCenter.logger.error("realtime didn't start: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
-            self.realtime = nil
-            // Its peer connection and audio go; the call has already moved on, so this ends nothing.
-            realtime.close()
-            notice = String(localized: "Realtime couldn't connect. Using Hermes Voice.")
-            return false
+            if self.liveTransport === transport { self.liveTransport = nil }
+            transport.close()
+            throw error
         }
-        if !UserDefaults.standard.bool(forKey: TalkPreferences.Key.realtimeExplained) {
-            // Said once: Realtime's audio goes to OpenAI (`docs/voice.md` §8).
-            UserDefaults.standard.set(true, forKey: TalkPreferences.Key.realtimeExplained)
-            notice = String(localized: "Realtime: your voice goes to OpenAI through your gateway's key.")
-        }
+        approvalGate.setCallActive(transport.state == .live)
         voice.cue(.start)
         updatePhase()
-        return true
     }
 
-    /// Realtime dropped mid-call: the call carries on as Hermes Voice.
-    private func realtimeEnded(_ reason: String) {
-        guard !ended, realtime != nil else { return }
-        realtime = nil
-        delegation = nil
-        notice = String(localized: "Switched to Hermes Voice")
-        Task { await startHermesVoice() }
+    /// The live service ended the call (lost connection, closed, or session limit): end the call
+    /// cleanly so `CallSummaryCard` (`callSummaryEnded`) lands in the chat with the reason and
+    /// Call Again (`docs/voice.md` §4.1a).
+    private func liveEnded(_ reason: VoiceLiveCall.EndReason) {
+        guard !ended, liveTransport != nil else { return }
+        approvalGate.setCallActive(false)
+        approvalPromptCoordinator.reset()
+        noticeClear?.cancel()
+        noticeClear = nil
+        pendingPrivacyDisclosure = nil
+        TalkCenter.shared.end(reason: reason)
+    }
+
+    /// Settled fresh user words heard by a live engine: validates spoken approvals and clarify
+    /// answers strictly through `LiveApprovalGate`, then checks closing phrases. Fails closed
+    /// whenever `utteranceID == nil` (no verifiable `speech_started` onset). Returns `true` when
+    /// consumed so the same words do not also trigger delegation.
+    private func livePersonTurn(utteranceID: UInt64?, words: String, overBot: Bool) -> Bool {
+        guard !ended, SpokenAnswers.hasWords(words) else { return false }
+        if !overBot, let approval = conversation.pendingApproval {
+            guard let utteranceID else { return false }
+            return handleLiveSpokenApproval(approval, words: words, utteranceID: utteranceID)
+        }
+        if !overBot, clarifying != nil {
+            guard let utteranceID else { return false }
+            if approvalGate.consumeClarifyUtterance(source: .userSpeech, utteranceID: utteranceID) != nil {
+                answerClarify(with: words)
+                return true
+            }
+            return false
+        }
+        return endsByVoice(words, overBot: overBot)
+    }
+
+    /// Applies `LiveApprovalGate` to a fresh spoken utterance for `approval`: never accepts model
+    /// tool arguments, missing/empty transport request IDs, hidden/overflowing/flagged cards,
+    /// A→B swaps, overlap, or replays.
+    private func handleLiveSpokenApproval(_ approval: ApprovalRequest, words: String, utteranceID: UInt64) -> Bool {
+        if approval.smartDenied {
+            approvalHint = String(localized: "Flagged: answer on the card")
+            return true
+        }
+        guard let transportID = approval.transportRequestID,
+              approvalGate.canSpeakApproval(id: transportID) else {
+            approvalHint = String(localized: "Answer on the card.")
+            return false
+        }
+        switch SpokenAnswers.approval(words, for: approval, shownFor: LiveApprovalGate.minimumReadingDelay) {
+        case .allow(let choice):
+            if let verifiedID = approvalGate.consumeApprovalDecision(.allow, source: .userSpeech, utteranceID: utteranceID),
+               let liveApproval = conversation.pendingApproval,
+               liveApproval.transportRequestID == verifiedID,
+               liveApproval.id == approval.id {
+                approvalHint = nil
+                approvalsAnswered += 1
+                conversation.respond(to: liveApproval, with: choice)
+                return true
+            }
+            if approvalGate.lastAllowRejectedForReadingDelay || !approvalGate.canAcceptAllow(id: transportID) {
+                approvalHint = String(localized: "Take a moment to read it, then say yes or no.")
+                return true
+            }
+            return false
+        case .deny:
+            if let verifiedID = approvalGate.consumeApprovalDecision(.deny, source: .userSpeech, utteranceID: utteranceID),
+               let liveApproval = conversation.pendingApproval,
+               liveApproval.transportRequestID == verifiedID,
+               liveApproval.id == approval.id {
+                approvalHint = nil
+                approvalsAnswered += 1
+                conversation.respond(to: liveApproval, with: .deny)
+                return true
+            }
+            return false
+        case .needsTap(.always):
+            approvalHint = String(localized: "Always Allow needs a tap and Face ID.")
+            return true
+        case .needsTap(.flagged):
+            approvalHint = String(localized: "Flagged: answer on the card")
+            return true
+        case .needsTap(.irreversible):
+            approvalHint = String(localized: "This can’t be undone, so it needs a tap and Face ID. Or say “deny”.")
+            return true
+        case .needsTap(.cardFill):
+            approvalHint = String(localized: "Filling your card needs Fill Card on the card and Face ID. Or say “don’t fill”.")
+            return true
+        case .tooSoon:
+            approvalHint = String(localized: "Take a moment to read it, then say yes or no.")
+            return true
+        case .notUnderstood:
+            approvalHint = String(localized: "Didn’t catch that. Say yes or no, or tap the card.")
+            return false
+        }
     }
 
     /// The recent chat as GPT-Live items: the newest 24 messages, 6000 characters in all, each cut
@@ -648,86 +1371,237 @@ final class TalkSession: Identifiable, TalkDisplay {
         return items.reversed()
     }
 
-    /// GPT-Live asked Hermes to act: what the person said becomes a turn (a newer request
-    /// supersedes one still running), and its progress and reply go back to the voice.
+    /// Bridges `LiveDelegationBridge` onto `ConversationModel` and the active `LiveVoiceTransport`.
+    private nonisolated struct DelegationActions: LiveDelegationBridge.Actions, Sendable {
+        let session: TalkSession
+        let transport: any LiveVoiceTransport
+
+        var snapshot: LiveDelegationBridge.ConversationSnapshot {
+            MainActor.assumeIsolated { session.delegationSnapshot() }
+        }
+        var isVoiceAlive: Bool {
+            MainActor.assumeIsolated { transport.state == .live || transport.state == .reconnecting }
+        }
+        var lastResponseSpoke: Bool {
+            MainActor.assumeIsolated { transport.lastResponseSpoke }
+        }
+        var supportsGatewayRedirect: Bool {
+            MainActor.assumeIsolated { session.conversation.usesGateway }
+        }
+
+        func submitNewDelegation(_ text: String, aside: VoiceAside) -> LiveDelegationBridge.SubmitOutcome {
+            MainActor.assumeIsolated {
+                let context = session.lastVoiceContext.isEmpty ? session.voiceContext : session.lastVoiceContext
+                let outcome = session.conversation.submitDelegatedTurn(
+                    text, voice: VoiceTurn(isVoiceTurn: false, context: context, aside: aside)
+                )
+                if outcome != .rejected { session.spokenTurns += 1 }
+                return outcome
+            }
+        }
+
+        func updateOwnedQueued(id queuedID: UUID, text: String, aside: VoiceAside) -> Bool {
+            MainActor.assumeIsolated {
+                session.conversation.updateQueued(id: queuedID, text: text, aside: aside)
+            }
+        }
+
+        func redirectOwnedTurn(id turnID: String, delegationID: String?, text: String, aside: VoiceAside) -> LiveDelegationBridge.RedirectOutcome {
+            MainActor.assumeIsolated {
+                session.conversation.redirectOwnedTurn(id: turnID, delegationID: delegationID, text: text, aside: aside)
+            }
+        }
+
+        func cancelOwnedRedirects(forTurnID turnID: String?, delegationID: String?) {
+            MainActor.assumeIsolated {
+                session.conversation.cancelOwnedRedirects(forTurnID: turnID, delegationID: delegationID)
+            }
+        }
+
+        func stopOwnedTurn(id turnID: String) {
+            MainActor.assumeIsolated {
+                session.conversation.stopOwnedTurn(id: turnID)
+            }
+        }
+
+        func withdrawOwnedQueued(id queuedID: UUID) {
+            MainActor.assumeIsolated {
+                session.conversation.withdrawQueued(id: queuedID)
+            }
+        }
+
+        func markHeldTokenCancelled(_ token: UUID) {
+            MainActor.assumeIsolated {
+                session.conversation.markVoiceHeldTokenCancelled(token)
+            }
+        }
+
+        func consumeUnconfirmedCancel(turnID: String) {
+            MainActor.assumeIsolated {
+                session.conversation.consumeUnconfirmedCancel(turnID: turnID)
+            }
+        }
+
+        func sendToolOutput(callID: String, output: JSONValue, respond: Bool) {
+            MainActor.assumeIsolated {
+                transport.sendToolOutput(callID: callID, output: output, respond: respond)
+            }
+        }
+
+        func systemNote(_ text: String, delegationID: String?) {
+            MainActor.assumeIsolated {
+                transport.sendSystemNote(text, delegationID: delegationID)
+            }
+        }
+
+        func speakVerbatim(_ text: String, delegationID: String?) -> Bool {
+            MainActor.assumeIsolated {
+                transport.speakVerbatim(text, delegationID: delegationID)
+            }
+        }
+    }
+
+    private func delegationSnapshot() -> LiveDelegationBridge.ConversationSnapshot {
+        var settled: [LiveDelegationBridge.SettledTurn] = []
+        var lastUserText = ""
+        for item in conversation.rows {
+            switch item {
+            case .user(let entry):
+                lastUserText = entry.text
+            case .assistant(let turn):
+                // `conversation.rows` includes the currently streaming `liveTurn`; only settled
+                // turns belong in `settledTurns` so an active provisional row never prematurely
+                // cleans up pending cancellation tracking before its receipt arrives.
+                let interrupted: Bool
+                switch turn.state {
+                case .complete, .failed:
+                    interrupted = false
+                case .stopped:
+                    interrupted = true
+                case .streaming, .waitingForApproval:
+                    continue
+                }
+                let spoken = MarkdownDocument(parsing: turn.answer)
+                    .spokenScript(detail: TalkPreferences.codeAndTables, descriptions: .app).text
+                settled.append(.init(id: turn.id, userText: lastUserText, spokenReply: spoken, wasInterrupted: interrupted))
+            default:
+                break
+            }
+        }
+        let liveTurn = conversation.liveTurn
+        let liveUserText: String? = liveTurn != nil ? lastUserText : nil
+        let promotedQueuedID: UUID? = (liveTurn?.id != nil && conversation.lastPromotedTurnID == liveTurn?.id)
+            ? conversation.lastPromotedQueuedID : nil
+        return LiveDelegationBridge.ConversationSnapshot(
+            liveTurnID: liveTurn?.id,
+            liveUserText: liveUserText,
+            settledTurns: settled,
+            queuedIDs: conversation.queuedTurnIDs,
+            promotedFromQueuedID: promotedQueuedID,
+            promotedQueuedTurns: conversation.promotedQueuedTurns,
+            withdrawnQueuedIDs: conversation.withdrawnQueuedIDs,
+            redirectResolutions: conversation.redirectResolutions,
+            persistedTurnAliases: conversation.turnRowAliases,
+            promotedHeldTurns: conversation.promotedHeldTurns,
+            withdrawnHeldTokens: conversation.withdrawnHeldTokens,
+            repurposedProvisionalTurns: conversation.repurposedProvisionalTurns,
+            unconfirmedCancelledTurnIDs: conversation.unconfirmedCancelledTurnIDs
+        )
+    }
+
+    /// Tool call from a live voice engine (`ask_hermes`, `steer_hermes`, `cancel_hermes`).
+    /// Never routes model tool arguments to approvals (approvals require fresh user speech).
+    private func handleLiveToolCall(name: String, callID: String, arguments: JSONValue?) {
+        guard !ended, let transport = liveTransport else { return }
+        if name == VoiceLiveDelegation.Tool.ask.rawValue {
+            let request = Self.extractToolText("request", from: arguments)
+            if !request.isEmpty {
+                if closing.isEnding {
+                    if closing.another(request) { return }
+                    endingCalledOff()
+                } else if endsByVoice(request, overBot: transport.heardOverBot) {
+                    return
+                }
+            }
+            lastVoiceContext = transport.recentSpokenContext
+        }
+        let actions = DelegationActions(session: self, transport: transport)
+        delegationBridge.handleToolCall(name: name, callID: callID, arguments: arguments, actions: actions)
+        updatePhase()
+    }
+
+    private static func extractToolText(_ key: String, from arguments: JSONValue?) -> String {
+        var object = arguments
+        if case .string(let raw)? = arguments { object = JSONValue.parse(raw) }
+        return object?[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    /// GPT-Live asked Hermes to act (`session.delegation.created`): routes through
+    /// `LiveDelegationBridge` (`ask_hermes` / `steer_hermes` / `cancel_hermes`). Never authorizes
+    /// approvals or clarify questions from model delegation prompts.
     private func delegated(_ id: String, prompt: String, context: String) {
+        guard !ended, let transport = liveTransport else { return }
         // The request carries the person's whole turn: a goodbye followed by a request goes ahead.
         if closing.isEnding {
             if closing.another(prompt) { return }
             endingCalledOff()
-        } else if endsByVoice(prompt, overBot: realtime?.heardOverBot ?? false) {
+        } else if endsByVoice(prompt, overBot: transport.heardOverBot) {
+            return
+        }
+        // Do not start a new delegated turn while an approval or clarify card is waiting.
+        if conversation.pendingApproval != nil || clarifying != nil {
             return
         }
         if TalkEars.isStopPhrase(prompt), prompt.split(separator: " ").count <= 2 {
-            TalkCenter.shared.end()
+            if delegationBridge.isConsultActive {
+                let actions = DelegationActions(session: self, transport: transport)
+                delegationBridge.handleToolCall(name: VoiceLiveDelegation.Tool.cancel.rawValue, callID: id, arguments: nil, actions: actions)
+                updatePhase()
+            } else {
+                TalkCenter.shared.end()
+            }
             return
         }
-        if conversation.isWorking { conversation.stop() }
-        delegation = (id, nil, 0, nil)
-        if conversation.sendSpoken(prompt, voice: VoiceTurn(isVoiceTurn: false, context: context)) {
-            spokenTurns += 1
+        lastVoiceContext = context
+        let actions = DelegationActions(session: self, transport: transport)
+        if delegationBridge.isConsultActive {
+            delegationBridge.handleToolCall(
+                name: VoiceLiveDelegation.Tool.steer.rawValue,
+                callID: id,
+                arguments: .object(["message": .string(prompt)]),
+                actions: actions
+            )
         } else {
-            realtime?.speak(id, String(localized: "Sorry, I could not reach Hermes for that request."))
-            delegation = nil
+            delegationBridge.handleToolCall(
+                name: VoiceLiveDelegation.Tool.ask.rawValue,
+                callID: id,
+                arguments: .object(["request": .string(prompt)]),
+                actions: actions
+            )
+            if !delegationBridge.isConsultActive {
+                _ = transport.speakVerbatim(String(localized: "Sorry, I could not reach Hermes for that request."), delegationID: id)
+            }
         }
         updatePhase()
     }
 
-    /// The delegated turn's tools and reply, back to the voice as they happen.
+    /// The delegated turn's tools and reply, back to the live voice through `LiveDelegationBridge`.
     private func followDelegation(_ snapshot: ConversationSnapshot) {
-        guard let realtime, var current = delegation else { return }
-        // The live turn, or the stored row it became when it finished.
-        guard let turn = snapshot.live ?? (snapshot.isWorking ? nil : snapshot.latest) else { return }
-        if let tracked = current.turnID, tracked != turn.id {
-            guard snapshot.live == nil, tracked.hasPrefix("live-"), !follower.isKnown(turn.id) else { return }
-        } else if current.turnID == nil, follower.isKnown(turn.id) {
-            return
-        }
-        current.turnID = current.turnID ?? turn.id
-        for step in turn.steps.reversed() {
-            if case .tool(let tool) = step, tool.status == .running {
-                let title = ToolDescriptor.describe(tool.name).activeTitle
-                if title != current.lastTool, realtime.think(current.id, "Hermes is working: \(title). Not done yet.") {
-                    current.lastTool = title
-                }
-                break
-            }
-        }
-        let spoken = MarkdownDocument(parsing: turn.answer).spokenScript(detail: TalkPreferences.codeAndTables, descriptions: .app).text
-        let finished = turn.state != .streaming && turn.state != .waitingForApproval
-        if !finished {
-            // Whole sentences while it streams; the rest when it settles.
-            if let boundary = spoken.range(of: ". ", options: .backwards)?.upperBound {
-                let cut = spoken.distance(from: spoken.startIndex, to: boundary)
-                if cut > current.sent {
-                    current.sent += realtime.speak(current.id, String(spoken.dropFirst(current.sent).prefix(cut - current.sent)))
+        guard let transport = liveTransport else { return }
+        let actions = DelegationActions(session: self, transport: transport)
+        if delegationBridge.isConsultActive,
+           let turn = snapshot.live,
+           delegationBridge.ownedTurnID == turn.id {
+            for step in turn.steps.reversed() {
+                if case .tool(let tool) = step, tool.status == .running {
+                    delegationBridge.narrateTool(tool.name, actions: actions)
+                    break
                 }
             }
-            delegation = current
-            return
         }
-        if spoken.count > current.sent {
-            current.sent += realtime.speak(current.id, String(spoken.dropFirst(current.sent)))
-        } else if current.sent == 0, !realtime.think(current.id, "Hermes finished that request without a spoken result.") {
-            delegation = current
-            return
+        if delegationBridge.sync(snapshot: actions.snapshot, actions: actions) {
+            if let latestID = snapshot.latest?.id { follower.markKnown(latestID) }
         }
-        // What the channel refused goes again on the next change or when it opens
-        // (`resendDelegation`), so the voice never misses the end of a result.
-        guard current.sent >= spoken.count else {
-            delegation = current
-            return
-        }
-        follower.markKnown(turn.id)
-        if let tracked = current.turnID { follower.markKnown(tracked) }
-        delegation = nil
-    }
-
-    /// The data channel opened with part of a result still unsent: send the rest now rather than
-    /// waiting for the chat to change again.
-    private func resendDelegation() {
-        guard delegation != nil, realtime?.state == .live, let lastConversation else { return }
-        followDelegation(lastConversation)
     }
 
     /// Bot names, projects and skills, so the transcriber spells them right.
@@ -768,7 +1642,7 @@ final class TalkSession: Identifiable, TalkDisplay {
             answerClarify(with: words)
             return
         }
-        if conversation.requests.contains(where: { !Self.canAnswerByVoice($0) }) {
+        if conversation.requests.contains(where: { !canAnswerRequestByVoice($0) }) {
             // Secrets, sudo and sign-ins are typed, never spoken.
             say(String(localized: "I need you to type that. It's on the card."))
             return
@@ -843,8 +1717,8 @@ final class TalkSession: Identifiable, TalkDisplay {
         TalkCenter.logger.info("the person ended the call by voice")
         notice = String(localized: "Ending the call")
         followWorking()
-        // Realtime's transcript of the turn may still be arriving: give it longer to finish.
-        let settle = realtime == nil ? 600 : 1200
+        // Live voice's transcript of the turn may still be arriving: give it longer to finish.
+        let settle = liveTransport == nil ? 600 : 1200
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(settle))
             // Realtime may be saying goodbye back: let it finish, briefly.
@@ -883,11 +1757,11 @@ final class TalkSession: Identifiable, TalkDisplay {
         return nil
     }
 
-    /// On the Mac, Realtime runs on WebRTC's own audio, whose echo canceller never hears the
+    /// On the Mac, GPT-Live runs on WebRTC's own audio, whose echo canceller never hears the
     /// working sound, so GPT-Live would: it stays quiet there (`docs/voice.md` §4.2).
     private var workingSoundStaysOffMic: Bool {
         #if os(macOS)
-        realtime == nil
+        liveTransport?.engine != .gptLive
         #else
         true
         #endif
@@ -898,7 +1772,7 @@ final class TalkSession: Identifiable, TalkDisplay {
             isEnabled: TalkPreferences.workingSound && workingSoundStaysOffMic,
             isWorking: phase == .working && !closing.isEnding && !ended,
             isBotSpeaking: isSpeaking,
-            isPersonSpeaking: isHearingSpeech || !(realtime?.heard.isEmpty ?? true),
+            isPersonSpeaking: isHearingSpeech || !(liveTransport?.heard.isEmpty ?? true),
             isMuted: isMuted,
             step: runningStepID
         )
@@ -934,10 +1808,9 @@ final class TalkSession: Identifiable, TalkDisplay {
     // MARK: Following the chat
 
     private func follow(_ snapshot: ConversationSnapshot) {
-        lastConversation = snapshot
         // A turn sent during the call (spoken, or typed into the call): its reply is read.
         follower.countSends(snapshot.look)
-        if realtime != nil {
+        if liveTransport != nil {
             followDelegation(snapshot)
             follower.forgetExpected()
         } else {
@@ -998,6 +1871,13 @@ final class TalkSession: Identifiable, TalkDisplay {
     // MARK: Approvals and questions
 
     private func answer(_ approval: ApprovalRequest, with words: String) {
+        // Answer ONLY the exact request the person saw on screen (`AGENTS.md`).
+        guard conversation.pendingApproval?.id == approval.id, shownApproval?.id == approval.id else { return }
+        // In live mode, `smart_denied` approvals stay strictly tap-only on their card.
+        if engine.isLive, approval.smartDenied {
+            approvalHint = String(localized: "Flagged: answer on the card")
+            return
+        }
         let shownFor = shownApproval.map { Date.now.timeIntervalSince($0.since) } ?? 0
         switch SpokenAnswers.approval(words, for: approval, shownFor: shownFor) {
         case .allow(let choice):
@@ -1013,13 +1893,17 @@ final class TalkSession: Identifiable, TalkDisplay {
         case .needsTap(.flagged):
             approvalHint = String(localized: "Hermes flagged this command. Tap Run Once Anyway on the card if you trust it, or say “deny”.")
         case .needsTap(.irreversible):
-            approvalHint = String(localized: "This can't be undone, so it needs a tap and Face ID. Or say “deny”.")
+            approvalHint = String(localized: "This can’t be undone, so it needs a tap and Face ID. Or say “deny”.")
         case .needsTap(.cardFill):
-            approvalHint = String(localized: "Filling your card needs Fill Card on the card and Face ID. Or say “don't fill”.")
+            approvalHint = String(localized: "Filling your card needs Fill Card on the card and Face ID. Or say “don’t fill”.")
         case .tooSoon:
-            approvalHint = String(localized: "Take a moment to read it, then say “allow once” or “deny”.")
+            approvalHint = engine.isLive
+                ? String(localized: "Take a moment to read it, then say yes or no.")
+                : String(localized: "Take a moment to read it, then say “allow once” or “deny”.")
         case .notUnderstood:
-            approvalHint = String(localized: "Didn't catch that. Say “allow once”, “allow in this chat” or “deny”.")
+            approvalHint = engine.isLive
+                ? String(localized: "Didn’t catch that. Say yes or no, or tap the card.")
+                : String(localized: "Didn’t catch that. Say “allow once”, “allow in this chat” or “deny”.")
         }
     }
 
@@ -1028,37 +1912,125 @@ final class TalkSession: Identifiable, TalkDisplay {
         if shownApproval?.id != id { shownApproval = (id, .now) }
     }
 
-    static func canAnswerByVoice(_ request: HermesRequest) -> Bool {
-        switch request.kind {
+    static func canAnswerByVoice(
+        _ request: HermesRequest,
+        isLive: Bool = false,
+        supportsVerifiedSpokenAnswers: Bool = true
+    ) -> Bool {
+        let isVoiceKind: Bool = switch request.kind {
         case .clarify, .choose: true
         default: false
+        }
+        return LiveSpokenPromptPolicy.canAnswerRequestByVoice(
+            isVoiceAnswerableKind: isVoiceKind,
+            isLive: isLive,
+            supportsVerifiedSpokenAnswers: supportsVerifiedSpokenAnswers
+        )
+    }
+
+    private func canAnswerRequestByVoice(_ request: HermesRequest) -> Bool {
+        Self.canAnswerByVoice(
+            request,
+            isLive: engine.isLive,
+            supportsVerifiedSpokenAnswers: liveSupportsSpokenAnswers
+        )
+    }
+
+    /// Speaks a short prompt on whichever engine carries the call.
+    private func speakPrompt(_ line: String) {
+        if let transport = liveTransport {
+            _ = transport.speakVerbatim(line, delegationID: delegationBridge.activeDelegationID)
+        } else {
+            say(line)
         }
     }
 
     /// New approvals and requests are said once: the ask, a question with its choices, or "type
-    /// that" for secrets (never their content).
+    /// that" for secrets (never their content). Approval text is decoded through `VisibleText`.
     private func followRequests() {
-        if let approval = conversation.pendingApproval, !announced.contains(approval.id) {
-            announced.insert(approval.id)
-            say(String(localized: "I need your OK to \(approvalSubject)."))
+        if let approval = conversation.pendingApproval {
+            if !announced.contains(approval.id) {
+                if engine.isLive {
+                    let disallowed = approval.isPaymentFill || SpokenAnswers.isIrreversible(approval)
+                    let commandEmpty = approval.command
+                        .map { VisibleText.of($0).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? true
+                    if approval.smartDenied {
+                        approvalPromptCoordinator.markPrompted(approvalID: approval.id)
+                        announced.insert(approval.id)
+                        speakPrompt(String(localized: "Hermes flagged a command. Answer on the card."))
+                    } else if approval.transportRequestID == nil || commandEmpty {
+                        // Missing wire request id or absent command: never read command details; ask on the card.
+                        approvalPromptCoordinator.markPrompted(approvalID: approval.id)
+                        announced.insert(approval.id)
+                        approvalHint = Self.cardOnlyApprovalHint
+                        speakPrompt(String(localized: "Hermes needs your OK on the card."))
+                    } else if let transportID = approval.transportRequestID,
+                              let presentation = approvalGate.presentation,
+                              presentation.requestID == transportID,
+                              !approvalPromptCoordinator.isMeasurementPending(token: presentation.presentationToken) {
+                        let canSpeak = approvalGate.canSpeakApproval(id: transportID)
+                        let decision = approvalPromptCoordinator.evaluate(
+                            approvalID: approval.id,
+                            transportID: transportID,
+                            presentationToken: presentation.presentationToken,
+                            isMeasurementPending: false,
+                            supportsVerifiedSpokenAnswers: liveSupportsSpokenAnswers,
+                            isFlagged: false,
+                            isDisallowed: disallowed,
+                            canSpeakApproval: canSpeak,
+                            target: canSpeak ? spokenApprovalTarget(approval) : ""
+                        )
+                        applyApprovalPromptDecision(decision, approvalID: approval.id)
+                    }
+                    // Otherwise wait for `reportApprovalPresentation` to confirm whether the full
+                    // command is visible in the foreground without overflow before speaking command text.
+                } else {
+                    announced.insert(approval.id)
+                    noteShownApproval()
+                    say(String(localized: "I need your OK to \(VisibleText.of(approvalSubject))."))
+                }
+            }
+        } else {
+            approvalGate.updatePresentation(nil)
         }
+        let clarifyMode = LiveSpokenPromptPolicy.clarifyMode(
+            isLive: engine.isLive,
+            supportsVerifiedSpokenAnswers: liveSupportsSpokenAnswers
+        )
         for request in conversation.requests where !announced.contains(request.id) {
             announced.insert(request.id)
             switch request.kind {
             case .clarify(let questions):
-                guard clarifying == nil, let first = questions.first else { continue }
-                clarifying = (request, [:], 0)
-                say(Self.spoken(first))
+                guard let first = questions.first else { continue }
+                if clarifyMode == .cardOnly {
+                    speakPrompt(String(localized: "\(VisibleText.of(first.question)) Answer on the card."))
+                } else {
+                    guard clarifying == nil else { continue }
+                    clarifying = (request, [:], 0)
+                    approvalGate.updateClarify(id: "\(request.id):0")
+                    speakPrompt(VisibleText.of(Self.spoken(first)))
+                }
             case .choose(let choice):
-                guard clarifying == nil else { continue }
-                clarifying = (request, [:], 0)
-                say(choice.question + " " + Self.listing(choice.options.map(\.label)))
+                if clarifyMode == .cardOnly {
+                    speakPrompt(String(localized: "\(VisibleText.of(choice.question)) Answer on the card."))
+                } else {
+                    guard clarifying == nil else { continue }
+                    clarifying = (request, [:], 0)
+                    approvalGate.updateClarify(id: "\(request.id):0")
+                    let options = Self.listing(choice.options.map { VisibleText.of($0.label) })
+                    if engine.isLive {
+                        speakPrompt(String(localized: "\(VisibleText.of(choice.question)) Your options: \(options)"))
+                    } else {
+                        speakPrompt(VisibleText.of(choice.question) + " " + options)
+                    }
+                }
             default:
-                say(String(localized: "I need you to type something. It's on the card."))
+                speakPrompt(String(localized: "I need you to type something. It’s on the card."))
             }
         }
         if let current = clarifying, !conversation.requests.contains(where: { $0.id == current.request.id }) {
             clarifying = nil  // answered on the card
+            approvalGate.updateClarify(id: nil)
         }
     }
 
@@ -1075,24 +2047,29 @@ final class TalkSession: Identifiable, TalkDisplay {
             if current.step + 1 < questions.count {
                 current.step += 1
                 clarifying = current
-                say(Self.spoken(questions[current.step]))
+                approvalGate.updateClarify(id: "\(current.request.id):\(current.step)")
+                speakPrompt(VisibleText.of(Self.spoken(questions[current.step])))
             } else {
                 clarifying = nil
+                approvalGate.updateClarify(id: nil)
                 let given = questions.compactMap { current.answers[$0.id]?.stringValue.map(Self.label) }
                 conversation.answer(current.request, with: .object(["answers": .object(current.answers)]),
                                     receipt: String(localized: "Answered · \(given.joined(separator: " · "))"))
             }
         case .choose(let choice):
             guard let index = SpokenAnswers.choice(words, among: choice.options.map(\.label)) else {
-                say(String(localized: "Which one? \(Self.listing(choice.options.map(\.label)))"))
+                let options = Self.listing(choice.options.map { VisibleText.of($0.label) })
+                speakPrompt(String(localized: "Which one? \(options)"))
                 return
             }
             clarifying = nil
+            approvalGate.updateClarify(id: nil)
             let option = choice.options[index]
             conversation.answer(current.request, with: .object(["picked": choice.multiSelect ? .array([.string(option.id)]) : .string(option.id)]),
                                 receipt: String(localized: "Answered · \(option.label)"))
         default:
             clarifying = nil
+            approvalGate.updateClarify(id: nil)
         }
         updatePhase()
     }
@@ -1144,29 +2121,32 @@ final class TalkSession: Identifiable, TalkDisplay {
 
     private func updatePhase() {
         defer { followWorking() }
-        noteShownApproval()
+        if !engine.isLive { noteShownApproval() }
+        approvalGate.setCallActive(!ended && liveTransport?.state == .live)
         let next: Phase
         switch voice.state {
         case .denied: next = .noMicrophone
         case .failed(let message): next = .failed(message)
         case .idle, .starting: next = .connecting
         case .running:
-            if realtime?.state == .connecting {
-                // Nothing hears the person until Realtime is connected (or Hermes Voice takes over).
+            if liveTransport?.state == .connecting {
+                // Nothing hears the person until the live engine is connected (or Hermes Voice takes over).
                 next = .connecting
+            } else if liveTransport?.state == .reconnecting, let liveEngine = liveTransport?.engine {
+                next = .reconnecting(liveEngine)
             } else if voice.isInterrupted {
                 next = .onHold
             } else if !isReachable, !conversation.isWorking {
                 next = .offline
             } else if conversation.pendingApproval != nil {
                 next = .approval
+            } else if conversation.requests.contains(where: { !canAnswerRequestByVoice($0) }) {
+                next = .needsTyping
             } else if isSpeaking {
                 next = .speaking
             } else if clarifying != nil {
                 next = .question
-            } else if conversation.requests.contains(where: { !Self.canAnswerByVoice($0) }) {
-                next = .needsTyping
-            } else if conversation.isWorking || follower.isAwaiting || delegation != nil {
+            } else if conversation.isWorking || follower.isAwaiting || delegationBridge.isConsultActive {
                 next = .working
             } else {
                 next = .listening
@@ -1199,11 +2179,19 @@ private struct ConversationSnapshot: Equatable {
     var redirects: Int
     var latestBeforeSent: String?
     var status: String?
-
     var look: SpokenReplyFollower.Look {
         SpokenReplyFollower.Look(live: live, latest: latest, isWorking: isWorking, sentTurns: sentTurns,
                                  redirects: redirects, latestBeforeSent: latestBeforeSent)
     }
+    var queuedIDs: Set<UUID>
+    var promotedFromQueuedID: UUID?
+    var promotedQueuedTurns: [UUID: String]
+    var withdrawnQueuedIDs: Set<UUID>
+    var redirectResolutions: [UUID: LiveDelegationBridge.RedirectResolution]
+    var promotedHeldTurns: [UUID: String]
+    var withdrawnHeldTokens: Set<UUID>
+    var repurposedProvisionalTurns: [String: LiveDelegationBridge.RepurposedProvisionalTurn]
+    var unconfirmedCancelledTurnIDs: Set<String>
 }
 
 private struct ActivitySnapshot: Equatable {
@@ -1217,10 +2205,11 @@ private struct EngineSnapshot: Equatable {
     var speaking: Bool
     var muted: Bool
     var interrupted: Bool
-    var realtimeConnecting: Bool
+    var liveState: LiveVoiceTransportState?
 }
 
-/// A call that ended, folded into one card in its chat (`callSummary`, `docs/voice.md` §4.3).
+/// A call that ended, folded into one card in its chat (`callSummary`, `callSummaryEnded`;
+/// `docs/voice.md` §4.1a, §4.3).
 struct CallRecord: Codable, Identifiable, Hashable {
     var id: UUID
     var session: String?
@@ -1234,7 +2223,13 @@ struct CallRecord: Codable, Identifiable, Hashable {
     /// What was done: Hermes's last reply when it summed up, or Apple Intelligence's summary.
     var summary: String?
     var summaryByDevice = false
+    /// Live engine name ("GPT-Live", "Grok Voice", …), shown on the summary meta line.
+    var engineTitle: String? = nil
+    /// Why the service ended the call (`connection_lost`, `closed`, `session_limit`), nil when
+    /// the person ended it.
+    var endReasonRaw: String? = nil
 
+    var endReason: VoiceLiveCall.EndReason? { endReasonRaw.flatMap(VoiceLiveCall.EndReason.init(rawValue:)) }
     var duration: TimeInterval { endedAt.timeIntervalSince(startedAt) }
 }
 
@@ -1246,11 +2241,16 @@ protocol TalkDisplay: AnyObject, Observable {
     var speakerName: String { get }
     var figureAppearance: BotAppearance { get }
     var engineName: String { get }
+    var isLiveMode: Bool { get }
     var startedAt: Date? { get }
     var status: String { get }
     var caption: (settled: String, lighter: String)? { get }
     var hint: String? { get }
     var notice: String? { get }
+    /// Dismissible live-voice notice (`liveNotice`, `liveNoticeMovedOn`, `liveNoticeKeyRejected`, …).
+    var liveNotice: LiveNotice? { get }
+    /// Spoken-answer badge under an approval question in a live call (`liveAnswerHint`, `liveAnswerHintFlagged`).
+    var liveApprovalHint: LiveApprovalHint? { get }
     /// What stopped the call, with its fix, on a card in place of the caption.
     var problem: Problem? { get }
     /// The room is as loud as the person: offer Voice Isolation.
@@ -1273,10 +2273,286 @@ protocol TalkDisplay: AnyObject, Observable {
     func interrupt()
     func retry()
     func respond(_ choice: ApprovalChoice, to approval: ApprovalRequest)
+    func dismissLiveNotice()
+    func performLiveNoticeAction()
+    func notePrivacyDisclosureShown()
+    func reportApprovalPresentation(
+        id: String,
+        presentationToken: UUID,
+        visibleCommand: String,
+        commandOverflows: Bool,
+        isForegroundVisible: Bool,
+        isCovered: Bool,
+        isClippedByAncestor: Bool,
+        isMeasurementPending: Bool
+    )
+    func clearApprovalPresentation(id: String, presentationToken: UUID)
 }
 
 struct TalkLine: Identifiable, Hashable {
     var id: String
     var isUser: Bool
     var text: String
+}
+
+/// Memory-only pre-warm token grant store for socket live voice engines (`docs/voice.md` §4.1a).
+///
+/// Wraps `VoiceLiveGrantCache` (TTL 90 s Gemini, 240 s Grok/ElevenLabs) and automatically clears
+/// a workspace's grants the moment its live config, mode, voice, auth, backend URL, or Bot Mode
+/// connection changes, or when the device-level Hermes Voice override toggles.
+@MainActor
+final class LiveVoiceGrantStore {
+    static let shared = LiveVoiceGrantStore()
+
+    private struct InFlight {
+        var id = UUID()
+        var fingerprint: VoiceLiveGrantCache.Fingerprint
+        var task: Task<VoiceLiveSocketAnswer?, Never>
+    }
+
+    private struct WatchSnapshot: Equatable {
+        var connected: Bool
+        var backendURL: String?
+        var configs: [String: LiveVoiceConfig]
+        var mainLive: VoiceLiveStatus?
+        var botLives: [String: VoiceLiveStatus?]
+    }
+
+    private var cache = VoiceLiveGrantCache()
+    private var inFlight: [VoiceLiveGrantCache.Key: InFlight] = [:]
+    private var watchers: [UUID: Task<Void, Never>] = [:]
+    private var credentialRevisions: [UUID: UInt64] = [:]
+    private var defaultsObserver: (any NSObjectProtocol)?
+    private var lastUseHermesVoice = TalkPreferences.useHermesVoiceOnThisDevice
+
+    private init() {
+        defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let current = TalkPreferences.useHermesVoiceOnThisDevice
+                if current != self.lastUseHermesVoice {
+                    self.lastUseHermesVoice = current
+                    self.clearAll()
+                }
+            }
+        }
+    }
+
+    private func credentialRevision(for workspaceID: UUID) -> UInt64 {
+        credentialRevisions[workspaceID] ?? 0
+    }
+
+    /// Bumps the credential revision and clears all pending and cached grants for `workspaceID`
+    /// (called directly on key rotation, OAuth sign-in, voice config edits, or disconnect even
+    /// when the observed status/config snapshots stay equal).
+    func noteCredentialOrConfigChanged(workspaceID: UUID) {
+        credentialRevisions[workspaceID, default: 0] &+= 1
+        invalidate(workspaceID: workspaceID)
+    }
+
+    func prewarm(
+        workspace: BotWorkspace,
+        profile: String?,
+        backend: BackendClient,
+        engine: VoiceLiveEngine,
+        status: VoiceLiveStatus,
+        config: LiveVoiceConfig,
+        history: [JSONValue],
+        allowLocalHosts: Bool
+    ) {
+        guard engine.usesSocket, workspace.roster?.isConnected == true else { return }
+        let key = VoiceLiveGrantCache.Key(workspaceID: workspace.id, profile: profile, engine: engine)
+        let revision = credentialRevision(for: workspace.id)
+        let fingerprint = Self.fingerprint(
+            backend: backend,
+            engine: engine,
+            status: status,
+            config: config,
+            credentialRevision: revision,
+            history: history
+        )
+        if cache.hasValidGrant(for: key, fingerprint: fingerprint) { return }
+        if let existing = inFlight[key], existing.fingerprint == fingerprint { return }
+        inFlight[key]?.task.cancel()
+        watch(workspace: workspace)
+
+        let request = VoiceLiveRequest(
+            engine: engine,
+            history: history,
+            model: engine == .geminiLive ? (status.engines[.geminiLive]?.model ?? config.geminiModel) : nil,
+            voice: engine == .geminiLive ? (status.engines[.geminiLive]?.voice ?? config.geminiVoice) : nil
+        )
+        let workspaceID = workspace.id
+        let runID = UUID()
+        let task = Task<VoiceLiveSocketAnswer?, Never> { [weak self, weak workspace] in
+            let fetched = await Result.awaiting {
+                try await backend.voiceLiveSession(request, profile: profile, allowLocalHosts: allowLocalHosts)
+            }
+            guard !Task.isCancelled,
+                  let self,
+                  let workspace,
+                  workspace.roster?.isConnected == true,
+                  self.credentialRevision(for: workspaceID) == revision,
+                  case .success(.socket(let answer)) = fetched,
+                  // Only store if this exact in-flight run wasn't invalidated or replaced while awaiting.
+                  self.inFlight[key]?.id == runID else { return nil }
+            self.cache.store(answer, for: key, fingerprint: fingerprint)
+            return answer
+        }
+        inFlight[key] = InFlight(id: runID, fingerprint: fingerprint, task: task)
+        Task { [weak self] in
+            _ = await task.value
+            guard let self else { return }
+            if self.inFlight[key]?.id == runID {
+                self.inFlight.removeValue(forKey: key)
+                self.pruneWatcherIfIdle(for: workspaceID)
+            }
+        }
+    }
+
+    /// Consumes a pre-warmed grant if one is cached (or finishes warming right now) and still
+    /// matches every config/mode/voice/auth/source/revision/history field.
+    func take(
+        workspace: BotWorkspace,
+        profile: String?,
+        backend: BackendClient,
+        engine: VoiceLiveEngine,
+        status: VoiceLiveStatus,
+        config: LiveVoiceConfig,
+        history: [JSONValue]
+    ) async -> VoiceLiveSocketAnswer? {
+        guard engine.usesSocket, workspace.roster?.isConnected == true else { return nil }
+        let workspaceID = workspace.id
+        let key = VoiceLiveGrantCache.Key(workspaceID: workspaceID, profile: profile, engine: engine)
+        let revisionBefore = credentialRevision(for: workspaceID)
+        let fingerprint = Self.fingerprint(
+            backend: backend,
+            engine: engine,
+            status: status,
+            config: config,
+            credentialRevision: revisionBefore,
+            history: history
+        )
+        if let cached = cache.take(for: key, fingerprint: fingerprint) {
+            pruneWatcherIfIdle(for: workspaceID)
+            return cached
+        }
+        if let pending = inFlight[key], pending.fingerprint == fingerprint {
+            _ = await pending.task.value
+            guard workspace.roster?.isConnected == true,
+                  credentialRevision(for: workspaceID) == revisionBefore else {
+                pruneWatcherIfIdle(for: workspaceID)
+                return nil
+            }
+            let currentFingerprint = Self.fingerprint(
+                backend: backend,
+                engine: engine,
+                status: status,
+                config: config,
+                credentialRevision: credentialRevision(for: workspaceID),
+                history: history
+            )
+            let cached = cache.take(for: key, fingerprint: currentFingerprint)
+            pruneWatcherIfIdle(for: workspaceID)
+            return cached
+        }
+        return nil
+    }
+
+    func invalidate(workspaceID: UUID, profile: String? = nil, engine: VoiceLiveEngine? = nil) {
+        if profile == nil && engine == nil {
+            credentialRevisions[workspaceID, default: 0] &+= 1
+        }
+        let normalizedProfile = profile ?? ""
+        for (key, pending) in inFlight {
+            guard key.workspaceID == workspaceID else { continue }
+            if profile != nil, key.profile != normalizedProfile { continue }
+            if let engine, key.engine != engine { continue }
+            pending.task.cancel()
+            inFlight.removeValue(forKey: key)
+        }
+        cache.clear(workspaceID: workspaceID, profile: profile.map { $0 }, engine: engine)
+        pruneWatcherIfIdle(for: workspaceID)
+    }
+
+    func clearAll() {
+        for workspaceID in Set(credentialRevisions.keys).union(watchers.keys).union(inFlight.keys.map(\.workspaceID)) {
+            credentialRevisions[workspaceID, default: 0] &+= 1
+        }
+        for pending in inFlight.values { pending.task.cancel() }
+        inFlight.removeAll()
+        cache.clearAll()
+        for watcher in watchers.values { watcher.cancel() }
+        watchers.removeAll()
+    }
+
+    private func watch(workspace: BotWorkspace) {
+        let workspaceID = workspace.id
+        guard watchers[workspaceID] == nil else { return }
+        let setup = VoiceSetup.of(workspace)
+        watchers[workspaceID] = Task { [weak self, weak workspace, weak setup] in
+            var previous: WatchSnapshot?
+            let stream = Observations { [weak workspace, weak setup] () -> WatchSnapshot? in
+                guard let workspace, let setup else { return nil }
+                return WatchSnapshot(
+                    connected: workspace.roster?.isConnected == true,
+                    backendURL: workspace.bot.backend?.url.absoluteString,
+                    configs: setup.liveConfigs,
+                    mainLive: setup.facts?.live,
+                    botLives: setup.botFacts.mapValues(\.live)
+                )
+            }
+            for await snapshot in stream {
+                guard let self, !Task.isCancelled else { return }
+                guard let snapshot else {
+                    self.noteCredentialOrConfigChanged(workspaceID: workspaceID)
+                    return
+                }
+                if let previous, previous != snapshot {
+                    self.noteCredentialOrConfigChanged(workspaceID: workspaceID)
+                    return
+                }
+                if !snapshot.connected {
+                    self.noteCredentialOrConfigChanged(workspaceID: workspaceID)
+                    return
+                }
+                previous = snapshot
+            }
+        }
+    }
+
+    private func pruneWatcherIfIdle(for workspaceID: UUID) {
+        let hasPending = inFlight.keys.contains { $0.workspaceID == workspaceID }
+        if !hasPending && cache.count == 0 {
+            watchers.removeValue(forKey: workspaceID)?.cancel()
+        }
+    }
+
+    private static func fingerprint(
+        backend: BackendClient,
+        engine: VoiceLiveEngine,
+        status: VoiceLiveStatus,
+        config: LiveVoiceConfig,
+        credentialRevision: UInt64,
+        history: [JSONValue]
+    ) -> VoiceLiveGrantCache.Fingerprint {
+        let row = status.engines[engine]
+        return VoiceLiveGrantCache.Fingerprint(
+            backendURL: backend.baseURL.absoluteString,
+            mode: status.selected ?? config.voiceChatMode,
+            auth: row?.auth ?? config.auth(for: engine),
+            source: row?.source,
+            runsOnNous: row?.runsOnNous == true,
+            model: row?.model ?? config.model(for: engine),
+            voice: row?.voice ?? config.voice(for: engine),
+            turnDetection: engine == .geminiLive ? config.geminiTurnDetection : nil,
+            googleSearch: engine == .geminiLive ? config.geminiGoogleSearch : false,
+            credentialRevision: credentialRevision,
+            history: history
+        )
+    }
 }

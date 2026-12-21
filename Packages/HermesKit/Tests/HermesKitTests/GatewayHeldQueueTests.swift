@@ -193,4 +193,81 @@ struct GatewayHeldQueueTests {
         #expect(UpNextNote(storedKey: note.storedKey) == note)
         #expect(!note.sendsNext)
     }
+
+    @Test func runningPromptAndQueueInfoHandleAuthorityPendingAndLegacyActivate() throws {
+        // Authority resume without `inflight`: unambiguous `started` entry (`steering: false`).
+        let authorityStarted = try #require(JSONValue.parse(
+            #"{"running":true,"execution_generation":42,"pending":[{"status":"started","text":"Check disk","steering":false}]}"#
+        ))
+        #expect(GatewayQueue.runningPrompt(in: authorityStarted) == "Check disk")
+        #expect(GatewayQueue.hasQueueInfo(in: authorityStarted))
+
+        // Steering `started` entry alongside primary `started` entry is ignored.
+        let withSteering = try #require(JSONValue.parse(
+            #"{"running":true,"pending":[{"status":"started","text":"Check disk","steering":false},{"status":"started","text":"Only /var","steering":true}]}"#
+        ))
+        #expect(GatewayQueue.runningPrompt(in: withSteering) == "Check disk")
+
+        // Ambiguous `pending` with two conflicting non-steering `started` entries fails safe (`nil`).
+        let conflictingStarted = try #require(JSONValue.parse(
+            #"{"running":true,"execution_generation":42,"pending":[{"status":"started","text":"Check disk","steering":false},{"status":"started","text":"Deploy docs","steering":false}]}"#
+        ))
+        #expect(GatewayQueue.runningPrompt(in: conflictingStarted) == nil)
+
+        // Conflicting `inflight` vs `pending` also fails safe (`nil`).
+        let conflictingSources = try #require(JSONValue.parse(
+            #"{"running":true,"inflight":{"user":"Check disk","assistant":""},"pending":[{"status":"started","text":"Deploy docs","steering":false}]}"#
+        ))
+        #expect(GatewayQueue.runningPrompt(in: conflictingSources) == nil)
+
+        // `running: false` always returns `nil`.
+        let notRunning = try #require(JSONValue.parse(
+            #"{"running":false,"pending":[{"status":"started","text":"Check disk","steering":false}]}"#
+        ))
+        #expect(GatewayQueue.runningPrompt(in: notRunning) == nil)
+
+        // Legacy `session.activate` omits both `queued` and `pending`: `hasQueueInfo == false`.
+        let legacyActivate = try #require(JSONValue.parse(
+            #"{"running":true,"inflight":{"user":"Another device photo","assistant":""}}"#
+        ))
+        #expect(GatewayQueue.runningPrompt(in: legacyActivate) == "Another device photo")
+        #expect(!GatewayQueue.hasQueueInfo(in: legacyActivate))
+
+        // Legacy `session.resume` with explicit `"queued": null` DOES carry queue info.
+        let legacyResumeEmpty = try #require(JSONValue.parse(
+            #"{"running":true,"inflight":{"user":"Another device photo","assistant":""},"queued":null}"#
+        ))
+        #expect(GatewayQueue.hasQueueInfo(in: legacyResumeEmpty))
+        #expect(!GatewayQueue.usesAuthorityPending(in: legacyResumeEmpty))
+        #expect(GatewayQueue.queuedPrompt(in: legacyResumeEmpty) == nil)
+        #expect(GatewayQueue.queuedPrompts(in: legacyResumeEmpty).isEmpty)
+
+        // Multi-pending authority `session.resume` returns all non-hidden queued admissions in order.
+        let multiPending = try #require(JSONValue.parse(
+            #"{"running":true,"execution_generation":41,"pending":[{"status":"started","text":"Deploy docs","steering":false},{"status":"queued","text":"Review billing","steering":false},{"status":"queued","text":"widget intent","display_kind":"hidden"},{"status":"queued","text":"Check disk","steering":false}]}"#
+        ))
+        #expect(GatewayQueue.usesAuthorityPending(in: multiPending))
+        #expect(GatewayQueue.runningPrompt(in: multiPending) == "Deploy docs")
+        #expect(GatewayQueue.queuedPrompts(in: multiPending) == ["Review billing", "Check disk"])
+        #expect(GatewayQueue.queuedPrompt(in: multiPending) == "Review billing")
+
+        // Ordered authority reconciliation keeps separate envelopes and preserves tokens behind index 0.
+        var held = GatewayHeldQueue<Message>()
+        let tok = UUID()
+        let firstDrop = held.attachedAuthority(queuedPrompts: ["Review billing", "Check disk"])
+        #expect(firstDrop == nil)
+        #expect(held.envelopes.count == 2)
+        held.bindAtQueueIndex(1, line: "Check disk", item: Message(text: "Check disk"), voiceRedirectToken: tok, separateEnvelope: true)
+        #expect(held.envelopes.count == 2)
+        #expect(held.envelopes[0].map(\.line) == ["Review billing"])
+        #expect(held.envelopes[0][0].voiceRedirectToken == nil)
+        #expect(held.envelopes[1].map(\.line) == ["Check disk"])
+        #expect(held.envelopes[1][0].voiceRedirectToken == tok)
+
+        // Reconciling when "Review billing" advances drops index 0 and preserves tok at index 0.
+        let advDrop = held.attachedAuthority(queuedPrompts: ["Check disk"])
+        #expect(advDrop?.entries.map(\.line) == ["Review billing"])
+        #expect(held.envelopes.count == 1)
+        #expect(held.envelopes[0][0].voiceRedirectToken == tok)
+    }
 }

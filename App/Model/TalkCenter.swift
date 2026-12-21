@@ -20,6 +20,20 @@ final class TalkCenter {
     private(set) var session: TalkSession?
     /// Shown (full screen, the iPad panel, the Mac window), or minimised to the call pill.
     var isExpanded = true
+    /// True when Talk is shown in a side panel / floating window (`TalkPanel`, iPad landscape and
+    /// Mac) rather than a full-screen cover (`TalkScreen`), so approval visibility tracks the
+    /// composer-docked card in `ChatScreen`.
+    var usesPanelPresentation: Bool = {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
+    }()
+    /// Global-space bounds of the floating iPad `TalkPanel` overlay while expanded (`nil` when
+    /// hidden, collapsed, full-screen, or in its own Mac window). `ChatScreen` checks whether the
+    /// docked approval command box intersects these bounds so spoken Allow fails closed if covered.
+    var panelFrameInGlobal: CGRect? = nil
     /// Calls that ended, by chat: each folds its turns into a `callSummary` card.
     private(set) var records: [CallRecord] = []
 
@@ -57,10 +71,31 @@ final class TalkCenter {
     /// The Mac's call window.
     static let windowID = "talk"
 
+    struct VoiceSettingsTarget: Equatable {
+        let workspaceID: UUID
+        /// Resolved effective profile name (`nil` -> primary profile), pinned at call time.
+        let profile: String?
+        /// Backend URL/identity pinned at call time so `BotWorkspace.update` cannot retarget Save.
+        let backendIdentity: String
+        let engine: VoiceLiveEngine?
+        let replaceKey: String?
+
+        var destination: VoiceKeyDestination {
+            VoiceKeyDestination(workspaceID: workspaceID, profile: profile, backendIdentity: backendIdentity)
+        }
+    }
+
     enum SetupRequest: Equatable {
         case addGateway
         case setUpBotMode
+        case voiceSettings(VoiceSettingsTarget)
     }
+
+    /// Pinned workspace/profile/engine/key target opened from a live-call notice action.
+    var pendingVoiceTarget: VoiceSettingsTarget?
+    /// Service-ended call records for empty chats that have no `sessionID` yet, keyed by the
+    /// originating `ConversationModel`'s identity.
+    private(set) var emptyChatRecords: [ObjectIdentifier: CallRecord] = [:]
 
     private init() {
         if let data = defaults.data(forKey: Self.recordsKey), let saved = try? JSONDecoder().decode([CallRecord].self, from: data) {
@@ -224,6 +259,7 @@ final class TalkCenter {
             stopWaiting()
         }
         let session = TalkSession(conversation: conversation, workspace: workspace)
+        emptyChatRecords.removeValue(forKey: ObjectIdentifier(conversation))
         self.session = session
         isExpanded = true
         #if os(iOS)
@@ -237,6 +273,12 @@ final class TalkCenter {
     }
 
     func end() {
+        end(reason: nil)
+    }
+
+    /// Ends the call. When `reason` is non-nil (service dropped or hit its limit), the summary card
+    /// lands in the chat with the reason and Call Again even before the first delegated turn.
+    func end(reason: VoiceLiveCall.EndReason?) {
         guard let session else { return }
         self.session = nil
         isExpanded = true
@@ -244,11 +286,24 @@ final class TalkCenter {
         UIApplication.shared.isIdleTimerDisabled = false
         #endif
         TalkActivity.shared.end()
-        guard let record = session.end() else { return }
+        guard let record = session.end(reason: reason) else { return }
         Self.logger.info("call ended after \(Int(record.duration)) s, \(record.turns) turns")
-        guard record.turns > 0 else { return }
+        guard record.turns > 0 || record.endReason != nil else { return }
+        if record.session == nil, record.endReason != nil {
+            emptyChatRecords[ObjectIdentifier(session.conversation)] = record
+        }
         save(record)
-        Task { await summarise(record, conversation: session.conversation) }
+        if record.turns > 0 {
+            Task { await summarise(record, conversation: session.conversation) }
+        }
+    }
+
+    func emptyChatRecord(for conversation: ConversationModel) -> CallRecord? {
+        emptyChatRecords[ObjectIdentifier(conversation)]
+    }
+
+    func clearEmptyChatRecord(for conversation: ConversationModel) {
+        emptyChatRecords.removeValue(forKey: ObjectIdentifier(conversation))
     }
 
     func toggleMute() {

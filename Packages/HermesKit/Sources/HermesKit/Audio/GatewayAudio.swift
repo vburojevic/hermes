@@ -3,22 +3,103 @@ import Foundation
 // The gateway's audio routes (`docs/voice.md` §10), all on the backend (`hermes serve`,
 // `hermes_cli/web_routers/audio.py`): the API server has none. Scoped to a Bot with `?profile=`.
 
-/// `GET /api/audio/voice-live/status`: whether Realtime (GPT-Live) can run.
+/// `GET /api/audio/voice-live/status`: which live voice engine a call mounts and whether each
+/// can run (`speech/voice/live_engines.py` `resolve_voice_live_status`). Hermes before 1.0.3 sends
+/// only the top-level fields, for GPT-Live; the GPT-Live row is made from them then.
 public struct VoiceLiveStatus: Sendable, Equatable {
-    /// `chained` (Hermes Voice) or `gpt-live`.
+    /// One engine's readiness under the profile's keys. Never carries a credential.
+    public struct Engine: Sendable, Equatable {
+        public var available: Bool
+        /// Why it can't run ("no Gemini API key (set GEMINI_API_KEY, …)").
+        public var reason: String?
+        public var model: String?
+        public var voice: String?
+        /// What the call would run on ("ChatGPT sign-in", "OpenAI API key").
+        public var source: String?
+        /// The configured credential choice: `auto`, `subscription`, `api_key` or `nous`.
+        public var auth: String?
+        public var hasSubscription: Bool
+        public var hasAPIKey: Bool
+        /// Nous credits, for engines that take them (GPT-Live); nil where they don't apply.
+        public var hasNous: Bool?
+        /// GPT-Live's Nous sign-in: `ready`, `refresh` (expired; the next call refreshes it) or nil.
+        public var nousLogin: String?
+
+        public init(available: Bool, reason: String? = nil, model: String? = nil, voice: String? = nil,
+                    source: String? = nil, auth: String? = nil, hasSubscription: Bool = false,
+                    hasAPIKey: Bool = false, hasNous: Bool? = nil, nousLogin: String? = nil) {
+            self.available = available
+            self.reason = reason
+            self.model = model
+            self.voice = voice
+            self.source = source
+            self.auth = auth
+            self.hasSubscription = hasSubscription
+            self.hasAPIKey = hasAPIKey
+            self.hasNous = hasNous
+            self.nousLogin = nousLogin
+        }
+
+        init(json: JSONValue) {
+            available = json["available"]?.boolValue ?? false
+            reason = json["reason"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+            model = json["model"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+            voice = json["voice"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+            source = json["source"]?.stringValue
+            auth = json["auth"]?.stringValue
+            hasSubscription = json["credentials"]?["subscription"]?.boolValue ?? false
+            hasAPIKey = json["credentials"]?["api_key"]?.boolValue ?? false
+            hasNous = json["credentials"]?["nous"]?.boolValue
+            nousLogin = json["nous_login"]?.stringValue
+        }
+
+        /// The call runs on Nous credits (billed per second), not the person's own key or plan.
+        public var runsOnNous: Bool { auth == "nous" || (hasNous == true && !hasSubscription && !hasAPIKey) }
+    }
+
+    /// The configured choice (`auto`, `chained` or an engine), or nil from Hermes before 1.0.3.
+    public var selected: String?
+    /// The mode the next call mounts, with `auto` resolved: `chained` (Hermes Voice) or an engine.
     public var mode: String
     public var available: Bool
     /// Why it isn't available ("no OpenAI API key (…)").
     public var reason: String?
     public var model: String?
     public var voice: String?
+    /// The voice says `voice.greeting` once the call connects.
+    public var greeting: Bool
+    /// Every engine's row. From Hermes before 1.0.3, only GPT-Live's, made from the top level.
+    public var engines: [VoiceLiveEngine: Engine]
+    /// Hermes sent `engines`: it runs Grok, Gemini and ElevenLabs (v1.0.3+).
+    public var listsEngines: Bool
+    /// Hermes ends a GPT-Live session on hang-up (`POST /api/audio/voice-live/release`, added in
+    /// Hermes 1.0.4). Gated on `release_id` presence rather than `engines`, which v1.0.3 also sends.
+    public var supportsRelease: Bool
 
-    public init(mode: String, available: Bool, reason: String? = nil, model: String? = nil, voice: String? = nil) {
+    public init(mode: String, available: Bool, reason: String? = nil, model: String? = nil, voice: String? = nil,
+                selected: String? = nil, greeting: Bool = false, engines: [VoiceLiveEngine: Engine]? = nil,
+                supportsRelease: Bool = false) {
         self.mode = mode
         self.available = available
         self.reason = reason
         self.model = model
         self.voice = voice
+        self.selected = selected
+        self.greeting = greeting
+        self.listsEngines = engines != nil
+        if let engines {
+            self.engines = engines
+        } else {
+            // Legacy Hermes before 1.0.3 sends only top-level fields. When `mode == "chained"`,
+            // top-level `available: true` means Hermes Voice is available, never that GPT-Live has
+            // an OpenAI API key.
+            let isGPTLive = mode == VoiceLiveEngine.gptLive.rawValue
+            let gptAvailable = isGPTLive ? available : false
+            let gptReason = isGPTLive ? reason : nil
+            self.engines = [.gptLive: Engine(available: gptAvailable, reason: gptReason, model: model, voice: voice,
+                                             hasAPIKey: gptAvailable)]
+        }
+        self.supportsRelease = supportsRelease
     }
 
     init(json: JSONValue) {
@@ -27,10 +108,37 @@ public struct VoiceLiveStatus: Sendable, Equatable {
         reason = json["reason"]?.stringValue
         model = json["model"]?.stringValue
         voice = json["voice"]?.stringValue
+        selected = json["selected"]?.stringValue
+        greeting = json["greeting"]?.boolValue ?? false
+        supportsRelease = json["release_id"]?.stringValue.map { !$0.isEmpty } ?? (json["release_id"]?.boolValue ?? false)
+        if case .object(let rows)? = json["engines"] {
+            listsEngines = true
+            engines = Dictionary(uniqueKeysWithValues: rows.compactMap { name, row in
+                VoiceLiveEngine(rawValue: name).map { ($0, Engine(json: row)) }
+            })
+        } else {
+            // Hermes 0.21.6 to 1.0.2: one engine, described by the top level. When `mode == "chained"`,
+            // top-level `available: true` means Hermes Voice is available, never that GPT-Live has
+            // an OpenAI API key.
+            listsEngines = false
+            if mode == VoiceLiveEngine.gptLive.rawValue {
+                var row = Engine(json: json)
+                row.hasAPIKey = row.hasAPIKey || available
+                engines = [.gptLive: row]
+            } else {
+                engines = [.gptLive: Engine(available: false, reason: nil, model: model, voice: voice, hasAPIKey: false)]
+            }
+        }
     }
 
-    /// The gateway is set up for Realtime and can run it.
-    public var isRealtime: Bool { mode == "gpt-live" && available }
+    /// The engine the next call mounts, or nil for Hermes Voice (`chained`).
+    public var engine: VoiceLiveEngine? { VoiceLiveEngine(rawValue: mode) }
+
+    /// The next call runs on a live engine that can start.
+    public var isLive: Bool { engine != nil && available }
+
+    /// The gateway is set up for Realtime (GPT-Live) and can run it.
+    public var isRealtime: Bool { mode == VoiceLiveEngine.gptLive.rawValue && available }
 }
 
 /// `GET /api/audio/voice-config`: whether the device may talk to the speech providers directly.
@@ -108,24 +216,24 @@ public struct ElevenLabsVoice: Sendable, Hashable, Identifiable {
 }
 
 extension BackendClient {
-    private static func profileItems(_ profile: String?) -> [URLQueryItem] {
+    static func audioProfileItems(_ profile: String?) -> [URLQueryItem] {
         guard let profile, !profile.isEmpty else { return [] }
         return [URLQueryItem(name: "profile", value: profile)]
     }
 
     public func voiceLiveStatus(profile: String?) async throws -> VoiceLiveStatus {
-        VoiceLiveStatus(json: try await rest("api/audio/voice-live/status", query: Self.profileItems(profile)))
+        VoiceLiveStatus(json: try await rest("api/audio/voice-live/status", query: Self.audioProfileItems(profile)))
     }
 
     public func voiceConfig(profile: String?) async throws -> VoiceConfig {
-        VoiceConfig(json: try await rest("api/audio/voice-config", query: Self.profileItems(profile)))
+        VoiceConfig(json: try await rest("api/audio/voice-config", query: Self.audioProfileItems(profile)))
     }
 
     /// Starts a Realtime session: the gateway calls OpenAI with its own key and hands back the
     /// SDP answer. `history` is the recent chat as GPT-Live items.
     public func voiceLiveSession(offer: String, history: [JSONValue], profile: String?) async throws -> String {
         let body: JSONValue = .object(["sdp": .string(offer), "history": .array(history)])
-        let json = try await rest("api/audio/voice-live/session", method: "POST", query: Self.profileItems(profile), body: body)
+        let json = try await rest("api/audio/voice-live/session", method: "POST", query: Self.audioProfileItems(profile), body: body)
         guard let answer = json["transport"]?["sdp"]?.stringValue ?? json["sdp"]?.stringValue else {
             throw Failure.http(502, "Realtime didn't answer the call.")
         }
@@ -135,7 +243,7 @@ extension BackendClient {
     /// The whole sentence as one audio file (`POST /api/audio/speak`), for providers or moments
     /// where streaming fell back.
     public func speak(_ text: String, profile: String?) async throws -> (data: Data, mimeType: String) {
-        let json = try await rest("api/audio/speak", method: "POST", query: Self.profileItems(profile), body: .object(["text": .string(text)]))
+        let json = try await rest("api/audio/speak", method: "POST", query: Self.audioProfileItems(profile), body: .object(["text": .string(text)]))
         guard let url = json["data_url"]?.stringValue, let comma = url.firstIndex(of: ","),
               let data = Data(base64Encoded: String(url[url.index(after: comma)...])) else {
             throw Failure.http(500, "Invalid TTS response")
@@ -147,7 +255,7 @@ extension BackendClient {
     /// voice message the device couldn't make out (`docs/voice.md` §2). "" when no speech was heard.
     /// A long recording on a local model can take minutes: `timeout` gives it them.
     public func transcribe(_ audio: Data, mimeType: String, profile: String?, timeout: TimeInterval? = nil) async throws -> String {
-        let json = try await rest("api/audio/transcribe", method: "POST", query: Self.profileItems(profile), body: .object([
+        let json = try await rest("api/audio/transcribe", method: "POST", query: Self.audioProfileItems(profile), body: .object([
             "data_url": .string("data:\(mimeType);base64,\(audio.base64EncodedString())"),
             "mime_type": .string(mimeType),
         ]), timeout: timeout)
@@ -157,12 +265,12 @@ extension BackendClient {
     /// Keeps the gateway's speech engine warm while a call or a reply is open
     /// (`POST /api/audio/tts-lease`). Failures don't matter: speech still works, just slower.
     public func ttsLease(_ lease: String, active: Bool, profile: String?) async {
-        _ = try? await rest("api/audio/tts-lease", method: "POST", query: Self.profileItems(profile),
+        _ = try? await rest("api/audio/tts-lease", method: "POST", query: Self.audioProfileItems(profile),
                             body: .object(["lease": .string(lease), "active": .bool(active)]))
     }
 
     public func elevenLabsVoices(profile: String?) async throws -> (available: Bool, voices: [ElevenLabsVoice]) {
-        let json = try await rest("api/audio/elevenlabs/voices", query: Self.profileItems(profile))
+        let json = try await rest("api/audio/elevenlabs/voices", query: Self.audioProfileItems(profile))
         guard case .array(let rows)? = json["voices"] else { return (json["available"]?.boolValue ?? false, []) }
         let voices = rows.compactMap { row -> ElevenLabsVoice? in
             guard let id = row["voice_id"]?.stringValue else { return nil }
@@ -177,24 +285,24 @@ extension BackendClient {
     public func updateConfig(_ partial: JSONValue, profile: String?) async throws {
         var body: [String: JSONValue] = ["config": partial]
         if let profile, !profile.isEmpty { body["profile"] = .string(profile) }
-        _ = try await rest("api/config", method: "PUT", query: Self.profileItems(profile), body: .object(body))
+        _ = try await rest("api/config", method: "PUT", query: Self.audioProfileItems(profile), body: .object(body))
     }
 
     /// A Bot's config (`GET /api/config?profile=`), for its current voice. Keys in it are never
     /// read by the app.
     public func config(profile: String?) async throws -> JSONValue {
-        try await rest("api/config", query: Self.profileItems(profile))
+        try await rest("api/config", query: Self.audioProfileItems(profile))
     }
 
     /// One sentence in the Bot's voice, as it's synthesised (`WS /api/audio/speak-stream`).
     public func speakStream(_ text: String, profile: String?) async throws -> SpeakStream {
-        let task = try await webSocket(path: "api/audio/speak-stream", query: Self.profileItems(profile))
+        let task = try await webSocket(path: "api/audio/speak-stream", query: Self.audioProfileItems(profile))
         return SpeakStream(task: task, text: text)
     }
 
     /// One spoken turn transcribed by the gateway as it's said (`WS /api/audio/transcribe-stream`).
     public func transcribeStream(profile: String?) async throws -> TranscribeStream {
-        let task = try await webSocket(path: "api/audio/transcribe-stream", query: Self.profileItems(profile))
+        let task = try await webSocket(path: "api/audio/transcribe-stream", query: Self.audioProfileItems(profile))
         return TranscribeStream(task: task)
     }
 
@@ -202,7 +310,7 @@ extension BackendClient {
     /// header auth only). `profile` scopes it to a Bot.
     public func fileStreamRequest(path: String, profile: String? = nil) -> URLRequest {
         var url = baseURL.appending(path: "api/files/stream")
-        url.append(queryItems: [URLQueryItem(name: "path", value: path)] + Self.profileItems(profile))
+        url.append(queryItems: [URLQueryItem(name: "path", value: path)] + Self.audioProfileItems(profile))
         var request = URLRequest(url: url)
         for (name, value) in authorizationHeaders() { request.setValue(value, forHTTPHeaderField: name) }
         GatewayAccessRegistry.shared.prepare(&request)
@@ -213,7 +321,7 @@ extension BackendClient {
     /// in memory for the player (docs/widgets.md §9.3). A server that ignores Range and answers
     /// 200 with the whole file is sliced here, so the caller always gets the stretch it asked for.
     public func fileStreamRange(path: String, profile: String?, range: ByteRange) async throws -> GatewayFileRange {
-        let query = [URLQueryItem(name: "path", value: path)] + Self.profileItems(profile)
+        let query = [URLQueryItem(name: "path", value: path)] + Self.audioProfileItems(profile)
         let (data, response) = try await restResponse("api/files/stream", query: query, headers: ["Range": range.header])
         return GatewayFileRange(asked: range, data: data, response: response)
     }

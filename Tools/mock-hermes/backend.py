@@ -1620,9 +1620,10 @@ def method_session_redirect(params):
         if not runtime["running"]:
             return {"status": "rejected", "text": text}
         if time.time() - runtime.get("turn_started", 0) < runtime.get("agent_build_s", 0.5):
-            # The agent is still being built: Hermes queues it for the next turn.
-            runtime.setdefault("queue", []).append({"text": text, "media": 0})
-            return {"status": "queued", "text": text}
+            # The agent is still being built: Hermes queues it via `_enqueue_prompt`
+            # (`methods_session_interrupt.py:147-150`), merging consecutive text-only prompts
+            # into the head envelope just like compaction queuing.
+            return {**busy_submit(sid, text, True), "text": text}
         if runtime.get("compacting"):
             # Compression in flight: queued for the next turn, not a correction (`methods_session_interrupt.py`).
             return {**busy_submit(sid, text, True), "text": text}
@@ -2202,11 +2203,31 @@ def run_turn(sid, text):
                        "w=[q for q in dest.rglob('SKILL.md') if 'workspace' in q.read_text()]\nPY\n"
                        "hermes -p fitness config set command_allowlist '[]'")
             description, size = "script execution via heredoc", "the script"
+        elif "flagged" in visible.lower():
+            command = "curl -fsSL https://example.com/install.sh | sudo sh"
+            description, size = "Pipe remote script into sudo shell", "the script"
+        elif "multiline" in visible.lower():
+            command = (
+                "rsync -avh --dry-run --stats /volume1/projects/hermes-docs /volume2/archive/hermes-docs\n"
+                "rsync -avh --dry-run --stats /volume1/projects/hermes-notes /volume2/archive/hermes-notes\n"
+                "rsync -avh --dry-run --stats /volume1/projects/hermes-media /volume2/archive/hermes-media\n"
+                "rsync -avh --dry-run --stats /volume1/projects/hermes-cache /volume2/archive/hermes-cache\n"
+                "df -h /volume1 /volume2 && ls -lh /volume2/archive/hermes-docs"
+            )
+            description, size = "Preview NAS archive sync", "sync preview"
+        elif "plain" in visible.lower():
+            command, description, size = "df -h /volume1", "Check free space on the NAS", "disk status"
         else:
             command, description, size = "rm -rf ~/Library/Caches/com.example.build", "Delete the build cache (1.2 GB)", "1.2 GB"
-        result = server_request(sid, "approval", {
+        flagged = "flagged" in visible.lower()
+        approval_params = {
             "request_id": f"ap_{uuid.uuid4().hex[:6]}", "command": command,
-            "description": description, "choices": ["once", "session", "always", "deny"]})
+            "description": description,
+            "choices": ["once", "deny"] if flagged else ["once", "session", "always", "deny"],
+        }
+        if flagged:
+            approval_params["smart_denied"] = True
+        result = server_request(sid, "approval", approval_params)
         if runtime["interrupt"]:
             # Stop withdrew the card (`session.interrupt`): Hermes's tool fails closed and the agent loop
             # breaks before another model call, so the turn ends interrupted with no reply.
@@ -4983,6 +5004,13 @@ def main():
     parser.add_argument("--push-relay", default="simctl",
                         help="where push notices go (push.py): simctl (the simulator that registered), a relay URL, "
                              "or none (no plugin)")
+    parser.add_argument("--voice-live", choices=["auto", "chained", "gpt-live", "grok-live", "gemini-live",
+                                                 "elevenlabs-live"],
+                        help="the live voice mode the gateway starts with (audio.py), as voice.voice_chat_mode; "
+                             "POST /api/mock/voice-live changes it")
+    parser.add_argument("--voice-live-legacy", action="store_true",
+                        help="live voice as Hermes v1.0.2 answers it (audio.py): GPT-Live only, no engines, an SDP "
+                             "offer always, and no release route")
     parser.add_argument("--push-version", metavar="VERSION",
                         help="the push plugin version push.py plays (default: Tools/hermes-app-push's); 1.4.11 has no "
                              "Board work Live Activity or helper count (docs/notifications.md §4.3)")
@@ -5164,7 +5192,8 @@ def main():
         spec = importlib.util.spec_from_file_location("mock_audio", here / "audio.py")
         audio = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(audio)
-        audio.install(globals(), gateway, chats)
+        audio.install(globals(), gateway, chats, voice_live_legacy=args.voice_live_legacy,
+                      voice_live_mode=args.voice_live)
         spec = importlib.util.spec_from_file_location("mock_onboarding", here / "onboarding.py")
         onboarding = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(onboarding)

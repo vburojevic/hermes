@@ -399,16 +399,16 @@ final class SetupCenter {
     /// Reads everything the page shows. Free to run: no model calls, and Hermes caches its update
     /// check for a day. One check at a time, and it carries on if the view that started it goes
     /// (Settings' row starts it, the page joins it).
-    func check() async {
+    func check(userInitiated: Bool = false) async {
         let connected = workspace?.roster?.isConnected == true
         if let checking {
             await checking.value
-            // Joined: unless Bot Mode connected or dropped meanwhile, that check read what this
-            // one would.
-            if checkedConnected == connected { return }
+            // Joined: unless Bot Mode connected/dropped meanwhile or the person explicitly tapped
+            // Check Again (which clears live-key rejections), that check read what this one would.
+            if !userInitiated && checkedConnected == connected { return }
         }
         checkedConnected = connected
-        let task = Task { await runCheck() }
+        let task = Task { await runCheck(userInitiated: userInitiated) }
         checking = task
         await task.value
         if checking == task { checking = nil }
@@ -417,12 +417,12 @@ final class SetupCenter {
     /// Check Again, as the person asks it anywhere in Setup: a stopped Bot Mode connects once
     /// more first, which lifts a refused sign-in's stop, then everything is read again
     /// (`docs/setup.md` §4.1). The checks the page runs by itself go through `check()` and never
-    /// lift the stop.
+    /// lift the stop or clear rejected live-voice keys.
     func checkAgain() async {
         if let roster = workspace?.roster, botMode.checkAgainReconnects {
             await roster.reconnectNow()
         }
-        await check()
+        await check(userInitiated: true)
     }
 
     /// Whether Bot Mode was connected when the last check started.
@@ -430,7 +430,7 @@ final class SetupCenter {
 
     /// Each read lands as it comes back, so one slow answer (a busy dashboard) holds up only the
     /// statuses that need it; none waits more than 20 s.
-    private func runCheck() async {
+    private func runCheck(userInitiated: Bool = false) async {
         guard let workspace else { return }
         isChecking = true
         defer { isChecking = false }
@@ -529,7 +529,9 @@ final class SetupCenter {
             reads.append(Task { self.landRelay(await self.read(.relay) { try? await client.status() }) })
         }
         // Voice keeps its own statuses (`docs/voice.md` §6.1), Can't check without Bot Mode.
-        reads.append(Task { await workspace.voiceSetup.checkSetup() })
+        // Explicit Check Again / pull-to-refresh clears stale rejected-key markers; automatic
+        // reads preserve them.
+        reads.append(Task { await workspace.voiceSetup.checkSetup(userInitiated: userInitiated) })
         for read in reads { await read.value }
         pending = []
         hasChecked = true

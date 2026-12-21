@@ -16,15 +16,21 @@ public enum AudioRole: Int, Sendable, Hashable, Comparable, CaseIterable, Custom
     case recording = 3
     /// Talk, a call with a Bot.
     case talk = 4
+    /// Talk on a live engine that streams over a vendor WebSocket (Grok, Gemini, ElevenLabs)
+    /// rather than WebRTC: the app records and plays the audio itself. A call, like `talk`.
+    case liveSocket = 5
 
     public static func < (lhs: AudioRole, rhs: AudioRole) -> Bool {
         lhs.rawValue < rhs.rawValue
     }
 
+    /// A call with a Bot, over WebRTC or a vendor socket.
+    public var isCall: Bool { self == .talk || self == .liveSocket }
+
     /// The microphone is on for this role.
     public var usesMicrophone: Bool {
         switch self {
-        case .talk, .recording, .dictation, .wake: true
+        case .talk, .liveSocket, .recording, .dictation, .wake: true
         case .listen, .playback: false
         }
     }
@@ -33,11 +39,11 @@ public enum AudioRole: Int, Sendable, Hashable, Comparable, CaseIterable, Custom
     /// resumes after; a voice message stops when a call starts; dictation stops (its words stay).
     public func whenPreempted(by higher: AudioRole) -> AudioPreemption {
         switch self {
-        case .playback: higher == .talk ? .stop : .pause
-        case .listen: higher == .talk ? .stop : .pause
+        case .playback: higher.isCall ? .stop : .pause
+        case .listen: higher.isCall ? .stop : .pause
         case .dictation: .stop
         case .recording: .pause
-        case .talk: .pause
+        case .talk, .liveSocket: .pause
         // It listens again when the call, the recording or the reply is over.
         case .wake: .pause
         }
@@ -50,6 +56,7 @@ public enum AudioRole: Int, Sendable, Hashable, Comparable, CaseIterable, Custom
         case .dictation: "dictation"
         case .recording: "recording"
         case .talk: "talk"
+        case .liveSocket: "liveSocket"
         case .wake: "wake"
         }
     }
@@ -117,7 +124,7 @@ public struct AudioSessionProfile: Sendable, Hashable, CustomStringConvertible {
     /// `docs/voice.md` §4.2 (Talk), §2 (recording), §5 (dictation), §3 (Listen), §4.6 (Hey Hermes).
     public static func `for`(_ role: AudioRole, options: AudioRoleOptions = .init()) -> AudioSessionProfile {
         switch role {
-        case .talk:
+        case .talk, .liveSocket:
             AudioSessionProfile(
                 category: .playAndRecord, mode: .voiceChat,
                 options: options.prefersSpeaker ? [.allowBluetoothHFP, .defaultToSpeaker, .duckOthers] : [.allowBluetoothHFP, .duckOthers],

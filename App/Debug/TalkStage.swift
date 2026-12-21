@@ -11,12 +11,15 @@ final class TalkStage: TalkDisplay {
     var phase: TalkSession.Phase
     var speakerName = "Hermes"
     var figureAppearance = BotAppearance(profile: "hermes")
-    var engineName = "Realtime"
+    var engineName = "GPT-Live"
+    var isLiveMode = true
     var startedAt: Date? = Date.now.addingTimeInterval(-134)
     var status: String
     var caption: (settled: String, lighter: String)?
     var hint: String?
     var notice: String?
+    var liveNotice: LiveNotice?
+    var liveApprovalHint: LiveApprovalHint?
     var problem: Problem?
     var setupNote: SetupStatus?
     var isLoudRoom = false
@@ -44,6 +47,20 @@ final class TalkStage: TalkDisplay {
     func interrupt() {}
     func retry() {}
     func respond(_ choice: ApprovalChoice, to approval: ApprovalRequest) {}
+    func dismissLiveNotice() { liveNotice = nil }
+    func performLiveNoticeAction() {}
+    func notePrivacyDisclosureShown() {}
+    func reportApprovalPresentation(
+        id: String,
+        presentationToken: UUID,
+        visibleCommand: String,
+        commandOverflows: Bool,
+        isForegroundVisible: Bool,
+        isCovered: Bool,
+        isClippedByAncestor: Bool,
+        isMeasurementPending: Bool
+    ) {}
+    func clearApprovalPresentation(id: String, presentationToken: UUID) {}
 
     /// The states in `screens/iphone/talk.elyx`.
     static var all: [TalkStage] {

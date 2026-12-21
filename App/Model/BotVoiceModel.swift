@@ -45,13 +45,33 @@ final class BotVoiceModel {
         Provider(id: "piper", title: "Piper", voiceKey: "voice", voices: []),
     ]
 
-    /// Realtime's voices, hard-coded on the gateway too (`tools/voice_live.py`).
+    /// GPT-Live's voices on an API key or Nous credits, Cedar first (official default).
     static let realtimeVoices: [Voice] = [
-        Voice(id: "marin", name: "Marin", detail: String(localized: "Warm and unhurried")),
         Voice(id: "cedar", name: "Cedar", detail: String(localized: "Low and steady")),
+        Voice(id: "marin", name: "Marin", detail: String(localized: "Warm and unhurried")),
         Voice(id: "quartz", name: "Quartz", detail: String(localized: "Clear and bright")),
     ] + ["ripple", "vesper", "willow", "stone", "gleam", "meridian", "bossa", "tempo", "beacon", "delta", "cinder"]
         .map { Voice(id: $0, name: $0.capitalized) }
+
+    /// GPT-Live's voices on a ChatGPT sign-in (`gpt-live-1.1-codex`).
+    static let chatGPTVoices: [Voice] = VoiceLiveEngine.chatGPTVoices.map {
+        Voice(id: $0, name: $0.capitalized)
+    }
+
+    func liveVoices(for engine: VoiceLiveEngine, usesChatGPT: Bool) -> [Voice] {
+        switch engine {
+        case .gptLive:
+            return usesChatGPT ? Self.chatGPTVoices : Self.realtimeVoices
+        case .grokLive:
+            return VoiceLiveEngine.grokLive.voices.map { Voice(id: $0, name: $0.capitalized) }
+        case .geminiLive:
+            return VoiceLiveEngine.geminiLive.voices.map { Voice(id: $0, name: $0) }
+        case .elevenLabsLive:
+            return elevenLabsVoices.isEmpty
+                ? VoiceLiveEngine.elevenLabsLive.voices.map { Voice(id: $0, name: $0.capitalized) }
+                : elevenLabsVoices
+        }
+    }
 
     let profile: String?
     let title: String
@@ -152,6 +172,11 @@ final class BotVoiceModel {
         keysSeen = setup.keysSaved
         await loadDirect()
         if providerID == "elevenlabs" { await loadElevenLabs() }
+    }
+
+    func loadElevenLabsIfNeeded() async {
+        guard elevenLabsVoices.isEmpty else { return }
+        await loadElevenLabs()
     }
 
     private func loadElevenLabs() async {

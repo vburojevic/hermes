@@ -45,6 +45,27 @@ struct SpokenAnswersTests {
         #expect(SpokenAnswers.approval("yes I think the build is broken anyway", for: build, shownFor: 5) == .notUnderstood)
     }
 
+    @Test func questionsAndNonAffirmativeAllowPhrasesDoNotApprove() {
+        #expect(SpokenAnswers.approval("Allow what in this chat?", for: build, shownFor: 5) == .notUnderstood)
+        #expect(SpokenAnswers.approval("Allow what in this chat", for: build, shownFor: 5) == .notUnderstood)
+        #expect(SpokenAnswers.approval("Allow me a moment", for: build, shownFor: 5) == .notUnderstood)
+        #expect(SpokenAnswers.approval("Allow in this chat?", for: build, shownFor: 5) == .notUnderstood)
+        #expect(SpokenAnswers.approval("Allow once?", for: build, shownFor: 5) == .notUnderstood)
+        #expect(SpokenAnswers.approval("Yes?", for: build, shownFor: 5) == .notUnderstood)
+
+        // Explicit affirmative phrases and denials still work as documented.
+        #expect(SpokenAnswers.approval("yes", for: build, shownFor: 5) == .allow(.once))
+        #expect(SpokenAnswers.approval("no", for: build, shownFor: 5) == .deny)
+        #expect(SpokenAnswers.approval("No?", for: build, shownFor: 5) == .deny)
+        #expect(SpokenAnswers.approval("allow in this chat", for: build, shownFor: 5) == .allow(.session))
+        #expect(SpokenAnswers.approval("yes, allow in this chat", for: build, shownFor: 5) == .allow(.session))
+        #expect(SpokenAnswers.approval("allow for this session", for: build, shownFor: 5) == .allow(.session))
+        #expect(SpokenAnswers.approval("always allow", for: build, shownFor: 5) == .needsTap(.always))
+
+        let onceOnly = ApprovalRequest(requestID: "r4", command: "ls", description: nil, choices: [.once, .deny])
+        #expect(SpokenAnswers.approval("allow in this chat", for: onceOnly, shownFor: 5) == .allow(.once))
+    }
+
     @Test func whatCantBeTakenBack() {
         #expect(SpokenAnswers.isIrreversible(delete))
         #expect(SpokenAnswers.isIrreversible(ApprovalRequest(requestID: nil, command: "psql -c 'DROP TABLE users'", description: "SQL DROP", choices: [.once])))
