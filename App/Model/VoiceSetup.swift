@@ -362,14 +362,16 @@ final class VoiceSetup {
 
     /// Writes a `voice.*` config key per profile via `PUT /api/config` (Hermes's `config.set` only
     /// accepts `voice.voice_chat_mode` and refuses all other `voice.*` keys with 4001), then re-reads status.
-    func setVoiceConfig(key: String, value: JSONValue, profile: String?) async {
+    /// True when the gateway took the change; otherwise `fixError` says why.
+    @discardableResult
+    func setVoiceConfig(key: String, value: JSONValue, profile: String?) async -> Bool {
         guard let roster = workspace?.roster, roster.isConnected else {
             fixError = changeProblem(nil)
-            return
+            return false
         }
         guard let partial = VoiceConfigPatch.partial(key: key, value: value) else {
             fixError = changeProblem(BackendClient.Failure.http(400, String(localized: "Unsupported voice setting: \(key)")))
-            return
+            return false
         }
         let asked = profile ?? gatewayProfile
         do {
@@ -378,13 +380,16 @@ final class VoiceSetup {
                 LiveVoiceGrantStore.shared.noteCredentialOrConfigChanged(workspaceID: workspaceID)
             }
             await check(profile: profile)
+            return true
         } catch {
             Self.logger.error("voice PUT /api/config failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
             fixError = changeProblem(error)
+            return false
         }
     }
 
-    func setVoiceChatMode(_ mode: String, profile: String?) async {
+    @discardableResult
+    func setVoiceChatMode(_ mode: String, profile: String?) async -> Bool {
         await setVoiceConfig(key: "voice.voice_chat_mode", value: .string(mode), profile: profile)
     }
 
@@ -392,7 +397,8 @@ final class VoiceSetup {
         await setVoiceConfig(key: "voice.\(engine.configSection).auth", value: .string(auth), profile: profile)
     }
 
-    func setEngineVoice(_ engine: VoiceLiveEngine, voice: String, profile: String?) async {
+    @discardableResult
+    func setEngineVoice(_ engine: VoiceLiveEngine, voice: String, profile: String?) async -> Bool {
         await setVoiceConfig(key: "voice.\(engine.configSection).voice", value: .string(voice), profile: profile)
     }
 

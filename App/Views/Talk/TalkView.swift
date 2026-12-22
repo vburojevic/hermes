@@ -3,9 +3,6 @@ import HermesKit
 import HermesMarkdown
 import HermesPush
 import SwiftUI
-#if os(iOS)
-import AVKit
-#endif
 
 /// Talk (`screens/iphone/talk.elyx`, `docs/voice.md` §4.3): the face in its rings, the state and
 /// what's being said, and the call controls. Full screen wherever the window isn't regular-width
@@ -26,10 +23,10 @@ struct TalkScreen: View {
 
     private var center: TalkCenter { .shared }
     private var showsCard: Bool { session.card != nil && (session.phase == .speaking || session.phase == .listening) }
-    /// A card or an ask needs the room, so the words aren't cut to one line.
+    /// A card, an ask or Voice Isolation needs the room, so the words and the controls both fit.
     private var needsRoom: Bool {
         session.phase == .approval || session.pendingRequest != nil && session.phase == .needsTyping || showsCard
-            || session.problem != nil
+            || session.problem != nil || session.isLoudRoom
     }
     private var arrangement: WindowLayout.TalkArrangement {
         WindowLayout.talkArrangement(
@@ -38,7 +35,8 @@ struct TalkScreen: View {
         )
     }
     private var style: WindowLayout.TalkScreenStyle {
-        .init(arrangement: arrangement, needsRoom: needsRoom, isAccessibilitySize: typeSize.isAccessibilitySize)
+        .init(arrangement: arrangement, needsRoom: needsRoom, showsCard: showsCard,
+              isAccessibilitySize: typeSize.isAccessibilitySize)
     }
 
     var body: some View {
@@ -83,6 +81,7 @@ struct TalkScreen: View {
                 .frame(maxWidth: .infinity)
             } else {
                 Spacer(minLength: 8)
+                    .layoutPriority(-1)
                 TalkFigure(session: session, size: style.compactFace ? 84 : 160)
                 call
             }
@@ -116,10 +115,14 @@ struct TalkScreen: View {
     /// The words, what's running, a card and the controls: under the face, or beside it.
     @ViewBuilder private var call: some View {
         let beside = arrangement == .sideBySide
-        if beside { Spacer(minLength: 8) }
+        // The spacers come last: they'd share the room out with the captions, which take only what
+        // the card and the controls leave.
+        if beside { Spacer(minLength: 8).layoutPriority(-1) }
         TalkTexts(
             session: session, large: !style.compactFace, centered: !beside,
-            captionLines: style.captionLines, showsHint: style.showsHint
+            captionLines: style.captionLines, showsHint: style.showsHint,
+            showsTranscriptPill: style.showsTranscriptPill, captionsMode: beside ? .compact : .full,
+            openTranscript: { showsTranscript = true }
         )
         .padding(.horizontal, beside ? 10 : 32)
         .padding(.top, beside ? 0 : style.compactFace ? 14 : 26)
@@ -134,11 +137,12 @@ struct TalkScreen: View {
                 .transition(.opacity)
         }
         Spacer(minLength: 12)
+            .layoutPriority(-1)
         if showsCard, let card = session.card {
             CallCard(markdown: card, speaker: session.speakerName)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 16)
-                // Its height before the spacers': otherwise they share the room out with it.
+                // Its height before the captions', which keep their latest lines (§4.3a).
                 .layoutPriority(1)
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
@@ -182,7 +186,7 @@ private struct TalkTopBar: View {
             Button {
                 showsTranscript = true
             } label: {
-                Image(systemName: "captions.bubble")
+                Image(systemName: "text.bubble")
                     .font(.system(size: 17, weight: .medium))
                     .frame(width: 44, height: 44)
             }
@@ -238,14 +242,21 @@ struct TalkFigure: View {
                 ))
                 .frame(width: size * 2, height: size * 2)
                 .opacity(session.phase == .listening ? 0.6 : 1)
-            if session.phase == .listening || session.phase == .connecting {
-                TalkRings(session: session, size: size, color: session.figureAppearance.color, moves: !reduceMotion)
+            if showsRings {
+                TalkRings(session: session, size: size, color: session.figureAppearance.color)
                     .transition(.opacity)
             }
             TalkFace(session: session, size: size, moves: !reduceMotion)
         }
         .frame(width: size * 1.9, height: size * 1.9)
         .accessibilityHidden(true)
+    }
+
+    private var showsRings: Bool {
+        switch session.phase {
+        case .connecting, .listening, .working, .speaking: true
+        default: false
+        }
     }
 }
 
@@ -275,27 +286,65 @@ private struct TalkFace: View {
     }
 }
 
-/// Three rings (`ring0`…`ring2`) that grow with the microphone's level.
-/// Isolated so only the rings observe `inputLevel` (30 Hz while listening), never `TalkFigure`.
+/// Three rings (`talkRings`, `docs/voice.md` §4.3e) that follow the voice: the microphone while
+/// listening, the Bot's output while it speaks, nothing while Hermes works. The level is smoothed
+/// (120 ms rising, 300 ms falling) and drawn at most 30 times a second; with Reduce Motion or
+/// `pausesDecorativeMotion` the rings hold at rest. Isolated, so only the rings read the levels.
 private struct TalkRings: View {
     let session: any TalkDisplay
     let size: CGFloat
     let color: Color
-    let moves: Bool
 
-    private var level: Float { session.isMuted ? 0 : session.inputLevel }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pausesDecorativeMotion) private var pausesDecorativeMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var follower = RingFollower()
+    /// The rings have settled at rest, so with nothing to follow (working, muted, an approval)
+    /// the timeline stops instead of drawing the same frame 30 times a second.
+    @State private var atRest = false
+
+    private static let rings: [CGFloat] = [1.1, 1.475, 1.875]
+
+    private var target: Double {
+        switch session.phase {
+        case .listening, .connecting: session.isMuted ? 0 : Double(session.inputLevel)
+        case .speaking: Double(session.outputLevel)
+        default: 0
+        }
+    }
 
     var body: some View {
-        let level = level
-        ZStack {
-            ForEach(Array([(1.875, 2.0, 0.35), (1.475, 2.0, 0.5), (1.1, 3.0, 0.8)].enumerated()), id: \.offset) { index, ring in
-                Circle()
-                    .strokeBorder(color.opacity(ring.2 * 0.35), lineWidth: ring.1)
-                    .frame(width: size * ring.0, height: size * ring.0)
-                    .scaleEffect(moves ? 1 + CGFloat(level) * (0.08 + 0.05 * CGFloat(index)) : 1)
+        let still = reduceMotion || pausesDecorativeMotion
+        let target = target
+        TimelineView(.animation(minimumInterval: RingMotion.frameInterval, paused: still || (target == 0 && atRest))) { context in
+            let level = still ? nil : follower.level(toward: target, at: context.date)
+            ZStack {
+                ForEach(Self.rings.indices, id: \.self) { index in
+                    let ring = Self.rings[index]
+                    Circle()
+                        .strokeBorder(color.opacity(contrast == .increased ? 1 : 0.9), lineWidth: contrast == .increased ? 1 : 2)
+                        .frame(width: size * ring, height: size * ring)
+                        .scaleEffect(level.map { RingMotion.scale(ring: index, of: Self.rings.count, level: $0) } ?? RingMotion.restScale)
+                }
             }
+            .opacity(level.map(RingMotion.opacity) ?? RingMotion.restOpacity)
+            .onChange(of: RingMotion.isAtRest(level), initial: true) { _, settled in atRest = settled }
         }
-        .animation(.easeOut(duration: 0.12), value: level)
+    }
+}
+
+/// The rings' smoothed level between frames. A reference, so a frame can move it on without
+/// redrawing anything else.
+@MainActor
+private final class RingFollower {
+    private var motion = RingMotion()
+    private var last: Date?
+
+    func level(toward target: Double, at date: Date) -> Double {
+        let elapsed = last.map { date.timeIntervalSince($0) } ?? RingMotion.frameInterval
+        last = date
+        motion.follow(target, elapsed: min(elapsed, 0.5))
+        return motion.level
     }
 }
 
@@ -307,6 +356,23 @@ struct TalkTexts: View {
     /// The lines the words keep, the latest ones; `nil` for as many as their size allows.
     var captionLines: Int?
     var showsHint = true
+    var showsTranscriptPill = true
+    var captionsMode = TalkCaptions.Mode.full
+    /// Opens the live Transcript; nil where there's none to open.
+    var openTranscript: (() -> Void)?
+
+    /// Listening, working and speaking show both sides as captions (`docs/voice.md` §4.3a); a
+    /// question, an approval or a problem keeps its one line of words.
+    private var showsLiveCaptions: Bool {
+        guard openTranscript != nil else { return false }
+        switch session.phase {
+        case .connecting, .listening, .working, .speaking: return true
+        default: return false
+        }
+    }
+
+    /// The pill shows whenever the call has words.
+    private var hasWords: Bool { !session.transcriptLines.isEmpty || session.liveCaption != nil }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -331,7 +397,16 @@ struct TalkTexts: View {
                     .foregroundStyle(Theme.secondaryText)
                     .contentTransition(.opacity)
             }
-            if session.showsCaptions || session.phase != .listening && session.phase != .speaking, let caption = session.caption {
+            if showsLiveCaptions, let openTranscript {
+                if session.showsCaptions {
+                    TalkCaptions(session: session, mode: captionsMode, openTranscript: openTranscript)
+                        .padding(.top, 6)
+                }
+                if hasWords && showsTranscriptPill {
+                    CaptionsJumpPill(action: openTranscript)
+                        .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+                }
+            } else if session.showsCaptions || session.phase != .listening && session.phase != .speaking, let caption = session.caption {
                 Text.caption(caption)
                     .font(large ? .title3 : .body)
                     .multilineTextAlignment(centered ? .center : .leading)
@@ -355,10 +430,12 @@ struct TalkTexts: View {
                     .font(.footnote)
                     .foregroundStyle(Theme.tertiaryText)
                     .multilineTextAlignment(centered ? .center : .leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: 520, alignment: centered ? .center : .leading)
-        .accessibilityElement(children: .combine)
+        // The captions are their own element, with Open Transcript.
+        .accessibilityElement(children: showsLiveCaptions ? .contain : .combine)
     }
 }
 
@@ -648,7 +725,7 @@ private struct ChoiceButtons: View {
     }
 }
 
-/// `callControls`: Mute, the audio route, Type, Captions, End, on a glass bar.
+/// `callControls`: Mute, Audio (the route, opening Audio & Voice), Type, Captions, End, on a glass bar.
 struct CallControls: View {
     let session: any TalkDisplay
     var compact = false
@@ -666,9 +743,7 @@ struct CallControls: View {
             )
             .accessibilityLabel(session.isMuted ? "Unmute" : "Mute")
             .keyboardShortcut(.space, modifiers: [])
-            #if os(iOS)
-            RouteControl(session: session, compact: compact, showsLabel: showsLabels)
-            #endif
+            AudioControl(session: session, compact: compact, showsLabel: showsLabels)
             if !compact {
                 CallButton(symbol: "keyboard", label: "Type", compact: compact, showsLabel: showsLabels) { TalkActions.type(session) }
                     .accessibilityHint("Minimises the call and puts the cursor in the field")
@@ -737,76 +812,6 @@ struct CallButton: View {
     }
 }
 
-#if os(iOS)
-/// The audio route: shows where the call is (AirPods, Speaker, iPhone) and opens the system's
-/// picker. An iPad has no earpiece, and the picker never offers one there.
-private struct RouteControl: View {
-    let session: any TalkDisplay
-    let compact: Bool
-    var showsLabel = true
-
-    var body: some View {
-        VStack(spacing: 6) {
-            ZStack {
-                Circle()
-                    .fill(Theme.controlFill)
-                Image(systemName: symbol)
-                    .font(.system(size: compact ? 17 : 20, weight: .medium))
-                    .foregroundStyle(Theme.primaryText)
-                RoutePicker()
-                    .opacity(0.02)
-            }
-            .frame(width: compact ? 44 : 56, height: compact ? 44 : 56)
-            if showsLabel {
-                Text(name)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Theme.secondaryText)
-                    .lineLimit(1)
-            }
-        }
-        .frame(width: compact ? 54 : 64)
-        .accessibilityShowsLargeContentViewer { Label(name, systemImage: symbol) }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Audio: \(name)")
-        .accessibilityHint("Chooses where the call plays")
-    }
-
-    private var route: AudioRoute { session.route }
-
-    private var name: String {
-        switch route.output {
-        case .bluetooth, .headphones: route.name.contains("AirPods") ? "AirPods" : route.name
-        case .receiver: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
-        case .speaker: String(localized: "Speaker")
-        case .car: String(localized: "Car")
-        case .airPlay: route.name
-        default: String(localized: "Audio")
-        }
-    }
-
-    private var symbol: String {
-        switch route.output {
-        case .bluetooth: route.name.contains("AirPods") ? "airpods.pro" : "headphones"
-        case .headphones: "headphones"
-        case .receiver: "iphone"
-        case .car: "car.fill"
-        case .airPlay: "airplayaudio"
-        default: "speaker.wave.2.fill"
-        }
-    }
-}
-
-private struct RoutePicker: UIViewRepresentable {
-    func makeUIView(context: Context) -> AVRoutePickerView {
-        let picker = AVRoutePickerView()
-        picker.prioritizesVideoDevices = false
-        return picker
-    }
-
-    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
-}
-#endif
-
 /// What the controls do beyond the session.
 enum TalkActions {
     /// Type: minimise and put the cursor in the call's composer ("Type into the call").
@@ -836,6 +841,7 @@ struct TalkPanel: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var showsTranscript = false
 
     private var isAX: Bool {
         #if os(iOS)
@@ -868,6 +874,16 @@ struct TalkPanel: View {
         // "Talking with Hermes, Listening" (design `duoInnerLandscapeTalk`).
         .accessibilityLabel("Talking with \(session.speakerName)")
         .accessibilityValue(session.status)
+        .sheet(isPresented: $showsTranscript) {
+            TalkTranscript(session: session)
+        }
+    }
+
+    private var showsLiveCaptions: Bool {
+        switch session.phase {
+        case .connecting, .listening, .working, .speaking: true
+        default: false
+        }
     }
 
     @ViewBuilder private var panelBody: some View {
@@ -912,7 +928,15 @@ struct TalkPanel: View {
                 VoiceSetupNote(status: note, beforeOpening: { TalkCenter.shared.isExpanded = false })
                     .multilineTextAlignment(.center)
             }
-            if let caption = session.caption, session.showsCaptions || session.phase != .listening {
+            if showsLiveCaptions {
+                if session.showsCaptions {
+                    TalkCaptions(session: session, mode: .panel) { showsTranscript = true }
+                }
+                if !session.transcriptLines.isEmpty || session.liveCaption != nil {
+                    CaptionsJumpPill(compact: typeSize >= .accessibility5) { showsTranscript = true }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else if let caption = session.caption, session.showsCaptions || session.phase != .listening {
                 Text.caption(caption)
                     .font(.title3)
                     .multilineTextAlignment(.center)
@@ -1141,53 +1165,6 @@ private struct TalkProblem: View {
         default:
             break
         }
-    }
-}
-
-/// The call's words so far (`docs/voice.md` §9: captions one tap away): the chat's messages
-/// since the call started.
-private struct TalkTranscript: View {
-    let session: any TalkDisplay
-    @Environment(\.dismiss) private var dismiss
-
-    private var lines: [TalkLine] { session.transcriptLines }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(lines, id: \.id) { line in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(line.isUser ? String(localized: "You") : session.speakerName)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Theme.secondaryText)
-                            Text(line.text)
-                                .font(.body)
-                                .foregroundStyle(Theme.primaryText)
-                                .textSelection(.enabled)
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
-                    if !session.heard.isEmpty {
-                        Text(session.heard)
-                            .font(.body)
-                            .foregroundStyle(Theme.tertiaryText)
-                    }
-                }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .navigationTitle("Transcript")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
     }
 }
 

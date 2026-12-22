@@ -36,10 +36,11 @@ struct DesignGallery: View {
 }
 
 /// The Talk states from `screens/iphone/talk.elyx`, at iPhone size, then the panel, the pill
-/// and the summary card (`-HERMES_GALLERY talk:4` starts at the fifth).
+/// and the summary card of a call that fell back from GPT-Live to Hermes Voice, its longest
+/// engine tag (`-HERMES_GALLERY talk:4` starts at the fifth).
 private struct TalkPage: View {
     @State private var stages = TalkStage.all
-    @State private var showsTurns = false
+    @State private var showsTurns = true
     var start = 0
 
     var body: some View {
@@ -61,7 +62,8 @@ private struct TalkPage: View {
                     CallSummaryCard(
                         record: CallRecord(id: UUID(), session: nil, botName: nil, title: "Hermes", startedAt: .now.addingTimeInterval(-372), endedAt: .now,
                                            turns: 9, approvals: 1, steps: 2,
-                                           summary: "Checked the NAS (61% full) and removed 14 snapshots older than 30 days after your OK. 148 GB free now; a weekly cleanup runs on Sundays."),
+                                           summary: "Checked the NAS (61% full) and removed 14 snapshots older than 30 days after your OK. 148 GB free now; a weekly cleanup runs on Sundays.",
+                                           lines: TalkStage.sampleLines, startedEngineTitle: "GPT-Live"),
                         showsTurns: $showsTurns, onTalkAgain: {}
                     )
                     .frame(width: 362)

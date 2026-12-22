@@ -266,6 +266,17 @@ struct WindowLayoutTests {
         #expect(WindowLayout.TalkScreenStyle(arrangement: .stacked, needsRoom: true, isAccessibilitySize: false).compactFace)
     }
 
+    @Test func aCardBesideTheFaceTakesTheHintsAndThePillsRoom() {
+        func style(_ arrangement: WindowLayout.TalkArrangement, card: Bool) -> WindowLayout.TalkScreenStyle {
+            .init(arrangement: arrangement, needsRoom: card, showsCard: card, isAccessibilitySize: false)
+        }
+        #expect(!style(.sideBySide, card: true).showsHint)
+        #expect(!style(.sideBySide, card: true).showsTranscriptPill)
+        #expect(style(.sideBySide, card: false).showsTranscriptPill)
+        #expect(style(.stacked, card: true).showsHint)
+        #expect(style(.stacked, card: true).showsTranscriptPill)
+    }
+
     @Test func thePanelIsNotCondensed() {
         let style = WindowLayout.TalkScreenStyle(arrangement: .panel, needsRoom: false, isAccessibilitySize: true)
         #expect(style.showsButtonLabels)

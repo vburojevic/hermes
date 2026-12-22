@@ -1604,6 +1604,8 @@ struct ChatContent: View {
     /// Wide layouts centre the composer on an empty chat.
     let centersComposer: Bool
     @Binding var composerFocused: Bool
+    /// The ended call's card on an empty chat has its transcript open (`docs/voice.md` §4.3d).
+    @State private var showsEmptyCallLines = false
 
     /// Set when this is a Bot's Bot Chat.
     private var roster: BotRoster? {
@@ -1657,7 +1659,7 @@ struct ChatContent: View {
                         if let endedCall = TalkCenter.shared.emptyChatRecord(for: conversation) {
                             CallSummaryCard(
                                 record: endedCall,
-                                showsTurns: .constant(false),
+                                showsTurns: $showsEmptyCallLines,
                                 onTalkAgain: { TalkCenter.shared.start(conversation: conversation, workspace: workspace) }
                             )
                             .frame(maxWidth: 680)
@@ -1681,7 +1683,7 @@ struct ChatContent: View {
                     if let endedCall = TalkCenter.shared.emptyChatRecord(for: conversation) {
                         CallSummaryCard(
                             record: endedCall,
-                            showsTurns: .constant(false),
+                            showsTurns: $showsEmptyCallLines,
                             onTalkAgain: { TalkCenter.shared.start(conversation: conversation, workspace: workspace) }
                         )
                         .frame(maxWidth: 680)

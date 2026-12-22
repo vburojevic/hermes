@@ -27,6 +27,16 @@ public struct SpokenQueue: Sendable {
     /// Everything queued has been asked for.
     public var isFetched: Bool { nextToFetch >= sentences.count }
 
+    /// The reply being heard, for the call's captions (`docs/voice.md` §4.3a): its sentences from
+    /// the first to the one being heard, and the one after it. The queue holds every reply of the
+    /// call, so without this a second reply's caption began with the whole first one.
+    public var heardReply: (said: ArraySlice<SpokenSentence>, next: SpokenSentence?)? {
+        guard let current, sentences.indices.contains(current) else { return nil }
+        let start = sentences[...current].lastIndex(where: \.startsReply) ?? 0
+        let next = sentences.dropFirst(current + 1).first
+        return (sentences[start...current], next?.startsReply == true ? nil : next)
+    }
+
     public mutating func append(_ more: [SpokenSentence]) {
         sentences += more
     }

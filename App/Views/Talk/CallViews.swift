@@ -97,59 +97,33 @@ private struct PillWave: View {
     }
 }
 
-/// After a call (`callSummary`, `callSummaryEnded`): the spoken turns fold into one card. What was
-/// done, how long, turns, approvals and steps, Transcript (opens the turns in place) and Talk Again
-/// (or Call Again when the live service ended the call).
+/// After a call (`callSummary`, `callSummaryEnded`, `docs/voice.md` §4.3d): the spoken turns fold
+/// into one card. Its head names the call, its length and the engine it ran on; the body has what
+/// was done and the facts; Transcript opens the call's lines in place (`callTranscriptCard`), with
+/// the work Hermes did between them; Talk Again (or Call Again when the live service ended it).
 struct CallSummaryCard: View {
     let record: CallRecord
     @Binding var showsTurns: Bool
     let onTalkAgain: () -> Void
+    /// A step row in the open transcript was tapped: show that turn in the chat.
+    var onOpenTurn: ((String) -> Void)? = nil
+
+    @State private var showsAllLines = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// The lines this device kept; empty on another device or for older calls.
+    private var lines: [CallLine] { record.lines ?? [] }
+    private var canOpen: Bool { record.turns > 0 || !lines.isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "waveform")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Theme.inkForeground)
-                    .frame(width: 32, height: 32)
-                    .background(Theme.ink, in: Circle())
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Talk with \(record.title)")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Theme.primaryText)
-                    Text(meta)
-                        .font(.caption)
-                        .foregroundStyle(Theme.secondaryText)
-                }
-                Spacer(minLength: 0)
-                if record.turns > 0 {
-                    Button {
-                        withAnimation(reduceMotion ? nil : Theme.snappy) { showsTurns.toggle() }
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 13, weight: .semibold))
-                            .rotationEffect(.degrees(showsTurns ? 180 : 0))
-                            .foregroundStyle(Theme.secondaryText)
-                            .frame(width: 32, height: 32)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(showsTurns ? "Hide the turns" : "Show the turns")
-                }
-            }
+            head
             if let endReason = record.endReason {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Theme.warning)
-                        .accessibilityHidden(true)
-                    Text(endReason.message)
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.primaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .accessibilityElement(children: .combine)
+                Text(endReason.message)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let summary = record.summary {
                 VStack(alignment: .leading, spacing: 4) {
@@ -165,7 +139,7 @@ struct CallSummaryCard: View {
                 }
             }
             if record.turns > 0 {
-                HStack(spacing: 6) {
+                FlowLayout(spacing: 6) {
                     Chip(text: record.turns == 1 ? String(localized: "1 turn") : String(localized: "\(record.turns) turns"))
                     if record.approvals > 0 {
                         Chip(text: record.approvals == 1 ? String(localized: "1 approval") : String(localized: "\(record.approvals) approvals"))
@@ -175,46 +149,186 @@ struct CallSummaryCard: View {
                     }
                 }
             }
-            HStack(spacing: 8) {
-                if record.turns > 0 {
-                    Button {
-                        withAnimation(reduceMotion ? nil : Theme.snappy) { showsTurns.toggle() }
-                    } label: {
-                        Text("Transcript")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.primaryText)
-                            .frame(maxWidth: .infinity, minHeight: 40)
-                            .background(Theme.controlFill, in: Capsule())
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(PressableStyle())
-                }
-                Button(action: onTalkAgain) {
-                    Label(record.endReason == nil ? "Talk Again" : "Call Again", systemImage: "waveform")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 40)
-                }
-                .inkFilledButton()
+            if showsTurns && canOpen {
+                transcript
             }
+            actions
         }
         .padding(14)
         .frame(maxWidth: 460, alignment: .leading)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         .accessibilityElement(children: .contain)
+        #if os(macOS)
+        .contextMenu {
+            if !lines.isEmpty {
+                Button("Copy Transcript", systemImage: "doc.on.doc") {
+                    Pasteboard.copy(CallTranscript.text(lines, speaker: record.title))
+                }
+            }
+            if let summary = record.summary {
+                Button("Copy Summary", systemImage: "doc.on.doc") { Pasteboard.copy(summary) }
+            }
+            Button(record.endReason == nil ? "Talk Again" : "Call Again", systemImage: "waveform", action: onTalkAgain)
+        }
+        #endif
     }
 
-    /// "3 min 08 s · GPT-Live" when service-ended with an engine, or "6 min 12 s · 09:41–09:47".
-    private var meta: String {
-        let length = Duration.seconds(record.duration).formatted(.units(allowed: [.minutes, .seconds], width: .abbreviated))
-        if record.endReason != nil, let engine = record.engineTitle {
-            return "\(length) · \(engine)"
+    // MARK: Head
+
+    private var head: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "waveform")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.inkForeground)
+                .frame(width: 36, height: 36)
+                .background(Theme.ink, in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Talk with \(record.title)")
+                    .font(.headline)
+                    .foregroundStyle(Theme.primaryText)
+                if typeSize.isAccessibilitySize {
+                    metaText
+                    EngineTag(text: engine)
+                } else {
+                    // Side by side while both fit; a long tag ("GPT-Live → Hermes Voice") goes
+                    // under the time rather than cutting it.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            metaText
+                            EngineTag(text: engine)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            metaText
+                            EngineTag(text: engine)
+                        }
+                    }
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(spokenHead)
+            .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if canOpen {
+                Button(action: toggle) {
+                    Image(systemName: showsTurns ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.secondaryText)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showsTurns ? "Hide Transcript" : "Transcript")
+            }
         }
+    }
+
+    private var metaText: some View {
+        Text(meta)
+            .font(.footnote.monospacedDigit())
+            .foregroundStyle(Theme.secondaryText)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+    }
+
+    private var engine: String {
+        CallTranscript.engineTag(started: record.startedEngineTitle, ended: record.engineTitle)
+    }
+
+    /// "6 min 12 s · 09:41–09:47"; a call its service ended reads its length alone, since the
+    /// engine tag beside it already names the engine (§4.3d).
+    private var meta: String {
+        let length = CallTranscript.length(record.duration)
+        guard record.endReason == nil else { return length }
         let start = record.startedAt.formatted(date: .omitted, time: .shortened)
         let end = record.endedAt.formatted(date: .omitted, time: .shortened)
-        if let engine = record.engineTitle {
-            return "\(length) · \(start)–\(end) · \(engine)"
+        // A call inside one minute reads its start alone, never "09:41–09:41".
+        return start == end ? "\(length) · \(start)" : "\(length) · \(start)–\(end)"
+    }
+
+    /// "Call with Hermes, 6 minutes 12 seconds, GPT-Live".
+    private var spokenHead: String {
+        let length = Duration.seconds(record.duration.rounded()).formatted(.units(allowed: [.minutes, .seconds], width: .wide))
+        return String(localized: "Call with \(record.title), \(length), \(engine)")
+    }
+
+    // MARK: Transcript
+
+    @ViewBuilder
+    private var transcript: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Rectangle()
+                .fill(Theme.hairline)
+                .frame(height: 1)
+                .accessibilityHidden(true)
+            if lines.isEmpty {
+                // The turns themselves show in the chat around the card; the words stay on the
+                // device that made the call.
+                Text("The full transcript is on the device that made the call.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                let preview = CallTranscript.preview(lines, showsAll: showsAllLines)
+                ForEach(preview.lines) { line in
+                    if let work = line.work {
+                        TranscriptStepRow(work: work, background: Theme.canvas, font: .subheadline.weight(.semibold)) {
+                            onOpenTurn?(line.id)
+                        }
+                        .disabled(onOpenTurn == nil)
+                    }
+                    if !line.text.isEmpty {
+                        CallTranscriptLine(isUser: line.isUser, who: line.isUser ? String(localized: "You") : record.title,
+                                           when: line.offset.map(CallTranscript.time), settled: line.text, unsettled: "",
+                                           font: .subheadline)
+                    }
+                }
+                if preview.hidden > 0 {
+                    Button {
+                        withAnimation(reduceMotion ? nil : Theme.snappy) { showsAllLines = true }
+                    } label: {
+                        Label("Show all \(lines.count) lines", systemImage: "chevron.down")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.primaryText)
+                            .labelStyle(TrailingIconLabel())
+                            .frame(minHeight: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
-        return "\(length) · \(start)–\(end)"
+        .textSelection(.enabled)
+    }
+
+    // MARK: Actions
+
+    private var actions: some View {
+        HStack(spacing: 8) {
+            if canOpen {
+                Button(action: toggle) {
+                    Text(showsTurns ? "Hide Transcript" : "Transcript")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.primaryText)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background(Theme.controlFill, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressableStyle())
+            }
+            Button(action: onTalkAgain) {
+                Label(record.endReason == nil ? "Talk Again" : "Call Again", systemImage: "waveform")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 40)
+            }
+            .inkFilledButton()
+        }
+    }
+
+    private func toggle() {
+        withAnimation(reduceMotion ? nil : Theme.snappy) {
+            showsTurns.toggle()
+            if !showsTurns { showsAllLines = false }
+        }
     }
 
     private struct Chip: View {
@@ -227,6 +341,40 @@ struct CallSummaryCard: View {
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
                 .background(Theme.controlFill, in: Capsule())
+        }
+    }
+
+    /// The engine the call ran on (`callEngineTag`): a live call and a Hermes Voice one read apart.
+    private struct EngineTag: View {
+        let text: String
+        @Environment(\.colorSchemeContrast) private var contrast
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+            HStack(spacing: 4) {
+                Image(systemName: "waveform")
+                Text(text)
+                    .lineLimit(1)
+            }
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(Theme.secondaryText)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(Theme.canvas, in: shape)
+            .overlay {
+                if contrast == .increased { shape.strokeBorder(Theme.separator, lineWidth: 1) }
+            }
+            .fixedSize()
+        }
+    }
+
+    /// "Show all 18 lines ⌄": the words first, the chevron after them.
+    private struct TrailingIconLabel: LabelStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            HStack(spacing: 4) {
+                configuration.title
+                configuration.icon.font(.caption.weight(.semibold))
+            }
         }
     }
 }
@@ -640,6 +788,7 @@ struct TalkMenuBar: View {
             Text("\(session.speakerName) · \(session.status)")
             Button(session.isMuted ? "Unmute" : "Mute", action: session.toggleMute)
             Button("Show Call", action: show)
+            Button("Audio & Voice…", action: showAudio)
             Divider()
             Button("End Call", action: center.end)
         } else if let call = center.pendingCall {
@@ -655,6 +804,12 @@ struct TalkMenuBar: View {
     private func show() {
         TalkWindowDriver.shared.register(openWindow, dismissWindow)
         center.show()
+    }
+
+    /// Brings the call's window back as Show Call does, then its Audio control opens Audio & Voice.
+    private func showAudio() {
+        show()
+        center.wantsAudioSheet = true
     }
 }
 #endif

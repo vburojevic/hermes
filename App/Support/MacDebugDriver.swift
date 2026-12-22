@@ -29,8 +29,8 @@ import OSLog
 /// the field out of editing) and `palette` (the field's text, the field editor's corrections and
 /// the chats windows' titles). `badge needsYou|unreadChats` sets what the Dock badge counts, as
 /// Settings → Notifications → Dock Badge does, whose pop-up menu a drive can't use. `talk
-/// close|miniaturize|minimise|show|end|hide` closes, minimizes or collapses the call's window, or
-/// does what the pill or Show Call, End Call and ⌘H do; `talk` logs where the call shows. `mute
+/// close|miniaturize|minimise|show|end|hide|audio` closes, minimizes or collapses the call's window, or
+/// does what the pill or Show Call, End Call, ⌘H and Audio & Voice… do; `talk` logs where the call shows. `mute
 /// chat:<id>|bot:<name>|group:<id>` mutes that row until it's turned back on, as its context menu's
 /// Mute does, whose submenu a drive can't use; `unread` and `read` with the same targets do what
 /// its Mark as Unread and Mark as Read do (a group chat has only Mark as Read). `remove gateway
@@ -294,6 +294,11 @@ enum MacDebugDriver {
             return "asked"
         case "hide":
             NSApp.hide(nil)
+            return "asked"
+        case "audio":
+            // What "Audio & Voice…" in the menu bar item does: the call's Audio opens its popover.
+            guard center.session != nil else { return "no call" }
+            center.wantsAudioSheet = true
             return "asked"
         case "":
             let call = center.session != nil ? "live" : center.pendingCall != nil ? "waiting" : "none"

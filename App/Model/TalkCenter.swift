@@ -39,6 +39,9 @@ final class TalkCenter {
 
     /// Type: the call's composer takes the cursor (`ChatScreen` follows this).
     var typeRequests = 0
+    /// "Audio & Voice…" in the Mac's menu bar item asked for the call's Audio & Voice: the call's
+    /// Audio control opens it once its window is back, then clears this (`docs/voice.md` §4.3c).
+    var wantsAudioSheet = false
     /// The pill, Show Call, the waveform on the call's chat or ⌥⌘V asked for the call: the Mac
     /// brings its window to the front, even from the Dock or behind other windows (§4.5).
     private(set) var showRequests = 0
@@ -99,7 +102,12 @@ final class TalkCenter {
 
     private init() {
         if let data = defaults.data(forKey: Self.recordsKey), let saved = try? JSONDecoder().decode([CallRecord].self, from: data) {
-            records = saved
+            // Settled again on load, for a call saved while a step still ran.
+            records = saved.map { record in
+                var record = record
+                record.lines = record.lines.map { CallTranscript.settled($0, at: record.endedAt) }
+                return record
+            }
         }
         // No call has started in this process yet: any call's Live Activity is a leftover.
         TalkActivity.shared.endLeftovers()

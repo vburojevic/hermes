@@ -196,9 +196,9 @@ struct RecorderHoldBar: View {
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(Theme.primaryText)
             // The waveform gives way first: "Slide to cancel" is always whole.
-            WaveformBars(levels: recorder.levels, isLive: true)
+            WaveformBars(levels: recorder.levels, minimumBar: 4, isLive: true)
                 .frame(minWidth: 24, maxWidth: 116)
-                .frame(height: 22)
+                .frame(height: 28)
             Text("‹ Slide to cancel")
                 .font(.footnote)
                 .foregroundStyle(Theme.secondaryText)
@@ -284,8 +284,8 @@ struct RecorderLockedPanel: View {
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(Theme.primaryText)
                     .accessibilityLabel(Text("Recording, \(Waveform.time(recorder.duration))"))
-                WaveformBars(levels: recorder.levels, isLive: true)
-                    .frame(width: 96, height: 20)
+                WaveformBars(levels: recorder.levels, minimumBar: 4, isLive: true)
+                    .frame(width: 96, height: 28)
                 Spacer(minLength: 0)
                 RecorderControl(symbol: "pause.fill", label: "Pause", action: onPause)
                 RecorderControl(symbol: "arrow.up", label: "Send", tint: Theme.inkForeground, fill: Theme.ink, action: onSend)
@@ -308,6 +308,8 @@ struct RecorderReviewPanel: View {
     @FocusState private var editing: Bool
     @State private var scrubbing: Double?
     @State private var width: CGFloat = 1
+    @State private var wasPlaying = false
+    @State private var ticks = ScrubTicks()
 
     private var player: ClipPlayer { recorder.playback }
     private static let clipID = "review"
@@ -361,13 +363,16 @@ struct RecorderReviewPanel: View {
                     togglePlayback()
                 }
                 ZStack(alignment: .leading) {
-                    WaveformBars(levels: recorder.levels, progress: progress)
-                        .frame(height: 20)
-                    Capsule()
-                        .fill(Theme.ink)
-                        .frame(width: 3, height: 24)
-                        .offset(x: max(0, min(width - 3, width * progress - 1.5)))
-                        .accessibilityHidden(true)
+                    WaveformBars(levels: recorder.levels, progress: progress, scrub: scrubbing)
+                        .frame(height: 24)
+                    // The knob shows where it is; while scrubbing the playhead takes its place.
+                    if scrubbing == nil {
+                        Capsule()
+                            .fill(Theme.ink)
+                            .frame(width: 3, height: 24)
+                            .offset(x: max(0, min(width - 3, width * progress - 1.5)))
+                            .accessibilityHidden(true)
+                    }
                 }
                 .frame(height: 28)
                 .frame(maxWidth: .infinity)
@@ -375,23 +380,24 @@ struct RecorderReviewPanel: View {
                 .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
                 .gesture(
                     DragGesture(minimumDistance: 0)
-                        .onChanged { value in scrubbing = Double(min(1, max(0, value.location.x / max(1, width)))) }
-                        .onEnded { _ in
-                            let target = scrubbing ?? 0
-                            scrubbing = nil
-                            seek(to: target)
-                        }
+                        .onChanged { value in scrub(to: WaveformScrub.fraction(at: Double(value.location.x), width: Double(width))) }
+                        .onEnded { _ in finishScrub() }
                 )
+                .scrubHaptics(ticks)
+                #if os(macOS)
+                .focusable()
+                .onKeyPress(.leftArrow) { skip(by: -5); return .handled }
+                .onKeyPress(.rightArrow) { skip(by: 5); return .handled }
+                #endif
                 .accessibilityElement()
                 .accessibilityLabel("Recording")
                 .accessibilityValue(Text("\(Waveform.time(progress * recorder.duration)) of \(Waveform.time(recorder.duration))"))
                 .accessibilityAdjustableAction { direction in
-                    let step = 5 / max(1, recorder.duration)
-                    seek(to: min(1, max(0, progress + (direction == .increment ? step : -step))))
+                    skip(by: direction == .increment ? 5 : -5)
                 }
                 Text("\(Waveform.time(progress * recorder.duration)) / \(Waveform.time(recorder.duration))")
                     .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(scrubbing != nil ? Theme.primaryText : Theme.secondaryText)
                     .fixedSize()
                     .accessibilityHidden(true)
                 RecorderControl(symbol: "mic.fill", label: "Keep Recording", action: onResume)
@@ -406,6 +412,30 @@ struct RecorderReviewPanel: View {
     private func togglePlayback() {
         guard let file = recorder.reviewFile else { return }
         Task { await player.toggle(Self.clipID, url: file) }
+    }
+
+    /// Nothing plays while the finger is down (`docs/voice.md` §2).
+    private func scrub(to target: Double) {
+        if scrubbing == nil {
+            wasPlaying = player.isPlaying(Self.clipID)
+            if wasPlaying { player.pause() }
+        }
+        ticks.note(from: progress * recorder.duration, to: target * recorder.duration, duration: recorder.duration)
+        scrubbing = target
+    }
+
+    /// Letting go plays from there when it was playing.
+    private func finishScrub() {
+        let target = scrubbing ?? 0
+        scrubbing = nil
+        seek(to: target)
+        if wasPlaying { Task { await player.resume() } }
+        wasPlaying = false
+    }
+
+    private func skip(by seconds: TimeInterval) {
+        let step = seconds / max(1, recorder.duration)
+        seek(to: min(1, max(0, progress + step)))
     }
 
     private func seek(to fraction: Double) {

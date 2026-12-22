@@ -1,6 +1,10 @@
 import HermesKit
 import HermesMarkdown
 import SwiftUI
+#if os(macOS)
+import AppKit
+import WebKit
+#endif
 
 /// A reply to a voice message opens with the Bot's voice reading it (`listenStrip`, replies in
 /// kind, `docs/voice.md` §2). The newest one plays by itself when only its listener can hear it
@@ -192,65 +196,91 @@ private struct RaiseToListen: ViewModifier {
 }
 #endif
 
-/// Listen's mini player (`miniPlayer`): glass, above the composer, in every chat while a reply is
-/// read. The Bot's face, what it's reading, Back 15 s, Play/Pause, the speed and Close.
+/// Listen's bar (`listenBar`, `listenBarWide`, `docs/voice.md` §3): glass, above the composer, in
+/// every chat while a reply is read. The Bot's face, who and the sentence over a progress line
+/// counted in sentences, then Back 15 s, Play/Pause, Ahead 15 s, the speed and Close, in one order
+/// everywhere (an iPhone's one row leaves Ahead out). Wide (iPad and Mac) adds "4 of 12" and goes
+/// to a sentence clicked on the line; at accessibility sizes the controls take a row of their own.
 struct ListenMiniPlayer: View {
     private var player: ListenPlayer { .shared }
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorSchemeContrast) private var contrast
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private var isWide: Bool { sizeClass == .regular }
+    #else
+    private let isWide = true
+    #endif
+
     var body: some View {
         if let reading = player.reading {
-            HStack(spacing: 10) {
-                BotFace(appearance: reading.context.appearance, size: 30)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(player.isPaused ? "Paused" : "Listening")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.secondaryText)
-                    Text(reading.isPrivate ? reading.context.title : player.currentText ?? "")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.primaryText)
-                        .lineLimit(1)
+            let count = player.script?.sentences.count ?? 0
+            Group {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .top, spacing: 10) {
+                            face(reading)
+                            texts(reading, lines: 2)
+                        }
+                        progress(count: count)
+                        HStack {
+                            back
+                            Spacer(minLength: 4)
+                            playPause
+                            Spacer(minLength: 4)
+                            ahead
+                            Spacer(minLength: 4)
+                            speed
+                            Spacer(minLength: 4)
+                            close
+                        }
+                    }
+                    .padding(EdgeInsets(top: 14, leading: 16, bottom: 12, trailing: 16))
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                    .overlay {
+                        if contrast == .increased {
+                            RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(Theme.separator, lineWidth: 1)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 4) {
+                        face(reading)
+                            .padding(.trailing, 6)
+                        VStack(alignment: .leading, spacing: 5) {
+                            texts(reading, lines: 1)
+                            progress(count: count)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        // The controls' 44 pt frames already hold their own space around each
+                        // glyph, so they touch: the sentence keeps the room.
+                        HStack(spacing: 0) {
+                            back
+                            playPause
+                            // Five controls leave an iPhone's sentence about ten letters; Ahead
+                            // stays in Now Playing and the two-row bar (`docs/voice.md` §3).
+                            if isWide { ahead }
+                            speed
+                            close
+                        }
+                    }
+                    .padding(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 4))
+                    .frame(height: 62)
+                    .glassEffect(.regular, in: Capsule())
+                    .overlay {
+                        if contrast == .increased { Capsule().strokeBorder(Theme.separator, lineWidth: 1) }
+                    }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
-                Button {
-                    player.back()
-                } label: {
-                    Image(systemName: "gobackward.15")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.primaryText)
-                        .frame(width: 34, height: 34)
-                        .background(Theme.controlFill, in: Circle())
-                }
-                .accessibilityLabel("Back 15 seconds")
-                Button {
-                    player.togglePause()
-                } label: {
-                    Image(systemName: player.isPaused ? "play.fill" : "pause.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.inkForeground)
-                        .frame(width: 38, height: 38)
-                        .background(Theme.ink, in: Circle())
-                }
-                .accessibilityLabel(player.isPaused ? "Play" : "Pause")
-                // At its own width, so every speed shows whole; the title gives way.
-                ClipSpeedButton()
-                    .fixedSize()
-                Button {
-                    player.stop()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(Theme.secondaryText)
-                        .frame(width: 28, height: 28)
-                        .background(Theme.controlFill, in: Circle())
-                }
-                .accessibilityLabel("Stop Listening")
             }
+            .frame(maxWidth: isWide ? 560 : 382)
             .buttonStyle(PressableStyle())
-            .padding(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 10))
-            .frame(height: 58)
-            .glassEffect(.regular, in: Capsule())
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Listening to \(reading.context.speaker)")
+            #if os(macOS)
+            // Space plays and pauses, ⌘← and ⌘→ go back and ahead, while the chat (not a field)
+            // has focus.
+            .background(ListenKeys())
+            #endif
             // Read in this device's voice: why, and Set Up… (`docs/voice.md` §6.1).
             .overlay(alignment: .top) {
                 if let note = reading.context.setupNote {
@@ -264,4 +294,206 @@ struct ListenMiniPlayer: View {
             .transition(.opacity.combined(with: .move(edge: .bottom)))
         }
     }
+
+    private func face(_ reading: ListenPlayer.Reading) -> some View {
+        BotFace(appearance: reading.context.appearance, size: 30)
+            .accessibilityHidden(true)
+    }
+
+    /// "Hermes · Listening" and the sentence being read.
+    private func texts(_ reading: ListenPlayer.Reading, lines: Int) -> some View {
+        let sentence = reading.isPrivate ? reading.context.title : player.currentText ?? ""
+        return VStack(alignment: .leading, spacing: 1) {
+            Text(player.isPaused ? "\(reading.context.speaker) · Paused" : "\(reading.context.speaker) · Listening")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.secondaryText)
+                .lineLimit(1)
+            Text(sentence)
+                .font(.subheadline)
+                .foregroundStyle(Theme.primaryText)
+                .lineLimit(lines)
+                .truncationMode(.tail)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(player.isPaused ? "Paused" : "Listening")
+        .accessibilityValue(sentence)
+    }
+
+    /// The 3 pt line, in sentences of the reply; wide, with "4 of 12" beside it and a click or
+    /// drag on it going to that sentence. It steps, never eases, between sentences.
+    @ViewBuilder
+    private func progress(count: Int) -> some View {
+        let fraction = ListenProgress.fraction(sentence: player.sentence, count: count)
+        HStack(spacing: 8) {
+            ListenProgressLine(fraction: fraction, count: count, isInteractive: isWide && count > 1) { index in
+                player.go(toSentence: index)
+            }
+            if isWide, let label = ListenProgress.label(sentence: player.sentence, count: count) {
+                Text(label)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Theme.secondaryText)
+                    .fixedSize()
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private var back: some View {
+        Button { player.back() } label: {
+            Image(systemName: "gobackward.15")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.primaryText)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Back 15 seconds")
+        .help("Back 15 seconds")
+    }
+
+    private var playPause: some View {
+        Button { player.togglePause() } label: {
+            Image(systemName: player.isPaused ? "play.fill" : "pause.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Theme.inkForeground)
+                .frame(width: 34, height: 34)
+                .background(Theme.ink, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(player.isPaused ? "Play" : "Pause")
+        .help(player.isPaused ? "Play" : "Pause")
+    }
+
+    private var ahead: some View {
+        Button { player.forward() } label: {
+            Image(systemName: "goforward.15")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Theme.primaryText)
+                .frame(width: 34, height: 34)
+                .background(Theme.controlFill, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled((player.sentence ?? 0) + 1 >= (player.script?.sentences.count ?? 0))
+        .accessibilityLabel("Ahead 15 seconds")
+        .help("Ahead 15 seconds")
+    }
+
+    /// At its own width, so every speed shows whole; the sentence gives way.
+    private var speed: some View {
+        ClipSpeedButton()
+            .fixedSize()
+            .frame(minWidth: 44, minHeight: 44)
+            .help("Speed")
+    }
+
+    private var close: some View {
+        Button { player.stop() } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(Theme.secondaryText)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Stop Listening")
+        .help("Stop Listening")
+    }
 }
+
+/// The Listen bar's progress line: a 3 pt `controlFill` track, `ink` for what was read.
+private struct ListenProgressLine: View {
+    let fraction: Double
+    let count: Int
+    let isInteractive: Bool
+    let go: (Int) -> Void
+
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var width: CGFloat = 1
+
+    var body: some View {
+        Capsule()
+            .fill(contrast == .increased ? Theme.tertiaryText : Theme.controlFill)
+            .overlay(alignment: .leading) {
+                Capsule()
+                    .fill(Theme.ink)
+                    .frame(width: max(fraction > 0 ? 3 : 0, width * fraction))
+            }
+            .frame(height: 3)
+            .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = max(1, $0) }
+            // A taller target than the line itself.
+            .frame(height: isInteractive ? 16 : 3)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onEnded { value in
+                        go(ListenProgress.sentence(at: value.location.x, width: width, count: count))
+                    },
+                isEnabled: isInteractive
+            )
+            .transaction { $0.animation = nil }
+            .accessibilityHidden(true)
+    }
+}
+
+#if os(macOS)
+/// A view that reads keys itself, such as the shared screen's keyboard, so the Listen bar's keys
+/// leave Space and the arrows to it.
+protocol TakesTypedKeys: AnyObject {}
+
+/// The Listen bar's keys on the Mac (`docs/voice.md` §3): Space, ⌘← and ⌘→ in the bar's own
+/// window, unless a field, a web page or another view that reads keys has focus, where they keep
+/// their usual meaning (a space, the start and end of the line). A window without the bar, Talk's
+/// included, keeps them.
+private struct ListenKeys: NSViewRepresentable {
+    func makeNSView(context: Context) -> KeyView { KeyView() }
+    func updateNSView(_ view: KeyView, context: Context) {}
+
+    final class KeyView: NSView {
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window = self.window, event.window === window, window.attachedSheet == nil,
+                      !Self.isTyping(in: window), Self.handle(event) else { return event }
+                return nil
+            }
+        }
+
+        private static func isTyping(in window: NSWindow) -> Bool {
+            guard let responder = window.firstResponder else { return false }
+            if let text = responder as? NSTextView { return text.isEditable }
+            if responder is NSTextField || responder is any TakesTypedKeys { return true }
+            // A web page (an artifact, a preview, the Inspector's browser) reads its own keys, and
+            // its fields are inside it where AppKit can't see them.
+            var view = responder as? NSView
+            while let current = view {
+                if current is WKWebView { return true }
+                view = current.superview
+            }
+            return false
+        }
+
+        /// Plays, pauses or skips for the keys it knows; anything else goes on to the window.
+        private static func handle(_ event: NSEvent) -> Bool {
+            let player = ListenPlayer.shared
+            guard player.isActive else { return false }
+            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function])
+            switch (event.keyCode, modifiers) {
+            case (49, []):
+                player.togglePause()
+            case (123, [.command]):
+                player.back()
+            case (124, [.command]):
+                player.forward()
+            default:
+                return false
+            }
+            return true
+        }
+    }
+}
+#endif
