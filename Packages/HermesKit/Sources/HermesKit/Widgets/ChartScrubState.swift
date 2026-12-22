@@ -30,6 +30,7 @@ public struct ChartScrubState: Equatable, Hashable, Sendable {
         /// Primary numeric value, or `nil` when nothing was recorded for this slot (never 0).
         public var value: Double?
         /// Formatted value without trailing non-tight unit ("13,210", "$242.18"), or `nil` when missing.
+        /// A raw number may leave it out: `ChartScrubState(samples:)` fills it in for its locale.
         public var valueText: String?
         /// Optional unit displayed beside `valueText` ("steps", "bpm", "tokens").
         public var unitText: String?
@@ -37,8 +38,18 @@ public struct ChartScrubState: Equatable, Hashable, Sendable {
         public var detailText: String?
         /// Per-series readings in payload order (non-empty for multi-series charts).
         public var seriesReadings: [SeriesReading]
+        /// The caller's own spoken sentence, or `nil` to read out the fields above.
+        private var suppliedSpokenSummary: String?
+
         /// Complete spoken sentence for VoiceOver.
-        public var spokenSummary: String
+        public var spokenSummary: String {
+            get {
+                if let suppliedSpokenSummary { return suppliedSpokenSummary }
+                if isMissing { return "\(headlineLabel), no data, not recorded" }
+                return ChartScrubState.joinSpoken([headlineLabel, valueText ?? formattedValue(), unitText, detailText])
+            }
+            set { suppliedSpokenSummary = newValue }
+        }
 
         public var isMissing: Bool {
             if !seriesReadings.isEmpty {
@@ -66,14 +77,20 @@ public struct ChartScrubState: Equatable, Hashable, Sendable {
             self.unitText = unitText
             self.detailText = detailText
             self.seriesReadings = seriesReadings
-            if let spokenSummary {
-                self.spokenSummary = spokenSummary
-            } else if value == nil && valueText == nil && seriesReadings.allSatisfy(\.isMissing) {
-                self.spokenSummary = "\(self.headlineLabel), no data, not recorded"
-            } else {
-                let parts = [self.headlineLabel, valueText, unitText, detailText].compactMap { $0 }.filter { !$0.isEmpty }
-                self.spokenSummary = parts.joined(separator: ", ")
-            }
+            self.suppliedSpokenSummary = spokenSummary
+        }
+
+        private func formattedValue(locale: Locale = .autoupdatingCurrent) -> String? {
+            value.map { WidgetFormatter.number($0, locale: locale) }
+        }
+
+        /// The sample with a raw number written out for `locale`, so rest, scrub and VoiceOver all
+        /// read the same text. Supplied text and missing slots stay as they are.
+        fileprivate func formatted(locale: Locale) -> Sample {
+            guard valueText == nil, !isMissing else { return self }
+            var sample = self
+            sample.valueText = formattedValue(locale: locale)
+            return sample
         }
     }
 
@@ -157,6 +174,7 @@ public struct ChartScrubState: Equatable, Hashable, Sendable {
     // MARK: - Initializers
 
     /// Builds scrub state from pre-built samples (and an optional explicit rest headline).
+    /// Raw numbers without a `valueText` are formatted here for `formatter`'s locale.
     /// When `restHeadline` is omitted: a single recorded point shows its own real value without
     /// fabricating an average; multiple points compute the mean of recorded values only (never
     /// counting missing slots as 0); zero recorded points show an explicit "No data" state.
@@ -170,6 +188,7 @@ public struct ChartScrubState: Equatable, Hashable, Sendable {
         isStacked: Bool = false,
         formatter: WidgetFormatter = WidgetFormatter()
     ) {
+        let samples = samples.map { $0.formatted(locale: formatter.locale) }
         self.samples = samples
         let recordedIndices = samples.indices.filter { !samples[$0].isMissing }
         self.singleRecordedIndex = recordedIndices.count == 1 ? recordedIndices[0] : nil
@@ -187,7 +206,7 @@ public struct ChartScrubState: Equatable, Hashable, Sendable {
         } else if recordedIndices.count == 1 {
             let only = samples[recordedIndices[0]]
             let label = String(localized: "Only \(only.headlineLabel) recorded")
-            let value = only.valueText ?? only.value.map { WidgetFormatter.number($0, digits: nil, locale: formatter.locale) } ?? WidgetFormatter.unknown
+            let value = only.valueText ?? WidgetFormatter.unknown
             let unit = only.unitText ?? unitText
             self.restHeadline = Headline(
                 modeLabel: label,
