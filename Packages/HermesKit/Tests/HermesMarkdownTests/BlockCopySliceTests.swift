@@ -216,7 +216,7 @@ struct BlockCopySliceTests {
 
         ---
 
-        - 
+        -\u{20}
         """
         let document = MarkdownDocument(parsing: source)
         for index in 0..<document.blocks.count {
