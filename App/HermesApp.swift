@@ -100,6 +100,8 @@ struct HermesApp: App {
                 #if os(macOS)
                 .environment(updater)
                 .frame(minWidth: 480, minHeight: 520)
+                // An open window claims every link. Unclaimed, SwiftUI opens another chats window for each.
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 #endif
         }
         #if os(iOS)

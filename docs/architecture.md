@@ -142,6 +142,10 @@ gets depends on the device, and only New Window ever asks for another
   hardware.
 - **Mac.** `openWindow(id:)` as before: a Mac always has room for another window. The Inspector,
   Talk and Settings windows exist only there. Not re-verified by the iPhone Duo work.
+  A link never adds a chats window while one is open: the main window's content claims every link
+  (`handlesExternalEvents(preferring:allowing:)`), because SwiftUI on the Mac otherwise opens
+  another one for each. With none open (all closed, or only a detached Inspector tab left), a link
+  opens one.
 
 SwiftUI's `openWindow` has no error on iOS, so a refused request would vanish without a word;
 that is why iOS goes through UIKit's request and its error handler, which maps
