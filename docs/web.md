@@ -43,11 +43,11 @@ and socket), `tools/browser_extension_router.py`, and the desktop app's `vault-s
 | Add (Hermes's vault only) | `vault.add {kind, label, origin, secret}` → `{id}` | §3.3. Errors are 5095 with Hermes's `VaultError` words, scrubbed of the secret |
 | Remove (Hermes's vault only) | `vault.remove {id}` → `{removed}` | Manager items can't be removed here |
 
-All of them are JSON-RPC on Bot Mode's socket (`hermes serve`), so Passwords needs Bot Mode. A Hermes
-from before Passwords answers -32601 (`HermesVersionGap`).
+All of them are JSON-RPC on Bot Mode's socket (`hermes serve`), so Passwords needs Bot
+Mode. A Hermes from before Passwords answers -32601 (`HermesVersionGap`).
 
-Code: `VaultSource`, `VaultItem`, `VaultOrigin`, `VaultDraft`, `VaultClient`, `VaultCopy` (HermesKit,
-`Web/`, tested in `VaultTests`), `PasswordsModel` (app), the views in `App/Views/Web/`.
+Code: `VaultSource`, `VaultItem`, `VaultOrigin`, `VaultDraft`, `VaultClient`, `VaultCopy`
+(HermesKit, `Web/`, tested in `VaultTests`), `PasswordsModel` (app), the views in `App/Views/Web/`.
 
 ## 2. Where it lives
 
@@ -55,9 +55,9 @@ Code: `VaultSource`, `VaultItem`, `VaultOrigin`, `VaultDraft`, `VaultClient`, `V
   and 1Password · 50 logins"). The page has two columns when it's at least 760 points wide (an iPad
   in landscape, `ipadPasswords`); otherwise a login pushes its own page.
 - **Mac:** a **Passwords** tab in Settings, between Apps & Tools and Memory
-  (`macSettingsPasswords`): search, sources, logins, then cards and addresses on the left, the chosen
-  item on the right. Add (+) and Lock All sit under the list, since a Settings tab has no toolbar of
-  its own.
+  (`macSettingsPasswords`): search, sources, logins, then cards and addresses on the
+  left, the chosen item on the right. Add (+) and Lock All sit under the list, since a
+  Settings tab has no toolbar of its own.
 - **Browser:** Settings → Hermes on <gateway> → **Browser**, after Passwords ("A clean browser on
   Studio Mac"); Apps and Tools → Built-in shows the same row under the Browser toolset. On the Mac
   it's an item of its own in Apps & Tools, under Built-in (`macSettingsBrowser`), with "And
@@ -292,8 +292,8 @@ looked for a browser. Every change reads the page again, so what's shown is the 
 first place; §6 has what it writes and how it works. While it's in use, Engine reads Built-in tools
 (Browser Use never reaches the app) and the footer says "You watch Hermes browse in the chat's
 Browser tab, and you can take over any time." Advanced ends with **Clear Browsing Data in This App**
-(red, confirmed: "Every site you signed in to in this app's browser for Studio Mac forgets you."), which empties
-the app's own data store for this gateway (§6.5).
+(red, confirmed: "Every site you signed in to in this app's browser for Studio Mac
+forgets you."), which empties the app's own data store for this gateway (§6.5).
 
 ## 6. Browsing in this app
 
@@ -307,8 +307,8 @@ the app do the work.
 ### 6.1 Turning it on
 
 **In this app** is the Browser page's first place (§5): "Watch it live and take over any time. On a
-sign-in page, you sign in with your Passwords; Hermes waits." Choosing it, after one alert ("Use this
-app's browser?" · "Hermes will use this app's browser for new chats. You'll see everything it
+sign-in page, you sign in with your Passwords; Hermes waits." Choosing it, after one alert ("Use
+this app's browser?" · "Hermes will use this app's browser for new chats. You'll see everything it
 does." · Not Now / Use This App), lets go of an attached window and writes with `PUT /api/config`
 (`BrowserSettings.inThisAppPatch`):
 
@@ -399,22 +399,22 @@ way, as "This page tried to open…"; Open loads it. The ask goes once anything 
 Only navigations are checked: a page's images, scripts and requests, and a name that later resolves
 somewhere else (DNS rebinding), aren't (§9).
 
-`agentDrivingBar` shows the step ("Opening vercel.com", "Reading the page", never what's typed), with
-the site and step count, Take Over and Stop. While the person has control (Take Over, or their own
-touch or key in the page), every command gets the refusal Hermes's own browser gives while a person
-holds its screen, `{"success": false, "code": "human_has_control", "error": "The person has taken
-over this app's browser…"}`, without running; Hand Back resumes. In the chat, a step the app didn't
-finish reads in words (`WebStep.controllerFailure`): "This app's browser didn't answer in 30
+`agentDrivingBar` shows the step ("Opening vercel.com", "Reading the page", never what's typed),
+with the site and step count, Take Over and Stop. While the person has control (Take Over, or their
+own touch or key in the page), every command gets the refusal Hermes's own browser gives while a
+person holds its screen, `{"success": false, "code": "human_has_control", "error": "The person has
+taken over this app's browser…"}`, without running; Hand Back resumes. In the chat, a step the app
+didn't finish reads in words (`WebStep.controllerFailure`): "This app's browser didn't answer in 30
 seconds.", "This app's browser wasn't connected, so Hermes couldn't use it.", "You're in control of
 the browser; Hermes is waiting."
 
 ### 6.4 Your turn
 
-A page with a visible password field or a one-time-code field is a sign-in page. Passwords can't fill the app's browser
-(Hermes answers `supervisor_required`, §4.1), so the bar says "Your turn: sign in to vercel.com ·
-Use Passwords, then hand it back." (`signInYourselfBar`) with Take Over. The person signs in with
-iOS or macOS Passwords AutoFill in the web view, then Hand Back. What they type there stays in the
-page: the app never reads or sends it.
+A page with a visible password field or a one-time-code field is a sign-in page. Passwords
+can't fill the app's browser (Hermes answers `supervisor_required`, §4.1), so the bar says
+"Your turn: sign in to vercel.com · Use Passwords, then hand it back." (`signInYourselfBar`)
+with Take Over. The person signs in with iOS or macOS Passwords AutoFill in the web view,
+then Hand Back. What they type there stays in the page: the app never reads or sends it.
 
 ### 6.5 Platforms and data
 
@@ -426,13 +426,13 @@ The web view's cookies and storage are the app's own, one store per gateway
 (`WKWebsiteDataStore(forIdentifier:)`), apart from the Preview's. Sign-ins stay until Settings →
 Browser → **Clear Browsing Data in This App** (which empties the store and keeps it, since a page
 may be open), or until the gateway is removed. Removing it closes the page at once and deletes the
-store at the app's next launch, never while a page uses it (`docs/connecting-and-voice.md` §7). A chat
-that closes gives its browser back and closes the page.
+store at the app's next launch, never while a page uses it (`docs/connecting-and-voice.md`
+§7). A chat that closes gives its browser back and closes the page.
 
 ### 6.6 Setup
 
-What Hermes answered the last registration (`BrowserControlRefusal`), shown in the Browser tab, under
-In this app on the Browser page, and on Settings → Setup → Browser (limited, with the fallback
+What Hermes answered the last registration (`BrowserControlRefusal`), shown in the Browser tab,
+under In this app on the Browser page, and on Settings → Setup → Browser (limited, with the fallback
 "Meanwhile Hermes browses with its own browser on Studio Mac."; [setup.md](setup.md) §4.20):
 
 - **Needs a newer Hermes Agent:** the register route answers 404 without a code or 400
@@ -470,9 +470,9 @@ In this app on the Browser page, and on Settings → Setup → Browser (limited,
   declined too, and a fill refused on the wrong site, in steps and on the Lock Screen.
 - In this app (§6), against the mock signed in: "in the app" opens the Browser tab, the sign-in page
   shows Your turn, signing in and "carry on" reads the deploys; "checkout in the app": the person
-  types a test card, and after "carry on" the steps show the card fields only as "(filled)" and
-  Hermes takes no screenshot; Take Over mid-turn gets the refusal
-  and Hand Back resumes; "in the app slow" fails in words within 30 s; "in the app router" asks
+  types a test card, and after "carry on" the steps show the card fields only as
+  "(filled)" and Hermes takes no screenshot; Take Over mid-turn gets the refusal and Hand
+  Back resumes; "in the app slow" fails in words within 30 s; "in the app router" asks
   first; going to the background (iPhone, iPad) gives the browser back; Automatic sign-in shows
   "needs a sign-in" in the tab, on the Browser page and in Setup.
 - After a full sign-in and a card fill on the mock, `Scripts/dev/web-secret-search.sh` finds none of

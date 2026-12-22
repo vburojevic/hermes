@@ -122,10 +122,10 @@ Every way a message reaches Hermes, against every state a chat can be in (issue 
 twice: at the model level by `SendMatrixTests` in HermesKit (each cell fed Hermes's own answer for
 its state, and held to the rules below), and in the app on iPhone and Mac against the mock by
 `Tools/mock-hermes/matrix/send_matrix.py`, which launches Hermes Dev with `-HERMES_*` flags, drives
-the mock's endpoints, reads the screen (AXe, or cua-driver on the Mac) and counts what Hermes stored.
-The rules: what was sent always shows its true state; nothing is lost, sent twice or sent into the
-wrong turn; the queue survives a reconnect and a relaunch; Stop clears exactly what it says; a
-refusal is Hermes's words, never a generic error.
+the mock's endpoints, reads the screen (AXe, or cua-driver on the Mac) and counts what Hermes
+stored. The rules: what was sent always shows its true state; nothing is lost, sent twice or
+sent into the wrong turn; the queue survives a reconnect and a relaunch; Stop clears exactly
+what it says; a refusal is Hermes's words, never a generic error.
 
 | | Idle | Turn or tool running | Process notice's turn | Gateway's own turn | Unconfirmed | Another process | Reconnecting | Offline | Relaunch |
 |---|---|---|---|---|---|---|---|---|---|
@@ -206,9 +206,9 @@ runs them all.
 - **Plugin tests**: the two plugins' tests against a Hermes Agent checkout pinned in the workflow
   (`HERMES_AGENT_REF`), in its own `uv` environment, with a throwaway `HOME` and `HERMES_HOME`.
 - **Swift tests**: `swift test` in Packages/HermesKit, on a macOS runner with Xcode 27.2 selected.
-- **iPhone and Mac builds**: `xcodegen generate`, then the Debug build for
-  `generic/platform=iOS Simulator` and for `platform=macOS`, which fail on any warning in our own
-  files (`Scripts/check-build-warnings.sh <log>` checks a build's log the same way). A failed
+- **iPhone and Mac builds**: `xcodegen generate`, then the Debug build for `generic/platform=iOS
+  Simulator` and for `platform=macOS`, which fail on any warning in our own files
+  (`Scripts/check-build-warnings.sh <log>` checks a build's log the same way). A failed
   build's log is kept as the run's artifact.
 - **CI** sums them up, and it's the one check a pull request must pass: it fails when any job
   failed or was cancelled, and passes when the rest passed or had nothing to check.
@@ -333,22 +333,22 @@ Messages containing "approve" ask for permission, "slow" runs a long multi-tool 
 "marathon" runs six steps of 12 s each, "heartbeat" makes four tool calls with narration between
 them and starts a background process that wakes the chat twice with a heartbeat (each answered
 with `[SILENT]`) and once when it ends (answered with a reply), 6 s apart, as Hermes stores them
-(two unread messages, `docs/inbox.md` §1 Counting), "aside" writes its reply in the same message as
-a memory save and leaves the follow-up empty, as Hermes does beside only housekeeping calls, so the
-reply has to show as the chat message and never in the steps (`docs/chat.md` §1), and "fail"
-fails. Hermes sweeps a run's events 300 s after
-the run was created when nothing listens, even while it runs (its status stays, its events answer
-404); `--run-stream-ttl <s>` shortens that. A simulator keeps a suspended app's connections open,
-so `POST /api/mock/drop-run-streams` closes every open run stream, as a phone's suspended app loses
-them: "marathon" with `--run-stream-ttl 20`, the app sent to the background, the streams dropped,
-and the app back after half a minute comes back to a run whose events are gone (`RunFollow`,
+(two unread messages, `docs/inbox.md` §1 Counting), "aside" writes its reply in the same message
+as a memory save and leaves the follow-up empty, as Hermes does beside only housekeeping calls,
+so the reply has to show as the chat message and never in the steps (`docs/chat.md` §1), and
+"fail" fails. Hermes sweeps a run's events 300 s after the run was created when nothing listens,
+even while it runs (its status stays, its events answer 404); `--run-stream-ttl <s>` shortens
+that. A simulator keeps a suspended app's connections open, so `POST /api/mock/drop-run-streams`
+closes every open run stream, as a phone's suspended app loses them: "marathon" with
+`--run-stream-ttl 20`, the app sent to the background, the streams dropped, and the app back
+after half a minute comes back to a run whose events are gone (`RunFollow`,
 `docs/chat.md` §2). `POST /api/mock/restart-gateway` restarts the gateway under its runs: each dies
 where it is and stores nothing more, its events go, and a run started under an `Idempotency-Key`
 (the app's are) reads `interrupted`, "The gateway restarted before this run settled.", while one
 without is gone (404); `{"forget": true}` forgets every run, as an older Hermes did. Relaunch the
 app after it, or during "slow" without it, for a run whose end the app never heard (`UnheardRun`);
-`POST /api/mock/runs-down {"seconds": 90}` first makes the run's status answer 502 meanwhile, for the
-turn that says it couldn't reach the gateway.
+`POST /api/mock/runs-down {"seconds": 90}` first makes the run's status answer 502 meanwhile,
+for the turn that says it couldn't reach the gateway.
 
 Messages containing "storage_unavailable", "runtime_draining" or "chain_moved" are refused by `POST
 /v1/runs` as Hermes's store refuses them (`store_error_response`): 503 with `Retry-After: 1`, the
@@ -401,11 +401,11 @@ picks, "clarify open" none, "clarify elsewhere" is answered on another device af
 "clarify timeout" stops waiting after 20 s (`timeout_s`). `--late-events <s>` holds every run's
 events that long after its stream opens, as a stream that attached late: with `--late-events 8`,
 "clarify timeout" reaches the app 8 s after Hermes asked and still ends with "Hermes stopped
-waiting · no answer in time".
-"approve clarify" puts an approval in front of a question: the command and the clarify tool at
-once, both prompts in the run's `pending_controls` (the approval first), each answered by its own
-`request_id`, and the reply goes on once both are answered. While the approval is on show, the
-composer's words send next ("Sends next · the approval comes first", `docs/quick-actions.md` §7).
+waiting · no answer in time". "approve clarify" puts an approval in front of a question: the
+command and the clarify tool at once, both prompts in the run's `pending_controls` (the approval
+first), each answered by its own `request_id`, and the reply goes on once both are answered.
+While the approval is on show, the composer's words send next ("Sends next · the approval comes
+first", `docs/quick-actions.md` §7).
 
 Skills (`Tools/mock-hermes/skills.py`, `docs/bots-groups-skills.md` §3): the backend serves
 `GET /api/skills` (every skill, blogwatcher and excalidraw seeded off, each profile on its own) and
@@ -421,11 +421,11 @@ toggle answer 500, so a switch goes back and shows its banner. `POST /api/mock/s
 the seeded skills back, lets toggles save again and ends an empty list.
 
 Onboarding (`Tools/mock-hermes/onboarding.py`): `setup.status`, `model.options`,
-`model.save_key` and `free_tier.provision`. `--no-model` starts the backend with no model
-provider, so setup asks for one. `POST /api/mock/onboarding {provider_configured, jobs:
-"clear"|"seed"}` changes that while it runs ("clear" empties Tasks, so setup offers the
-morning briefing). Debug flags: `-HERMES_WELCOME_PAGE 0…3|get`, `-HERMES_HAS_CAMERA YES` (the
-camera variant on a simulator), `-HERMES_SETUP model|you|ready`, `-HERMES_TIPS reset|show`,
+`model.save_key` and `free_tier.provision`. `--no-model` starts the backend with no model provider,
+so setup asks for one. `POST /api/mock/onboarding {provider_configured, jobs: "clear"|"seed"}`
+changes that while it runs ("clear" empties Tasks, so setup offers the morning briefing). Debug
+flags: `-HERMES_WELCOME_PAGE 0…3|get`, `-HERMES_HAS_CAMERA YES` (the camera variant on a
+simulator), `-HERMES_SETUP model|you|ready`, `-HERMES_TIPS reset|show`,
 `-HERMES_PAIRING_ARRIVAL single|offscreen|reduce-motion|low-power|multi|gateway-only|failure`
 (with optional `:<bot>` suffix for `single`, `offscreen`, `reduce-motion`, and `low-power`, plus
 `-HERMES_PAIRING_ARRIVAL_STATIC YES` to force static Reduce Motion presentation;
@@ -434,20 +434,19 @@ Pairing over Tailscale ([connecting-and-voice.md](connecting-and-voice.md) §2.1
 `-HERMES_TAILNET_ADDRESS <address>` stands in for this Mac's tailnet address and `none` for no
 Tailscale; `-HERMES_TAILNET_NAME <name>|none` does the same for its MagicDNS name (Tailscale
 Serve, tried first over https). Start the mock with `--host 0.0.0.0` and the address of a Mac
-interface to see the code carry it; with the mock on `127.0.0.1` and any made-up 100.x address,
-Pair a Device shows "Hermes only listens on this Mac", and with the mock stopped, "Hermes isn't
-answering on this Mac".
-What's New and Version History ([onboarding.md](onboarding.md) §5): `-HERMES_WHATS_NEW YES`
-shows the running build (a Debug build shows the newest in CHANGELOG.md), `multi` the newest
+interface to see the code carry it; with the mock on `127.0.0.1` and any made-up 100.x address, Pair
+a Device shows "Hermes only listens on this Mac", and with the mock stopped, "Hermes isn't answering
+on this Mac". What's New and Version History ([onboarding.md](onboarding.md) §5): `-HERMES_WHATS_NEW
+YES` shows the running build (a Debug build shows the newest in CHANGELOG.md), `multi` the newest
 four, with the earlier row, and `NO` never shows it; `-HERMES_CHANGELOG YES` opens Version
 History (Settings on iPhone and iPad, its window on the Mac), `private` its private beta, and
 `settings` the Mac's Settings → General with its Version history row. On the Mac,
 `-HERMES_LOCAL_GATEWAY`, `-HERMES_LOCAL_BACKEND` and `-HERMES_LOCAL_HOME` point the welcome
 window at the mock and a test folder with its own `.env` and a `gateway.pid` holding the mock's
 process id (`lsof -t -iTCP:18642 -sTCP:LISTEN > <folder>/gateway.pid`), since Connect sends the
-key only to the process Hermes recorded.
-Build with another bundle id (`PRODUCT_BUNDLE_IDENTIFIER=co.caffeinatedcode.hermes.welcome`) to
-see the Mac welcome with no gateways.
+key only to the process Hermes recorded. Build with another bundle id
+(`PRODUCT_BUNDLE_IDENTIFIER=co.caffeinatedcode.hermes.welcome`) to see the Mac welcome with no
+gateways.
 
 New Window on iPhone, iPad and iPhone Duo ([architecture.md](architecture.md), "Windows and
 scenes"): `-HERMES_NEW_WINDOW YES` runs New Window 3 s after launch, as ⌥⌘N does, and logs whether
@@ -482,8 +481,8 @@ the App Group, so its sheet shows Set Up.
 Coming back after more than 5 s away renews the connections before the chats on screen catch up,
 and the `connection` log says so ("back after an absence", then "connections renewed"). The renew
 takes milliseconds, so `-HERMES_RECYCLE_HOLD <s>` holds it open that long: activating the app
-again meanwhile (opening Control Center on an iPhone, a second iPad window) logs
-"active again while connections renew", and the chats still catch up when it ends.
+again meanwhile (opening Control Center on an iPhone, a second iPad window) logs "active again
+while connections renew", and the chats still catch up when it ends.
 
 Ending a Mac run: `-HERMES_QUIT_AFTER <s>` quits Hermes Dev that many seconds after launch.
 Every Debug build shares one bundle id, so a run never quits it by bundle id or name, and stops
@@ -538,19 +537,19 @@ same port with `--webapp-gateway`, sign in again, and the next `cookies sent:` l
 suffixed cookies.
 
 and turn on **Bot Mode** for the gateway with `127.0.0.1:19119`, or add
-`HERMES_BOOTSTRAP_BACKEND=http://127.0.0.1:19119` to the Debug launch environment. "approve",
-"slow" and "fail" work in Bot Chats too ("marathon" is "slow" for about 45 s, "flood" reads sixteen
-sources with about 4,800 events in under a minute, more than the replay ring keeps (512 events or
-4 MiB a session, as Hermes): `POST /api/mock/drop-sockets {"outage": 10}` in its middle and the
-re-attach's `session.events.since` answers `truncated` (`docs/chat.md` §2); started as 0.23.4 the mock
+`HERMES_BOOTSTRAP_BACKEND=http://127.0.0.1:19119` to the Debug launch environment. "approve", "slow"
+and "fail" work in Bot Chats too ("marathon" is "slow" for about 45 s, "flood" reads sixteen sources
+with about 4,800 events in under a minute, more than the replay ring keeps (512 events or 4 MiB a
+session, as Hermes): `POST /api/mock/drop-sockets {"outage": 10}` in its middle and the re-attach's
+`session.events.since` answers `truncated` (`docs/chat.md` §2); started as 0.23.4 the mock
 replays only in the session's epoch, as Hermes does: `POST /api/mock/release-replay {session_id}`
-releases the replay (of every session without `session_id`), so the next events count from 1 in a new
-epoch and an old cursor gets `snapshot_required`, and `POST /api/mock/replay-gap` sends
+releases the replay (of every session without `session_id`), so the next events count from 1 in
+a new epoch and an old cursor gets `snapshot_required`, and `POST /api/mock/replay-gap` sends
 `session.replay_gap` to the sockets of running turns and stops their events; "essay" streams a long
 Markdown reply for about ten seconds, "widgets" is a coding turn of about 25 s: two files, a failing
 check, a third file and a passing one, with `inline_diff`s as Hermes renders them, and a steer sent
-during the check is read after it, "late reply" ends its turn saying nothing and stores the reply 12 s
-later, "held save" (with any other word, such as "clarify pair held save") runs that turn as usual
+during the check is read after it, "late reply" ends its turn saying nothing and stores the reply 12
+s later, "held save" (with any other word, such as "clarify pair held save") runs that turn as usual
 but holds back every row of it, as Hermes does when a turn's save hits a busy database: the turn
 ends on time, `message.complete` has no `persisted_turn` and reads have none of the turn, until all
 its rows land together 10 s later, "upgrade" is the ARGUS turn from `docs/chat.md` §2 (one turn,
@@ -567,81 +566,84 @@ stores it: a message to Ada and two background checks, then over about 12 s a fa
 a fetch's completion notices, a follow-up with two commands and `[SILENT]`, Ada's reply
 carried back by the delivery's notice, a batch of helpers' results with one timed out, and Ada's
 machine-style brief; `docs/chat.md` §2a), "bot messages" sends five messages to other Bots in
-both shapes Hermes has (`Tools/mock-hermes/processes.py`): `message_agent` to Ada, replied about 3 s
-after the turn, and to Ops, waiting for about 20 s before "No reply"; the Bot running `hermes -p
-writer chat -q …` itself, replied; `hermes -p ops chat … --query-file …`, with no words to show,
-ended and no longer listed ("Ended", the title row alone); and a `message_agent` to Ops streamed
-without `args` (as a mirrored row is), ended with no answer 2 s later and no longer listed, so
-while the turn runs it is the title row alone (its stored row has the words). "background tasks" (any
-chat) starts five checks in the background and stores their completion notices as Hermes does
-(`docs/chat.md` §2a): the tests failing with exit 1 after 5 s, a fetch, a build and a lint, as the
-gateway's batch row for two (`… completed for this session.`, ids only) and two single rows in a row (one line, "4 background tasks finished · 3 ok, 1 failed"),
-a reply, the docs build alone after about 25 s ("Docs build finished · 25 s" while the gateway still lists it), a reply, then a completion
-with no details (`Command: unknown`, no output, no step: "A background process finished"). "every tool" plays one finished step of
-each kind of tool (commands, one that printed nothing and one that printed only blanks, files read,
+both shapes Hermes has (`Tools/mock-hermes/processes.py`): `message_agent` to Ada, replied about
+3 s after the turn, and to Ops, waiting for about 20 s before "No reply"; the Bot running
+`hermes -p writer chat -q …` itself, replied; `hermes -p ops chat … --query-file …`, with no
+words to show, ended and no longer listed ("Ended", the title row alone); and a `message_agent`
+to Ops streamed without `args` (as a mirrored row is), ended with no answer 2 s later and no
+longer listed, so while the turn runs it is the title row alone (its stored row has the words).
+"background tasks" (any chat) starts five checks in the background and stores their completion
+notices as Hermes does (`docs/chat.md` §2a): the tests failing with exit 1 after 5 s, a fetch, a
+build and a lint, as the gateway's batch row for two (`… completed for this session.`, ids only)
+and two single rows in a row (one line, "4 background tasks finished · 3 ok, 1 failed"),
+a reply, the docs build alone after about 25 s ("Docs build finished · 25 s" while the gateway
+still lists it), a reply, then a completion with no details (`Command: unknown`, no output, no
+step: "A background process finished"). "every tool" plays one finished step of each kind of
+tool (commands, one that printed nothing and one that printed only blanks, files read,
 searched, patched and written, the web, the browser, typing into a page, images, code, a skill,
-session search, two MCP tools, one answering only blanks, memory, and a failure), and `@mentioning`
-another Bot drops a message in its chat. "fallback" ends its turn on a fallback model, with Hermes's
-own lines (`docs/chat.md` §2, "Model switches"): "⚠️ Model fallback: claude-opus-5-5 via anthropic
-unavailable (provider server error); using gpt-6-sol via openai-codex." just before the turn's end,
-and "✅ Primary model restored: …" as the next turn starts. "fallback every turn" keeps the primary
-failing, as one that fails for any reason but a rate limit does: every turn after it starts with the
-restore and ends with the fallback, until "fallback off" (`Tools/mock-hermes/tests/test_model_switch.py`).
-The chat shows one note and never the restore. `--drop-after-reply` cuts every socket right after a turn's
+session search, two MCP tools, one answering only blanks, memory, and a failure), and
+`@mentioning` another Bot drops a message in its chat. "fallback" ends its turn on a fallback
+model, with Hermes's own lines (`docs/chat.md` §2, "Model switches"): "⚠️ Model fallback:
+claude-opus-5-5 via anthropic unavailable (provider server error); using gpt-6-sol via
+openai-codex." just before the turn's end, and "✅ Primary model restored: …" as the next turn
+starts. "fallback every turn" keeps the primary failing, as one that fails for any reason but a
+rate limit does: every turn after it starts with the restore and ends with the fallback, until
+"fallback off" (`Tools/mock-hermes/tests/test_model_switch.py`). The chat shows one note and
+never the restore. `--drop-after-reply` cuts every socket right after a turn's
 `message.complete`, `--late-store <s>` writes a turn's reply that long after `message.complete` (its
 `persisted_turn` then has no `final_assistant_row_id`), `POST /api/mock/restart-gateway` kills the
-turns where they are and cuts every socket, as a gateway restart does (a resume finds the chat idle,
-with a new event sequence; auto-continue isn't played), `--agent-build <s>` says the session is idle on `prompt.submit` and takes the
-prompt that long later (Hermes building a chat's agent on a loaded Mac). As Hermes, the mock
-starts the next turn the moment one ends, right after its idle notice: a steer the turn never read,
-then what its queue holds ("essay", a steer while it streams, and the steer goes as the next turn;
-a steer with "quietly" in it makes that turn send nothing for 8 s, as a model writing a long tool
-call: the steer shows as that turn's message meanwhile, never missed, `docs/chat.md` §2). Up Next
-sending by itself (`docs/follow-ups.md` §4): queue a message behind "slow", quit the app before
-the turn ends and open the chat again after it has (it goes once the chat loads), or queue one
-behind a turn and `POST /api/mock/drop-sockets {"outage": 15}` past its end (it goes on the
-reconnect). `--late-settle <s>` says
-the session is idle that long after it (the turn's
-end handing over: `-HERMES_SEND "write swift widgets" -HERMES_SEND_AFTER 6 -HERMES_FOLLOWUP <text>
--HERMES_FOLLOWUP_MODE steer -HERMES_FOLLOWUP_SEND YES -HERMES_FOLLOWUP_AFTER 12` in `bot:default`, and
-`-HERMES_LOAD_LOG YES` says "held for a later load" when it didn't). Connection trouble on demand: `POST
-/api/mock/drop-sockets {settle, outage, reap}` cuts every socket (the next `settle` resumes of a running
-chat answer 4009, new sockets are cut for `outage` seconds, and with `reap` (Hermes's is 20) a
-session no socket came back for in that many seconds is interrupted and let go, so the next resume
-gets a fresh, idle one with nothing to replay), `POST /api/mock/turn-elsewhere {session_id | profile,
-seconds, text, reply, display_kind}` has Hermes start a turn in that chat by itself, as when a
-background process finishes (about 8 s; without `text` it answers a finished `message_agent`
+turns where they are and cuts every socket, as a gateway restart does (a resume finds the chat
+idle, with a new event sequence; auto-continue isn't played), `--agent-build <s>` says the
+session is idle on `prompt.submit` and takes the prompt that long later (Hermes building a
+chat's agent on a loaded Mac). As Hermes, the mock starts the next turn the moment one ends,
+right after its idle notice: a steer the turn never read, then what its queue holds ("essay", a
+steer while it streams, and the steer goes as the next turn; a steer with "quietly" in it makes
+that turn send nothing for 8 s, as a model writing a long tool call: the steer shows as that
+turn's message meanwhile, never missed, `docs/chat.md` §2). Up Next sending by itself
+(`docs/follow-ups.md` §4): queue a message behind "slow", quit the app before the turn ends and
+open the chat again after it has (it goes once the chat loads), or queue one behind a turn and `POST
+/api/mock/drop-sockets {"outage": 15}` past its end (it goes on the reconnect). `--late-settle <s>`
+says the session is idle that long after it (the turn's end handing over: `-HERMES_SEND "write
+swift widgets" -HERMES_SEND_AFTER 6 -HERMES_FOLLOWUP <text> -HERMES_FOLLOWUP_MODE steer
+-HERMES_FOLLOWUP_SEND YES -HERMES_FOLLOWUP_AFTER 12` in `bot:default`, and `-HERMES_LOAD_LOG
+YES` says "held for a later load" when it didn't). Connection trouble on demand: `POST
+/api/mock/drop-sockets {settle, outage, reap}` cuts every socket (the next `settle` resumes of a
+running chat answer 4009, new sockets are cut for `outage` seconds, and with `reap` (Hermes's is 20)
+a session no socket came back for in that many seconds is interrupted and let go, so the next resume
+gets a fresh, idle one with nothing to replay), `POST /api/mock/turn-elsewhere {session_id |
+profile, seconds, text, reply, display_kind}` has Hermes start a turn in that chat by itself, as
+when a background process finishes (about 8 s; without `text` it answers a finished `message_agent`
 delivery's notice, tagged `process_complete` as the TUI gateway starts it, with the delivery
 runner's long command, its quoted JSON and its JSON reply under `Output:`, stored late under
 `--turn-isolation`; with `text`, `display_kind` (default `internal_notification`) tags it; with
 `{"outage": 25, "reap": 20}` above in its middle, the app never hears it end: a stuck turn,
 `docs/chat.md` §4b; `-HERMES_STUCK_TURN <s>` holds the open chat that way that long after launch,
-without the mock's help), `POST /api/mock/freeze-sockets`
-leaves them half-open, `POST /api/mock/history-down {seconds, status}` refuses stored chats' messages that
-long while the socket keeps working (a 502, or `status: 404` for a chat Hermes no longer has: a reply the app
-lost track of then says why, `docs/chat.md` §2), `POST /api/mock/stall {seconds}` freezes the backend the way Hermes's
-dashboard freezes on a loaded Mac (requests, frames and pings wait, then all answer; the gateway
-mock keeps answering), `POST /api/mock/starve {seconds, gap, slice, health}` starves the whole
-Mac instead, both mocks at once (`Tools/mock-hermes/starve.py`, also on the gateway mock's port;
-`--starve MIN-MAX` on either from launch): connections are taken but nothing is answered, health
-checks included (`health: "prompt"` keeps those quick), until the process gets a `slice` (0.6 s)
-of CPU every `gap` seconds (5–30 by default), when everything waiting goes out at once. It is what
-Hermes did at load 500 on 2026-10-19, and how the app tells busy from offline
-([connecting-and-voice.md](connecting-and-voice.md) §8); `{"seconds": 0}` ends it.
+without the mock's help), `POST /api/mock/freeze-sockets` leaves them half-open, `POST
+/api/mock/history-down {seconds, status}` refuses stored chats' messages that long while the
+socket keeps working (a 502, or `status: 404` for a chat Hermes no longer has: a reply the app
+lost track of then says why, `docs/chat.md` §2), `POST /api/mock/stall {seconds}` freezes the
+backend the way Hermes's dashboard freezes on a loaded Mac (requests, frames and pings wait, then
+all answer; the gateway mock keeps answering), `POST /api/mock/starve {seconds, gap, slice, health}`
+starves the whole Mac instead, both mocks at once (`Tools/mock-hermes/starve.py`, also on the
+gateway mock's port; `--starve MIN-MAX` on either from launch): connections are taken but nothing
+is answered, health checks included (`health: "prompt"` keeps those quick), until the process gets
+a `slice` (0.6 s) of CPU every `gap` seconds (5–30 by default), when everything waiting goes out
+at once. It is what Hermes did at load 500 on 2026-10-19, and how the app tells busy from
+offline ([connecting-and-voice.md](connecting-and-voice.md) §8); `{"seconds": 0}` ends it.
 `POST /api/mock/rotate-token` on the backend mock changes the session token in place, as a
 `hermes serve` restart does: the start page carries the new one (and `--rendezvous-dir` rewrites
 `host-serve.json` and `host-serve.token`), while the old one gets 401 (`{"token": "..."}` picks a
 specific token; `"close": true` cuts open sockets so they reconnect at once). `{"blips": n}` refuses
 the next n signed-in calls that carry the right token without rotating it, a passing hiccup, and
 `{"refuse": true}` refuses every token from then on without rotating it, a backend that never takes
-the sign-in (`false` lifts it). Once the route is used, the mock logs each start page read and each
-refused call by path, never the token, so a refusal's cost can be counted ([setup.md](setup.md)
-§4.1; [Simulating Hermes 1.0 token rotation](#simulating-hermes-10-token-rotation)).
-`POST /api/mock/profile-gone {"profile": "researcher"}` on the backend mock takes a Bot off
-`profiles.list`, as `hermes profile delete` on the host would, and `"gone": false` puts it back:
-`BotQuickActionUITests` uses it for a Home Screen shortcut to a deleted Bot
-([bots-groups-skills.md](bots-groups-skills.md) §1.1).
-`POST /api/mock/fail {status, reason, message, page, slow, close, path, seconds}` on either mock makes
+the sign-in (`false` lifts it). Once the route is used, the mock logs each start page read and
+each refused call by path, never the token, so a refusal's cost can be counted
+([setup.md](setup.md) §4.1; [Simulating Hermes 1.0 token
+rotation](#simulating-hermes-10-token-rotation)). `POST /api/mock/profile-gone {"profile":
+"researcher"}` on the backend mock takes a Bot off `profiles.list`, as `hermes profile delete`
+on the host would, and `"gone": false` puts it back: `BotQuickActionUITests` uses it for a Home
+Screen shortcut to a deleted Bot ([bots-groups-skills.md](bots-groups-skills.md) §1.1). `POST
+/api/mock/fail {status, reason, message, page, slow, close, path, seconds}` on either mock makes
 it answer every request with a failure from the error catalog ([errors.md](errors.md) §17.1)
 until `seconds` pass, or until `{}` puts it back; `/api/mock/*` always answers. 401 refuses the
 key on the gateway and the session token or sign-in on the backend, whose sockets then close
@@ -667,15 +669,14 @@ and `row` shows `conn.lost` and `chat.tooLarge`. `-HERMES_GALLERY_LOOK` sets the
 
 `--token-flush SECONDS` on either mock holds each chat-list read (`GET /api/sessions`) that long
 while any run is under way, as Hermes does while it writes a running reply's token counts
-(`flush_for_read`, up to 5 s): the person's own turns then slow the chat list, which must never
-read as a busy Mac ([connecting-and-voice.md](connecting-and-voice.md) §3). `POST
-/api/mock/lose-answer {method, taken, freeze}` loses the next answer to
-`method` (default `prompt.submit`) with the request run (`taken: true`) or not; with `freeze: true`
-the request runs and its socket goes half-open, so the turn is stored and the app hears nothing
-(`docs/chat.md` §4b), and `POST
-/api/mock/fail-reads {count, unread}` refuses the next `count` read marks with 503 on both servers, as a busy
-gateway does, for the read outbox (`docs/inbox.md` §4); with `unread: true` Mark as Unread is
-refused too, so the row puts its dot back and says why ([errors.md](errors.md) §14.6), and `POST
+(`flush_for_read`, up to 5 s): the person's own turns then slow the chat list, which must never read
+as a busy Mac ([connecting-and-voice.md](connecting-and-voice.md) §3). `POST /api/mock/lose-answer
+{method, taken, freeze}` loses the next answer to `method` (default `prompt.submit`) with the
+request run (`taken: true`) or not; with `freeze: true` the request runs and its socket goes
+half-open, so the turn is stored and the app hears nothing (`docs/chat.md` §4b), and `POST
+/api/mock/fail-reads {count, unread}` refuses the next `count` read marks with 503 on both servers,
+as a busy gateway does, for the read outbox (`docs/inbox.md` §4); with `unread: true` Mark as Unread
+is refused too, so the row puts its dot back and says why ([errors.md](errors.md) §14.6), and `POST
 /api/mock/message-agent {from, to, text}` delivers another Bot's message off the socket (profile
 names: `researcher`, `writer` is Ada, `ops`), as Hermes's one-shot `hermes -p <bot> chat` does:
 the message is stored, then 12 s with no rows and no `session.active_list` entry, then the
@@ -685,24 +686,23 @@ refused with Hermes's own sentence ([chat.md](chat.md), a chat another Hermes pr
 `POST /api/mock/message-agents {to, from, gap}` is several of those back to back (`from` a list,
 Ada, Ops and Hermes by default): each Bot's message and its reply `gap` seconds apart (default 1),
 the chat held throughout, so the app's read every 10 s brings several at once, for the jump pill
-(`docs/inbox.md` §4).
-`POST /api/mock/routine-elsewhere {profile, title, output, reply, seconds}` is a routine's
-follow-up the same way (its output stored with no display kind, held `seconds`, default 20).
-A routine's name drives its refusals as Hermes 1.0 words them: Run Now on one named "… gateway
+(`docs/inbox.md` §4). `POST /api/mock/routine-elsewhere {profile, title, output, reply, seconds}` is
+a routine's follow-up the same way (its output stored with no display kind, held `seconds`, default
+20). A routine's name drives its refusals as Hermes 1.0 words them: Run Now on one named "… gateway
 down …" answers 503 `gateway_unavailable: gateway_stopped:not_ready`, "… no answer …" 503
 `gateway_unavailable: control_socket_no_answer`, "… already running …" 409; pausing one named
 "… finished …" is refused "Cannot pause …: it has finished …" ([tasks.md](tasks.md) §1).
 `POST /api/mock/deliver {profile, text, reply}` (profile `ops` by default) is a script's alert
 posted into a Bot Chat as `hermes peer dm` does: stored as is, tagged `internal_notification`, and
-answered in a live turn whose `inflight` carries the same display kind; with the chat open it shows
-as the "Automation" card from the start ([chat.md](chat.md) §2a). Ops' Bot Chat is seeded with one
-of each message nobody typed: that alert and its reply, a routine's delivery mirrored into the chat
-(its routine, Disk report, is in Ops' Routines), a webhook's, an untyped `[System: …]` nudge
-(hidden), a skill used from another device, a compaction summary folded into the person's next
-message and one on its own as the newest row.
-Every reason Hermes gives for refusing a message (`docs/chat.md` §4c, §4d), shaped like the
-gateway's own: `POST /api/mock/owner {mode, profile | session_id, seconds, ack}` lets the gateway's
-own queue own a chat (a Bot Chat by profile, else a stored id) for `seconds`, its own turn running
+answered in a live turn whose `inflight` carries the same display kind; with the chat open it
+shows as the "Automation" card from the start ([chat.md](chat.md) §2a). Ops' Bot Chat is seeded
+with one of each message nobody typed: that alert and its reply, a routine's delivery mirrored
+into the chat (its routine, Disk report, is in Ops' Routines), a webhook's, an untyped `[System:
+…]` nudge (hidden), a skill used from another device, a compaction summary folded into the
+person's next message and one on its own as the newest row. Every reason Hermes gives for
+refusing a message (`docs/chat.md` §4c, §4d), shaped like the gateway's own: `POST
+/api/mock/owner {mode, profile | session_id, seconds, ack}` lets the gateway's own queue own a
+chat (a Bot Chat by profile, else a stored id) for `seconds`, its own turn running
 there. `forward` queues a text-only send in that queue (`{status: queued, admission_id, forwarded:
 true}`, then `session.info {pending_submissions}`, and once the owner's turn ends only
 `message.start` and `message.complete` for it; the mock prints `owner: ran a forwarded message` each
@@ -714,34 +714,34 @@ mode `unconfirmed` does at once. `busy` (`SESSION_OWNER_BUSY`), `ledger-unknown`
 (`SESSION_COORDINATION_UNAVAILABLE`) and `no-reason` (a bare 4090) refuse with Hermes's words;
 `unknown-reason` refuses with a reason no Hermes sends yet, for a reason newer than the app; `off`
 lets go. `POST /api/mock/limit {seconds, active, limit}` puts Hermes at its chat limit
-(`MAX_CONCURRENT_SESSIONS`, "(3/3)") for `seconds`.
-A message queued behind a running turn joins a text-only head while nothing waits behind it, and
-anything with a photo is its own envelope; each gets a stored row marked `_queued_prompt` at accept,
-swapped for the turn's own row when it drains and left as it is when Stop empties the queue, as
-Hermes does. Every refusal but the owner's busy one leaves staged photos for the next prompt, as Hermes does,
-until `image.detach` takes them back by the `path` `image.attach_bytes` answered, and a turn takes
-what was staged for it. A message that is exactly "stop talking" answers `{voice_stopped: true}`.
-Files attach as on Hermes, and the backend log prints each one's name and size as it arrives
-(`file.attach`, `pdf.attach`, then the `@file:` references `prompt.submit` carried). A file whose
-name has "refuseupload" is refused as a full disk would be (5028 `[Errno 28] No space left on
-device`), "toolarge" as over the 256 MB cap, and a PDF named with "nopdftoppm" as on a gateway
-without poppler (5028), so it goes again with `file.attach`. `POST /api/mock/close-sessions` closes
-every idle chat's session as another client's `session.close` would, with the sockets left up: the
-next upload or prompt on it answers 4001 "session not found", and the app resumes and sends again.
-`--hermes-version` (default 0.21.6) is the version `/api/status` reports; before 0.23.1 the socket
-closes with 1009 on a message over 16 MiB, as uvicorn's did, so a file over about 12 MB never arrives.
-`--session-authority` (with `--hermes-version 0.23.3` or newer) serves the socket as Hermes's session
-authority does: `gateway.ready` says `session_authority: true`, a `prompt.submit` without a
+(`MAX_CONCURRENT_SESSIONS`, "(3/3)") for `seconds`. A message queued behind a running turn joins
+a text-only head while nothing waits behind it, and anything with a photo is its own envelope;
+each gets a stored row marked `_queued_prompt` at accept, swapped for the turn's own row when it
+drains and left as it is when Stop empties the queue, as Hermes does. Every refusal but the owner's
+busy one leaves staged photos for the next prompt, as Hermes does, until `image.detach` takes
+them back by the `path` `image.attach_bytes` answered, and a turn takes what was staged for it. A
+message that is exactly "stop talking" answers `{voice_stopped: true}`. Files attach as on Hermes,
+and the backend log prints each one's name and size as it arrives (`file.attach`, `pdf.attach`,
+then the `@file:` references `prompt.submit` carried). A file whose name has "refuseupload" is
+refused as a full disk would be (5028 `[Errno 28] No space left on device`), "toolarge" as over
+the 256 MB cap, and a PDF named with "nopdftoppm" as on a gateway without poppler (5028), so it
+goes again with `file.attach`. `POST /api/mock/close-sessions` closes every idle chat's session
+as another client's `session.close` would, with the sockets left up: the next upload or prompt
+on it answers 4001 "session not found", and the app resumes and sends again. `--hermes-version`
+(default 0.21.6) is the version `/api/status` reports; before 0.23.1 the socket closes with 1009
+on a message over 16 MiB, as uvicorn's did, so a file over about 12 MB never arrives.
+`--session-authority` (with `--hermes-version 0.23.3` or newer) serves the socket as Hermes's
+session authority does: `gateway.ready` says `session_authority: true`, a `prompt.submit` without a
 `submission_id` answers 4001 `invalid_params` (with `data.reason`), the same id again is the same
 admission and never a second turn, every new message's receipt says `queued` (an idle chat's too;
 a steer says `started`), a closed session answers 4001 `not_found`, a `prompt.submit` from a socket
-that didn't create or resume the chat for the Bot its `profile` names (the gateway's own without one)
-answers 4001 `permission_denied` (checked in that order, then the keys; `image.attach_bytes` and
-`file.attach` are refused the same way), a `profile` no Bot has answers 4001 `profile_mismatch`, and
-`session.title`, `image.detach`, `pdf.attach`, `session.branch`, `session.undo`, `session.close` and
-`session.workspace.move` answer -32601. There `image.attach_bytes` only stages a photo and answers
-its `path` and `mime`, as Hermes Agent 0.23.4 does: an unknown or non-string key, base64 that is
-invalid or empty, more than 25 MB or a type other than PNG, JPEG, GIF or WebP answers 4001
+that didn't create or resume the chat for the Bot its `profile` names (the gateway's own without
+one) answers 4001 `permission_denied` (checked in that order, then the keys; `image.attach_bytes`
+and `file.attach` are refused the same way), a `profile` no Bot has answers 4001 `profile_mismatch`,
+and `session.title`, `image.detach`, `pdf.attach`, `session.branch`, `session.undo`, `session.close`
+and `session.workspace.move` answer -32601. There `image.attach_bytes` only stages a photo and
+answers its `path` and `mime`, as Hermes Agent 0.23.4 does: an unknown or non-string key, base64
+that is invalid or empty, more than 25 MB or a type other than PNG, JPEG, GIF or WebP answers 4001
 `invalid_params`. A `prompt.submit` takes only the photos its `attachments` name (1 to 10 staged
 photos, each `{path, mime}`, else `invalid_params`). Photos are staged in the Bot's image cache, not
 in the session, so one staged before a resume still sends, and `POST /api/mock/refuse-photos
@@ -752,8 +752,8 @@ the app never sends itself. And `session.resume` lists what waits in `pending` (
 it names, answers 4001 `not_found`, and a command Hermes doesn't have answers 4001
 `unsupported_command` where the legacy dispatcher says 4018. The log prints each admission, each
 command and each refusal, and each `session.list` and `session.create`. Without it, a
-`prompt.submit` key the legacy dispatcher doesn't know answers 4000, as on Hermes.
-With the session authority a Bot Chat's approvals and questions are session events, as Hermes Agent
+`prompt.submit` key the legacy dispatcher doesn't know answers 4000, as on Hermes. With the
+session authority a Bot Chat's approvals and questions are session events, as Hermes Agent
 0.23.4 asks them: `approval.request` and `clarify.request` with a `prompt_id` and the turn's
 `execution_generation`, `<kind>.settled` when one goes, and the waiting ones listed in
 `session.resume`'s `prompts`. `approval.respond` and `clarify.respond` take exactly `session_id`,
@@ -777,21 +777,21 @@ up to 60 s for its gateway. `--relay-state unavailable|starting|local` (with `--
 <code>`) starts it with its gateway stopped, starting or replaced by the backend itself, and `POST
 /api/mock/relay {"state", "reason", "close"}` changes that while it runs (`{}` is ready; `close:
 true` also closes open sockets): while unavailable or starting, a new socket is closed with 4513 and
-`gateway_unavailable: <reason>`, as Hermes 1.0 does (setup.md §4.25, errors.md §7.5). `"stalled": SECONDS`
-(with `unavailable`) plays a gateway that stalls past each dial that long, then answers again: status
-keeps `gateway_starting:deadline` with `gateway_running` true until a socket gets through.
-`--active-agents COUNT` or `POST /api/mock/active-agents {"count"}` sets `/api/status.active_agents`
-(`null` counts the turns running), which the restart warning reads. The log numbers each
-`/api/status` read and says each 4513 refusal. A request in a shape the relay rewrites
-(`session.activate`, a `session.create` with `idempotency_key`, `reasoning_effort`, `cols`, `fast`,
-`close_on_disconnect`, `room_plumbing` or source `desktop`, a `session.resume` with `lazy`, a
-`prompt.submit` without `submission_id`) still works, but marks the socket old, and the log says so
-once. Its slash catalog is Hermes 1.0's: `/reload` (with `mcp` and `skills`) replaces `/reload-mcp`,
-`commands.catalog` carries `retired` ("`/reload-mcp` is now `/reload mcp`."), and running a retired
-name answers that notice and runs nothing. Once the socket is marked old, its prompts arrive as
-`relay-prompt-<prompt_id>` server requests and their end as `request.cancel`. Its answer (the
-JSON-RPC response, `clarify.lock`, or an `approval.respond` with only `request_id`) goes on without
-the `profile`, so a Bot's is refused and only logged, as on Hermes. An answer or
+`gateway_unavailable: <reason>`, as Hermes 1.0 does (setup.md §4.25, errors.md §7.5).
+`"stalled": SECONDS` (with `unavailable`) plays a gateway that stalls past each dial that long,
+then answers again: status keeps `gateway_starting:deadline` with `gateway_running` true until a
+socket gets through. `--active-agents COUNT` or `POST /api/mock/active-agents {"count"}` sets
+`/api/status.active_agents` (`null` counts the turns running), which the restart warning reads.
+The log numbers each `/api/status` read and says each 4513 refusal. A request in a shape the
+relay rewrites (`session.activate`, a `session.create` with `idempotency_key`, `reasoning_effort`,
+`cols`, `fast`, `close_on_disconnect`, `room_plumbing` or source `desktop`, a `session.resume` with
+`lazy`, a `prompt.submit` without `submission_id`) still works, but marks the socket old, and the
+log says so once. Its slash catalog is Hermes 1.0's: `/reload` (with `mcp` and `skills`) replaces
+`/reload-mcp`, `commands.catalog` carries `retired` ("`/reload-mcp` is now `/reload mcp`."), and
+running a retired name answers that notice and runs nothing. Once the socket is marked old, its
+prompts arrive as `relay-prompt-<prompt_id>` server requests and their end as `request.cancel`.
+Its answer (the JSON-RPC response, `clarify.lock`, or an `approval.respond` with only `request_id`)
+goes on without the `profile`, so a Bot's is refused and only logged, as on Hermes. An answer or
 `session.events.since` that names another profile than its session's (the gateway's own without one)
 answers 4001 `not_found`, a `session.create` takes `request_id` and refuses a `source` other than
 `cli`, `tui`, `gui`, `acp`, `tool` or `oneshot`, and a question times out after 90 s. With the
@@ -854,12 +854,12 @@ stores it and refuses the turn as it runs instead (the `error` event shape). `PO
 as a tap would, and `-HERMES_PUSH_OPEN chatreply:<profile>:<session>` one about that chat, tagged
 with that profile, 8 s after launch (`chatreply:researcher:api_1760_welcome` is a chat the list
 holds; on the Mac it goes through what a click on the Mac's own notification runs).
-`-HERMES_PUSH_OPEN roomreply:<room>` opens a member's message in that group chat 8 s after launch
-(`roomreply:launch-crew`; with the backend's `--cold-start 22` it comes before `groups.list` answers).
-`-HERMES_PUSH_STATE <states>` (comma-separated, [errors.md](errors.md) §12-13) seeds the push
-states a simulator or a Mac can't reach by itself: `authorized` reads notifications as on (a
-simulator that gets no push address from Apple uses a stand-in, which the mock relay's simctl
-delivery doesn't need), `denied` and `askFailed` answer Turn On
+`-HERMES_PUSH_OPEN roomreply:<room>` opens a member's message in that group chat 8 s after
+launch (`roomreply:launch-crew`; with the backend's `--cold-start 22` it comes before
+`groups.list` answers). `-HERMES_PUSH_STATE <states>` (comma-separated, [errors.md](errors.md)
+§12-13) seeds the push states a simulator or a Mac can't reach by itself: `authorized` reads
+notifications as on (a simulator that gets no push address from Apple uses a stand-in, which the
+mock relay's simctl delivery doesn't need), `denied` and `askFailed` answer Turn On
 Notifications without asking the system (the permission sheet then says why, with
 `-HERMES_PUSH_OPEN prime`), `timeSensitiveOff` reads Time Sensitive as off (Settings →
 Notifications and Setup), `unreadable:<reason>` counts three notices that couldn't be opened
@@ -869,13 +869,13 @@ Notifications and Setup), `unreadable:<reason>` counts three notices that couldn
 its notification would: with the backend mock failing before launch (`{"status": 503, "close":
 1011}`), the notification that the answer didn't go out follows ([errors.md](errors.md) §13.2),
 the Debug log has its words (`push: answer failed:`), and an alert in the app shows its title and
-body, for a simulator or Mac that never draws the banner.
-`-HERMES_FACE_CANVAS YES` draws every Bot face instead of playing resting faces on layers
-([bot-faces.md](bot-faces.md) §3), to compare the two. Live indicators ([chat.md](chat.md) §4a):
-"ponder" thinks for about 14 s before a word (the live line's "Thinking… · 12s"); in the group chat
-(`-HERMES_OPEN group:launch-crew -HERMES_GROUP_SEND "… together"`) "together" has Research Buddy,
-Ada and Ops think at once. `-HERMES_MOTION_PROBE YES` puts the number of shimmers sweeping on screen
-in a near-invisible `motionProbe` element for the UI tests, `-HERMES_GALLERY indicators` shows every
+body, for a simulator or Mac that never draws the banner. `-HERMES_FACE_CANVAS YES` draws every
+Bot face instead of playing resting faces on layers ([bot-faces.md](bot-faces.md) §3), to
+compare the two. Live indicators ([chat.md](chat.md) §4a): "ponder" thinks for about 14 s before
+a word (the live line's "Thinking… · 12s"); in the group chat (`-HERMES_OPEN group:launch-crew
+-HERMES_GROUP_SEND "… together"`) "together" has Research Buddy, Ada and Ops think at once.
+`-HERMES_MOTION_PROBE YES` puts the number of shimmers sweeping on screen in a near-invisible
+`motionProbe` element for the UI tests, `-HERMES_GALLERY indicators` shows every
 indicator (with `-HERMES_GALLERY_LOOK …+reducemotion` for Reduce Motion), and
 `-HERMES_SHIMMER_TIMELINE YES` draws the shimmer from a `TimelineView` instead of its layer, to
 measure the two. `--slow-status SECONDS` answers `/api/status` that late, and past 30 s with a 502
@@ -952,12 +952,13 @@ settings or four-state taxonomy sheet, and `-HERMES_TASK_UNCERTAIN <id>` marks a
 `control_socket_no_answer` ([tasks.md](tasks.md) §6).
 
 With `-HERMES_SEARCH` and `-HERMES_SEARCH_OPEN YES`, `-HERMES_SEARCH_AFTER <s>` waits that long
-after launch before typing, and the load log marks `search result opened` for the chat it opens. `-HERMES_RESTORE bot:ops` (or `session:<key>`) opens as if the
-window had been showing that chat; with `-HERMES_OPEN bot:ops` (or `-HERMES_OPEN_SESSION <key>`)
-too, it's the launch where the Mac's detail once missed the selection
-([bots-groups-skills.md](bots-groups-skills.md) §1.2). A Mac window behind other windows isn't drawn, so its chat
-doesn't load until it's in front; measure the open chat on the simulator. Kill the app between
-launches, and launch twice: the first after a build pays for loading the new binary.
+after launch before typing, and the load log marks `search result opened` for the chat it opens.
+`-HERMES_RESTORE bot:ops` (or `session:<key>`) opens as if the window had been showing that
+chat; with `-HERMES_OPEN bot:ops` (or `-HERMES_OPEN_SESSION <key>`) too, it's the launch where
+the Mac's detail once missed the selection ([bots-groups-skills.md](bots-groups-skills.md)
+§1.2). A Mac window behind other windows isn't drawn, so its chat doesn't load until it's in
+front; measure the open chat on the simulator. Kill the app between launches, and launch twice:
+the first after a build pays for loading the new binary.
 
 Where a Mac cold launch stood on 2026-11-17 (Debug at `-O` whole module; restored at launch, a
 300-turn chat with headings, code blocks, tables, lists, images and tool steps, seeded from a
@@ -1080,20 +1081,21 @@ thread's own call graph. Most of a scroll's time is SwiftUI's attribute graph ra
 body, so count what changes it: how many views each settled message builds, and how many stay in the
 window while it moves.
 
-Background processes (`Tools/mock-hermes/processes.py`, [background-processes.md](background-processes.md)),
-in Bot Chats and normal chats: "release" with "docs" (or "processes") starts a Docs site that runs
-on and a Release build that exits 0 after ~35 s with no event, and closes the Docs site's tab
-mid-build (`terminal.close`); "trailhead" or "deploy log" sends a message to Ada that fails with a
-JSON error and tails the deploy log; "background tasks" ends five checks and stores their
-completion notices as Hermes does (above). Output carries ANSI codes, `\r` progress and Hermes's CWD
-marker. `POST /api/mock/processes/exit {process, code, reason}` ends one (by id or a word of its
+Background processes (`Tools/mock-hermes/processes.py`,
+[background-processes.md](background-processes.md)), in Bot Chats and normal chats: "release"
+with "docs" (or "processes") starts a Docs site that runs on and a Release build that exits 0
+after ~35 s with no event, and closes the Docs site's tab mid-build (`terminal.close`);
+"trailhead" or "deploy log" sends a message to Ada that fails with a JSON error and tails the
+deploy log; "background tasks" ends five checks and stores their completion notices as Hermes
+does (above). Output carries ANSI codes, `\r` progress and Hermes's CWD marker. `POST
+/api/mock/processes/exit {process, code, reason}` ends one (by id or a word of its
 command) with no event; `reason` `failed_start` or `lost` is one that didn't start or was lost when
 the gateway restarted. `…/close {process}` sends `terminal.close`, `…/reset` forgets them, and
-`…/deliveries {persist}` lists later `message_agent` deliveries with `persist_on_release` (Hermes
-with upstream #136220) or without (Hermes 0.22, the default), for Settings → Setup's Bot-to-Bot row.
-`-HERMES_SEND_HERE <text> -HERMES_SEND_HERE_ROUNDS 1` sends it once into the open chat.
-`-HERMES_SEND_HERE_CHAT <id>` sends into that chat instead, open or not.
-In a Bot Chat, "links" answers with addresses written out every way agents write them (bare on a
+`…/deliveries {persist}` lists later `message_agent` deliveries with `persist_on_release`
+(Hermes with upstream #136220) or without (Hermes 0.22, the default), for Settings → Setup's
+Bot-to-Bot row. `-HERMES_SEND_HERE <text> -HERMES_SEND_HERE_ROUNDS 1` sends it once into the
+open chat. `-HERMES_SEND_HERE_CHAT <id>` sends into that chat instead, open or not. In a Bot
+Chat, "links" answers with addresses written out every way agents write them (bare on a
 line, in a sentence, `www.`, a Markdown link, `localhost`, one in code) to check that they open.
 "clarify dose" (a Bot Chat or a Hermes chat) asks a long question with three short picks, as a Bot
 does after a photo of a supplement box; "clarify open" in a Bot Chat asks one in words; "clarify
@@ -1101,13 +1103,13 @@ twice" asks two at once (parallel tool calls). Each runs as a clarify step ("Ask
 as in Hermes, and "… later" (a Bot Chat) asks 4 s after the message, so it arrives while you type
 the next one (the dock, `docs/quick-actions.md` §1). The backend stores each clarify as Hermes
 does: the assistant's `clarify` call with the questions the model asked (choices without
-"(Recommended)"), then the tool result in the shape of `tools/clarify_tool.py` `_result`. That is
-one response per question with `status` answered, skipped (sent as null or empty) or unanswered,
-and the `outcome`: submitted, `timed_out`, or cancelled when the reply was stopped. So a reload
-or a relaunch reads the answers back next to their questions.
-"clarify pair" (a Bot Chat or a Hermes chat) asks two questions in one card, the first with a long
-pick, also as a clarify step; `-HERMES_CLARIFY_STEP 2` opens such a card at its second question
-with the first answered by its first pick, so its one-line summary shows without a click (the Mac).
+"(Recommended)"), then the tool result in the shape of `tools/clarify_tool.py` `_result`. That
+is one response per question with `status` answered, skipped (sent as null or empty) or
+unanswered, and the `outcome`: submitted, `timed_out`, or cancelled when the reply was stopped.
+So a reload or a relaunch reads the answers back next to their questions. "clarify pair" (a Bot
+Chat or a Hermes chat) asks two questions in one card, the first with a long pick, also as a
+clarify step; `-HERMES_CLARIFY_STEP 2` opens such a card at its second question with the first
+answered by its first pick, so its one-line summary shows without a click (the Mac).
 "approve clarify" in a Bot Chat or a Hermes chat on the socket asks for approval and a question at
 once (parallel tool calls), two server requests answered by their own ids, the approval listed
 first, as over `/v1/runs`.
@@ -1132,14 +1134,14 @@ answer only with `--session-relay`; without it they're -32601 "unknown method" a
 - Every second-round reply records the tools it used (`turn.tools`); "tools" adds 4 it left out.
 - Manage Members seats every Bot but the hidden Scout, which reads unavailable. `POST
   /api/mock/room-members {"room": "launch-crew", "add": ["scout"], "remove": ["ops"]}` (with
-  `X-Hermes-Session-Token`, printed at start or fixed with `--token`) changes a
-  room's members as another device would: the room shows the divider, and a Save the app started
-  before it is refused with `room_membership_conflict`.
+  `X-Hermes-Session-Token`, printed at start or fixed with `--token`) changes a room's members
+  as another device would: the room shows the divider, and a Save the app started before it is
+  refused with `room_membership_conflict`.
 - `-HERMES_GROUP_SHEET activity|settings|members` (with `-HERMES_OPEN group:<id>`) opens the
   room's Activity, Group Settings, or Manage Members over Group Settings, once per launch.
 
-Roster sections ([bots-groups-skills.md](bots-groups-skills.md) §1.2a):
-`backend.py --roster-sections` files the Bots into sections as Hermes Desktop does (`sectionId` and
+Roster sections ([bots-groups-skills.md](bots-groups-skills.md) §1.2a): `backend.py
+--roster-sections` files the Bots into sections as Hermes Desktop does (`sectionId` and
 `sectionName` in their `ui_meta`): Home, Research and Work with two Bots, in the order the Bots come
 in `profiles.list`, with Scout shown and in no section, so the sidebar shows Group chats, the three
 sections and Other Bots. Without it no Bot has a section and the sidebar is one "Your Bots" list.
@@ -1217,11 +1219,11 @@ found); `open` opens Pins once two are in. `-HERMES_PINS_JUMP <s>`, that long af
 from the first updated pin (or else the first that can) to the reply it came from.
 
 "Weather today?" (any message with "weather" or "forecast") is what an agent told about widgets
-does: it looks the forecast up, reads the weather examples and answers one
-sentence and the weather card. Over the socket, a chat the app didn't mark gets each widget's plain
-text instead, as on a real gateway. In a Bot group chat the app marked, the same words make Ops
-answer with an inline block. `POST /api/mock/widget-answer {id?, action, device?, hold?}` answers
-the newest widget from another device; `--no-widgets` leaves the plugin out. `/app-widgets client`
+does: it looks the forecast up, reads the weather examples and answers one sentence and the
+weather card. Over the socket, a chat the app didn't mark gets each widget's plain text instead,
+as on a real gateway. In a Bot group chat the app marked, the same words make Ops answer with an
+inline block. `POST /api/mock/widget-answer {id?, action, device?, hold?}` answers the newest
+widget from another device; `--no-widgets` leaves the plugin out. `/app-widgets client`
 (which app sent a turn, [widgets.md](widgets.md) §11) answers as the pinned plugin 1.7.0 does,
 refusals included, and takes the rich-media render names; `--widgets-version 1.6.1` (either server)
 plays the plugin before it, which refuses `client` for any name but its five, and `--widgets-version
@@ -1235,12 +1237,13 @@ alike. "Desktop board" makes the reply end with a `::blocks{…}` line for a sto
 app reads through Bot Mode and draws. Its live version 2 holds every block kind the app draws in
 four tabs: Budget (KPIs, stats, a bar and one with no value, badges, a link, a picture, a
 button, a calculator), Days (a pickable table, a form), Before you go (a checklist) and Notes
-(actions, a simulation, a folded section and a timeline, which the app shows as text), then follow-ups and a linked board. Version 1, picked from the
-board's menu, is one total. "desktop board gone" names a board that was deleted, so the app shows
-its quiet line instead. `--genui installed|disabled|absent` starts the plugin enabled, turned
-off (Hermes answers "Plugin not found") or not installed (Hermes answers "Not Found"); `POST
-/api/mock/genui {plugin?, writer?}` changes that and whether the text writer loads while it runs,
-and `POST /api/mock/genui/reset` puts the boards, their saved state and the plugin back.
+(actions, a simulation, a folded section and a timeline, which the app shows as text), then
+follow-ups and a linked board. Version 1, picked from the board's menu, is one total. "desktop
+board gone" names a board that was deleted, so the app shows its quiet line instead. `--genui
+installed|disabled|absent` starts the plugin enabled, turned off (Hermes answers "Plugin not
+found") or not installed (Hermes answers "Not Found"); `POST /api/mock/genui {plugin?, writer?}`
+changes that and whether the text writer loads while it runs, and `POST /api/mock/genui/reset`
+puts the boards, their saved state and the plugin back.
 
 UI tests (`HermesUITests`, `UITests/`) run against the mock: start it first, then
 
@@ -1252,16 +1255,16 @@ xcodebuild test -scheme HermesUITests -jobs 5 -parallel-testing-enabled NO \
 
 With `--gateway-port 18642` the backend also has projects (`Tools/mock-hermes/projects.py`): the
 design's Hermes App, Homelab, Blog, Hermes Agent fork and dotfiles, an archived Portfolio written
-by the desktop app, and the found repos caffeinated-site and pantry. "Fix the reconnect after
-sleep" runs a long test turn so Hermes App shows as working. Activity moves without a message there
-too: zsh startup time (dotfiles, last spoken in 32 days ago) had a heartbeat 7 minutes ago, and Post:
+by the desktop app, and the found repos caffeinated-site and pantry. "Fix the reconnect after sleep"
+runs a long test turn so Hermes App shows as working. Activity moves without a message there too:
+zsh startup time (dotfiles, last spoken in 32 days ago) had a heartbeat 7 minutes ago, and Post:
 Building Hermes for iPhone (Blog) was compacted 25 minutes ago; search for "zsh" or "outline" to see
-their results' times, and All Projects to see dotfiles stay last. Debug flags: `-HERMES_OPEN projects`,
-`-HERMES_OPEN project:p_4f2a9c1e` (`-HERMES_PROJECT_LANE <lane id>`, `-HERMES_PROJECT_EXPAND <id>`),
-`-HERMES_OPEN project-chat:<id>`, and `-HERMES_PROJECT_SHEET new|edit:<id>|move:<session>|runin`.
-A project with "readonly" in its name can be renamed but not changed: Archive, Restore, Delete
-and Add Folder answer 5061 "attempt to write a readonly database", as Hermes does when it can't
-write its projects.db.
+their results' times, and All Projects to see dotfiles stay last. Debug flags: `-HERMES_OPEN
+projects`, `-HERMES_OPEN project:p_4f2a9c1e` (`-HERMES_PROJECT_LANE <lane id>`,
+`-HERMES_PROJECT_EXPAND <id>`), `-HERMES_OPEN project-chat:<id>`, and `-HERMES_PROJECT_SHEET
+new|edit:<id>|move:<session>|runin`. A project with "readonly" in its name can be renamed but
+not changed: Archive, Restore, Delete and Add Folder answer 5061 "attempt to write a readonly
+database", as Hermes does when it can't write its projects.db.
 
 Unread and live activity (`Tools/mock-hermes/inbox.py`, `docs/inbox.md`): the gateway's chats keep
 Hermes' read mark (`last_read_at`); seeded, Release prep has 3 replies since it was read, Morning
@@ -1270,28 +1273,28 @@ briefing 1, and Stand-up summary is marked unread. The dashboard's `GET /api/ses
 `session.active_list` says starting, working, waiting or idle with Hermes' preview. `--inbox-demo`
 makes Swift 6 migration plan look like it keeps writing (a 40 s cycle) and Disk cleanup on the NAS
 wait on an approval, for screenshots. Read marks change by `PATCH /api/sessions/{id} {unread}` on
-either server; `GET /api/sessions/{id}?profile=default` on the backend shows one. A chat a launch
-opened with `-HERMES_OPEN_SESSION` opens at its New Messages line when it has news.
+either server; `GET /api/sessions/{id}?profile=default` on the backend shows one. A chat a
+launch opened with `-HERMES_OPEN_SESSION` opens at its New Messages line when it has news.
 The list starts with this app's chats; the seeded Telegram, Slack, Discord and CLI chats and the
 scheduled run "Morning briefing · …" (`cron`) show under the filter's Show (`docs/inbox.md` §5).
-`-HERMES_INBOX_SHOW all|otherPlatforms|scheduled` starts the list there.
-`-HERMES_BOTS_FILTER unread|needsYou|running` starts the Bots list filtered (`docs/inbox.md` §5a).
-`VoiceOverFocusUITests` turns VoiceOver on inside the simulator, puts it on a row or a message, and only then
-starts a "slow marathon" turn: in the open chat, or in a chat listed below the row, which moves above it. Each
-test checks the reply landed while it listened and that VoiceOver stayed put (about 3 minutes each).
-Activity moves as in Hermes, not only with messages (`docs/inbox.md` §2): a Bot Chat's
-`last_active` is its heartbeat, a Bot's `last_session` is any of its sessions but workers, and a
-compaction stores its summary as the newest row. Seeded, Ada's routine ran silently 7 minutes ago
-in a `cron` session of its own, Ops' Bot Chat and the chat Release notes draft were compacted with
-nothing after, and `session.compress` stores a summary too.
+`-HERMES_INBOX_SHOW all|otherPlatforms|scheduled` starts the list there. `-HERMES_BOTS_FILTER
+unread|needsYou|running` starts the Bots list filtered (`docs/inbox.md` §5a).
+`VoiceOverFocusUITests` turns VoiceOver on inside the simulator, puts it on a row or a message,
+and only then starts a "slow marathon" turn: in the open chat, or in a chat listed below the
+row, which moves above it. Each test checks the reply landed while it listened and that
+VoiceOver stayed put (about 3 minutes each). Activity moves as in Hermes, not only with messages
+(`docs/inbox.md` §2): a Bot Chat's `last_active` is its heartbeat, a Bot's `last_session` is any
+of its sessions but workers, and a compaction stores its summary as the newest row. Seeded, Ada's
+routine ran silently 7 minutes ago in a `cron` session of its own, Ops' Bot Chat and the chat
+Release notes draft were compacted with nothing after, and `session.compress` stores a summary too.
 
 It also has helpers (`Tools/mock-hermes/helpers.py`), shaped like Hermes' background delegation. A
 message with "helpers" (or "swift 6") runs a team of four: one auditing for over a minute, one done
 in seconds, one timing out, one waiting for a free slot; "nested helpers" runs a lead with three
 sub-helpers; add "slowly" for screenshots. A steer containing "late" lands after the helper's last
-step (missed), one containing "reject" is rejected and one containing "drop" fails with an
-internal error (not sent). "Swift 6 readiness check" has a saved past run. Debug flags, after
-`-HERMES_SEND`: `-HERMES_HELPERS team|helper:<n>|steer:<n>|stop:<n>`, `-HERMES_HELPERS_AFTER <seconds>`
+step (missed), one containing "reject" is rejected and one containing "drop" fails with an internal
+error (not sent). "Swift 6 readiness check" has a saved past run. Debug flags, after `-HERMES_SEND`:
+`-HERMES_HELPERS team|helper:<n>|steer:<n>|stop:<n>`, `-HERMES_HELPERS_AFTER <seconds>`
 and `-HERMES_HELPERS_NOTE <text>` (sends the steer).
 
 And Apps and Tools (`Tools/mock-hermes/connections.py`): GitHub with two accounts and 38 tools
@@ -1305,15 +1308,15 @@ with image generation off. `mock.nous {"signed_in": false}` shows the Nous sign-
 `-HERMES_APPS_TOOLS apps|mcp|plugins|builtin`, with `:<app slug>`, `:<server>`, `:<plugin key>`,
 `mcp:add` or `plugins:update` (on the Mac the flag alone opens the Apps & Tools tab).
 
-And checkpoints (`Tools/mock-hermes/checkpoints.py`), shaped like `hermes serve`: the chat "Reconnect
-and backoff" in Hermes App has three turns that edited files and four checkpoints (14:31, 13:02,
-yesterday 18:40 twice); a restore overwrites the files (files created later stay), drops the newest
-turn and reports Models/weights.bin as too large to checkpoint; a whole restore mid-turn is refused
-with 4009. New turns in a project folder save a checkpoint before their first edit. `--checkpoints
-off` starts with them off (Turn On writes `PUT /api/config`; open chats keep the old setting until
-reattached); `mock.checkpoints {"enabled", "now", "busy", "container"}` switches states and
-`mock.checkpoints.reset` puts everything back. Debug flags: `-HERMES_OPEN chat:prj_undo` with
-`-HERMES_CHECKPOINTS review|undo|timeline|detail[:n]|restore-all[:n]|off`.
+And checkpoints (`Tools/mock-hermes/checkpoints.py`), shaped like `hermes serve`: the chat
+"Reconnect and backoff" in Hermes App has three turns that edited files and four checkpoints
+(14:31, 13:02, yesterday 18:40 twice); a restore overwrites the files (files created later stay),
+drops the newest turn and reports Models/weights.bin as too large to checkpoint; a whole restore
+mid-turn is refused with 4009. New turns in a project folder save a checkpoint before their first
+edit. `--checkpoints off` starts with them off (Turn On writes `PUT /api/config`; open chats keep
+the old setting until reattached); `mock.checkpoints {"enabled", "now", "busy", "container"}`
+switches states and `mock.checkpoints.reset` puts everything back. Debug flags: `-HERMES_OPEN
+chat:prj_undo` with `-HERMES_CHECKPOINTS review|undo|timeline|detail[:n]|restore-all[:n]|off`.
 
 And memory (`Tools/mock-hermes/memory.py`), shaped like the gateway's `/api/learning/*`,
 `/api/memory*` and `/memory` command: six things about you, fourteen notes (94% full) and two saves
@@ -1321,8 +1324,8 @@ waiting for review; Research Buddy has its own. Edits over a store's cap and sta
 with the gateway's words. In a chat, "remember …" or "vegetarian" saves (asking "Save to memory?"
 first while Ask Before Saving is on), "in a task" stages the save for review, "forget …" removes,
 "beta 3" updates and "three things" saves a batch. `POST /api/mock/memory/reset` puts it all back.
-Debug flags, with `-HERMES_OPEN settings`: `-HERMES_MEMORY about|notes|options|edit:<n>|reset|bot:<profile>`
-(on the Mac it opens Settings → Memory).
+Debug flags, with `-HERMES_OPEN settings`: `-HERMES_MEMORY
+about|notes|options|edit:<n>|reset|bot:<profile>` (on the Mac it opens Settings → Memory).
 
 And Passwords (`Tools/mock-hermes/vault.py`, [web.md](web.md) §10), shaped like Hermes's `vault.*`
 methods: Hermes's vault (Vercel, Example Cloud with an authenticator key, the Personal Visa test
@@ -1330,8 +1333,9 @@ card, Home), 1Password locked (GitHub, Linear, Amazon) and Bitwarden not install
 password with "wrong" in it fails, one with "slow" times out after 20 s, any other unlocks. `POST
 /api/mock/vault` shortens the idle lock (`{"idle": 60}`), sets a manager's state (`{"bitwarden":
 "unlocked"}`), plays an older Hermes (`{"older": true}`) or resets (`{"reset": true}`). Debug flags,
-with `-HERMES_OPEN settings` on iPhone and iPad: `-HERMES_PASSWORDS YES|add:login|add:payment|add:address|unlock:<source>|item:<id>`
-(on the Mac it opens Settings → Passwords).
+with `-HERMES_OPEN settings` on iPhone and iPad: `-HERMES_PASSWORDS
+YES|add:login|add:payment|add:address|unlock:<source>|item:<id>` (on the Mac it opens Settings →
+Passwords).
 
 And where Hermes browses (`Tools/mock-hermes/browser.py`, [web.md](web.md) §10): `browser.manage`
 (a window attaches after about 2 s), the browser and blocked-sites config, and Browserbase's keys
@@ -1340,11 +1344,12 @@ the window. `-HERMES_BROWSER YES|consent` opens the Browser page (on the Mac, Ap
 Browser).
 
 In a chat (`Tools/mock-hermes/web_turns.py`, over Bot Mode's socket): "sign in to vercel" (Hermes's
-vault and its authenticator key, no prompts), "sign in to github" (1Password locked: the unlock card,
-then a code card), "sign in to linear" (nothing saved: the save-login card), "reorder" (a card fill:
-Fill Card with Face ID) and "wrong site" (refused on gist.github.com). On a simulator, enroll Face ID
-with `xcrun simctl spawn <udid> notifyutil -s com.apple.BiometricKit.enrollmentChanged 1` then `-p` the
-same name, and pass a prompt with `notifyutil -p com.apple.BiometricKit_Sim.pearl.match`.
+vault and its authenticator key, no prompts), "sign in to github" (1Password locked: the unlock
+card, then a code card), "sign in to linear" (nothing saved: the save-login card), "reorder" (a
+card fill: Fill Card with Face ID) and "wrong site" (refused on gist.github.com). On a
+simulator, enroll Face ID with `xcrun simctl spawn <udid> notifyutil -s
+com.apple.BiometricKit.enrollmentChanged 1` then `-p` the same name, and pass a prompt with
+`notifyutil -p com.apple.BiometricKit_Sim.pearl.match`.
 
 **The secrets search** ([web.md](web.md) §8), after a full sign-in, a 2FA code, an Add Card, a card
 fill and a checkout in the app's browser against the mock: put every value you typed (master
@@ -1464,8 +1469,8 @@ python3 -I Tools/mock-hermes/media_site.py --port 24443 --certs "$TMPDIR/mtls" \
 Features that aren't set up (`Tools/mock-hermes/setup.py`, [setup.md](setup.md) §5): `--setup
 board-off,tidying-off,turn-isolation,…` starts the backend with them, and `POST /api/mock/setup
 {"states": [...]}` changes them while it runs (`["ready"]` clears them; it needs the
-`X-Hermes-Session-Token` the mock's index page carries as `__HERMES_SESSION_TOKEN__`). The `update`
-states run a 9 s `hermes update` for Update Hermes…. The app's fixes write
+`X-Hermes-Session-Token` the mock's index page carries as `__HERMES_SESSION_TOKEN__`). The
+`update` states run a 9 s `hermes update` for Update Hermes…. The app's fixes write
 through `PUT /api/config`, which the mock deep-merges like Hermes. `-HERMES_SETTINGS_SETUP
 YES|<feature id>` opens Settings → Setup, or one feature's page there (with `-HERMES_OPEN settings`
 on iPhone and iPad).
@@ -1572,10 +1577,10 @@ column that reports a minimum taller than the window sends it round until it thr
 (`-[NSWindow _postWindowNeedsUpdateConstraints]`). So a column never takes its minimum from what
 it shows (`RootView.splitView`, the sidebar's as much as the detail's, and the chat before the
 Inspector makes it a column). A column that does lays out the whole window taller than itself even
-on screen: its top slides under the title bar and its bottom (the composer, the sidebar's footer)
-is cut off; the backend's `--setup throttled-here` puts the priority notice in the sidebar's footer
-to check it. To check a change to what fills a column, start a Debug build from a shell (it opens
-behind the window in front) on a chat with a question card:
+on screen: its top slides under the title bar and its bottom (the composer, the sidebar's
+footer) is cut off; the backend's `--setup throttled-here` puts the priority notice in the
+sidebar's footer to check it. To check a change to what fills a column, start a Debug build from
+a shell (it opens behind the window in front) on a chat with a question card:
 `Scripts/run-mac-dev.sh -HERMES_OPEN bot:researcher -HERMES_SEND_HERE "clarify pair"
 -HERMES_SEND_HERE_AFTER 4` with the `-HERMES_BOOTSTRAP_*` flags. It should still be running a minute
 later; the loop shows first as SwiftUI's "Geometry action is cycling between duplicate values" in
@@ -1583,16 +1588,16 @@ the log.
 
 And the Board (`Tools/mock-hermes/kanban.py`), shaped like the gateway's kanban plugin
 (`/api/plugins/kanban/*` and its event socket): Hermes App's board as the design draws it (two
-running, one quiet for 9 minutes, a card that needs Ada's answer, one that gave up, a review with its
-PR checks, a split card). A pretend dispatcher picks up cards that become Ready while it runs, works
-on them for 20 s with worker output, and finishes them; seeded cards stay put. Refusals use the
-gateway's words. In a chat, "… as cards" adds three cards with `kanban_create`. `POST
+running, one quiet for 9 minutes, a card that needs Ada's answer, one that gave up, a review with
+its PR checks, a split card). A pretend dispatcher picks up cards that become Ready while it runs,
+works on them for 20 s with worker output, and finishes them; seeded cards stay put. Refusals
+use the gateway's words. In a chat, "… as cards" adds three cards with `kanban_create`. `POST
 /api/mock/kanban/act {card, action: needs_input|review|gave_up|complete|stale}` drives a card
-(`review` takes `ok: false` for a failing check), `POST /api/mock/kanban/config {dispatcher, socket}`
-pauses the dispatcher or refuses the socket (the app then polls every 5 s), and `POST
+(`review` takes `ok: false` for a failing check), `POST /api/mock/kanban/config {dispatcher,
+socket}` pauses the dispatcher or refuses the socket (the app then polls every 5 s), and `POST
 /api/mock/kanban/reset` puts it back. Debug flags: `-HERMES_OPEN board:<project id>` with
-`-HERMES_BOARD_COLUMN <column>`, `-HERMES_BOARD_CARD <card id>` and
-`-HERMES_BOARD_SHEET new|assign|reopen|watch|edit`.
+`-HERMES_BOARD_COLUMN <column>`, `-HERMES_BOARD_CARD <card id>` and `-HERMES_BOARD_SHEET
+new|assign|reopen|watch|edit`.
 
 And the Inspector (`Tools/mock-hermes/inspector.py`): a "Hermes Site" project
 (`/Users/studio/Code/hermes-site`) with files (`/api/fs/*`), git status and review with four
@@ -1607,13 +1612,13 @@ to the project's `config.yaml` (the Inspector opens it and gets Hermes's 403) an
 isn't there (a 404), for the file errors in [errors.md](errors.md) §10.2 and §10.3
 (`-HERMES_INSPECTOR_FILE config.yaml` opens that file in the chat's Inspector with no click,
 `-HERMES_INSPECTOR_FILE_AFTER <s>` later, in the chat shown then, so it works with `-HERMES_OPEN
-chat:<id>`). Mock-only: `POST
-/api/mock/inspector/screen {action: evict|stop|start}` (close codes 4000 and 4001; Start Screen
-in the app is `display.start`), `{action: uninstall|install|unsupported|supported}` (the Screen's
-setup states, [setup.md](setup.md) §4.21), `GET …/screen/keys` (the keys the screen received
-during Take Control, and what they typed into its sign-in form; `POST` clears them),
-`…/gh {authenticated, available}`, `…/touch {path, text}` (a change on the gateway), `…/dev
-{running}`, `…/pace {seconds}` (slower driving, for screenshots) and `…/turn {session, text}`.
+chat:<id>`). Mock-only: `POST /api/mock/inspector/screen {action: evict|stop|start}` (close
+codes 4000 and 4001; Start Screen in the app is `display.start`), `{action:
+uninstall|install|unsupported|supported}` (the Screen's setup states, [setup.md](setup.md)
+§4.21), `GET …/screen/keys` (the keys the screen received during Take Control, and what they
+typed into its sign-in form; `POST` clears them), `…/gh {authenticated, available}`, `…/touch
+{path, text}` (a change on the gateway), `…/dev {running}`, `…/pace {seconds}` (slower driving,
+for screenshots) and `…/turn {session, text}`.
 
 On an iPad in landscape, the Inspector is the Review Desk ([inspector.md](inspector.md) §1a), at
 the width `-HERMES_REVIEW_DESK balanced|wideDesk|expand` names (50 / 50 without the flag). With
@@ -1691,15 +1696,13 @@ Transcribe on: The gateway (launch with `-voice.transcribeOn gateway`): `{"stt_s
 openai, xai or elevenlabs and `stt.streaming: true` with `PUT /api/config`, plus the key with
 `PUT /api/env`, as on a real gateway); `{"stt_live_fail": "…"}` answers `eos` with that error, so
 the turn goes whole to `POST /api/audio/transcribe`. `GET /api/mock/audio/turns` lists `live`
-(each socket's rate, bytes and end) and `whole`.
-A voice message without on-device words (record with `-HERMES_VOICE_INPUT` playing `loud-tv.m4a`,
-whose words are none): `POST /api/mock/audio`
+(each socket's rate, bytes and end) and `whole`. A voice message without on-device words (record
+with `-HERMES_VOICE_INPUT` playing `loud-tv.m4a`, whose words are none): `POST /api/mock/audio`
 `{"transcript": "…", "transcribe_delay": 4}` has the gateway's words come back after 4 s, so the
 message shows as audio first and "Transcribing…" in the live line; `{"transcript": ""}` is no words
 heard; `{"transcribe_refusal": "No STT provider available. Install faster-whisper …"}` answers
-Hermes's 400 instead (`null` turns it off).
-`POST /api/mock/audio/brief` delivers Research Buddy's "Morning brief" routine now, a stack in an
-inline block, for Listen to the brief.
+Hermes's 400 instead (`null` turns it off). `POST /api/mock/audio/brief` delivers Research
+Buddy's "Morning brief" routine now, a stack in an inline block, for Listen to the brief.
 Hey Hermes (launch with `-voice.heyHermes YES`, and `-HERMES_CHARGING YES` on a simulator, which
 never charges; always with `-HERMES_VOICE_INPUT` there, or the simulator hears the Mac's
 microphone): `POST /api/mock/wake {"enabled": true, "detect_after": 1}` turns the mock's wake word
@@ -1707,16 +1710,15 @@ on and has it hear "Hey Hermes" after a second of fed audio; `{"available": fals
 `{"enabled": false}`, `{"other_owner": "tui"}`, `{"surface": "tui"}` and `{"capture": "local"}`
 are the setup's other states. `GET /api/mock/wake` counts feeds, detections and resumes.
 `-HERMES_LISTEN <text>` shows Listen's mini player reading the text, paused before a word is
-spoken; with `-HERMES_DRAFT <text>` it sits over a grown composer.
-`-HERMES_TYPE <text>` types into the open chat's composer as the keyboard would,
-`-HERMES_TYPE_AFTER <seconds>` after it appears (8): "/" opens the command menu with the keyboard
-up, without taps (and on the Mac without clicks). With `-HERMES_SCROLL_LOG YES`, `MENULOG` lines give
-where the top bar ends and the composer's top, the two the menu's room comes from.
-`-HERMES_IME <script>` composes words in the open chat's composer as an input method does,
-`-HERMES_IME_AFTER <seconds>` after it appears (8), each letter left marked while the composer
-redraws. `nihao>你好` marks n, ni… then chooses 你好; `dajia>` leaves its letters marked; `|2`
-puts the caret after the second character. `IMELOG` lines give the field, caret, marked text,
-draft and how often the draft was written over the field; `-HERMES_IME_LOG <path>` saves them.
+spoken; with `-HERMES_DRAFT <text>` it sits over a grown composer. `-HERMES_TYPE <text>` types into
+the open chat's composer as the keyboard would, `-HERMES_TYPE_AFTER <seconds>` after it appears (8):
+"/" opens the command menu with the keyboard up, without taps (and on the Mac without clicks). With
+`-HERMES_SCROLL_LOG YES`, `MENULOG` lines give where the top bar ends and the composer's top, the
+two the menu's room comes from. `-HERMES_IME <script>` composes words in the open chat's composer
+as an input method does, `-HERMES_IME_AFTER <seconds>` after it appears (8), each letter left marked
+while the composer redraws. `nihao>你好` marks n, ni… then chooses 你好; `dajia>` leaves its letters
+marked; `|2` puts the caret after the second character. `IMELOG` lines give the field, caret, marked
+text, draft and how often the draft was written over the field; `-HERMES_IME_LOG <path>` saves them.
 With `-HERMES_SEND "marathon please"`, `nihao>你好 shijie>世界 |2 dajia>大家` ends at 你好大家世界,
 caret 4, while the reply runs (docs/composer.md §5).
 
@@ -1739,10 +1741,11 @@ off, and ends the call when it hears "hang up", "drop the call", "time limit" or
 reaches a vendor. In Bot chats, "approve plain" asks for a short one-line command, "approve
 multiline" a five-line rsync preview, and "approve flagged" a `smart_denied` command (`once` and
 `deny` only). `PUT /api/config` keeps the `voice.*` settings per profile so Settings round-trips
-(while `config.set` accepts only `voice.voice_chat_mode` and refuses other `voice.*` keys with 4001
-`invalid_params`, matching Hermes Agent); `voice_aside` on `prompt.submit`, `session.redirect` and
-`session.steer` is checked with Hermes's words. `GET /api/mock/voice-live` shows the switches, releases, vendor calls and asides.
-`backend.py --voice-live <mode>` starts on a mode and `--voice-live-legacy` as v1.0.2; a reset goes
+(while `config.set` accepts only `voice.voice_chat_mode` and refuses other `voice.*` keys with
+4001 `invalid_params`, matching Hermes Agent); `voice_aside` on `prompt.submit`,
+`session.redirect` and `session.steer` is checked with Hermes's words. `GET
+/api/mock/voice-live` shows the switches, releases, vendor calls and asides. `backend.py
+--voice-live <mode>` starts on a mode and `--voice-live-legacy` as v1.0.2; a reset goes
 back to them. Debug launch flags for live voice screens: `-HERMES_OPEN_VOICE YES` starts Talk in
 the first open chat, `-HERMES_SETTINGS_SETUP voice.talk` opens Settings → Setup → Talk (on iPhone
 and iPad with `-HERMES_OPEN settings`), `-HERMES_SETTINGS_SETUP voice.listen` opens Settings →
@@ -1752,8 +1755,8 @@ Settings.
 Voice without a microphone (simulators, UI tests, a Mac build started from a shell, which TCC stops
 at the real microphone): `-HERMES_VOICE_INPUT <path>@<seconds>,…` plays spoken clips as if heard by
 the microphone, each at its second from when listening starts (overlapping clips mix: a TV with
-someone talking over it), e.g.
-`-HERMES_VOICE_INPUT $PWD/Tools/mock-hermes/voice/check-nas.m4a@2,$PWD/Tools/mock-hermes/voice/allow-once.m4a@11`.
+someone talking over it), e.g. `-HERMES_VOICE_INPUT
+$PWD/Tools/mock-hermes/voice/check-nas.m4a@2,$PWD/Tools/mock-hermes/voice/allow-once.m4a@11`.
 Listening starts when a call reaches Listening, dictation listens, a voice message records or the
 wake word listens; until then the microphone hears a quiet room, so a call slow to get there plays
 its clips late rather than to no one. With the clips the audio session only plays, so the system
@@ -1822,18 +1825,19 @@ backend mock started with `--token <t>` and the app given `-HERMES_MOCK_TOKEN <t
   to wait, ordered just after Core Animation's commit, where AppKit lays out and draws the window.
   `start` and `end` are in the hang log's time, so a `HANG` line reads against the switch it's in;
   a hang that starts inside a switch and ends after its `end` is work the switch left for a later
-  frame, which the time doesn't count. With `cycle 3 chat:#0,…,chat:#5,bot:#0,bot:#1,group:#0,group:#1`,
-  Chats to Bots is `chat:#5 → bot:#0` and Bots to Chats `group:#1 → chat:#0` (rounds 2 and 3);
-  take the median of each over the runs. Start the backend mock with `--many-chats 200
-  --group-counts`: without `--group-counts` it has one group chat, `group:#1` isn't found and the
-  drive goes on to the next target.
+  frame, which the time doesn't count. With `cycle 3
+  chat:#0,…,chat:#5,bot:#0,bot:#1,group:#0,group:#1`, Chats to Bots is `chat:#5 → bot:#0` and
+  Bots to Chats `group:#1 → chat:#0` (rounds 2 and 3); take the median of each over the runs.
+  Start the backend mock with `--many-chats 200 --group-counts`: without `--group-counts` it has
+  one group chat, `group:#1` isn't found and the drive goes on to the next target.
 - `gateways 3 3 Hermes 2,Hermes`: switches the window between the named gateways in turn, 3 s on
   each, 3 rounds (gateways on this Mac only; another is refused), timed and logged like `cycle`
   (`switch <previous> → <target> in <ms> ms`). `-HERMES_BOOTSTRAP_URL_2` (with
   `-HERMES_BOOTSTRAP_BACKEND_2` and `-HERMES_BOOTSTRAP_NAME_2`) adds the second gateway, a second
-  mock with the same key; the window opens on the first. `-HERMES_LAUNCH_LOG YES` also counts the root's, the main view's, the
-  sidebar's, the detail's, the chat screen's and the composer's body updates in the first 60 s,
-  and `-HERMES_BODY_CHANGES YES` prints what changed for each (SwiftUI's `_printChanges`).
+  mock with the same key; the window opens on the first. `-HERMES_LAUNCH_LOG YES` also counts
+  the root's, the main view's, the sidebar's, the detail's, the chat screen's and the composer's
+  body updates in the first 60 s, and `-HERMES_BODY_CHANGES YES` prints what changed for each
+  (SwiftUI's `_printChanges`).
 - `snapshot <file.png>`: draws the chats window into a PNG, for a covered window or a heavy-line
   run where `screencapture` can't reach it. Glass draws as AppKit caches it, which can differ from
   the screen (a footer over a row), so compare snapshots with snapshots.
@@ -1869,16 +1873,17 @@ to update multiple times per frame"'` counts them for that run.
 
 ### Push notifications
 
-Run the mock backend with a relay to try notifications end to end:
-`python3 Tools/mock-hermes/backend.py --port 19119 --gateway-port 18642 --push-relay https://push.hermesapp.dev`
-(real APNs sandbox to an Apple-silicon simulator). `--push-relay simctl` is the default but never
-runs the service extension, and `none` plays a gateway without the plugin. In a Bot Chat, "approve",
-"ask", "sudo" and "long" (a Live Activity turn; "long … approve" asks mid-way) send notices. Use the
-iOS 26.5 simulator: iOS 27.0 never shows the notification permission prompt. A Board card a Bot
-picks up push-starts its Live Activity, and "helpers" counts helpers on the chat's (both need a
-relay to reach the simulator). `--push-version 1.4.11` plays a plugin too old for either: Settings →
-Notifications reads "Push on. Board work needs a plugin update." with Update…, since the app pins
-1.5.0. A simulator can't take Live Activity pushes, so `-HERMES_ACTIVITY_DEMO
+Run the mock backend with a relay to try notifications end to end: `python3
+Tools/mock-hermes/backend.py --port 19119 --gateway-port 18642 --push-relay
+https://push.hermesapp.dev` (real APNs sandbox to an Apple-silicon simulator). `--push-relay
+simctl` is the default but never runs the service extension, and `none` plays a gateway without
+the plugin. In a Bot Chat, "approve", "ask", "sudo" and "long" (a Live Activity turn; "long …
+approve" asks mid-way) send notices. Use the iOS 26.5 simulator: iOS 27.0 never shows the
+notification permission prompt. A Board card a Bot picks up push-starts its Live Activity, and
+"helpers" counts helpers on the chat's (both need a relay to reach the simulator).
+`--push-version 1.4.11` plays a plugin too old for either: Settings → Notifications reads "Push
+on. Board work needs a plugin update." with Update…, since the app pins 1.5.0. A simulator can't
+take Live Activity pushes, so `-HERMES_ACTIVITY_DEMO
 helpers1|helpers3|helpersNeedsYou|board|boardNeedsYou|boardDone` starts one in that state 2 s after
 launch, with no push, for the Lock Screen and the Island ([notifications.md](notifications.md)
 §4.1, §4.3).
@@ -1913,11 +1918,12 @@ without Bot Mode, Don't Suggest Again and Show Again).
 Hermes's catalog (`Tools/mock-hermes/plugin_hub.py`): the backend serves the catalog feed at
 `/docs/api/plugin-catalog.json` (`Tools/mock-hermes/plugin-catalog.json`: twenty entries in the
 design's states, a Windows-only one, one that needs a newer Hermes, and two pulled names); point a
-Debug build at it with `-HERMES_PLUGIN_CATALOG_URL http://127.0.0.1:19119/docs/api/plugin-catalog.json`,
-so nothing reaches the network. `GET /api/system/stats` says macOS, `studio-mac.local` and Hermes
-0.22.2. `plugins.manage onboarding` and `presence` read the feed (Blender, Figma and TouchDesigner
-present, Obsidian missing); `install {catalog_name}` installs any feed entry into the profile asked,
-refusing like Hermes (pulled, another OS, a newer Hermes) and listing unset `requires_env` keys as
+Debug build at it with `-HERMES_PLUGIN_CATALOG_URL
+http://127.0.0.1:19119/docs/api/plugin-catalog.json`, so nothing reaches the network. `GET
+/api/system/stats` says macOS, `studio-mac.local` and Hermes 0.22.2. `plugins.manage onboarding`
+and `presence` read the feed (Blender, Figma and TouchDesigner present, Obsidian missing);
+`install {catalog_name}` installs any feed entry into the profile asked, refusing like Hermes
+(pulled, another OS, a newer Hermes) and listing unset `requires_env` keys as
 `missing_env`; `reload.env` takes no params. Installed for the hub: DaVinci Resolve (its app isn't
 running), Obsidian Memory (off), Langfuse (two keys missing), agent-ledger (pulled), and the
 homeassistant update that asks for more access in Hermes's words. `--plugin-catalog none` answers
