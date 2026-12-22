@@ -11,8 +11,8 @@ import UserNotifications
 public enum NotificationCatalog {
     public enum Category: String, CaseIterable, Sendable {
         case approval = "APPROVAL"
-        /// An approval answered only on its card in Hermes (a flagged command, a card fill, or one
-        /// the notification can't show whole): "Needs your OK" on a locked phone and Open in
+        /// An approval answered only on its card in Hermes (a flagged command, a card fill, or a
+        /// command the notification can't show whole): "Needs your OK" on a locked phone and Open in
         /// Hermes, never Allow (`PushNotice.answeredInApp`).
         case approvalInApp = "APPROVAL_APP"
         case question = "QUESTION"
@@ -24,6 +24,9 @@ public enum NotificationCatalog {
         case password = "PASSWORD"
         /// "Save to memory?" (Ask Before Saving on): Save, Don't Save.
         case memory = "MEMORY"
+        /// A memory save whose entry the notification can't show whole: the memory words on a locked
+        /// phone, with `approvalInApp`'s Open in Hermes and never Save.
+        case memoryInApp = "MEMORY_APP"
         /// A board card needs you: Reply (answers it and sends it back to Ready), Open.
         case card = "CARD"
         /// A card's other news (ready for review, stopped, done): Open.
@@ -73,7 +76,7 @@ public enum NotificationCatalog {
             case .task: return failed ? String(localized: "A task failed", bundle: .module) : String(localized: "A task finished", bundle: .module)
             case .message: return String(localized: "New message", bundle: .module)
             case .open: return String(localized: "Work finished", bundle: .module)
-            case .memory: return String(localized: "Wants to remember something", bundle: .module)
+            case .memory, .memoryInApp: return String(localized: "Wants to remember something", bundle: .module)
             case .card: return String(localized: "A card needs you", bundle: .module)
             case .board: return String(localized: "Board update", bundle: .module)
             }
@@ -87,7 +90,7 @@ public enum NotificationCatalog {
             return failed ? String(localized: "A task failed on \(gateway)", bundle: .module) : String(localized: "A task finished on \(gateway)", bundle: .module)
         case .message: return String(localized: "New message on \(gateway)", bundle: .module)
         case .open: return String(localized: "Work finished on \(gateway)", bundle: .module)
-        case .memory: return String(localized: "Wants to remember something on \(gateway)", bundle: .module)
+        case .memory, .memoryInApp: return String(localized: "Wants to remember something on \(gateway)", bundle: .module)
         case .card: return String(localized: "A card needs you on \(gateway)", bundle: .module)
         case .board: return String(localized: "Board update on \(gateway)", bundle: .module)
         }
@@ -143,7 +146,7 @@ public enum NotificationCatalog {
             return [replyAction(answer: false)]
         case .task, .board:
             return [openAction]
-        case .approvalInApp:
+        case .approvalInApp, .memoryInApp:
             // Opens the chat with its card docked; nothing here answers the request.
             return [UNNotificationAction(identifier: Action.open, title: String(localized: "Open in Hermes", bundle: .module), options: [.foreground], icon: .init(systemImageName: "arrow.up.forward.app"))]
         case .card:

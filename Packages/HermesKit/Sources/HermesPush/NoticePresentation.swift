@@ -140,15 +140,19 @@ public struct NoticePresentation: Sendable, Equatable {
             hidesDetails = true
             title = "Hermes"
             subtitle = ""
-            body = NotificationCatalog.hiddenText(notice.kind == .widget ? .approval : (notice.isMemorySave ? .memory : category), gateway: gateway, failed: notice.kind == .taskFailed)
+            body = NotificationCatalog.hiddenText(notice.kind == .widget ? .approval : category, gateway: gateway, failed: notice.kind == .taskFailed)
         }
     }
 
     public static func category(for notice: PushNotice) -> NotificationCatalog.Category {
         switch notice.kind {
         case .approval:
-            // One answered only in Hermes still reads "Needs your OK" when locked, and offers Open in Hermes.
-            if notice.answeredInApp != nil { .approvalInApp } else if notice.isMemorySave { .memory } else { .approval }
+            // One answered only in Hermes keeps its own words when locked, and offers Open in Hermes.
+            if notice.isMemorySave {
+                notice.answeredInApp == nil ? .memory : .memoryInApp
+            } else {
+                notice.answeredInApp == nil ? .approval : .approvalInApp
+            }
         case .question: .question
         case .password: .password
         case .reply: .reply

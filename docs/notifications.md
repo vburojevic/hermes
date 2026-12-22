@@ -10,10 +10,11 @@ answering from a notification, the Live Activity, permission and settings, and t
 
 The code lives in `Tools/hermes-app-push/` (the Hermes Agent plugin), `Relay/` (the relay),
 `Packages/HermesKit/Sources/HermesPush/` (notices, categories, crypto, preferences, Live Activity
-state; shared with the extensions), `Packages/HermesKit/Sources/HermesKit/Networking/AppPushClient.swift`
-(the plugin's commands), `Push/App/` (`PushCenter`, `PushResponder`, `TurnActivityController`,
-`MacNotifier`, the settings and sheets), `Push/NotificationService/`, `Push/NotificationContent/`
-and `Push/Widgets/`. The app's push layer compiles under `HERMES_PUSH`, which the app target sets.
+state; shared with the extensions),
+`Packages/HermesKit/Sources/HermesKit/Networking/AppPushClient.swift` (the plugin's commands),
+`Push/App/` (`PushCenter`, `PushResponder`, `TurnActivityController`, `MacNotifier`, the
+settings and sheets), `Push/NotificationService/`, `Push/NotificationContent/` and
+`Push/Widgets/`. The app's push layer compiles under `HERMES_PUSH`, which the app target sets.
 The mock plays the plugin (`Tools/mock-hermes/push.py`); how to run it end to end is in
 [development.md](development.md).
 
@@ -52,9 +53,10 @@ registers:
 
 - Hooks: `pre_approval_request` / `post_approval_response` (approvals), `on_human_input_request` /
   `on_human_input_resolved` (questions and password prompts), `pre_llm_call`, `post_llm_call` and
-  `on_session_end` (replies, the Live Activity and chats kept current while the app is away), `pre_tool_call` (the Live Activity's step and a
-  `clarify` call's questions), `on_room_member_activity` (group chats), `kanban_task_blocked` and
-  `kanban_task_completed` (the Board).
+  `on_session_end` (replies, the Live Activity and chats kept current while the app is away),
+  `pre_tool_call` (the Live Activity's step and a `clarify` call's questions),
+  `on_room_member_activity` (group chats), `kanban_task_blocked` and `kanban_task_completed`
+  (the Board).
 - A delivery platform, `apppush` (`ctx.register_platform` with `standalone_sender_fn`), so a
   scheduled task's `deliver: apppush` or `failure_deliver: apppush:fail` reaches the app.
 - A watcher in the gateway process for what Hermes has no hook for: Board cards ready for review or
@@ -67,16 +69,16 @@ relay never delays a prompt or a turn. A gateway process runs one watcher howeve
 serves: every 5 s while a card runs or the boards just changed, slowing to 30 s while they're quiet.
 Settings in `config.yaml` under `plugins.entries.hermes-app-push.settings`: `relay_url` (default
 `https://push.hermesapp.dev`), `gateway_name` (default the machine's host name) and the watcher's
-`card_poll_seconds`, `card_idle_poll_seconds` and `tidy_poll_seconds` ([plugins.md](plugins.md) §5.3).
-Its state lives in `<Hermes root>/plugin-data/hermes-app-push`.
+`card_poll_seconds`, `card_idle_poll_seconds` and `tidy_poll_seconds` ([plugins.md](plugins.md)
+§5.3). Its state lives in `<Hermes root>/plugin-data/hermes-app-push`.
 
 ### 1.2 Registration
 
-Plugins can't add gateway RPC methods, so the app calls
-`command.dispatch {name: "app-push", arg: "<command> <json>"}` on the backend socket and reads one
-line of JSON from `output` (`AppPushClient`). Error 4018 (4001 `unsupported_command` on the session
-authority) means the plugin isn't installed or isn't enabled. This needs Bot Mode: without a
-backend link the gateway shows "Needs Bot Mode" (§5).
+Plugins can't add gateway RPC methods, so the app calls `command.dispatch {name: "app-push",
+arg: "<command> <json>"}` on the backend socket and reads one line of JSON from `output`
+(`AppPushClient`). Error 4018 (4001 `unsupported_command` on the session authority) means the
+plugin isn't installed or isn't enabled. This needs Bot Mode: without a backend link the gateway
+shows "Needs Bot Mode" (§5).
 
 On a socket the session authority serves (Hermes Agent 0.23.3 and newer, `gateway.ready` says
 `session_authority`), every command runs in a session of the profile it names, and one without a
@@ -253,7 +255,7 @@ read them, and they reach Apple through our relay."
 | Hermes event | Notification | Category / actions | Interruption level | Thread | Design |
 |---|---|---|---|---|---|
 | Approval: `pre_approval_request` on the gateway or transport surface, or a card fill's `vault-payment` (plugin 1.4.3; not a coalesced follower) | "Hermes needs your OK" ("Ada needs your OK" for a Bot) · chat title · "Run `<command>` on `<gateway>`?" (one line, clipped at 80) | `APPROVAL`: Allow Once, Deny (destructive), More Options…. `APPROVAL_APP`: Open in Hermes only, for a command Hermes's safety check flagged (`smart_denied`), a card fill ("Fill your card on amazon.com?", surface `vault-payment` or a "Fill payment card '…'" command, [web.md](web.md) §4.3), a command the notice doesn't carry whole, and on the Mac for one the banner can't show whole (§3) | Time Sensitive | session | `notificationApproval`, `notificationExpanded`, `notificationActions` |
-| "Save to memory?" (an approval whose description starts with "Save to memory", Ask Before Saving on) | "Hermes wants to remember something" · chat · the entry | `MEMORY`: Save, Don't Save; `APPROVAL_APP` for an entry the body can't show whole | Active | session | `notificationApproval` with memory copy ([memory.md](memory.md)) |
+| "Save to memory?" (an approval whose description starts with "Save to memory", Ask Before Saving on) | "Hermes wants to remember something" · chat · the entry | `MEMORY`: Save, Don't Save. `MEMORY_APP`: Open in Hermes only, for an entry the body can't show whole (§3) | Active | session | `notificationApproval` with memory copy ([memory.md](memory.md)) |
 | Question: `on_human_input_request` `clarify` | "Hermes has a question" · chat · the first question | `QUESTION`: up to 3 choices (for a single, single-select question), Reply… | Time Sensitive | session | `notificationQuestion`, `notificationExpandedQuestion`, `notificationActionsQuestion`, `notificationReplyField` |
 | Password: `on_human_input_request` for `sudo`, secrets and other value prompts | "Hermes needs a password" · chat · "For `<command>`" for sudo (never the value) | `PASSWORD` (`OPEN` on the wire): no actions; opens the chat with its card docked | Time Sensitive | session | `notificationApproval` text variant |
 | Turn finished: `pre_llm_call` → `on_session_end`, completed with text, when the turn ran at least the Replies threshold (30 s) or this device was watching the chat when it started and has left since | chat title (or the Bot) · the reply's first 4 lines | `REPLY`: Reply… | Active | session | `notification` |
@@ -286,14 +288,13 @@ Rules:
   600, a body 400…), between characters and marked "…", so a clipped command offers no Allow (§3).
   A notice still over the limit drops the oldest reads it lists, then halves its longest text until
   it fits (`notices._fit`; plugin 1.4.1).
-- **Withdrawing.** When a request settles (answered anywhere, timed out, cancelled), the plugin sends
-  every device a background push (`withdraw`, with the request ids, the open count and, from plugin
-  1.4.6, the latest reads as notices list them). The app
-  removes the delivered notifications, updates the badge and moves the Live Activity back to
-  working. Each new notice also lists recently settled requests (`resolved`), and the service
-  extension clears their notifications and any "needs you" notification more than a minute past its
-  deadline. In the chat, a cancelled request leaves a receipt ("Hermes stopped waiting · no answer
-  in time", "Answered on another device").
+- **Withdrawing.** When a request settles (answered anywhere, timed out, cancelled), the plugin
+  sends every device a background push (`withdraw`, with the request ids, the open count and, from
+  plugin 1.4.6, the latest reads as notices list them). The app removes the delivered notifications,
+  updates the badge and moves the Live Activity back to working. Each new notice also lists recently
+  settled requests (`resolved`), and the service extension clears their notifications and any
+  "needs you" notification more than a minute past its deadline. In the chat, a cancelled request
+  leaves a receipt ("Hermes stopped waiting · no answer in time", "Answered on another device").
   Stop settles a waiting approval too: Hermes ends the wait interrupted and fires
   `post_approval_response` with `cancelled` (`on_human_input_resolved` for a question), so the
   request goes then.
@@ -325,11 +326,12 @@ Rules:
   300 s. `apns-expiration` is the deadline (24 hours for other notices) and approvals get relevance
   1.0. The expanded view says how long is left ("It expires in 4 minutes if no one answers").
 - **Not in the open chat.** The plugin sends nothing for the chat a device shows; a request held
-  back that way goes out when the person leaves. In the app (`userNotificationCenter(_:willPresent:)`,
-  `PushCenter.presentation(for:)`), a notice for a chat on screen (open in any visible window or
-  scene, on the notice's own gateway) doesn't banner: its card docks
-  above the composer, and a request goes quietly into Notification Center in case the person walks
-  away. Other chats banner (`bannerInApp`); task results and tidies only go into the list.
+  back that way goes out when the person leaves. In the app
+  (`userNotificationCenter(_:willPresent:)`, `PushCenter.presentation(for:)`), a notice for a
+  chat on screen (open in any visible window or scene, on the notice's own gateway) doesn't
+  banner: its card docks above the composer, and a request goes quietly into Notification Center
+  in case the person walks away. Other chats banner (`bannerInApp`); task results and tidies
+  only go into the list.
 - **Reading.** A chat read anywhere leaves no notifications behind for it.
   - On the device that read it (opening it, or Mark as Read, chats, Bots and group chats alike)
     the app removes the chat's delivered notifications at once: replies, Bot and group messages,
@@ -342,24 +344,23 @@ Rules:
     until the plugin has it, so one made on a Mac behind other apps, or never brought to the front
     since it opened, still reaches the other devices (Bot Chats too: their Mark as Read goes to
     Hermes in front or not, while what a Bot writes in a chat left open behind other apps stays
-    unread elsewhere). Before, such a read was dropped. The plugin remembers each read for six hours and
-    lists the latest in every notice (`read: {chats, rooms}` with the times), so the service
+    unread elsewhere). Before, such a read was dropped. The plugin remembers each read for six hours
+    and lists the latest in every notice (`read: {chats, rooms}` with the times), so the service
     extension clears those chats' notifications whenever the next one arrives.
   - Devices that aren't in the app and were sent a reply or Bot message for a chat read since, or
     count it in their badge, get a background push (`read`, with the chats and rooms read since the
     device was last in front and when each was read, at most 40 each, and the open count): the app
-    removes their notifications and sets the badge. At
-    most one a device every 30 s (a read inside the window waits for it), collapse id `read`, and
-    none when the plugin neither sent that device anything for those chats nor counts them there: iOS rations background pushes to
+    removes their notifications and sets the badge. At most one a device every 30 s (a read
+    inside the window waits for it), collapse id `read`, and none when the plugin neither sent
+    that device anything for those chats nor counts them there: iOS rations background pushes to
     two or three an hour, and none reach an app the person force-quit. What a push doesn't reach,
     the next notice, the next app refresh or coming back to the app catches up.
   - A device that counts unread chats in its badge told the gateway which ones as it left
     (`presence away` with `unread`, `muted` and `listed`). The plugin keeps that set, adds the chats
     it notifies the device about that the app lists (not the muted ones), drops chats read anywhere,
-    and when the number
-    changes while the device is away sends a badge-only push (`aps {badge}`, nothing shown, priority
-    5, collapse id `badge`, plus `badge_others`), so the Lock Screen's badge is right even when the
-    app isn't woken.
+    and when the number changes while the device is away sends a badge-only push (`aps {badge}`,
+    nothing shown, priority 5, collapse id `badge`, plus `badge_others`), so the Lock Screen's
+    badge is right even when the app isn't woken.
   - The icon never keeps a count the person can't see (plugin 1.4.5). Leaving, the app says what its
     icon shows (`badge`) and takes the `open` count the gateway answers, so a count kept from a
     notice hours ago (requests answered elsewhere while the phone slept, whose background withdraw
@@ -418,21 +419,20 @@ Rules:
   On the Mac the Dock takes the new count in the same turn when a gateway is removed or stops
   notifications; set once the removal and its redraw were done, it came more than a second late. In
   front, the app counts again as soon as a row starts or stops waiting on the person, so a new
-  request reaches the Dock at once.
-  Chats: one list per gateway in the App Group (`PushShared.unread`; the Mac has no App Group,
-  so its lists live in the app's own defaults, and an empty group name counts as none: a suite named
-  "" kept nothing between launches, and in a running app it read back the empty lists of launch
-  seconds after each write, so the Dock fell to 0 with unread rows in the list until the next count,
-  every 30 s, and again after it), which the app writes whenever its counts move (`UnreadStore`),
-  the service extension adds a chat to when a reply or message for it arrives (unless it's muted),
-  and every read takes chats off. A chat the app knows is unread but hasn't counted yet (its count
-  in flight, or a cached one from an earlier read, `docs/inbox.md` §1 Counting) keeps what the
-  extension already noted for it (`recordUnread(awaiting:)`) and adds nothing of its own: the
-  app's list used to replace the extension's, so a reply that woke the app in the background put
-  the icon back to 0 before anyone read it. The chat open in front adds nothing; out of front
-  (the app in the background, another app in front on the Mac, a locked screen) it counts like any
-  other, and every move in or out of front counts again (`docs/inbox.md` §4 Marking read). Only
-  chats the app's list shows ever count
+  request reaches the Dock at once. Chats: one list per gateway in the App Group
+  (`PushShared.unread`; the Mac has no App Group, so its lists live in the app's own defaults,
+  and an empty group name counts as none: a suite named "" kept nothing between launches, and in
+  a running app it read back the empty lists of launch seconds after each write, so the Dock fell
+  to 0 with unread rows in the list until the next count, every 30 s, and again after it), which
+  the app writes whenever its counts move (`UnreadStore`), the service extension adds a chat to
+  when a reply or message for it arrives (unless it's muted), and every read takes chats off. A
+  chat the app knows is unread but hasn't counted yet (its count in flight, or a cached one from
+  an earlier read, `docs/inbox.md` §1 Counting) keeps what the extension already noted for it
+  (`recordUnread(awaiting:)`) and adds nothing of its own: the app's list used to replace the
+  extension's, so a reply that woke the app in the background put the icon back to 0 before anyone
+  read it. The chat open in front adds nothing; out of front (the app in the background, another
+  app in front on the Mac, a locked screen) it counts like any other, and every move in or out of
+  front counts again (`docs/inbox.md` §4 Marking read). Only chats the app's list shows ever count
   (`PushShared.countable`, written with the list): a routine's run, a Bot-to-Bot one-shot chat or a
   helper's session is a new session the list never shows, and counting their replies took a badge to
   120 for two unread chats (build 2610210714). A list from before that rule keeps only the app's own
@@ -445,12 +445,12 @@ Rules:
   silent answer to them never make it unread. The extension and the plugin add a chat only for a
   `reply` or `message` notice, which goes once per turn that ended with words (`on_session_end`) or
   for a group chat's message, and each keeps one entry per chat or room, so no step or run event
-  adds to their count either.
-  The badge (`PushShared.badge`) is set by the app whenever that list or a count moves and at
-  launch (`setBadgeCount`, `NSApp.dockTile.badgeLabel`, so the Mac's Dock shows it too), by the
-  extension on every notice, and by the plugin's badge-only push (`docs/inbox.md` §5). Every push
-  carries absolute numbers, never an increment: a notice its `open` count and its reads, a badge-only
-  push the whole count. Each writer works from what it knows, so each learns the reads first:
+  adds to their count either. The badge (`PushShared.badge`) is set by the app whenever that
+  list or a count moves and at launch (`setBadgeCount`, `NSApp.dockTile.badgeLabel`, so the
+  Mac's Dock shows it too), by the extension on every notice, and by the plugin's badge-only
+  push (`docs/inbox.md` §5). Every push carries absolute numbers, never an increment: a notice
+  its `open` count and its reads, a badge-only push the whole count. Each writer works from what
+  it knows, so each learns the reads first:
   - The extension takes the notice's `read` list off the list before it adds the notice's chat.
   - A background push (`read`, `withdraw`, `sync`) is followed by its reads and open count before
     the app sets the badge (`PushShared.noteBackground`). Before plugin 1.4.6 only a `read` push
@@ -488,9 +488,9 @@ Rules:
     plugin's count right, but the badge and read pushes wait for the next push, since that process
     ends before they go.
   - A chat archived and brought back with Undo (`docs/inbox.md` §5) leaves sleeping devices' badges
-    and its notifications there: Hermes fires `on_session_delete` for the archive but has no hook for
-    the unarchive, so the plugin can't put it back. The chat is still unread in the list, and counts
-    again once that device's app runs.
+    and its notifications there: Hermes fires `on_session_delete` for the archive but has no
+    hook for the unarchive, so the plugin can't put it back. The chat is still unread in the
+    list, and counts again once that device's app runs.
   - Reads are timed when the plugin hears them, so a read the app sends late (it waited for a busy
     gateway) can count a newer reply as read, and skip its notice, if one lands in between.
 - **Muted chats** are on the device (`docs/inbox.md` §1). The extension delivers their notices
@@ -541,20 +541,22 @@ Rules:
   request id when the preview itself is incomplete. The app refuses Allow and Save for
   `command_is_exact: false` (`PushNotice.carriesWholeCommand`); a notice from an older plugin has
   no flag and is judged by its length and "…" as before.
-- A notice answered in Hermes (`PushNotice.answeredInApp`) goes as `APPROVAL_APP`. A locked phone
-  still reads "Needs your OK on Home Server", and its one action, **Open in Hermes** (foreground),
-  opens the chat with the card docked, like a tap. It has no Allow, Deny or Save: a flagged command
-  and a card fill are answered only on their card, and nothing is answered beside text the person
-  couldn't read whole. The long-press view shows what the notice carries and says why, in the
-  notice's own words (`PushNotice.InAppReason.guidance`). A card fill shows its card and site, and
-  a memory save its entry, as plain words, never in the command box or with a risk line. A command
-  the notice doesn't carry whole reads "A command needs your OK", and its box is labeled Preview,
+- A notice answered in Hermes (`PushNotice.answeredInApp`) goes as `APPROVAL_APP`, or as
+  `MEMORY_APP` when it's a memory save. A locked phone still reads "Needs your OK on Home
+  Server", or "Wants to remember something on Home Server" for the memory save, and its one
+  action, **Open in Hermes** (foreground), opens the chat with the card docked, like a tap. It
+  has no Allow, Deny or Save: a flagged command and a card fill are answered only on their card,
+  and nothing is answered beside text the person couldn't read whole. The long-press view shows
+  what the notice carries and says why, in the notice's own words
+  (`PushNotice.InAppReason.guidance`). A card fill shows its card and site, and a memory save
+  its entry, as plain words, never in the command box or with a risk line. A command the notice
+  doesn't carry whole reads "A command needs your OK", and its box is labeled Preview,
   since that text isn't the command itself. These states reuse `notificationExpanded`'s footnote
   and boxes until the design project has its own variant.
   - flagged: "Hermes's safety check flagged this command, so it's answered in Hermes. Open in
     Hermes to read it whole and decide."
-  - a card fill: "A card fill is answered in Hermes, where Fill Card asks for Face ID. Open in Hermes
-    to decide."
+  - a card fill: "A card fill is answered in Hermes, where Fill Card asks for Face ID. Open in
+    Hermes to decide."
   - a command cut, not exact or too long for the Mac's banner: "This notification can't show the
     whole command, so it's answered in Hermes. Open in Hermes to read it whole and decide."
   - a memory entry it can't show whole: the same, about "the whole entry".
@@ -707,19 +709,19 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
   `islandCompactNeedsYou`, `islandExpanded`. A Bot with a drawn face shows it in the Island; others
   show the Hermes wing.
 - A needs-you update alerts once (a kind-only alert with sound), so the Island expands by itself.
-- Answering anywhere moves the activity back to working ("Continuing"); the turn ending ends it, from
-  the app and from the plugin.
+- Answering anywhere moves the activity back to working ("Continuing"); the turn ending ends it,
+  from the app and from the plugin.
 - **Tapping it** (the Lock Screen view, the Island's compact or expanded view, anywhere but Deny and
-  Allow Once) opens its chat: the widget links to
-  `<scheme>://chat?gateway=<gateway id>&session=<session id>` (`ChatLink`, `hermesapp`, or
-  `hermesapp-dev` in Debug builds), and the app reads it beside the Board link. A Bot's own chat
-  opens as its Bot Chat, any other chat the list holds opens in Chats, and a Bot's other chat opens
-  in that Bot on Bots, switching the window to that gateway first. The link only shows a chat: it
-  never sends, answers, approves or starts anything, and the app ignores whatever else it carries. A
-  tap before the lists load waits for them as a notice's does (§3), and a newer tap or notice
-  replaces it. An unknown gateway, or a chat the gateway's Bots and chat list don't hold (once both
-  have loaded), lands on the chat list and changes nothing else: on iPhone the list comes back over
-  what was open, and on iPad and Mac a sidebar put away comes out beside it. With Bot Mode on, the
+  Allow Once) opens its chat: the widget links to `<scheme>://chat?gateway=<gateway
+  id>&session=<session id>` (`ChatLink`, `hermesapp`, or `hermesapp-dev` in Debug builds), and
+  the app reads it beside the Board link. A Bot's own chat opens as its Bot Chat, any other chat
+  the list holds opens in Chats, and a Bot's other chat opens in that Bot on Bots, switching the
+  window to that gateway first. The link only shows a chat: it never sends, answers, approves or
+  starts anything, and the app ignores whatever else it carries. A tap before the lists load
+  waits for them as a notice's does (§3), and a newer tap or notice replaces it. An unknown
+  gateway, or a chat the gateway's Bots and chat list don't hold (once both have loaded), lands
+  on the chat list and changes nothing else: on iPhone the list comes back over what was open,
+  and on iPad and Mac a sidebar put away comes out beside it. With Bot Mode on, the
   window stays where it is instead when the gateway can't list chats (no key) or the person is on
   Bots, in a Bot or a group chat (`NoticeRouting.unknownLink`).
 - Toggle: Settings → Notifications → Live Activity.
@@ -779,8 +781,8 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
 
 - **When to ask.** Never at first launch or during setup after pairing. The app asks with
   `permissionPrime` (a partial sheet) at the first approval or question, after the first turn that
-  ran over 30 s, or when the person leaves while a turn runs. A moment that comes while the app isn't
-  in front is kept and asked about when they're back. Turn On Notifications calls
+  ran over 30 s, or when the person leaves while a turn runs. A moment that comes while the app
+  isn't in front is kept and asked about when they're back. Turn On Notifications calls
   `requestAuthorization([.alert, .sound, .badge, .providesAppNotificationSettings])`; Time Sensitive
   comes from the entitlement. Not Now waits 7 days and asks once more at the next moment, then only
   from Settings. A no at the system's question keeps the sheet open on "Notifications are off",
@@ -881,15 +883,15 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
   `BGTaskSchedulerPermittedIdentifiers`), `NSUserActivityTypes` → `INSendMessageIntent`, and
   `NSSupportsLiveActivities`.
 - iOS targets embedded in the app (`project.yml`): `HermesNotificationService` (opens notices, the
-  communication intent), `HermesNotificationContent` for the `APPROVAL`, `APPROVAL_APP`, `QUESTION`
-  and `CARD` categories and their slots (`notificationExpanded`: the command, Hermes's description
-  of the risk, why it's answered in Hermes, how long is left; a question; a card's question), and
-  `HermesWidgets` for the Live Activity.
+  communication intent), `HermesNotificationContent` for the `APPROVAL`, `APPROVAL_APP`,
+  `MEMORY_APP`, `QUESTION` and `CARD` categories and their slots (`notificationExpanded`: the
+  command, Hermes's description of the risk, why it's answered in Hermes, how long is left; a
+  question; a card's question), and `HermesWidgets` for the Live Activity.
 - Categories are registered at launch and whenever the gateways change (`NotificationCatalog`):
   `APPROVAL`, `APPROVAL_APP`, `QUESTION`, `REPLY`, `MESSAGE`, `TASK`, `OPEN`, `PASSWORD`, `MEMORY`,
-  `CARD` and `BOARD`, each also once per gateway slot. A question's choices change per request: the
-  payload carries them and the content extension sets them as the expanded notification's actions
-  (`extensionContext.notificationActions`).
+  `MEMORY_APP`, `CARD` and `BOARD`, each also once per gateway slot. A question's choices change
+  per request: the payload carries them and the content extension sets them as the expanded
+  notification's actions (`extensionContext.notificationActions`).
 - Mac: the same categories, without hidden-preview text. A local question with choices gets its own
   category (`QUESTION.local.<id>`). Banners show the first action and an Options menu
   (`macNotification`).
@@ -920,15 +922,15 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
   chat, Bot and group chat, however many messages, plus the open requests; a muted chat, a muted
   Bot, a muted group chat and a hidden Bot add nothing while their rows still count, the chat on
   screen adds nothing while Hermes is in front (it counts once the app leaves or the Mac locks),
-  and a read on another device takes its chat off. Needs
-  You: the open requests only, reaching 0 when they're answered, whatever is unread. The Mac's Dock
-  shows the same number as the icon, and keeps it after a relaunch.
+  and a read on another device takes its chat off. Needs You: the open requests only, reaching 0
+  when they're answered, whatever is unread. The Mac's Dock shows the same number as the icon,
+  and keeps it after a relaunch.
 - Time Sensitive approvals break through a Focus that allows Hermes; passive task results never
   light the screen.
 - A turn over 15 s shows a Live Activity that moves to needs-you for an approval and ends with the
   result.
-- Tapping the Live Activity (Lock Screen and Island) opens its chat, a Bot's as its Bot Chat or in
-  its Bot on Bots; with the app on another gateway it switches to the activity's.
+- Tapping the Live Activity (Lock Screen and Island) opens its chat, a Bot's as its Bot Chat or
+  in its Bot on Bots; with the app on another gateway it switches to the activity's.
   `xcrun simctl openurl` with the chat link does the same against the mock, and the mock logs no
   message, answer or run from it. A link to an unknown gateway or chat lands on the chat list and
   changes nothing else; on an iPad in portrait the sidebar comes out. On a gateway with Bot Mode and

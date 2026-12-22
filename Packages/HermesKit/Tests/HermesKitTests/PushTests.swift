@@ -232,7 +232,7 @@ import Testing
         let plist = try #require(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any])
         let attributes = (plist["NSExtension"] as? [String: Any])?["NSExtensionAttributes"] as? [String: Any]
         let listed = Set(attributes?["UNNotificationExtensionCategory"] as? [String] ?? [])
-        for category in [NotificationCatalog.Category.approval, .approvalInApp, .question, .card] {
+        for category in [NotificationCatalog.Category.approval, .approvalInApp, .memoryInApp, .question, .card] {
             #expect(listed.contains(category.rawValue))
             for slot in 0..<NotificationCatalog.slotCount {
                 #expect(listed.contains(category.identifier(slot: slot)))
@@ -262,9 +262,27 @@ import Testing
         var long = notice
         long.command = String(repeating: "Prefers metric units. ", count: 15)
         let longShown = NoticePresentation(long, gatewayName: "Studio Mac", slot: 1, showDetails: .always)
-        #expect(longShown.title == "Hermes wants to remember something" && longShown.categoryIdentifier == "APPROVAL_APP.1")
+        #expect(longShown.title == "Hermes wants to remember something" && longShown.categoryIdentifier == "MEMORY_APP.1")
         #expect(long.answeredInApp == .entryNotWhole && notice.answeredInApp == nil)
         #expect(NoticePresentation(long, gatewayName: "Studio Mac", slot: nil, showDetails: .never).body == "Wants to remember something on Studio Mac")
+    }
+
+    /// A memory save answered only in Hermes says what it is on a locked phone, not "Needs your OK",
+    /// with previews hidden by iOS too: that text comes from its category, one per gateway slot.
+    @Test func aMemorySaveAnsweredInHermesKeepsItsWordsWhenLocked() throws {
+        #expect(NotificationCatalog.hiddenText(.memoryInApp, gateway: nil) == "Wants to remember something")
+        #expect(NotificationCatalog.hiddenText(.memoryInApp, gateway: "Studio Mac") == "Wants to remember something on Studio Mac")
+        #expect(NotificationCatalog.hiddenText(.approvalInApp, gateway: "Studio Mac") == "Needs your OK on Studio Mac")
+        #expect(NotificationCatalog.Category(identifier: "MEMORY_APP.1") == .memoryInApp)
+        let categories = NotificationCatalog.categories(slots: [1: "Studio Mac"])
+        for id in ["MEMORY_APP", "MEMORY_APP.1"] {
+            let category = try #require(categories.first { $0.identifier == id })
+            #expect(category.actions.map(\.identifier) == [NotificationCatalog.Action.open])
+            #expect(category.actions.map(\.title) == ["Open in Hermes"])
+            #if os(iOS)
+            #expect(category.hiddenPreviewsBodyPlaceholder == (id == "MEMORY_APP" ? "Wants to remember something" : "Wants to remember something on Studio Mac"))
+            #endif
+        }
     }
 
     /// Allow on a notification only beside the whole command: the plugin clips at 600 with "…",
@@ -304,7 +322,7 @@ import Testing
         let memory = try decode(#""category": "MEMORY", "command": "Vegetarian.", "description": "Save to memory: add to user profile""#)
         #expect(memory.isMemorySave)
         #expect(memory.savesInBanner == (exact != false))
-        #expect(NoticePresentation.category(for: memory) == (exact == false ? .approvalInApp : .memory))
+        #expect(NoticePresentation.category(for: memory) == (exact == false ? .memoryInApp : .memory))
         // The extension hands the notice on re-encoded: the flag survives the trip.
         let again = try JSONDecoder().decode(PushNotice.self, from: JSONEncoder().encode(approval))
         #expect(again.commandIsExact == exact && again.answersInBanner == approval.answersInBanner)

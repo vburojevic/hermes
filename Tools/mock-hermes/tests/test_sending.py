@@ -3,8 +3,9 @@
 queue and its forwarded prompts, the chat limit, a slow or lost answer, photos staged for a refused
 prompt, steer accepted and refused, Stop emptying the queue, Stop while a card waits (the turn ends
 interrupted, nothing stored after it), a turn whose save Hermes held back, the API server's run
-FIFO, Idempotency-Key and steer, and the push plugin's open requests, which end with their wait
-however it ends (a restart included). And photos on Hermes Agent 0.23.4's session authority.
+FIFO, Idempotency-Key and steer, the approval a chat's own stream asks for, and the push plugin's
+open requests, which end with their wait however it ends (a restart included). And photos on Hermes
+Agent 0.23.4's session authority.
 
 Starts its own backend and gateway on free ports, stdlib only:
     python3 -I -m unittest discover -s Tools/mock-hermes/tests
@@ -592,6 +593,72 @@ class AuthorityPhotos(MockCase):
         answer = self.rpc(ws, "image.attach_bytes", {"session_id": sid, "content_base64": self.PNG})
         self.assertEqual(self.refusal(answer)[:2], (4001, "invalid_params"))
         self.assertTrue(self.rpc(ws, "image.attach_bytes", {"session_id": sid, "content_base64": self.PNG})["result"]["attached"])
+
+
+class SessionStreamApproval(MockCase):
+    """A turn on the chat's own stream (`POST /api/sessions/{id}/chat/stream`, a message with photos) asks for
+    approval with Hermes 1.0.0's lean prompt, answered on its run (docs/development.md)."""
+    PNG = "data:image/png;base64,iVBORw0KGgo="
+
+    def stream(self, text):
+        """Sends `text` with a photo on a new chat's stream; yields each event as (name, data)."""
+        status, made = self.call("POST", "/api/sessions", {}, port=self.gateway)
+        self.assertEqual(status, 201)
+        body = {"message": [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": self.PNG}}]}
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.gateway}/api/sessions/{made['session']['id']}/chat/stream",
+            data=json.dumps(body).encode(), method="POST",
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {KEY}"})
+        response = urllib.request.urlopen(request, timeout=40)
+        self.addCleanup(response.close)
+        name = None
+        for line in response:
+            field, _, value = line.decode().rstrip("\n").partition(": ")
+            if field == "event":
+                name = value
+            elif field == "data":
+                yield name, json.loads(value)
+
+    def until(self, events, name):
+        """Reads the stream until `name` comes; returns its data."""
+        for kind, data in events:
+            if kind == name:
+                return data
+        self.fail(f"the stream ended without {name}")
+
+    def answer(self, prompt, choice):
+        return self.call("POST", f"/v1/runs/{prompt['run_id']}/approval",
+                         {"choice": choice, "request_id": prompt["request_id"]}, port=self.gateway)
+
+    def test_a_flagged_approval_on_the_chats_stream_offers_once_and_deny_only(self):
+        """"approve flagged" with a photo: the lean prompt says `smart_denied` with once and deny only, and the
+        turn goes on after either answer (docs/notifications.md §3)."""
+        for choice, ending in (("deny", "tool.failed"), ("once", "tool.completed")):
+            with self.subTest(choice=choice):
+                events = self.stream("approve flagged cleanup")
+                prompt = self.until(events, "approval.request")
+                self.assertEqual((prompt["smart_denied"], prompt["choices"]), (True, ["once", "deny"]))
+                self.assertEqual((prompt["allow_session"], prompt["allow_permanent"]), (False, False))
+                self.assertIn("sudo bash", prompt["command"])
+                self.assertNotIn("execution_generation", prompt)
+                status, run = self.call("GET", f"/v1/runs/{prompt['run_id']}", port=self.gateway)
+                self.assertEqual((status, run["status"]), (200, "waiting_for_approval"))
+                status, answered = self.answer(prompt, choice)
+                self.assertEqual((status, answered["choice"], answered["resolved"]), (200, choice, 1))
+                self.assertEqual(self.until(events, "tool.started")["args"]["command"], prompt["command"])
+                kind, _ = next(events)
+                self.assertEqual(kind, ending)
+                self.until(events, "run.completed")
+                status, refused = self.answer(prompt, choice)
+                self.assertEqual((status, refused["error"]["code"]), (409, "approval_not_active"))
+
+    def test_an_unflagged_approval_on_the_chats_stream_keeps_every_choice(self):
+        events = self.stream("approve the cleanup")
+        prompt = self.until(events, "approval.request")
+        self.assertNotIn("smart_denied", prompt)
+        self.assertEqual(prompt["choices"], ["once", "session", "always", "deny"])
+        self.assertEqual(self.answer(prompt, "deny")[0], 200)
+        self.until(events, "run.completed")
 
 
 class OpenRequests(MockCase):
