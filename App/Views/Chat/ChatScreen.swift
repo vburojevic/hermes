@@ -26,6 +26,8 @@ struct ChatScreen: View, Equatable {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
     @State private var composerFocused = false
+    /// The iPad's review desk covers the chat (full screen), which then shows the call pill itself.
+    @State private var deskCoversChat = false
     /// Scoped Model & Effort popover above the bottom composer anchor (`docs/polish-wave1.md` §1A).
     @State private var showsModelPopover = false
     /// The bottom bar's glass: the approval card and error banner grow out of the composer's.
@@ -77,6 +79,7 @@ struct ChatScreen: View, Equatable {
     /// The window's width, measured around the split view's columns; 0 outside a window's root.
     /// Not on the Mac, which never uses it here: reading it redrew the chat at launch.
     @Environment(\.windowWidth) private var windowWidth
+    @Environment(\.windowHeight) private var windowHeight
     #endif
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Where the Bot's open cards are laid, read only while they're open (`BotCardsFrames`).
@@ -121,7 +124,9 @@ struct ChatScreen: View, Equatable {
         isActive
         #else
         WindowLayout.inspectorPlacement(
-            width: windowWidth > 0 ? windowWidth : screenSize.width, height: screenSize.height,
+            width: windowWidth > 0 ? windowWidth : screenSize.width,
+            // The window's, never the chat's: the keyboard shortens the chat (`MainView`).
+            height: windowHeight > 0 ? windowHeight : screenSize.height,
             isRegularWidth: horizontalSizeClass == .regular,
             isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
         ) == .column
@@ -228,6 +233,7 @@ struct ChatScreen: View, Equatable {
         .modifier(ChatBottomBar(metrics: metrics, bar:
             bottomBar
                 .padding(.trailing, talkPanelTrailingClearance)
+                .modifier(HiddenUnderDesk())
                 .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { heights.bar = $0; refitLift() }
                 #if !os(macOS)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { cardsFrames.barTop = $0 }
@@ -271,6 +277,7 @@ struct ChatScreen: View, Equatable {
             // Its top edge stays put when the pill comes and goes, so hiding the pill can't bring it back.
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { cardsFrames.topBar = $0; refitCardsPill() }
             #endif
+            .modifier(HiddenUnderDesk())
         }
         // The panel lies over the chat and never sizes it: a list taller than the room would
         // push the composer down, which would give the list more room. It lies over the bars
@@ -301,8 +308,18 @@ struct ChatScreen: View, Equatable {
         // (`docs/development.md`). The chat takes the room it's given.
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         #endif
+        #if os(iOS)
+        // The call minimised (`talkMinimised`): its pill at the top of the chat. The Mac shows it
+        // over every page of the chats window instead (`CallPillHost`). Inside the inspector's
+        // column, so a docked review desk keeps its bar clear; a full-screen desk shows the pill
+        // above its own bar instead (`docs/inspector.md` §1a).
+        .safeAreaInset(edge: .top, spacing: 0) { if !deskCoversChat { CallPillSlot() } }
+        #endif
         // The Inspector: tabs for what the chat shows, beside it or in a sheet.
-        .modifier(InspectorPresentation(conversation: conversation, workspace: workspace, usesPanel: usesInspectorPanel))
+        .modifier(InspectorPresentation(
+            conversation: conversation, workspace: workspace, usesPanel: usesInspectorPanel,
+            composerFocused: $composerFocused, deskCoversChat: $deskCoversChat
+        ))
         #if os(iOS)
         // Outside the inspector column: inside it, iPad drops the chat's toolbar (model picker,
         // New Chat) even while the inspector is closed.
@@ -415,9 +432,6 @@ struct ChatScreen: View, Equatable {
             }
         }
         #if os(iOS)
-        // The call minimised (`talkMinimised`): its pill at the top of the chat. The Mac shows it
-        // over every page of the chats window instead (`CallPillHost`).
-        .safeAreaInset(edge: .top, spacing: 0) { CallPillSlot() }
         .animation(.snappy(duration: 0.25), value: TalkCenter.shared.isExpanded)
         #endif
         // One task per chat and route, so a switch starts and cancels one task rather than three.

@@ -1615,6 +1615,10 @@ during Take Control, and what they typed into its sign-in form; `POST` clears th
 `…/gh {authenticated, available}`, `…/touch {path, text}` (a change on the gateway), `…/dev
 {running}`, `…/pace {seconds}` (slower driving, for screenshots) and `…/turn {session, text}`.
 
+On an iPad in landscape, the Inspector is the Review Desk ([inspector.md](inspector.md) §1a), at
+the width `-HERMES_REVIEW_DESK balanced|wideDesk|expand` names (50 / 50 without the flag). With
+`-HERMES_SEND "many edits"` and `-HERMES_SHOW_CHANGES 25` it opens on that turn's Changes.
+
 And the files a reply sends and its drawn parts (`Tools/mock-hermes/media.py`, [chat.md](chat.md)
 §2 and §3a), in the app's order: in a chat, "attachments" answers with `MEDIA:` lines for a
 picture, a video, a PDF, a Word document, an OpenDocument text, a spreadsheet and an archive in

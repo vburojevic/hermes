@@ -13,6 +13,7 @@ struct FileMediaView: View {
     let type: MediaFileType
 
     @State private var model: FileMediaModel
+    @Environment(\.inspectorPaneFill) private var paneFill
 
     /// The design rounds the picture and the video's frame alike.
     static let cornerRadius: CGFloat = 10
@@ -30,7 +31,7 @@ struct FileMediaView: View {
             Divider().overlay(Theme.hairline)
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Theme.canvas)
+                .background(paneFill)
             if let footer = model.footer {
                 Divider().overlay(Theme.hairline)
                 Text(footer)

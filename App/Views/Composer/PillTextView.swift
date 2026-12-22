@@ -1516,6 +1516,11 @@ extension PillTextView: UIViewRepresentable {
         context.coordinator.updatePlaceholder()
         context.coordinator.updateCapsule()
         view.wantsFocus = isFocused
+        // Under the iPad's full-screen review desk VoiceOver reads only the desk, and SwiftUI's
+        // hiding of the chat stops at this UIKit view.
+        let covered = context.environment.deskCoversChat
+        view.isAccessibilityElement = !covered
+        view.accessibilityElementsHidden = covered
         if isFocused, !view.isFirstResponder, view.window != nil {
             DispatchQueue.main.async { view.becomeFirstResponder() }
         } else if !isFocused, view.isFirstResponder {

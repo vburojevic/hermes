@@ -448,6 +448,7 @@ struct ScreenTabView: View {
 
     /// The keyboard is up for the screen (Take Control, a tap on it).
     @State private var typing = false
+    @Environment(\.inspectorPaneFill) private var paneFill
 
     var body: some View {
         Group {
@@ -465,7 +466,7 @@ struct ScreenTabView: View {
                                  check: { await screen.refreshStatus(); await connectIfRunning() },
                                  fix: { Task { await screen.start() } })
                 }
-                .background(Theme.canvas)
+                .background(paneFill)
             } else {
                 live
             }
@@ -1090,6 +1091,9 @@ struct PinBadge: View {
 extension EnvironmentValues {
     /// Helper views inside the Inspector's Team tab: no header of their own (the tab names it).
     @Entry var inInspectorTab = false
+    /// What a tab's content is painted on: the canvas, or the iPad desk's opaque card
+    /// (`reviewDeskDiffAndBoardPane`, `docs/inspector.md` §1a), so no second fill hides the card.
+    @Entry var inspectorPaneFill: Color = Theme.canvas
     /// The chat's Inspector, for transcript cards that open things in it.
     @Entry var chatInspector: ChatInspector?
 }

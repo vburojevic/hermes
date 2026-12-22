@@ -17,6 +17,7 @@ struct FileDocumentView: View {
     let type: DocumentFileType
 
     @State private var model: FileDocumentModel
+    @Environment(\.inspectorPaneFill) private var paneFill
 
     init(inspector: InspectorModel, path: String, type: DocumentFileType) {
         self.inspector = inspector
@@ -31,7 +32,7 @@ struct FileDocumentView: View {
             Divider().overlay(Theme.hairline)
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Theme.canvas)
+                .background(paneFill)
             Divider().overlay(Theme.hairline)
             Text(model.footer)
                 .font(.caption)
