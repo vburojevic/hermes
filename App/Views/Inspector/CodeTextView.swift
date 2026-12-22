@@ -24,11 +24,6 @@ struct CodeTextView: View {
         CodeTextRepresentable(text: $text, language: language, isEditable: isEditable, changedLines: changedLines, onCaretLine: onCaretLine)
             .accessibilityLabel(Text(isEditable ? "Code editor" : "Code"))
     }
-
-    /// Lines in `new` that aren't in `old` (insertions), 1-based.
-    static func changedLines(from old: String, to new: String) -> Set<Int> {
-        TextChanges.between(old, new).lines
-    }
 }
 
 /// Tints code with `CodeHighlighter`'s tokens, keeping the text (and so the selection) as is.
