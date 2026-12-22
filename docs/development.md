@@ -1823,6 +1823,16 @@ backend mock started with `--token <t>` and the app given `-HERMES_MOCK_TOKEN <t
   take the median of each over the runs. Start the backend mock with `--many-chats 200
   --group-counts`: without `--group-counts` it has one group chat, `group:#1` isn't found and the
   drive goes on to the next target.
+- `gateways 3 3 Hermes 2,Hermes`: switches the window between the named gateways in turn, 3 s on
+  each, 3 rounds (gateways on this Mac only; another is refused), timed and logged like `cycle`
+  (`switch <previous> → <target> in <ms> ms`). `-HERMES_BOOTSTRAP_URL_2` (with
+  `-HERMES_BOOTSTRAP_BACKEND_2` and `-HERMES_BOOTSTRAP_NAME_2`) adds the second gateway, a second
+  mock with the same key; the window opens on the first. `-HERMES_LAUNCH_LOG YES` also counts the root's, the main view's, the
+  sidebar's, the detail's, the chat screen's and the composer's body updates in the first 60 s,
+  and `-HERMES_BODY_CHANGES YES` prints what changed for each (SwiftUI's `_printChanges`).
+- `snapshot <file.png>`: draws the chats window into a PNG, for a covered window or a heavy-line
+  run where `screencapture` can't reach it. Glass draws as AppKit caches it, which can differ from
+  the screen (a footer over a row), so compare snapshots with snapshots.
 - `burst 50 5`: `POST /api/mock/burst {count, seconds}` sends that many messages within that time,
   across the newest chats, between Bots and into group chats (every tenth).
 - `sleepwake 30`: the sleep notice the app hears from the system, the mock's sockets cut for 30 s

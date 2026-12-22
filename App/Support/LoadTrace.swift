@@ -59,4 +59,23 @@ enum LaunchTrace {
         print("LAUNCHTRACE L+\(Int(Date.now.timeIntervalSince(processStart) * 1000))ms \(words)")
         #endif
     }
+
+    #if DEBUG
+    nonisolated(unsafe) private static var bodies: [String: Int] = [:]
+    private static let printsChanges = UserDefaults.standard.bool(forKey: "HERMES_BODY_CHANGES")
+    #endif
+
+    /// A view's body worked out again in the first 60 s, counted, with what changed when
+    /// `-HERMES_BODY_CHANGES YES` (SwiftUI's `_printChanges`), so a run can count a launch's updates.
+    static func body(_ view: String, changes: () -> Void) {
+        #if DEBUG
+        guard enabled else { return }
+        let elapsed = Int(Date.now.timeIntervalSince(processStart) * 1000)
+        guard elapsed < 60_000 else { return }
+        let count = bodies[view, default: 0] + 1
+        bodies[view] = count
+        print("LAUNCHTRACE L+\(elapsed)ms body \(view) #\(count)")
+        if printsChanges { changes() }
+        #endif
+    }
 }

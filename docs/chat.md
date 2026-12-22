@@ -1087,6 +1087,25 @@ what a chat shows: each point says what it does instead of the work it once did 
       for VoiceOver, Speak Screen, Hover Text and Full Keyboard Access alike. The transcript's
       VoiceOver landing point exists only while VoiceOver is on, and appears as soon as it's
       turned on.
+11. **Launching and switching gateways draw the window once (Mac).** The split view and the chat
+    redraw only when the gateway, the chat or whether it's shown changes, not whenever the window
+    around them does. What the window keeps for them (the sidebar's layout, the chat a launch
+    settled on and the window's width) is written only when it changes: writing the same value
+    again redrew the whole window and re-read its toolbar. The width belongs to the window, so a
+    gateway's split view starts at the width the last one had instead of at zero and drawing
+    again once it measured. Before the first frame the window, the chat and the composer are now
+    drawn once each, not three times; over a launch's first minute the window draws 3 times
+    instead of 8. The chat's own measurements (the centred composer's lift, the top bar's edge)
+    redraw only the bar that uses them, never the chat.
+
+    A gateway switch on the Mac keeps the window: its split view, toolbar, detail column and chat
+    screen stay, and only what belongs to a gateway is built again (the window's restored place,
+    the sidebar, the sheets, the search palette and the media viewer, each tied to the gateway).
+    Building and laying out the whole window again was most of a switch's long frame. The
+    sidebar builds the list it shows first and the other mode's list a moment later
+    ([inbox.md](inbox.md) §5). The two builds of the chat a launch or switch still makes come
+    from the split view's own detail column and are left alone, since avoiding them would change
+    the window's structure.
 
 ## 4. Interaction
 

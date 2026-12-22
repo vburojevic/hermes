@@ -1078,6 +1078,17 @@ final class AppModel {
             accessSecret: value("HERMES_BOOTSTRAP_ACCESS_SECRET"), certificate: certificate?.1, accessHeaders: headers,
             startsSetup: false
         )
+        // A second gateway with the same key (`HERMES_BOOTSTRAP_URL_2`, `HERMES_BOOTSTRAP_BACKEND_2`,
+        // `HERMES_BOOTSTRAP_NAME_2`), so a run can time switching between gateways. The window
+        // stays on the first.
+        if let first = bots.first, let second = value("HERMES_BOOTSTRAP_URL_2").flatMap(BotConfiguration.normalizedURL(from:)) {
+            let secondBackend = value("HERMES_BOOTSTRAP_BACKEND_2").flatMap(BackendLink.normalizedURL(from:)).map(link)
+            _ = try? addBot(
+                name: value("HERMES_BOOTSTRAP_NAME_2") ?? "Hermes 2", baseURL: second, apiKey: key, accent: .ocean,
+                backend: secondBackend, startsSetup: false
+            )
+            select(first.id)
+        }
     }
     #endif
 }

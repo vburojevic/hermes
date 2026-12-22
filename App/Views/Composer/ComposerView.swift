@@ -167,6 +167,9 @@ struct ComposerView: View {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = LaunchTrace.body("ComposerView") { Self._printChanges() }
+        #endif
         // Matched once per update: it walks every skill and command.
         let sections = slashSections
         let resolvedAnchor = resolveModelAnchor()
@@ -183,7 +186,7 @@ struct ComposerView: View {
             // its new end.
             // Until the catalog is in: asked again when the chat's connection comes up, and when the
             // menu opens (a first ask before the socket was there would otherwise be the only one).
-            .task(id: CatalogTrigger(usesGateway: conversation.usesGateway, connected: (roster ?? workspace.roster)?.isConnected == true)) {
+            .task(id: CatalogTrigger(gateway: workspace.id, usesGateway: conversation.usesGateway, connected: (roster ?? workspace.roster)?.isConnected == true)) {
                 conversation.loadSlashCatalog()
             }
             .onChange(of: sections.isEmpty) { _, closed in
@@ -2558,6 +2561,7 @@ struct CameraPicker: UIViewControllerRepresentable {
 /// When the "/" menu's catalog is asked for again: the chat starting to use the gateway protocol,
 /// or its connection coming up.
 private struct CatalogTrigger: Hashable {
+    var gateway: UUID
     var usesGateway: Bool
     var connected: Bool
 }

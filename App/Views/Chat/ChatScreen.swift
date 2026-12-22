@@ -4,13 +4,21 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// One conversation: transcript, composer, and the toolbar with the model picker.
-struct ChatScreen: View {
+struct ChatScreen: View, Equatable {
     @Bindable var conversation: ConversationModel
     let workspace: BotWorkspace
     /// False while the Mac keeps the screen warm behind another route (Bots, Tasks, Skills): its
     /// toolbar and Inspector step out and the chat counts as off screen (`docs/chat.md` §3c).
     /// Always true on iPhone and iPad, where a route change replaces the screen.
     var isActive = true
+
+    /// The screen compares by the chat, gateway and route it's given (`.equatable()` where it's
+    /// placed), so the window redrawing above it doesn't redraw the chat: SwiftUI's own comparison
+    /// never held, and each pass over the window redrew the screen and its composer
+    /// (`docs/chat.md` §3c). What the chat shows still redraws it, read from the models.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.conversation === rhs.conversation && lhs.workspace === rhs.workspace && lhs.isActive == rhs.isActive
+    }
 
     @Environment(AppModel.self) private var app
     @Environment(WindowRouter.self) private var router: WindowRouter?
@@ -28,7 +36,8 @@ struct ChatScreen: View {
     @Environment(\.windowIsNarrow) private var windowIsNarrow
     /// The sidebar is over the chat: the centered title steps aside so it never draws on the glass.
     @Environment(\.sidebarShowsOverChat) private var sidebarShowsOverChat
-    /// The centred composer's lift and where the top bar ends, in one value (`ChatMetrics`).
+    /// The centred composer's lift and where the top bar ends, read only by the bar that uses
+    /// them (`ChatMetrics`).
     @State private var metrics = ChatMetrics()
     /// The heights the lift is worked out from, kept out of the view's state so measuring them
     /// redraws nothing.
@@ -62,11 +71,14 @@ struct ChatScreen: View {
     /// The chat's exact size, kept out of the view's state so measuring it redraws nothing.
     @State private var measured = MeasuredSize()
     #endif
+    #if os(iOS)
     /// Whether the chat's bar runs down the side, on the iPhone Duo (`docs/chat.md` §4).
     @State private var barIsVertical = false
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The window's width, measured around the split view's columns; 0 outside a window's root.
+    /// Not on the Mac, which never uses it here: reading it redrew the chat at launch.
     @Environment(\.windowWidth) private var windowWidth
+    #endif
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Where the Bot's open cards are laid, read only while they're open (`BotCardsFrames`).
     @State private var cardsFrames = BotCardsFrames()
     /// Block-scoped quote & list copy overlay and quiet zero-reflow receipt (`docs/chat.md` §3).
@@ -155,9 +167,12 @@ struct ChatScreen: View {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = LaunchTrace.body("ChatScreen") { Self._printChanges() }
+        #endif
         ZStack {
             Theme.canvas.ignoresSafeArea()
-            CeilingMarker(ceiling: $metrics.ceiling)
+            CeilingMarker(read: { [metrics] in metrics.ceiling }, write: { [metrics] in metrics.ceiling = $0 })
                 // Here rather than on the screen's long modifier chain, which is at the type
                 // checker's limit.
                 .modifier(ComposerFocusRequest(workspace: workspace, conversation: conversation, isActive: isActive, focused: $composerFocused))
@@ -208,14 +223,14 @@ struct ChatScreen: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { heights.content = $0; refitLift() }
         // Clear of the iPhone Duo's fold: in book the composer moves into one half, in tabletop
         // it stays below the fold (`docs/chat.md` §5).
-        .bottomBarClearOfFold(ceiling: metrics.ceiling) {
+        .modifier(ChatBottomBar(metrics: metrics, bar:
             bottomBar
                 .padding(.trailing, talkPanelTrailingClearance)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { heights.bar = $0; refitLift() }
                 #if !os(macOS)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { cardsFrames.barTop = $0 }
                 #endif
-        }
+        ))
         .safeAreaBar(edge: .top) {
             VStack(spacing: 8) {
                 // The access gateway turns Bot Mode away too, and Retry can't get past it: a Bot
@@ -377,8 +392,9 @@ struct ChatScreen: View {
         }
         #endif
         // ⌥⌘V (Chat → Talk): start a call here; the menu ends one.
-        .onChange(of: workspace.voiceToggleRequests) {
-            if isActive { startTalk() }
+        // Counted per gateway: another gateway's count is no press.
+        .onChange(of: GatewayCount(gateway: workspace.id, count: workspace.voiceToggleRequests)) { old, new in
+            if isActive, old.gateway == new.gateway { startTalk() }
         }
         // Type, in the call: the cursor goes to this chat's field.
         .onChange(of: TalkCenter.shared.typeRequests) {
@@ -764,7 +780,7 @@ struct ChatScreen: View {
         }
         .frame(maxWidth: Self.bottomBarMaxWidth)
         .padding(.horizontal, isWide ? 20 : 10)
-        .padding(.bottom, (isWide ? 14 : 6) + metrics.lift)
+        .modifier(ComposerLift(metrics: metrics, base: isWide ? 14 : 6))
     }
 
     #if os(macOS)
@@ -1466,11 +1482,34 @@ private final class BotCardsFrames {
 
 /// What the chat shows from its measurements: how far the centred composer is raised in an empty
 /// chat, and where the top bar (and any banner under it) ends, which menus above the composer
-/// stop at. One value in whole points, written only when it changes: a launch measured four
-/// heights, a lift and a ceiling as separate state, and each redrew the whole screen.
-struct ChatMetrics: Equatable {
+/// stop at. In whole points, written only when they change. Observable, so a new measurement
+/// redraws the bar's padding or its menus' ceiling (`ComposerLift`, `ChatBottomBar`) and never
+/// the screen: as the screen's own state, a launch redrew the chat and its composer for each of
+/// the seven measurements it took to settle (`docs/chat.md` §3c).
+@Observable
+private final class ChatMetrics {
     var lift: CGFloat = 0
     var ceiling: CGFloat?
+}
+
+/// Raises the bottom bar of an empty chat by the measured lift.
+private struct ComposerLift: ViewModifier {
+    let metrics: ChatMetrics
+    let base: CGFloat
+
+    func body(content: Content) -> some View {
+        content.padding(.bottom, base + metrics.lift)
+    }
+}
+
+/// The bottom bar clear of the fold, its menus stopping at the measured top bar.
+private struct ChatBottomBar<Bar: View>: ViewModifier {
+    let metrics: ChatMetrics
+    let bar: Bar
+
+    func body(content: Content) -> some View {
+        content.bottomBarClearOfFold(ceiling: metrics.ceiling) { bar }
+    }
 }
 
 /// The heights the centred composer's lift is worked out from, in whole points. Content plus bar
@@ -1612,6 +1651,13 @@ struct ChatContent: View {
             }
         }
     }
+}
+
+/// A gateway's count of something asked for. The Mac's chat screen stays from one gateway to the
+/// next, so a count is only news beside the same gateway's.
+private struct GatewayCount: Equatable {
+    var gateway: UUID
+    var count: Int
 }
 
 /// The shown chat's content over the few kept built behind it (`docs/chat.md` §3c): going back to
