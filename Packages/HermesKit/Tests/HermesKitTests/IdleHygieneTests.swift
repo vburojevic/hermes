@@ -503,13 +503,21 @@ struct IdleHygieneTests {
         #expect(HermesClient.healthSession.configuration.httpMaximumConnectionsPerHost == 2)
     }
 
+    /// The probe timeout for the liveness tests below. A loopback or stubbed `/health` answers in
+    /// milliseconds, but on a machine starved of CPU (load above 70 per core) a 5 s probe timed
+    /// out, read as busy and threw off the request counts. These tests check which connections
+    /// and sessions carry the probes, never how fast they answer, so the timeout only has to
+    /// outlast a starved scheduler (that whole run took 36.5 s), while a probe that truly never
+    /// answers still fails within a minute.
+    private static let probeTimeout: TimeInterval = 60
+
     @Test func livenessReusesPooledKeepAliveConnectionAndRecoversAfterSocketDrop() async throws {
         let server = try KeepAliveHealthServer()
         defer { server.stop() }
 
         let client = HermesClient(baseURL: server.baseURL, apiKey: "test-key")
         for _ in 0..<3 {
-            let status = try await client.liveness(timeout: 5)
+            let status = try await client.liveness(timeout: Self.probeTimeout)
             #expect(status == .answering)
         }
         // Three sequential probes reused at least one pooled keep-alive connection rather than
@@ -522,7 +530,7 @@ struct IdleHygieneTests {
         // pool notices EOF and reconnects itself or liveness runs its explicit checkingSession()
         // retry).
         server.dropCurrentClientSocket()
-        let recovered = try await client.liveness(timeout: 5)
+        let recovered = try await client.liveness(timeout: Self.probeTimeout)
         #expect(recovered == .answering)
         #expect(server.acceptedConnections >= beforeDrop + 1)
         #expect(server.servedRequests == 4)
@@ -541,7 +549,7 @@ struct IdleHygieneTests {
         let recoverClient = HermesClient(baseURL: URL(string: "http://\(recoverHost):8642")!, apiKey: "test-key")
 
         let recovered = try await recoverClient.liveness(
-            timeout: 5,
+            timeout: Self.probeTimeout,
             primarySession: primaryOK,
             makeRetrySession: {
                 retryCreationsOK.withLock { $0 += 1 }
@@ -572,7 +580,7 @@ struct IdleHygieneTests {
         let failClient = HermesClient(baseURL: URL(string: "http://\(bothFailHost):8642")!, apiKey: "test-key")
 
         let unreachable = try await failClient.liveness(
-            timeout: 5,
+            timeout: Self.probeTimeout,
             primarySession: primaryFail,
             makeRetrySession: {
                 retryCreationsFail.withLock { $0 += 1 }
@@ -597,7 +605,7 @@ struct IdleHygieneTests {
         let noRetryClient = HermesClient(baseURL: URL(string: "http://\(freshFailHost):8642")!, apiKey: "test-key")
 
         let noRetry = try await noRetryClient.liveness(
-            timeout: 5,
+            timeout: Self.probeTimeout,
             primarySession: primaryFreshFail,
             makeRetrySession: {
                 retryCreationsNone.withLock { $0 += 1 }
@@ -623,7 +631,7 @@ struct IdleHygieneTests {
 
         await #expect(throws: CancellationError.self) {
             _ = try await cancelClient.liveness(
-                timeout: 5,
+                timeout: Self.probeTimeout,
                 primarySession: primaryCancel,
                 makeRetrySession: {
                     retryCreationsCancel.withLock { $0 += 1 }
