@@ -243,9 +243,9 @@ struct TurnActivityWidget: Widget {
             } compactTrailing: {
                 HStack(spacing: 6) {
                     // The count only beside a short timer: past 10:00 the timer needs the room,
-                    // and Needs you always takes the whole side (§4).
-                    if state.phase == .working, let helpers = state.helperCount, let started = state.startedAt,
-                       Date.now.timeIntervalSince(started) < 600 {
+                    // and Needs you always takes the whole side (§4.1). With no update coming,
+                    // the stale date at 10:00 is what draws this again.
+                    if let helpers = state.helperCount, state.showsCompactHelpers(at: .now, isStale: context.isStale) {
                         HStack(spacing: 3) {
                             Image(systemName: "person.2.fill")
                                 .font(.system(size: 15))

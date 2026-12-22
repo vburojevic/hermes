@@ -139,7 +139,9 @@ final class TurnActivityController {
             guard let conversation = turn.conversation, let session = conversation.sessionID else { continue }
             // Board work has its own activities, one per card: a turn never ends them.
             let existing = Activity<TurnActivityAttributes>.activities.filter { !$0.attributes.isBoard && $0.attributes.gatewayID == gatewayID }
-            if existing.contains(where: { $0.attributes.sessionID == session && $0.activityState == .active }) { continue }
+            // A stale activity is still this turn's: its stale date at 10:00 only takes the compact
+            // helper count off (§4.1), so it must not be replaced with a blank one.
+            if existing.contains(where: { $0.attributes.sessionID == session && ($0.activityState == .active || $0.activityState == .stale) }) { continue }
             for old in existing {
                 let id = old.id
                 Task { await Self.end(id, with: nil, dismissal: .immediate) }
@@ -174,7 +176,8 @@ final class TurnActivityController {
         )
         do {
             let activity = try Activity.request(
-                attributes: attributes, content: .init(state: .init(state, token: Self.token), staleDate: .now.addingTimeInterval(900), relevanceScore: 50),
+                attributes: attributes,
+                content: .init(state: .init(state, token: Self.token), staleDate: state.staleDate(now: .now, otherwise: .now.addingTimeInterval(900)), relevanceScore: 50),
                 pushType: .token
             )
             observeToken(of: activity, workspace: workspace, session: session)
@@ -357,7 +360,8 @@ final class TurnActivityController {
     }
 
     @concurrent nonisolated private static func update(_ id: String, to state: TurnActivityState) async {
-        await activity(id)?.update(.init(state: .init(state, token: token), staleDate: nil))
+        // A count beside the compact timer needs the stale date at 10:00 to come off in time (§4.1).
+        await activity(id)?.update(.init(state: .init(state, token: token), staleDate: state.staleDate(now: .now, otherwise: nil)))
     }
 
     /// Marks the states this app writes, so the widget never believes a `local` one from a push.
@@ -371,10 +375,11 @@ final class TurnActivityController {
 
 #if DEBUG
 extension TurnActivityController {
-    /// `-HERMES_ACTIVITY_DEMO helpers1|helpers3|helpersNeedsYou|board|boardNeedsYou|boardDone`
+    /// `-HERMES_ACTIVITY_DEMO helpers1|helpers3|helpersAtTen|helpersNeedsYou|board|boardNeedsYou|boardDone`
     /// starts a Live Activity in that state 2 s after launch, with no push, so a simulator can show
     /// the Lock Screen and the Island states a gateway would push (`docs/notifications.md` §4.1,
-    /// §4.3). It replaces any activity already showing.
+    /// §4.3). `helpersAtTen` reads 9:50, so the compact count comes off at 10:00 with no update.
+    /// It replaces any activity already showing.
     fileprivate func startDemoIfAsked() {
         guard let name = UserDefaults.standard.string(forKey: "HERMES_ACTIVITY_DEMO") else { return }
         Task { [weak self] in
@@ -384,7 +389,9 @@ extension TurnActivityController {
             }
             guard let self, let (attributes, state) = Self.demo(name, gatewayID: self.center.model?.workspaces.keys.first ?? UUID()) else { return }
             do {
-                _ = try Activity.request(attributes: attributes, content: .init(state: .init(state, token: Self.token), staleDate: nil), pushType: nil)
+                _ = try Activity.request(
+                    attributes: attributes, content: .init(state: .init(state, token: Self.token), staleDate: state.staleDate(now: .now, otherwise: nil)), pushType: nil
+                )
             } catch {
                 PushCenter.logQuiet("Live Activity demo", error)
             }
@@ -402,9 +409,10 @@ extension TurnActivityController {
             )
         }
         switch name {
-        case "helpers1", "helpers3":
+        case "helpers1", "helpers3", "helpersAtTen":
             let state = TurnActivityState(
-                phase: .working, step: "Searching the web", startedAt: started, title: "Release checklist",
+                phase: .working, step: "Searching the web",
+                startedAt: name == "helpersAtTen" ? .now.addingTimeInterval(-590) : started, title: "Release checklist",
                 progress: .init(done: 2, total: 5), gateway: "Home", helpers: name == "helpers1" ? 1 : 3
             )
             return (chat, state)
