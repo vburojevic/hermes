@@ -1615,6 +1615,10 @@ during Take Control, and what they typed into its sign-in form; `POST` clears th
 `…/gh {authenticated, available}`, `…/touch {path, text}` (a change on the gateway), `…/dev
 {running}`, `…/pace {seconds}` (slower driving, for screenshots) and `…/turn {session, text}`.
 
+On an iPad in landscape, the Inspector is the Review Desk ([inspector.md](inspector.md) §1a), at
+the width `-HERMES_REVIEW_DESK balanced|wideDesk|expand` names (50 / 50 without the flag). With
+`-HERMES_SEND "many edits"` and `-HERMES_SHOW_CHANGES 25` it opens on that turn's Changes.
+
 And the files a reply sends and its drawn parts (`Tools/mock-hermes/media.py`, [chat.md](chat.md)
 §2 and §3a), in the app's order: in a chat, "attachments" answers with `MEDIA:` lines for a
 picture, a video, a PDF, a Word document, an OpenDocument text, a spreadsheet and an archive in
@@ -1823,6 +1827,16 @@ backend mock started with `--token <t>` and the app given `-HERMES_MOCK_TOKEN <t
   take the median of each over the runs. Start the backend mock with `--many-chats 200
   --group-counts`: without `--group-counts` it has one group chat, `group:#1` isn't found and the
   drive goes on to the next target.
+- `gateways 3 3 Hermes 2,Hermes`: switches the window between the named gateways in turn, 3 s on
+  each, 3 rounds (gateways on this Mac only; another is refused), timed and logged like `cycle`
+  (`switch <previous> → <target> in <ms> ms`). `-HERMES_BOOTSTRAP_URL_2` (with
+  `-HERMES_BOOTSTRAP_BACKEND_2` and `-HERMES_BOOTSTRAP_NAME_2`) adds the second gateway, a second
+  mock with the same key; the window opens on the first. `-HERMES_LAUNCH_LOG YES` also counts the root's, the main view's, the
+  sidebar's, the detail's, the chat screen's and the composer's body updates in the first 60 s,
+  and `-HERMES_BODY_CHANGES YES` prints what changed for each (SwiftUI's `_printChanges`).
+- `snapshot <file.png>`: draws the chats window into a PNG, for a covered window or a heavy-line
+  run where `screencapture` can't reach it. Glass draws as AppKit caches it, which can differ from
+  the screen (a footer over a row), so compare snapshots with snapshots.
 - `burst 50 5`: `POST /api/mock/burst {count, seconds}` sends that many messages within that time,
   across the newest chats, between Bots and into group chats (every tenth).
 - `sleepwake 30`: the sleep notice the app hears from the system, the mock's sockets cut for 30 s

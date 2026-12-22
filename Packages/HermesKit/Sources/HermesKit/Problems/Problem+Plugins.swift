@@ -46,7 +46,8 @@ public struct PluginFailure: Sendable, Hashable {
     public static func of(_ error: any Error, gateway: String, reading: Bool = false) -> PluginFailure {
         if let error = error as? GatewayRPCError, error.code != -32601, error.code != 5035 {
             return PluginFailure(kind: .refused, message: error.message,
-                                 detail: Problem.Detail(domain: "GatewayRPCError", code: error.code))
+                                 detail: Problem.Detail(
+                                    domain: "GatewayRPCError", code: error.code, token: MachineToken.token(in: error.message)))
         }
         return PluginFailure(kind: reading ? .unread : .lostTouch, message: Problem.pluginCause(error, gateway: gateway),
                              detail: Problem.errorDetail(error))
@@ -69,7 +70,7 @@ public struct PluginFailure: Sendable, Hashable {
     public var line: String {
         switch kind {
         case .refused:
-            let words = VisibleText.of(Problem.firstLine(message))
+            let words = Problem.refusalWords(message)
             return words.isEmpty ? String(localized: "Hermes didn't \(verb.word) it.") : words
         case .unconfirmed: return String(localized: "Hermes didn't say whether it worked.")
         case .lostTouch, .unread: return message
@@ -178,7 +179,7 @@ extension Problem {
                 return Problem(id, .plugins, "§11.1", tone: .refusal, headline: matched.words(gateway: gateway),
                                actions: actions, detail: failure.detail)
             }
-            let words = VisibleText.of(firstLine(failure.message))
+            let words = refusalWords(failure.message)
             return Problem(
                 verb.id, .plugins, verb == .install || verb == .update ? "§11.1" : "§11.3", tone: .refusal,
                 headline: String(localized: "Hermes didn't \(verb.word) \(target)"),
@@ -205,7 +206,7 @@ extension Problem {
     /// its plugins are there. Never "not installed", never Ready.
     public static func pluginCheck(_ failure: PluginFailure, profile: String) -> Problem {
         if failure.kind == .refused {
-            let words = VisibleText.of(firstLine(failure.message))
+            let words = refusalWords(failure.message)
             return Problem(
                 "plugin.gapFailed", .plugins, "§11.1", headline: String(localized: "Couldn't check plugins in \(profile)"),
                 cause: words.isEmpty ? String(localized: "Hermes didn't list them, and didn't say why.") : words,
@@ -303,7 +304,7 @@ extension Problem {
             }
         }
         if let error = error as? GatewayRPCError, error.code != -32601, error.code != 5035 {
-            let words: String = VisibleText.of(firstLine(error.message))
+            let words: String = refusalWords(error.message)
             return words.isEmpty ? String(localized: "Hermes refused without saying why.") : words
         }
         if let error = error as? HermesError, case .invalidResponse(let detail) = error, isSentence(detail) {
@@ -358,12 +359,14 @@ extension Problem {
                 actions: refused ? [.copyDetails] : [.tryAgain, .copyDetails], detail: failure.detail)
         }
         if let error = error as? GatewayRPCError, error.code != -32601, error.code != 5035 {
-            let words: String = VisibleText.of(firstLine(error.message))
+            let words: String = refusalWords(error.message)
             return Problem(
                 undone ? "conn.refusedChange" : "conn.appUnknown", .plugins, "§11.2", tone: .refusal, headline: headline,
                 cause: (words.isEmpty ? String(localized: "Hermes didn't say why.") : words) + back,
                 actions: [.copyDetails],
-                detail: Detail(domain: "GatewayRPCError", code: error.code, method: error.data?["reason"]?.stringValue))
+                detail: Detail(
+                    domain: "GatewayRPCError", code: error.code, method: error.data?["reason"]?.stringValue,
+                    token: MachineToken.token(in: error.message)))
         }
         return Problem(
             "plugin.manageThrows", .plugins, "§11.3", headline: headline, cause: pluginCause(error, gateway: gateway),

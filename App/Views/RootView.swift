@@ -20,7 +20,6 @@ struct RootView: View {
     #endif
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
-    @Environment(\.openWindow) private var openWindow
     #endif
     @AppStorage(PreferenceKey.appearance) private var appearance = AppearancePreference.system
     /// This window's sheets.
@@ -44,10 +43,20 @@ struct RootView: View {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = LaunchTrace.body("RootView") { Self._printChanges() }
+        #endif
         Group {
             if let workspace = windowWorkspace {
                 MainView(workspace: workspace)
+                    .equatable()
+                    #if os(iOS)
                     .id(workspace.id)
+                    #endif
+                    // The Mac window keeps its split view, toolbar and chat from one gateway to
+                    // the next: building and laying those out again was most of a switch's long
+                    // frame. What is a gateway's own carries its id inside (`MainView`,
+                    // `docs/chat.md` §3c).
                     .task(id: workspace.id) {
                         workspace.keepConnected()
                         if !workspace.connection.isOnline {
@@ -315,17 +324,6 @@ struct RootView: View {
             try? await Task.sleep(for: .seconds(2))
             openSettings()
         }
-        // `-HERMES_CHANGELOG YES|private|settings`: the Version History window, on this build or
-        // the private beta, or Settings → General with its Version History row (screenshots).
-        .task {
-            guard let page = DebugFlags.versionHistory else { return }
-            try? await Task.sleep(for: .seconds(2))
-            if page == "settings" {
-                openSettings()
-            } else {
-                openWindow(id: VersionHistoryWindow.id)
-            }
-        }
         // `-HERMES_MAC_DRIVE "…"`: presses and keys from inside, for checks off-Space. Once per
         // launch (`LaunchFlags`): a new window doesn't run the steps again.
         .task {
@@ -338,11 +336,9 @@ struct RootView: View {
         // Tells the result routing which window this is, so ⌘[, ⌥⌘W, ⌘W and Esc act on the
         // active one and a detached tab can find its chat again (docs/inspector.md §2.10).
         .background {
-            ResultWindowReporter { [router, app, openWindow] window in
-                MacResultWindows.shared.chatWindowAppeared(window, router: router, app: app, openWindow: openWindow)
-            }
-            .frame(width: 0, height: 0)
-            .accessibilityHidden(true)
+            WindowReporting(router: router, app: app)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
         }
         .background {
             // ⌥⌘W is the system's Close All while the Option key is down; in this window's own
@@ -972,23 +968,66 @@ struct RootView: View {
     #endif
 }
 
+#if os(macOS)
+/// Tells the result routing which window this is, with the scene's `openWindow`. It reads that
+/// action here, not in `RootView`: the scene hands out a new one several times at launch, and in
+/// `RootView` each was a pass of the whole window (`docs/chat.md` §3c).
+private struct WindowReporting: View {
+    let router: WindowRouter
+    let app: AppModel
+    @Environment(\.openWindow) private var openWindow
+    #if DEBUG
+    @Environment(\.openSettings) private var openSettings
+    #endif
+
+    var body: some View {
+        ResultWindowReporter { [router, app, openWindow] window in
+            MacResultWindows.shared.chatWindowAppeared(window, router: router, app: app, openWindow: openWindow)
+        }
+        #if DEBUG
+        // `-HERMES_CHANGELOG YES|private|settings`: the Version History window, on this build or
+        // the private beta, or Settings → General with its Version History row (screenshots).
+        .task {
+            guard let page = DebugFlags.versionHistory else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if page == "settings" {
+                openSettings()
+            } else {
+                openWindow(id: VersionHistoryWindow.id)
+            }
+        }
+        #endif
+    }
+}
+#endif
+
 /// One split view everywhere (`docs/design-to-swiftui.md` §6): the system sidebar beside the
 /// detail on iPad and Mac; on iPhone it collapses to the chat list, and what is picked pushes
 /// over it with the system back button and swipe.
-struct MainView: View {
+struct MainView: View, Equatable {
     @Bindable var workspace: BotWorkspace
+
+    /// The window compares by its gateway (`.equatable()` in `RootView`): SwiftUI's own comparison
+    /// never held, so each pass of the root (the scene's phase, the app's gateways) redrew the
+    /// whole split view, and the chat screen under it, at launch (`docs/chat.md` §3c).
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.workspace === rhs.workspace
+    }
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(WindowRouter.self) private var router: WindowRouter?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var columnVisibility = NavigationSplitViewVisibility.all
     /// iPad: the Inspector hid the sidebar.
     @State private var teamHidesSidebar = false
-    /// The window's width: the Inspector's widest panel, and on the Mac collapsing the sidebar
-    /// when the Inspector opens.
-    @State private var windowWidth: CGFloat = 0
     #if os(iOS)
+    /// The window's width: the Inspector's widest panel.
+    @State private var windowWidth: CGFloat = 0
     /// The window's size as last shown, which `windowWidth` follows (`LayoutBucket.moves`).
     @State private var windowSize = CGSize.zero
+    /// The whole window's height, the keyboard's share included, in 16 pt steps: whether the
+    /// window is wider than tall (`docs/inspector.md` §1a).
+    @State private var windowHeight: CGFloat = 0
     #endif
     @State private var boardHidesSidebar = false
     /// A window taller than wide or under 700 pt (an iPad, or the iPhone Duo's inner display, in
@@ -999,25 +1038,48 @@ struct MainView: View {
     /// iPhone (and an iPad window narrow enough to collapse): the list or what was picked. Kept
     /// through rotation, so turning the device keeps the open chat.
     @State private var compactColumn = NavigationSplitViewColumn.sidebar
-    /// What this window showed (a task list, Skills, a project, a chat), restored with the window.
-    @SceneStorage("window.selection") private var storedSelection: String?
-    /// The gateway that selection is on: a Mac window waiting for its own gateway mustn't take
-    /// another gateway's chat, and its restored chat must not open on another gateway.
-    @SceneStorage("window.selectionGateway") private var storedSelectionGateway: String?
-    /// iPhone: the window was back on the list, so it opens there again with the chat unpushed.
+    #if os(iOS)
+    /// iPhone: the window was back on the list, so it opens there again with the chat unpushed
+    /// (`WindowPlace` reads it).
     @SceneStorage("window.onList") private var storedOnList = false
-    /// Where the window was, held back while a notice or link decided what to show: it comes back
-    /// if that opened nothing (`docs/notifications.md` §3).
-    @State private var heldRestore: String?
+    #endif
+
+    #if os(macOS)
+    /// The window's width: the Inspector's widest panel. Read from the window, which keeps it
+    /// across gateways: kept here, each gateway's split view started at 0 and redrew itself and
+    /// its chat once it measured. It moves in 32 pt steps, since the Mac reads it only for the
+    /// Inspector's 60% limit and every point of a live resize redrew the chat (`docs/chat.md` §3c).
+    private var windowWidth: CGFloat {
+        LayoutBucket.rounded(CGFloat(router?.layout.width ?? 0), step: 32)
+    }
+    #endif
 
     var body: some View {
+        #if DEBUG
+        let _ = LaunchTrace.body("MainView") { Self._printChanges() }
+        #endif
         splitView
+            // Its own view, new for each gateway: its handlers never redraw the split view.
+            .background { WindowPlace(workspace: workspace).id(workspace.id) }
+            #if os(macOS)
+            // Behind the split view rather than around it: a gateway whose Bots come or go, or
+            // the next gateway, swaps these and leaves the split view as it is.
+            .background {
+                Color.clear
+                    .frame(width: 0, height: 0)
+                    .modifier(BotSheets(workspace: workspace))
+                    .modifier(ProjectSheets(workspace: workspace))
+                    .id(workspace.id)
+            }
+            #endif
             // Replies' pictures from the gateway itself show by themselves (`WebLink.isOnGateway`).
             .environment(\.gatewayHosts, workspace.bot.hosts)
+            #if os(iOS)
             .modifier(BotSheets(workspace: workspace))
             .modifier(ProjectSheets(workspace: workspace))
+            #endif
             // A media card's pictures and videos open full screen over the whole window.
-            .mediaViewerHost()
+            .mediaViewerHost(for: workspace.id)
             #if os(macOS)
             // ⌘K: the search palette over the window; a click outside closes it.
             // Its animation stays inside the overlay: on the window, opening ⌘K animated every
@@ -1028,6 +1090,7 @@ struct MainView: View {
                         Color.black.opacity(0.001)
                             .onTapGesture { router.showsSearchPalette = false }
                         SearchPalette(workspace: workspace, router: router)
+                            .id(workspace.id)
                             .padding(.top, 72)
                             .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
                     }
@@ -1046,83 +1109,12 @@ struct MainView: View {
             }
             #endif
             #endif
-            .task {
-                // The window comes back where it was (Tasks keeps its task; see TasksSplitView).
-                // One saved before selections named their gateway counts as this one's.
-                let onThisGateway = storedSelectionGateway.map { $0 == workspace.id.uuidString } ?? true
-                var restored = onThisGateway ? storedSelection : nil
-                #if DEBUG
-                // `-HERMES_RESTORE bot:ops` (or `session:<key>`): as if the window had been showing it.
-                restored = UserDefaults.standard.string(forKey: "HERMES_RESTORE") ?? restored
-                #endif
-                if workspace.selection == nil, let restored {
-                    reopen(restored)
-                }
-            }
-            // The Mac restores a window's saved state after it appears (`docs/connecting-and-voice.md`
-            // §8): a stored selection this window didn't write is where it was, if it's on this gateway.
-            .onChange(of: storedSelection) { _, stored in
-                guard let stored, stored != workspace.selection?.storedValue,
-                      storedSelectionGateway == workspace.id.uuidString else { return }
-                reopen(stored)
-            }
-            // The notice or link a restore waited for decided: if it opened nothing, the window
-            // comes back where it was, unless the person picked something meanwhile.
-            .onChange(of: workspace.outsideRouteSettles) {
-                guard let held = heldRestore else { return }
-                heldRestore = nil
-                if workspace.outsideRouteReleased, workspace.selection == nil { reopen(held) }
-            }
-            // The gateway listed its Bots: a restored chat with a Bot that's gone falls back to
-            // the list (`docs/connecting-and-voice.md` §8).
-            .onChange(of: workspace.roster?.hasLiveList == true) { _, live in
-                if live { workspace.checkRestoredBot() }
-            }
-            // Another chat, Bot or page: the composer it typed into is gone.
-            .onChange(of: workspace.selection) {
-                // Something is on screen now: a restore held back for a notice or link is dropped.
-                heldRestore = nil
-                #if os(macOS)
-                router?.layout.closeSidebarOver()
-                #endif
-                storedSelectionGateway = workspace.id.uuidString
-                storedSelection = workspace.selection?.storedValue
-                Keyboard.dismiss()
-                #if DEBUG && os(iOS)
-                FrameMonitor.shared.mark("selection changed")
-                #endif
-            }
-    }
-
-    private func reopen(_ stored: String) {
-        // A notice or link tapped while the app started wins over where the window was. One still
-        // deciding keeps the restore for when it opens nothing.
-        heldRestore = nil
-        switch workspace.outsideHold {
-        case .deciding:
-            heldRestore = stored
-            return
-        case .chosen:
-            return
-        case .free:
-            break
-        }
-        guard let item = SidebarItem(storedValue: stored) else { return }
-        // The list the item lives in, since the window may have been on the other one.
-        switch item {
-        case .project: workspace.sidebarMode = .chats
-        case .bot, .botChat, .group: if workspace.roster != nil { workspace.sidebarMode = .bots }
-        default: break
-        }
-        if !workspace.openAtLaunch(item, pushed: !(horizontalSizeClass == .compact && storedOnList)) {
-            // Its Bot is gone: the window stays where it is, and doesn't come back to that chat.
-            storedSelection = workspace.selection?.storedValue
-        }
     }
 
     private var splitView: some View {
         NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $compactColumn) {
             SidebarView(workspace: workspace)
+                .id(workspace.id)
                 .environment(\.sidebarIsCompact, horizontalSizeClass == .compact)
                 #if os(macOS)
                 // Its height never comes from what it shows either: the footer's priority notice
@@ -1167,11 +1159,7 @@ struct MainView: View {
         .environment(\.windowWidth, windowWidth)
         #if os(macOS)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            // The Mac reads it only for the Inspector's 60% limit, so it moves in 32 pt steps:
-            // every point of a live resize redrew the whole split view (`docs/chat.md` §3c).
-            let shown = LayoutBucket.rounded(width, step: 32)
-            if shown != windowWidth { windowWidth = shown }
-            router?.layout.resize(to: Double(width))
+            router?.updateLayout { $0.resize(to: Double(width)) }
         }
         #else
         // iPad compares the width with the sidebar's cutoff and the window's height, so it moves
@@ -1183,23 +1171,29 @@ struct MainView: View {
             windowSize = size
             windowWidth = size.width
         }
+        .environment(\.windowHeight, windowHeight)
+        .background {
+            // Measured past every safe area: the keyboard's slide shortens the chat, and a
+            // portrait window then read as landscape and docked the Inspector beside the chat.
+            Color.clear
+                .ignoresSafeArea()
+                .onGeometryChange(for: CGFloat.self) { LayoutBucket.rounded($0.size.height, step: 16) } action: { height in
+                    if height != windowHeight { windowHeight = height }
+                }
+        }
         #endif
         #if os(macOS)
         .modifier(NarrowWindow(workspace: workspace, columnVisibility: $columnVisibility))
         #endif
+        #if os(iOS)
         // Something was picked (a row, a link, a notification, New Chat): a collapsed window
         // pushes it; in portrait the sidebar the system button brought back steps aside.
         .onChange(of: workspace.navigation.pushes) {
             // Over a project's home the split view's column is left alone (`homeUnderList`).
             if workspace.navigation.homeUnderList == nil { compactColumn = .detail }
-            #if os(macOS)
-            router?.layout.closeSidebarOver()
-            #endif
-            #if os(iOS)
             if horizontalSizeClass != .compact, isPortraitLike, !boardHidesSidebar, columnVisibility != .detailOnly {
                 withAnimation(Theme.snappy) { columnVisibility = .detailOnly }
             }
-            #endif
         }
         // What was on show went away (its chat deleted or archived): a collapsed window goes back
         // to the list.
@@ -1209,15 +1203,10 @@ struct MainView: View {
         // A link asked for the chat list (`docs/notifications.md` §4): a sidebar put away comes
         // out, as its button would bring it, and what was open stays beside it.
         .onChange(of: workspace.chatListRequests) {
-            #if os(macOS)
-            if router?.layout.showsSidebar == false { router?.toggleSidebar() }
-            #else
             if horizontalSizeClass != .compact, columnVisibility == .detailOnly {
                 withAnimation(Theme.snappy) { columnVisibility = .all }
             }
-            #endif
         }
-        #if os(iOS)
         // Back on the list (iPhone), the chat under it isn't open: its replies count as unread.
         // A project's home under a split view that says the list is shows the project
         // (`CompactNavigation.homeUnderList`).
@@ -1244,11 +1233,13 @@ struct MainView: View {
             }
         }
         // iPad: the Inspector hides the sidebar while it's open beside the chat; the system's
-        // sidebar button brings it back.
+        // sidebar button brings it back. At once under Reduce Motion or Low Power Mode, as the
+        // Review Desk does (`docs/inspector.md` §1a).
         .onChange(of: router?.inspectorIsOpen ?? false) { _, isOpen in
             guard horizontalSizeClass != .compact else { return }
             teamHidesSidebar = isOpen
-            withAnimation(Theme.snappy) { columnVisibility = isOpen ? .detailOnly : restingVisibility }
+            let animation = reduceMotion || PowerState.shared.isLowPower ? nil : Theme.snappy
+            withAnimation(animation) { columnVisibility = isOpen ? .detailOnly : restingVisibility }
         }
         // iPad: the Board takes the sidebar's room (`ipadBoard`); its back button returns to the
         // project.
@@ -1266,6 +1257,115 @@ struct MainView: View {
     /// until the system's sidebar button brings it back.
     private var restingVisibility: NavigationSplitViewVisibility {
         isPortraitLike ? .detailOnly : .all
+    }
+}
+
+/// Where a window is on its gateway: brought back as the window opens, and kept as it moves. It
+/// draws nothing. The window holds one for each gateway it shows, so nothing of the last
+/// gateway's place carries over to the next.
+private struct WindowPlace: View {
+    let workspace: BotWorkspace
+
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(WindowRouter.self) private var router: WindowRouter?
+    /// What this window showed (a task list, Skills, a project, a chat), restored with the window.
+    @SceneStorage("window.selection") private var storedSelection: String?
+    /// The gateway that selection is on: a Mac window waiting for its own gateway mustn't take
+    /// another gateway's chat, and its restored chat must not open on another gateway.
+    @SceneStorage("window.selectionGateway") private var storedSelectionGateway: String?
+    /// iPhone: the window was back on the list, so it opens there again with the chat unpushed.
+    @SceneStorage("window.onList") private var storedOnList = false
+    /// Where the window was, held back while a notice or link decided what to show: it comes back
+    /// if that opened nothing (`docs/notifications.md` §3).
+    @State private var heldRestore: String?
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .task {
+                // The window comes back where it was (Tasks keeps its task; see TasksSplitView).
+                // One saved before selections named their gateway counts as this one's.
+                let onThisGateway = storedSelectionGateway.map { $0 == workspace.id.uuidString } ?? true
+                var restored = onThisGateway ? storedSelection : nil
+                #if DEBUG
+                // `-HERMES_RESTORE bot:ops` (or `session:<key>`): as if the window had been showing it.
+                restored = UserDefaults.standard.string(forKey: "HERMES_RESTORE") ?? restored
+                #endif
+                if workspace.selection == nil, let restored {
+                    reopen(restored)
+                }
+            }
+            // The Mac restores a window's saved state after it appears (`docs/connecting-and-voice.md`
+            // §8): a stored selection this window didn't write is where it was, if it's on this gateway.
+            .onChange(of: storedSelection) { _, stored in
+                guard let stored, stored != workspace.selection?.storedValue,
+                      storedSelectionGateway == workspace.id.uuidString else { return }
+                reopen(stored)
+            }
+            // The notice or link a restore waited for decided: if it opened nothing, the window
+            // comes back where it was, unless the person picked something meanwhile.
+            .onChange(of: workspace.outsideRouteSettles) {
+                guard let held = heldRestore else { return }
+                heldRestore = nil
+                if workspace.outsideRouteReleased, workspace.selection == nil { reopen(held) }
+            }
+            // The gateway listed its Bots: a restored chat with a Bot that's gone falls back to
+            // the list (`docs/connecting-and-voice.md` §8).
+            .onChange(of: workspace.roster?.hasLiveList == true) { _, live in
+                if live { workspace.checkRestoredBot() }
+            }
+            // Another chat, Bot or page: the composer it typed into is gone.
+            .onChange(of: workspace.selection) {
+                // Something is on screen now: a restore held back for a notice or link is dropped.
+                heldRestore = nil
+                #if os(macOS)
+                router?.updateLayout { $0.closeSidebarOver() }
+                #endif
+                storedSelectionGateway = workspace.id.uuidString
+                storedSelection = workspace.selection?.storedValue
+                Keyboard.dismiss()
+                #if DEBUG && os(iOS)
+                FrameMonitor.shared.mark("selection changed")
+                #endif
+            }
+            #if os(macOS)
+            // Something was picked (a row, a link, a notification, New Chat): the sidebar brought
+            // over the chat in a narrow window steps aside.
+            .onChange(of: workspace.navigation.pushes) {
+                router?.updateLayout { $0.closeSidebarOver() }
+            }
+            // A link asked for the chat list (`docs/notifications.md` §4): a sidebar put away comes
+            // out, as its button would bring it, and what was open stays beside it.
+            .onChange(of: workspace.chatListRequests) {
+                if router?.layout.showsSidebar == false { router?.toggleSidebar() }
+            }
+            #endif
+    }
+
+    private func reopen(_ stored: String) {
+        // A notice or link tapped while the app started wins over where the window was. One still
+        // deciding keeps the restore for when it opens nothing.
+        heldRestore = nil
+        switch workspace.outsideHold {
+        case .deciding:
+            heldRestore = stored
+            return
+        case .chosen:
+            return
+        case .free:
+            break
+        }
+        guard let item = SidebarItem(storedValue: stored) else { return }
+        // The list the item lives in, since the window may have been on the other one.
+        switch item {
+        case .project: workspace.sidebarMode = .chats
+        case .bot, .botChat, .group: if workspace.roster != nil { workspace.sidebarMode = .bots }
+        default: break
+        }
+        if !workspace.openAtLaunch(item, pushed: !(horizontalSizeClass == .compact && storedOnList)) {
+            // Its Bot is gone: the window stays where it is, and doesn't come back to that chat.
+            storedSelection = workspace.selection?.storedValue
+        }
     }
 }
 
@@ -1310,6 +1410,7 @@ private struct NarrowWindow: ViewModifier {
             .overlay {
                 if over, let router {
                     SidebarOverChat(workspace: workspace, router: router)
+                        .id(workspace.id)
                         .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
                 }
             }
@@ -1329,11 +1430,11 @@ private struct NarrowWindow: ViewModifier {
                     // Nothing docks the sidebar in a narrow window; its button brings it over.
                     if shown { columnVisibility = .detailOnly }
                 } else {
-                    router?.layout.sidebarChanged(shown: shown)
+                    router?.updateLayout { $0.sidebarChanged(shown: shown) }
                 }
             }
             .onChange(of: router?.inspectorIsOpen ?? false) { _, isOpen in
-                router?.layout.inspectorChanged(open: isOpen)
+                router?.updateLayout { $0.inspectorChanged(open: isOpen) }
             }
     }
 }
@@ -1427,6 +1528,9 @@ struct DetailView: View {
     #endif
 
     var body: some View {
+        #if DEBUG
+        let _ = LaunchTrace.body("DetailView") { Self._printChanges() }
+        #endif
         // Read so the screen is resolved again when the selection stays the same: the selected
         // row picked again, or what the window opened on once the gateway answers (`DetailPass`).
         let _ = workspace.detailPass
@@ -1439,10 +1543,12 @@ struct DetailView: View {
         ZStack {
             if !isChat {
                 routeScreen
+                    .id(workspace.id)
                     .zIndex(1)
             }
             ChatScreen(conversation: isChat ? workspace.currentConversation : shownWarmChat,
                        workspace: workspace, isActive: isChat)
+                .equatable()
                 .opacity(isChat ? 1 : 0)
                 .allowsHitTesting(isChat)
                 .disabled(!isChat)
@@ -1504,6 +1610,7 @@ struct DetailView: View {
                     // before the chat has slid away, and it keeps its transcript meanwhile.
                     ChatScreen(conversation: workspace.loadedConversation(id: conversationID) ?? workspace.currentConversation,
                                workspace: workspace)
+                        .equatable()
                 }
                 .id(id)
         case .allProjects:
@@ -1516,6 +1623,7 @@ struct DetailView: View {
             EmptyView()
             #else
             ChatScreen(conversation: workspace.currentConversation, workspace: workspace)
+                .equatable()
             #endif
         }
     }

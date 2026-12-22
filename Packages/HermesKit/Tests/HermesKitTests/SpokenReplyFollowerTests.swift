@@ -47,8 +47,14 @@ struct SpokenReplyFollowerTests {
             look(live: turn("live-2", "Three. Four.", .complete), sent: 2, before: "s1"),
             look(latest: turn("s2", "Three. Four."), sent: 2, before: "s1"),
         ]
-        for next in looks { said += follower.follow(next).sentences.map(\.text) }
+        var starts: [String] = []
+        for next in looks {
+            let sentences = follower.follow(next).sentences
+            said += sentences.map(\.text)
+            starts += sentences.filter(\.startsReply).map(\.text)
+        }
         #expect(said == ["One.", "Two.", "Three.", "Four."])
+        #expect(starts == ["One.", "Three."])
         #expect(!follower.isAwaiting)
     }
 
@@ -60,6 +66,7 @@ struct SpokenReplyFollowerTests {
         let redirected = follower.follow(look(live: turn("live-2", "Checking the backups instead. The", .streaming), working: true, sent: 1, redirects: 1))
         #expect(!redirected.adopted)
         #expect(redirected.sentences.map(\.text) == ["Checking the backups instead."])
+        #expect(redirected.sentences.first?.startsReply == true)
         #expect(follower.reply?.trackedTurnID == "live-2")
     }
 

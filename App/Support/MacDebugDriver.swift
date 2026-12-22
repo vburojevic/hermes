@@ -29,8 +29,8 @@ import OSLog
 /// the field out of editing) and `palette` (the field's text, the field editor's corrections and
 /// the chats windows' titles). `badge needsYou|unreadChats` sets what the Dock badge counts, as
 /// Settings → Notifications → Dock Badge does, whose pop-up menu a drive can't use. `talk
-/// close|miniaturize|minimise|show|end|hide` closes, minimizes or collapses the call's window, or
-/// does what the pill or Show Call, End Call and ⌘H do; `talk` logs where the call shows. `mute
+/// close|miniaturize|minimise|show|end|hide|audio` closes, minimizes or collapses the call's window, or
+/// does what the pill or Show Call, End Call, ⌘H and Audio & Voice… do; `talk` logs where the call shows. `mute
 /// chat:<id>|bot:<name>|group:<id>` mutes that row until it's turned back on, as its context menu's
 /// Mute does, whose submenu a drive can't use; `unread` and `read` with the same targets do what
 /// its Mark as Unread and Mark as Read do (a group chat has only Mark as Read). `remove gateway
@@ -52,9 +52,10 @@ import OSLog
 /// detachedfront` brings the detached tab's window in front and `result detachedframe <width>
 /// <height>` sizes that window. The Version History window: `history frame <width> <height>`
 /// resizes it, `history scroll <points>` scrolls its page that far down, and `history` logs how
-/// far down the page is. Each step logs `HERMES_MAC_DRIVE` with its result and the Settings
-/// window's title, which is the page it shows, to `-HERMES_MAC_DRIVE_LOG <file>` too when it's
-/// given.
+/// far down the page is. `snapshot <file>` draws the chats window into a PNG from inside the app,
+/// which needs no screen recording permission and works on another Space or a locked screen.
+/// Each step logs `HERMES_MAC_DRIVE` with its result and the Settings window's title, which is the
+/// page it shows, to `-HERMES_MAC_DRIVE_LOG <file>` too when it's given.
 ///
 /// The freeze scenarios (docs/development.md, Hangs) mark each step in the hang log
 /// (`-HERMES_HANG_LOG`): `mark <text>`; `mode chats|bots` (the sidebar's list); `scroll sidebar
@@ -62,6 +63,8 @@ import OSLog
 /// `cycle <rounds> <target>,<target>…` (opens each in turn and stays 4 s: `chat:<id>`,
 /// `chat:#<n>` the n-th chat in the list, `bot:<name>`, `bot:#<n>`, `group:<id>`, `group:#<n>`;
 /// each switch logs `switch <previous> → <target> in <ms> ms`, to its first committed frame);
+/// `gateways <rounds> <seconds> <name>,<name>…` switches the window between gateways on this Mac the
+/// same way, timed and logged like `cycle`;
 /// `burst <count> <seconds>` (the mock backend sends that many messages across chats, through
 /// `/api/mock/burst`); `sleepwake <seconds>` (the Mac's sleep as the app hears it: the sleep
 /// notice, the mock's sockets cut for that long, then the wake notice). The mock calls go to
@@ -180,6 +183,8 @@ enum MacDebugDriver {
                 result = await cycle(argument, in: workspace())
             case "cyclefast":
                 result = await cycleFast(argument, in: workspace())
+            case "gateways":
+                result = await cycleGateways(argument, app: app, window: router.windowID)
             case "botcache":
                 result = botCacheState(in: workspace())
             case "deletebotchat":
@@ -233,6 +238,8 @@ enum MacDebugDriver {
                 ShareInbox.shared.drainPending(in: app)
             case "look":
                 result = look(argument)
+            case "snapshot":
+                result = snapshot(argument)
             case "result":
                 result = argument == "detachedfront" ? MacResultWindows.shared.debugFocusDetached() : MacResultWindows.shared.debugPerform(argument)
             case "edittype":
@@ -287,6 +294,11 @@ enum MacDebugDriver {
             return "asked"
         case "hide":
             NSApp.hide(nil)
+            return "asked"
+        case "audio":
+            // What "Audio & Voice…" in the menu bar item does: the call's Audio opens its popover.
+            guard center.session != nil else { return "no call" }
+            center.wantsAudioSheet = true
             return "asked"
         case "":
             let call = center.session != nil ? "live" : center.pendingCall != nil ? "waiting" : "none"
@@ -704,6 +716,37 @@ enum MacDebugDriver {
         return "key=\(key) slotMuted=\(slotMuted) apiMuted=\(apiMuted) menuUnmute=\(menuShowsUnmute)"
     }
 
+    /// `gateways <rounds> <seconds> <name>,<name>…`: what choosing each gateway in the sidebar's
+    /// gateway menu does, in turn, staying that long on each, timed like `cycle` as
+    /// `switch gateway:<previous> → gateway:<name> in <ms> ms`. Only gateways on this Mac.
+    private static func cycleGateways(_ argument: String, app: AppModel, window: UUID) async -> String {
+        let words = argument.split(separator: " ", maxSplits: 2).map(String.init)
+        guard words.count == 3, let rounds = Int(words[0]), let dwell = Double(words[1]) else {
+            return "gateways needs rounds seconds names"
+        }
+        var gateways: [BotConfiguration] = []
+        for name in words[2].split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) }) {
+            guard let bot = app.bots.first(where: { $0.name == name }) else { return "no gateway named \(name)" }
+            guard let host = bot.baseURL.host(), ["127.0.0.1", "localhost", "::1"].contains(host) else {
+                return "refused: not a gateway on this Mac"
+            }
+            gateways.append(bot)
+        }
+        var previous = app.gatewayID(in: window).flatMap { id in app.bots.first { $0.id == id } }.map { "gateway:\($0.name)" }
+        for round in 1...max(rounds, 1) {
+            for bot in gateways {
+                let target = "gateway:\(bot.name)"
+                let start = CACurrentMediaTime()
+                app.select(bot.id, in: window)
+                timeSwitch(from: previous, to: target, startedAt: start)
+                previous = target
+                HangLog.shared.mark("gateways \(round): open \(target)")
+                try? await Task.sleep(for: .seconds(max(dwell, 0.2)))
+            }
+        }
+        return "cycled \(gateways.count * max(rounds, 1)) gateway switches"
+    }
+
     /// Logs how long a switch took as the person sees it: from the moment the drive makes it to
     /// the end of the first display cycle that commits after it, as `switch <previous> → <target>
     /// in <ms> ms`, with both ends in the hang log's time. The end is a one-shot observer of the
@@ -867,6 +910,20 @@ enum MacDebugDriver {
             window.sendEvent(event)
         }
         return "tapped \(location)"
+    }
+
+    /// `snapshot <file>`: the chats window as it draws, title bar and toolbar included, as a PNG.
+    private static func snapshot(_ path: String) -> String {
+        guard !path.isEmpty, let view = mainWindow?.contentView?.superview else { return "snapshot needs a file and a window" }
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return "nothing to draw" }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        guard let png = bitmap.representation(using: .png, properties: [:]) else { return "no PNG" }
+        do {
+            try png.write(to: URL(fileURLWithPath: path))
+            return "\(bitmap.pixelsWide)×\(bitmap.pixelsHigh)"
+        } catch {
+            return "not written (\((error as NSError).domain) \((error as NSError).code))"
+        }
     }
 
     /// `history frame <width> <height>`, `history scroll <points>` and `history`: the Version

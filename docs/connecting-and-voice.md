@@ -411,8 +411,8 @@ an iPad scene in the background) stops until one does.
   means an empty sidebar. It's read as the gateway's workspace is made, before the first frame
   (`ChatListSnapshot`, about a millisecond for 200 rows), so the window opens with its rows in
   place instead of sliding them in after it. The first frame lists a screenful
-  (`ChatListSnapshot.firstFrameRows`, 40) and the rest join right after it, so laying out every
-  row doesn't hold the window back. The model list is kept the same way (`ModelOptionsCache`), so
+  (`ChatListSnapshot.firstFrameRows`, 40) and the rest join as a scroll reaches them
+  (`docs/inbox.md` §1), so laying out every row doesn't hold the window back. The model list is kept the same way (`ModelOptionsCache`), so
   the model picker opens on it instead of "Loading models…". After health and capabilities, the
   chat list, the model list and widget support are read side by side. Each row's last message is kept too
   (`LastLinesCache`, `docs/inbox.md` §1), so the rows read right before the gateway answers.

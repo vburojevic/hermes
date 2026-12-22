@@ -221,6 +221,14 @@ final class ListenPlayer {
         start(from: index)
     }
 
+    /// Reads on from script sentence `index`: a click or drag on the Listen bar's progress line
+    /// (`listenBarWide`, `docs/voice.md` §3).
+    func go(toSentence index: Int) {
+        guard let script, reading != nil, script.sentences.indices.contains(index), index != sentence else { return }
+        elapsed = starts[index] ?? script.sentences[..<index].reduce(0) { $0 + Self.estimate($1.text) }
+        start(from: index)
+    }
+
     func stop() {
         generation += 1
         clock?.cancel()

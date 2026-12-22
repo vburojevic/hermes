@@ -255,7 +255,23 @@ final class PillUITextView: UITextView {
         // the placeholder over it.
         if subviews.first !== capsule { sendSubviewToBack(capsule) }
         if subviews.last !== emptyTextLabel { bringSubviewToFront(emptyTextLabel) }
+        refreshScrolling()
         onLayout?()
+    }
+
+    /// The height of all its text, as last measured.
+    var textHeight: CGFloat = 0
+
+    /// Scrolls while the text is taller than the field, once the field has its height.
+    func refreshScrolling() {
+        guard isScrollEnabled != (textHeight > bounds.height + 1) else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, bounds.height > 0 else { return }
+            let scrolls = textHeight > bounds.height + 1
+            guard isScrollEnabled != scrolls else { return }
+            isScrollEnabled = scrolls
+            if !scrolls { contentOffset = .zero }
+        }
     }
 
     override func didMoveToWindow() {
@@ -1500,6 +1516,11 @@ extension PillTextView: UIViewRepresentable {
         context.coordinator.updatePlaceholder()
         context.coordinator.updateCapsule()
         view.wantsFocus = isFocused
+        // Under the iPad's full-screen review desk VoiceOver reads only the desk, and SwiftUI's
+        // hiding of the chat stops at this UIKit view.
+        let covered = context.environment.deskCoversChat
+        view.isAccessibilityElement = !covered
+        view.accessibilityElementsHidden = covered
         if isFocused, !view.isFirstResponder, view.window != nil {
             DispatchQueue.main.async { view.becomeFirstResponder() }
         } else if !isFocused, view.isFirstResponder {
@@ -1517,11 +1538,11 @@ extension PillTextView: UIViewRepresentable {
             let label = view.emptyTextLabel.sizeThatFits(CGSize(width: labelWidth, height: .greatestFiniteMagnitude))
             fitting.height = max(fitting.height, label.height + inset.top + inset.bottom)
         }
-        let height = max(Self.font.lineHeight, min(fitting.height, maxHeight))
-        let scrolls = fitting.height > maxHeight
-        if view.isScrollEnabled != scrolls {
-            DispatchQueue.main.async { view.isScrollEnabled = scrolls }
-        }
+        // Less than its text needs where the bar has less (`docs/composer.md` §1). A stack asks for
+        // several heights before it settles on one, so scrolling follows the height it was given.
+        view.textHeight = fitting.height
+        view.refreshScrolling()
+        let height = ChatBarRoom.fieldHeight(text: fitting.height, line: Self.font.lineHeight, cap: maxHeight, offered: proposal.height)
         return CGSize(width: width, height: ceil(height))
     }
 }
@@ -1643,7 +1664,7 @@ extension PillTextView: NSViewRepresentable {
         let width = proposal.width ?? 400
         let lineHeight = ceil(Self.font.ascender - Self.font.descender + Self.font.leading)
         let used = context.coordinator.measuredHeight(width: width)
-        return CGSize(width: width, height: ceil(min(max(used, lineHeight), maxHeight)))
+        return CGSize(width: width, height: ceil(ChatBarRoom.fieldHeight(text: used, line: lineHeight, cap: maxHeight, offered: proposal.height)))
     }
 }
 

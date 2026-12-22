@@ -71,6 +71,30 @@ so the keyboard moving doesn't redraw the composer), and the bar's height is nev
 chat's jump pill sits in the same room: while a menu leaves it none, it steps aside rather than
 rise over the top bar.
 
+The bar at the bottom of a chat (the composer and what stands above it) never passes the top bar or
+the keyboard. `ChatBarRoom` shares the height between them, and `ChatBarStack` lays the bar out:
+
+- **The composer comes first**, whole, just above the keyboard. A long draft scrolls in the field
+  sooner than it does with the keyboard down, so the buttons under it stay on screen.
+- **An error, a goal, the mini player and the Inspector's pill** stand above it at their own height
+  while about three lines of the chat (88 pt) stay in view. With less room they scroll in what is
+  left, never under one row (60 pt) while the composer leaves that much.
+- **Under 480 pt** between the top bar and the keyboard (640 pt at the accessibility sizes), which
+  is a phone or a turned iPad with its keyboard up, the bar is short (`bottomBarLevel`): Up Next is
+  one row that opens ([follow-ups.md](follow-ups.md) §4d), and an error keeps to two lines
+  ([errors.md](errors.md) §2.3).
+- **Under 320 pt** (400 pt at the accessibility sizes), an iPhone Duo's cover or a turned phone with
+  its keyboard up, the Bot's cards pill leaves the top bar while the composer has the keyboard
+  ([bots-groups-skills.md](bots-groups-skills.md) §1.4) and comes back when typing ends.
+- **Under 200 pt**, a turned phone with its keyboard up, no row sits above or below the field: each
+  is a chip in the buttons' row, after the send mode, and so are the accessibility sizes' chips. Up
+  Next is "Up next · 2" ([follow-ups.md](follow-ups.md) §4d). Pictures, files, skills and quotes are
+  counted in one chip, a symbol and a number for each (`ComposerCargo`). A strip ("Editing message 1
+  in Up Next", "To helper 2", a command's hint, a skill notice) keeps its first words and truncates
+  where the row runs out of width. Only one strip shows, and one that says where Send goes comes
+  first. VoiceOver reads the counts and the whole strip. Tapping a chip ends typing, which brings
+  the rows and their ✕ back.
+
 On an iPhone Duo held partly folded, nothing under a screen crosses the fold (`fold.elyx`
 `duoBookChat`, `duoTabletopChat`; [iphone-duo-design.md](iphone-duo-design.md)). The screen reads
 the fold's reserved region (`reservedRegions(kind: .division)`) and `FoldLayout` decides from it and

@@ -396,7 +396,12 @@ final class BotWorkspace: Identifiable {
     /// The gateway answered (or gave up): the detail resolves what the window opened on again,
     /// in case its first frame was built before the selection arrived.
     func settleLaunchSelection() {
-        detailPass.settle(current: selection)
+        // Written only when it changes: a mutating call on the observed property notifies even
+        // when nothing changed, and that notice re-resolved the whole window's toolbar on every
+        // switch between gateways.
+        var pass = detailPass
+        pass.settle(current: selection)
+        if pass != detailPass { detailPass = pass }
     }
 
     /// Use on a skill (`docs/bots-groups-skills.md`): the skill goes in the tray of the chat that
@@ -752,7 +757,10 @@ final class BotWorkspace: Identifiable {
 
     private func restore(_ contents: SavedChats.Contents) {
         if let cached = contents.sessions { restoreCachedSessions(cached) }
+        // The waiting chats' queues were read with the list, off the main thread.
+        FollowUpQueueStore.adopt(contents.queues)
         restoreWaitingChats(contents.waiting)
+        FollowUpQueueStore.forget(contents.queues)
     }
 
     /// The model list this device saw last: the model picker opens on it instead of "Loading
@@ -2250,12 +2258,14 @@ final class SelectionTracker {
 }
 
 /// What a gateway's workspace restores from the device at launch, the chat list and the chats a
-/// previous run kept waiting, read and decoded off the main thread. Started before the gateway's
-/// secrets are read, so it is usually done by the time the workspace is built.
+/// previous run kept waiting with their messages, read and decoded off the main thread. Started
+/// before the gateway's secrets are read, so it is usually done by the time the workspace is built.
 nonisolated final class SavedChats: Sendable {
     struct Contents: Sendable {
         var sessions: [HermesSession]?
         var waiting: [WaitingChat]
+        /// The waiting chats' queues and outboxes (`FollowUpQueueStore.preload`).
+        var queues: FollowUpQueueStore.Preloaded
     }
 
     let read: Task<Contents, Never>
@@ -2265,7 +2275,9 @@ nonisolated final class SavedChats: Sendable {
         let done = Done()
         self.done = done
         read = Task.detached(priority: .userInitiated) {
-            let contents = Contents(sessions: SessionsCache.load(gateway), waiting: WaitingChatStore.load(gateway: gateway))
+            let waiting = WaitingChatStore.load(gateway: gateway)
+            let contents = Contents(sessions: SessionsCache.load(gateway), waiting: waiting,
+                                    queues: FollowUpQueueStore.preload(keys: waiting.map(\.outboxKey)))
             done.value.withLock { $0 = contents }
             return contents
         }

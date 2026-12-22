@@ -104,11 +104,14 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// Lets the media cards below open the full-screen viewer over this view.
-    func mediaViewerHost() -> some View { modifier(MediaViewerHost()) }
+    /// Lets the media cards below open the full-screen viewer over this view. `owner` is the
+    /// gateway the cards are on: another one closes the viewer.
+    func mediaViewerHost(for owner: UUID) -> some View { modifier(MediaViewerHost(owner: owner)) }
 }
 
 private struct MediaViewerHost: ViewModifier {
+    let owner: UUID
+
     @State private var presenter = MediaViewerPresenter()
     @Namespace private var namespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -117,6 +120,7 @@ private struct MediaViewerHost: ViewModifier {
         content
             .environment(\.mediaViewer, presenter)
             .environment(\.mediaViewerNamespace, namespace)
+            .onChange(of: owner) { presenter.close(reducesMotion: true) }
             #if os(iOS)
             .fullScreenCover(item: $presenter.request) { request in
                 viewer(request)

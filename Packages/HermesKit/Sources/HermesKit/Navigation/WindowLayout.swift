@@ -75,25 +75,34 @@ public struct WindowLayout: Equatable, Sendable {
         /// How many lines of the words show; `nil` leaves the screen's own limit.
         public var captionLines: Int?
         public var showsButtonLabels: Bool
+        /// The Transcript pill under the captions; the top bar's button opens the same sheet.
+        public var showsTranscriptPill: Bool
 
-        public init(compactFace: Bool, showsHint: Bool, captionLines: Int?, showsButtonLabels: Bool) {
+        public init(compactFace: Bool, showsHint: Bool, captionLines: Int?, showsButtonLabels: Bool,
+                    showsTranscriptPill: Bool = true) {
             self.compactFace = compactFace
             self.showsHint = showsHint
             self.captionLines = captionLines
             self.showsButtonLabels = showsButtonLabels
+            self.showsTranscriptPill = showsTranscriptPill
         }
 
         /// - Parameters:
         ///   - arrangement: where the call is.
         ///   - needsRoom: a card or an ask shares the screen, which shrinks the face at any size.
+        ///   - showsCard: a card shares it with the captions; beside the face, in a short window,
+        ///     the hint and the Transcript pill leave it their room.
         ///   - isAccessibilitySize: the text is at one of the accessibility sizes.
-        public init(arrangement: TalkArrangement, needsRoom: Bool, isAccessibilitySize: Bool) {
+        public init(arrangement: TalkArrangement, needsRoom: Bool, showsCard: Bool = false,
+                    isAccessibilitySize: Bool) {
             let condensed = isAccessibilitySize && arrangement != .panel
+            let cardIsTight = showsCard && arrangement == .sideBySide
             self.init(
                 compactFace: needsRoom || condensed || arrangement == .sideBySide,
-                showsHint: !condensed,
+                showsHint: !condensed && !cardIsTight,
                 captionLines: condensed ? 2 : nil,
-                showsButtonLabels: !condensed
+                showsButtonLabels: !condensed,
+                showsTranscriptPill: !cardIsTight
             )
         }
     }

@@ -63,7 +63,7 @@ public struct SessionMutation: Sendable {
                 "Hermes's compression settings need a checkpoint first, so this chat wasn't compacted."
             case "runtime_coordination_required" where operation == "compress":
                 "Hermes can't compact this chat from the app while its model runs this way."
-            default: message
+            default: MachineToken.words(for: message) ?? message
             }
         }
     }

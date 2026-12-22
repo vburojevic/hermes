@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// One conversation: transcript, composer, and the toolbar with the model picker.
-struct ChatScreen: View {
+struct ChatScreen: View, Equatable {
     @Bindable var conversation: ConversationModel
     let workspace: BotWorkspace
     /// False while the Mac keeps the screen warm behind another route (Bots, Tasks, Skills): its
@@ -12,12 +12,22 @@ struct ChatScreen: View {
     /// Always true on iPhone and iPad, where a route change replaces the screen.
     var isActive = true
 
+    /// The screen compares by the chat, gateway and route it's given (`.equatable()` where it's
+    /// placed), so the window redrawing above it doesn't redraw the chat: SwiftUI's own comparison
+    /// never held, and each pass over the window redrew the screen and its composer
+    /// (`docs/chat.md` §3c). What the chat shows still redraws it, read from the models.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.conversation === rhs.conversation && lhs.workspace === rhs.workspace && lhs.isActive == rhs.isActive
+    }
+
     @Environment(AppModel.self) private var app
     @Environment(WindowRouter.self) private var router: WindowRouter?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
     @State private var composerFocused = false
+    /// The iPad's review desk covers the chat (full screen), which then shows the call pill itself.
+    @State private var deskCoversChat = false
     /// Scoped Model & Effort popover above the bottom composer anchor (`docs/polish-wave1.md` §1A).
     @State private var showsModelPopover = false
     /// The bottom bar's glass: the approval card and error banner grow out of the composer's.
@@ -28,7 +38,8 @@ struct ChatScreen: View {
     @Environment(\.windowIsNarrow) private var windowIsNarrow
     /// The sidebar is over the chat: the centered title steps aside so it never draws on the glass.
     @Environment(\.sidebarShowsOverChat) private var sidebarShowsOverChat
-    /// The centred composer's lift and where the top bar ends, in one value (`ChatMetrics`).
+    /// The centred composer's lift and where the top bar ends, read only by the bar that uses
+    /// them (`ChatMetrics`).
     @State private var metrics = ChatMetrics()
     /// The heights the lift is worked out from, kept out of the view's state so measuring them
     /// redraws nothing.
@@ -62,13 +73,19 @@ struct ChatScreen: View {
     /// The chat's exact size, kept out of the view's state so measuring it redraws nothing.
     @State private var measured = MeasuredSize()
     #endif
+    #if os(iOS)
     /// Whether the chat's bar runs down the side, on the iPhone Duo (`docs/chat.md` §4).
     @State private var barIsVertical = false
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The window's width, measured around the split view's columns; 0 outside a window's root.
+    /// Not on the Mac, which never uses it here: reading it redrew the chat at launch.
     @Environment(\.windowWidth) private var windowWidth
+    @Environment(\.windowHeight) private var windowHeight
+    #endif
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Where the Bot's open cards are laid, read only while they're open (`BotCardsFrames`).
     @State private var cardsFrames = BotCardsFrames()
+    /// False while the keyboard leaves no height for the cards pill (`docs/composer.md` §1).
+    @State private var cardsPillFits = true
     /// Block-scoped quote & list copy overlay and quiet zero-reflow receipt (`docs/chat.md` §3).
     @State private var blockCopy = BlockCopyCoordinator()
 
@@ -107,7 +124,9 @@ struct ChatScreen: View {
         isActive
         #else
         WindowLayout.inspectorPlacement(
-            width: windowWidth > 0 ? windowWidth : screenSize.width, height: screenSize.height,
+            width: windowWidth > 0 ? windowWidth : screenSize.width,
+            // The window's, never the chat's: the keyboard shortens the chat (`MainView`).
+            height: windowHeight > 0 ? windowHeight : screenSize.height,
             isRegularWidth: horizontalSizeClass == .regular,
             isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
         ) == .column
@@ -155,9 +174,12 @@ struct ChatScreen: View {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = LaunchTrace.body("ChatScreen") { Self._printChanges() }
+        #endif
         ZStack {
             Theme.canvas.ignoresSafeArea()
-            CeilingMarker(ceiling: $metrics.ceiling)
+            CeilingMarker(read: { [metrics] in metrics.ceiling }, write: { [metrics] in metrics.ceiling = $0 })
                 // Here rather than on the screen's long modifier chain, which is at the type
                 // checker's limit.
                 .modifier(ComposerFocusRequest(workspace: workspace, conversation: conversation, isActive: isActive, focused: $composerFocused))
@@ -208,14 +230,16 @@ struct ChatScreen: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { heights.content = $0; refitLift() }
         // Clear of the iPhone Duo's fold: in book the composer moves into one half, in tabletop
         // it stays below the fold (`docs/chat.md` §5).
-        .bottomBarClearOfFold(ceiling: metrics.ceiling) {
+        .modifier(ChatBottomBar(metrics: metrics, bar:
             bottomBar
                 .padding(.trailing, talkPanelTrailingClearance)
+                .modifier(HiddenUnderDesk())
                 .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { heights.bar = $0; refitLift() }
                 #if !os(macOS)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { cardsFrames.barTop = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY.rounded() } action: { cardsFrames.barBottom = $0; refitCardsPill() }
                 #endif
-        }
+        ))
         .safeAreaBar(edge: .top) {
             VStack(spacing: 8) {
                 // The access gateway turns Bot Mode away too, and Retry can't get past it: a Bot
@@ -226,7 +250,7 @@ struct ChatScreen: View {
                     ConnectionBanner(workspace: workspace)
                 }
                 // The Bot's cards: a pill under the toolbar where the toolbar has no room for them.
-                if let botCards, botCards.isShown, case .bar(let groups, let opensPanel, let isLarge) = botCardsPlacement {
+                if let botCards, botCards.isShown, cardsPillFits, case .bar(let groups, let opensPanel, let isLarge) = botCardsPlacement {
                     BotCardsPill(model: botCards, groups: groups, opensPanel: opensPanel, isLarge: isLarge) { cardsFrames.pill = $0 }
                         .padding(.top, 8)
                         .padding(.horizontal, isLarge ? (isWide ? 20 : 10) : 0)
@@ -249,6 +273,11 @@ struct ChatScreen: View {
             .animation(.snappy(duration: 0.2), value: conversation.findText == nil)
             .animation(.snappy(duration: 0.2), value: conversation.botName.map { roster?.isStartingFresh($0) == true } == true)
             .animation(.easeOut(duration: 0.2), value: botCards?.isShown == true)
+            #if !os(macOS)
+            // Its top edge stays put when the pill comes and goes, so hiding the pill can't bring it back.
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { cardsFrames.topBar = $0; refitCardsPill() }
+            #endif
+            .modifier(HiddenUnderDesk())
         }
         // The panel lies over the chat and never sizes it: a list taller than the room would
         // push the composer down, which would give the list more room. It lies over the bars
@@ -261,6 +290,9 @@ struct ChatScreen: View {
         .onChange(of: conversation.stableKey) { _, _ in blockCopy.dismiss() }
         .onChange(of: composerFocused) { _, focused in
             if focused { closeBotCardsPanel() }
+            #if !os(macOS)
+            refitCardsPill()
+            #endif
         }
         #if os(macOS)
         .modifier(ChatToolbar(isActive: isActive, items: toolbar))
@@ -276,8 +308,18 @@ struct ChatScreen: View {
         // (`docs/development.md`). The chat takes the room it's given.
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         #endif
+        #if os(iOS)
+        // The call minimised (`talkMinimised`): its pill at the top of the chat. The Mac shows it
+        // over every page of the chats window instead (`CallPillHost`). Inside the inspector's
+        // column, so a docked review desk keeps its bar clear; a full-screen desk shows the pill
+        // above its own bar instead (`docs/inspector.md` §1a).
+        .safeAreaInset(edge: .top, spacing: 0) { if !deskCoversChat { CallPillSlot() } }
+        #endif
         // The Inspector: tabs for what the chat shows, beside it or in a sheet.
-        .modifier(InspectorPresentation(conversation: conversation, workspace: workspace, usesPanel: usesInspectorPanel))
+        .modifier(InspectorPresentation(
+            conversation: conversation, workspace: workspace, usesPanel: usesInspectorPanel,
+            composerFocused: $composerFocused, deskCoversChat: $deskCoversChat
+        ))
         #if os(iOS)
         // Outside the inspector column: inside it, iPad drops the chat's toolbar (model picker,
         // New Chat) even while the inspector is closed.
@@ -377,8 +419,9 @@ struct ChatScreen: View {
         }
         #endif
         // ⌥⌘V (Chat → Talk): start a call here; the menu ends one.
-        .onChange(of: workspace.voiceToggleRequests) {
-            if isActive { startTalk() }
+        // Counted per gateway: another gateway's count is no press.
+        .onChange(of: GatewayCount(gateway: workspace.id, count: workspace.voiceToggleRequests)) { old, new in
+            if isActive, old.gateway == new.gateway { startTalk() }
         }
         // Type, in the call: the cursor goes to this chat's field.
         .onChange(of: TalkCenter.shared.typeRequests) {
@@ -389,9 +432,6 @@ struct ChatScreen: View {
             }
         }
         #if os(iOS)
-        // The call minimised (`talkMinimised`): its pill at the top of the chat. The Mac shows it
-        // over every page of the chats window instead (`CallPillHost`).
-        .safeAreaInset(edge: .top, spacing: 0) { CallPillSlot() }
         .animation(.snappy(duration: 0.25), value: TalkCenter.shared.isExpanded)
         #endif
         // One task per chat and route, so a switch starts and cancels one task rather than three.
@@ -713,58 +753,83 @@ struct ChatScreen: View {
                 fittedRequestDock
                     .transition(reduceMotion ? .opacity : .risesFromComposer)
             }
-            GlassEffectContainer(spacing: 10) {
-                VStack(spacing: 10) {
-                    if let notice = conversation.refusedNotice {
-                        ChatRefusalNotice(notice: notice, conversation: conversation)
-                            .glassEffectID("refused", in: bottomGlass)
-                            .transition(ComposerView.rowAppears)
-                    } else if let banner = conversation.banner {
-                        ChatProblemBanner(problem: banner, conversation: conversation)
-                            .glassEffectID("banner", in: bottomGlass)
-                            .transition(ComposerView.rowAppears)
-                    }
-                    if let goal = conversation.goal {
-                        GoalBar(goal: goal, onClear: conversation.clearGoal)
-                            .glassEffectID("goal", in: bottomGlass)
-                            .transition(ComposerView.rowAppears)
-                    }
-                    // A reply being read aloud, from this chat or another (`miniPlayer`): 12 pt above
-                    // the composer (the stack's 10 and 2 more), riding up with it as it grows
-                    // (`docs/voice.md` §3).
-                    if ListenPlayer.shared.isActive {
-                        ListenMiniPlayer()
-                            .glassEffectID("listen", in: bottomGlass)
-                            .padding(.bottom, 2)
-                            .transition(ComposerView.rowAppears)
-                    }
-                    // iPhone and iPad portrait: the Inspector's pill (`inspectorPill`) above the composer.
-                    if !usesInspectorPanel, let inspector = conversation.shownInspector, !inspector.tabs.isEmpty, !inspector.isPresented {
-                        InspectorPill(inspector: inspector)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .transition(ComposerView.rowAppears)
-                    }
-                    ComposerView(
-                        conversation: conversation,
-                        workspace: workspace,
-                        focused: $composerFocused,
-                        onVoiceMode: voiceModeAction,
-                        showsModelPopover: $showsModelPopover,
-                        onPanelHeightChange: { heights.composer = $0; refitLift() }
-                    )
-                        .glassEffectID("composer", in: bottomGlass)
-                    if centersComposer, !startsInProject {
-                        centredChips
-                            .padding(.top, 6)
-                            .onGeometryChange(for: CGFloat.self) { ($0.size.height + 16).rounded() } action: { heights.chips = $0 }
-                            .transition(ComposerView.rowAppears)
+            // Before the request's card: its scroll view gives way, the composer doesn't.
+            ChatBarStack {
+                if hasBarParts {
+                    barParts
+                        .transition(ComposerView.rowAppears)
+                }
+                GlassEffectContainer(spacing: 10) {
+                    VStack(spacing: 10) {
+                        ComposerView(
+                            conversation: conversation,
+                            workspace: workspace,
+                            focused: $composerFocused,
+                            onVoiceMode: voiceModeAction,
+                            showsModelPopover: $showsModelPopover,
+                            onPanelHeightChange: { heights.composer = $0; refitLift() }
+                        )
+                            .glassEffectID("composer", in: bottomGlass)
+                        if centersComposer, !startsInProject {
+                            centredChips
+                                .padding(.top, 6)
+                                .onGeometryChange(for: CGFloat.self) { ($0.size.height + 16).rounded() } action: { heights.chips = $0 }
+                                .transition(ComposerView.rowAppears)
+                        }
                     }
                 }
             }
+            .layoutPriority(1)
         }
         .frame(maxWidth: Self.bottomBarMaxWidth)
         .padding(.horizontal, isWide ? 20 : 10)
-        .padding(.bottom, (isWide ? 14 : 6) + metrics.lift)
+        .modifier(ComposerLift(metrics: metrics, base: isWide ? 14 : 6))
+    }
+
+    /// The Inspector whose pill stands above the composer on iPhone and iPad portrait.
+    private var pilledInspector: InspectorModel? {
+        guard !usesInspectorPanel, let inspector = conversation.shownInspector,
+              !inspector.tabs.isEmpty, !inspector.isPresented else { return nil }
+        return inspector
+    }
+
+    private var hasBarParts: Bool {
+        conversation.refusedNotice != nil || conversation.banner != nil || conversation.goal != nil
+            || ListenPlayer.shared.isActive || pilledInspector != nil
+    }
+
+    /// What stands above the composer, scrolling where there is too little height for all of it.
+    private var barParts: some View {
+        ChatBarParts {
+            if let notice = conversation.refusedNotice {
+                ChatRefusalNotice(notice: notice, conversation: conversation)
+                    .glassEffectID("refused", in: bottomGlass)
+                    .transition(ComposerView.rowAppears)
+            } else if let banner = conversation.banner {
+                ChatProblemBanner(problem: banner, conversation: conversation)
+                    .glassEffectID("banner", in: bottomGlass)
+                    .transition(ComposerView.rowAppears)
+            }
+            if let goal = conversation.goal {
+                GoalBar(goal: goal, onClear: conversation.clearGoal)
+                    .glassEffectID("goal", in: bottomGlass)
+                    .transition(ComposerView.rowAppears)
+            }
+            // A reply being read aloud, from this chat or another (`miniPlayer`): 12 pt above
+            // the composer (the stack's 10 and 2 more), riding up with it as it grows
+            // (`docs/voice.md` §3).
+            if ListenPlayer.shared.isActive {
+                ListenMiniPlayer()
+                    .glassEffectID("listen", in: bottomGlass)
+                    .padding(.bottom, 2)
+                    .transition(ComposerView.rowAppears)
+            }
+            if let inspector = pilledInspector {
+                InspectorPill(inspector: inspector)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(ComposerView.rowAppears)
+            }
+        }
     }
 
     #if os(macOS)
@@ -903,8 +968,19 @@ struct ChatScreen: View {
         return groups
     }
 
+    #if !os(macOS)
+    /// Typing with little height left hides the cards pill, so the composer and the chat get its row.
+    private func refitCardsPill() {
+        let fits = !composerFocused || ChatBarRoom.fitsCardsPill(
+            top: cardsFrames.topBar, bottom: cardsFrames.barBottom, accessibilitySize: dynamicTypeSize.isAccessibilitySize
+        )
+        guard fits != cardsPillFits else { return }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { cardsPillFits = fits }
+    }
+    #endif
+
     private var botCardsPanelIsOpen: Bool {
-        guard let botCards, botCards.isOpen, case .bar(_, true, _) = botCardsPlacement else { return false }
+        guard let botCards, botCards.isOpen, cardsPillFits, case .bar(_, true, _) = botCardsPlacement else { return false }
         return true
     }
 
@@ -1462,15 +1538,41 @@ private final class BotCardsFrames {
     var layer: CGRect = .zero
     /// The open cards end 12 pt above the bottom bar.
     var barTop: CGFloat?
+    /// The top bar's upper edge and the bottom bar's lower one, for whether the pill fits between.
+    @ObservationIgnored var topBar: CGFloat?
+    @ObservationIgnored var barBottom: CGFloat?
 }
 
 /// What the chat shows from its measurements: how far the centred composer is raised in an empty
 /// chat, and where the top bar (and any banner under it) ends, which menus above the composer
-/// stop at. One value in whole points, written only when it changes: a launch measured four
-/// heights, a lift and a ceiling as separate state, and each redrew the whole screen.
-struct ChatMetrics: Equatable {
+/// stop at. In whole points, written only when they change. Observable, so a new measurement
+/// redraws the bar's padding or its menus' ceiling (`ComposerLift`, `ChatBottomBar`) and never
+/// the screen: as the screen's own state, a launch redrew the chat and its composer for each of
+/// the seven measurements it took to settle (`docs/chat.md` §3c).
+@Observable
+private final class ChatMetrics {
     var lift: CGFloat = 0
     var ceiling: CGFloat?
+}
+
+/// Raises the bottom bar of an empty chat by the measured lift.
+private struct ComposerLift: ViewModifier {
+    let metrics: ChatMetrics
+    let base: CGFloat
+
+    func body(content: Content) -> some View {
+        content.padding(.bottom, base + metrics.lift)
+    }
+}
+
+/// The bottom bar clear of the fold, its menus stopping at the measured top bar.
+private struct ChatBottomBar<Bar: View>: ViewModifier {
+    let metrics: ChatMetrics
+    let bar: Bar
+
+    func body(content: Content) -> some View {
+        content.bottomBarClearOfFold(ceiling: metrics.ceiling) { bar }
+    }
 }
 
 /// The heights the centred composer's lift is worked out from, in whole points. Content plus bar
@@ -1502,6 +1604,8 @@ struct ChatContent: View {
     /// Wide layouts centre the composer on an empty chat.
     let centersComposer: Bool
     @Binding var composerFocused: Bool
+    /// The ended call's card on an empty chat has its transcript open (`docs/voice.md` §4.3d).
+    @State private var showsEmptyCallLines = false
 
     /// Set when this is a Bot's Bot Chat.
     private var roster: BotRoster? {
@@ -1555,7 +1659,7 @@ struct ChatContent: View {
                         if let endedCall = TalkCenter.shared.emptyChatRecord(for: conversation) {
                             CallSummaryCard(
                                 record: endedCall,
-                                showsTurns: .constant(false),
+                                showsTurns: $showsEmptyCallLines,
                                 onTalkAgain: { TalkCenter.shared.start(conversation: conversation, workspace: workspace) }
                             )
                             .frame(maxWidth: 680)
@@ -1579,7 +1683,7 @@ struct ChatContent: View {
                     if let endedCall = TalkCenter.shared.emptyChatRecord(for: conversation) {
                         CallSummaryCard(
                             record: endedCall,
-                            showsTurns: .constant(false),
+                            showsTurns: $showsEmptyCallLines,
                             onTalkAgain: { TalkCenter.shared.start(conversation: conversation, workspace: workspace) }
                         )
                         .frame(maxWidth: 680)
@@ -1612,6 +1716,13 @@ struct ChatContent: View {
             }
         }
     }
+}
+
+/// A gateway's count of something asked for. The Mac's chat screen stays from one gateway to the
+/// next, so a count is only news beside the same gateway's.
+private struct GatewayCount: Equatable {
+    var gateway: UUID
+    var count: Int
 }
 
 /// The shown chat's content over the few kept built behind it (`docs/chat.md` §3c): going back to

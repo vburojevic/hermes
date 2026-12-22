@@ -178,8 +178,12 @@ struct TranscriptView: View {
 
     /// Time for the rest of the first page (`fillWindow`), once the opening animation is done.
     @State private var pageDue = false
-    /// Calls whose turns are open under their card (Transcript).
+    /// Calls whose card is open (Transcript).
     @State private var openCalls: Set<UUID> = []
+    /// Calls whose turns show in the chat around their open card: a step tapped in the card's
+    /// transcript, so the turn it opens is there (`docs/voice.md` §4.3d). A call without its lines
+    /// on this device always shows its turns when open.
+    @State private var revealedCalls: Set<UUID> = []
     /// The room between two rows, and between a call's last row and its card.
     private static let rowSpacing: CGFloat = 30
 
@@ -2254,20 +2258,35 @@ struct TranscriptView: View {
         }
     }
 
+    /// A call's turns show in the chat while its card is open, unless the card holds the call's
+    /// own lines; then only after a step there was tapped (`docs/voice.md` §4.3d).
+    private func showsRows(of call: UUID, calls: [CallRecord]) -> Bool {
+        guard openCalls.contains(call) else { return false }
+        let keepsLines = calls.first { $0.id == call }?.lines?.isEmpty == false
+        return !keepsLines || revealedCalls.contains(call)
+    }
+
     /// A row of a call that ended: hidden behind the call's card unless its Transcript is open,
     /// with the card after the call's last row.
     @ViewBuilder
     private func callFolded(_ item: TranscriptItem, folds: CallFolding.Folds, calls: [CallRecord], @ViewBuilder row: () -> some View) -> some View {
         // A group, not a stack: a hidden row is no view at all, and `RowEdges` takes back its gap.
         Group {
-            if folds.rows[item.id].map(openCalls.contains) ?? true {
+            if folds.rows[item.id].map({ showsRows(of: $0, calls: calls) }) ?? true {
                 row()
             }
             if let id = folds.cardAfter[item.id], let record = calls.first(where: { $0.id == id }) {
                 CallSummaryCard(
                     record: record,
-                    showsTurns: Binding(get: { openCalls.contains(id) }, set: { if $0 { openCalls.insert(id) } else { openCalls.remove(id) } }),
-                    onTalkAgain: { TalkCenter.shared.start(conversation: conversation, workspace: workspace) }
+                    showsTurns: Binding(get: { openCalls.contains(id) }, set: {
+                        if $0 { openCalls.insert(id) } else { openCalls.remove(id); revealedCalls.remove(id) }
+                    }),
+                    onTalkAgain: { TalkCenter.shared.start(conversation: conversation, workspace: workspace) },
+                    onOpenTurn: { turnID in
+                        revealedCalls.insert(id)
+                        // Flashed on the next pass, once the call's turns are rows again.
+                        Task { @MainActor in conversation.flash(turnID) }
+                    }
                 )
             }
         }

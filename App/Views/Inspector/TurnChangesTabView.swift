@@ -11,6 +11,7 @@ struct TurnChangesTabView: View {
 
     @AppStorage(PreferenceKey.wrapsDiffLines) private var wraps = false
     @FocusState private var listFocused: Bool
+    @Environment(\.inspectorPaneFill) private var paneFill
 
     private var key: String? { inspector.changesTurn ?? conversation.latestChangesKey }
 
@@ -34,7 +35,7 @@ struct TurnChangesTabView: View {
                     .foregroundStyle(Theme.secondaryText)
             }
         }
-        .background(Theme.canvas)
+        .background(paneFill)
     }
 
     private func selectedFile(in changes: TurnChanges) -> ChangedFile? {

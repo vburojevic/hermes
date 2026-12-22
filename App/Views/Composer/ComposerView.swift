@@ -29,6 +29,7 @@ struct ComposerView: View {
     @AppStorage(PreferenceKey.sendWithReturn) private var sendWithReturn = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.bottomBarLevel) private var barLevel
     @Environment(WindowRouter.self) private var router: WindowRouter?
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
@@ -167,6 +168,9 @@ struct ComposerView: View {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = LaunchTrace.body("ComposerView") { Self._printChanges() }
+        #endif
         // Matched once per update: it walks every skill and command.
         let sections = slashSections
         let resolvedAnchor = resolveModelAnchor()
@@ -183,7 +187,7 @@ struct ComposerView: View {
             // its new end.
             // Until the catalog is in: asked again when the chat's connection comes up, and when the
             // menu opens (a first ask before the socket was there would otherwise be the only one).
-            .task(id: CatalogTrigger(usesGateway: conversation.usesGateway, connected: (roster ?? workspace.roster)?.isConnected == true)) {
+            .task(id: CatalogTrigger(gateway: workspace.id, usesGateway: conversation.usesGateway, connected: (roster ?? workspace.roster)?.isConnected == true)) {
                 conversation.loadSlashCatalog()
             }
             .onChange(of: sections.isEmpty) { _, closed in
@@ -485,13 +489,12 @@ struct ComposerView: View {
         #endif
         let activeNotice = currentSkillNotice
         return VStack(alignment: .leading, spacing: 0) {
-            if !conversation.queue.isEmpty || !conversation.gatewayQueued.isEmpty || conversation.removedQueued != nil {
+            if hasQueue, !rowsAreChips {
                 QueueTray(conversation: conversation)
                     .padding(.horizontal, 10)
-                    .padding(.top, 10)
                     .transition(Self.rowAppears)
             }
-            if let editing = conversation.editingQueued {
+            if !rowsAreChips, let editing = conversation.editingQueued {
                 // `composerEditingQueued`: its own spoken sentence, never the line split at "·".
                 let number = conversation.queuedNumber(of: editing.original.id) ?? 1
                 ComposerStrip(
@@ -505,7 +508,7 @@ struct ComposerView: View {
                 .padding(.top, 10)
                 .transition(Self.rowAppears)
             }
-            if let target = conversation.helperSteerTarget {
+            if !rowsAreChips, let target = conversation.helperSteerTarget {
                 // Steering one helper (`helperSteer`): Send goes to it, not to Hermes.
                 ComposerStrip(
                     symbol: "arrow.turn.up.right",
@@ -517,7 +520,7 @@ struct ComposerView: View {
                 .padding(.top, 10)
                 .transition(Self.rowAppears)
             }
-            if !conversation.replyingTo.isEmpty {
+            if !rowsAreChips, !conversation.replyingTo.isEmpty {
                 // Reply with quotes (`replyBar`, `replyQuotes`, `docs/inbox.md` §4).
                 ReplyBar(
                     draft: conversation.replyingTo,
@@ -530,7 +533,7 @@ struct ComposerView: View {
                 .padding(.top, 10)
                 .transition(Self.rowAppears)
             }
-            if conversation.editing != nil {
+            if !rowsAreChips, conversation.editing != nil {
                 ComposerStrip(symbol: "pencil", text: String(localized: "Editing · goes in a new chat; this one stays"), closeLabel: "Stop editing") {
                     conversation.cancelEditing()
                 }
@@ -538,7 +541,7 @@ struct ComposerView: View {
                 .padding(.top, 10)
                 .transition(Self.rowAppears)
             }
-            if conversation.hasUndoneMessage {
+            if !rowsAreChips, conversation.hasUndoneMessage {
                 // After Undo (`composerEditing`): the undone turn's message, back to edit.
                 ComposerStrip(symbol: "arrow.uturn.backward", text: String(localized: "Undone · your message is back to edit"), closeLabel: "Discard the message") {
                     conversation.dismissUndoneMessage()
@@ -547,7 +550,7 @@ struct ComposerView: View {
                 .padding(.top, 10)
                 .transition(Self.rowAppears)
             }
-            if let strip = conversation.composerNotAnswerStrip {
+            if !rowsAreChips, let strip = conversation.composerNotAnswerStrip {
                 // Send won't answer the question on show: where the words go, read before the field.
                 ComposerStrip(symbol: strip.symbol, text: strip.text)
                     .accessibilityElement(children: .ignore)
@@ -556,13 +559,13 @@ struct ComposerView: View {
                     .padding(.top, 10)
                     .transition(Self.rowAppears)
             }
-            if !conversation.attachments.isEmpty {
+            if !rowsAreChips, !conversation.attachments.isEmpty {
                 AttachmentStrip(attachments: $conversation.attachments)
                     .padding(.horizontal, 12)
                     .padding(.top, 12)
                     .transition(Self.rowAppears)
             }
-            if !conversation.skills.isEmpty {
+            if !rowsAreChips, !conversation.skills.isEmpty {
                 // Whole-message skill tray (`composerSkills`, `docs/polish-wave1.md` §1B):
                 // horizontal scroll at AX5 so 3 lines of text stay visible; FlowLayout at Large.
                 Group {
@@ -588,7 +591,7 @@ struct ComposerView: View {
                 .padding(.top, usesAX5SkillTray ? 12 : 4)
                 .transition(Self.rowAppears)
             }
-            if let ax5Banner = ax5SkillBanner, usesAX5SkillTray {
+            if !rowsAreChips, let ax5Banner = ax5SkillBanner, usesAX5SkillTray {
                 Text(ax5Banner)
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(Theme.secondaryText)
@@ -602,13 +605,13 @@ struct ComposerView: View {
                     .accessibilityIdentifier("composer.skillArrivalBannerAx5")
                     .transition(.opacity)
             }
-            if let activeNotice {
+            if !rowsAreChips, let activeNotice {
                 SkillTrayNoticeRow(notice: activeNotice)
                     .padding(.horizontal, 12)
                     .padding(.top, 8)
                     .transition(.opacity.animation(reduceMotion ? nil : .easeOut(duration: 0.2)))
             }
-            if !conversation.files.isEmpty {
+            if !rowsAreChips, !conversation.files.isEmpty {
                 FileChips(files: $conversation.files)
                     .padding(.horizontal, 14)
                     .padding(.top, 12)
@@ -667,7 +670,7 @@ struct ComposerView: View {
                         .presentationCompactAdaptation(.popover)
                     }
 
-                    if let command = conversation.draftCommand {
+                    if !rowsAreChips, let command = conversation.draftCommand {
                         // One line under the field while a command waits for its argument.
                         Text(CommandMode.hint(SlashCommands.info(command)))
                             .font(.footnote)
@@ -740,6 +743,52 @@ struct ComposerView: View {
         #endif
     }
 
+    private var hasQueue: Bool {
+        !conversation.queue.isEmpty || !conversation.gatewayQueued.isEmpty || conversation.removedQueued != nil
+    }
+
+    /// A turned phone with the keyboard up has the height for the field and its buttons only, so
+    /// every row above or below the field is a chip among the buttons (`docs/composer.md` §1).
+    private var rowsAreChips: Bool { barLevel == .cramped && focused.wrappedValue }
+
+    private var cargo: ComposerCargo {
+        ComposerCargo(
+            pictures: conversation.attachments.count, files: conversation.files.count,
+            skills: conversation.skills.count, quotes: conversation.replyingTo.count
+        )
+    }
+
+    /// The one line the strip chip says. Where Send goes comes first, and a notice, which leaves on
+    /// its own, comes last.
+    private var stripChip: ComposerStripChip? {
+        func chip(_ symbol: String, _ text: String, spoken: String? = nil) -> ComposerStripChip {
+            ComposerStripChip(symbol: symbol, text: text, spoken: spoken ?? text, focused: focused)
+        }
+        if let strip = conversation.composerNotAnswerStrip {
+            return chip(strip.symbol, strip.text, spoken: strip.spoken)
+        }
+        if let editing = conversation.editingQueued {
+            let number = conversation.queuedNumber(of: editing.original.id) ?? 1
+            return chip(
+                "pencil", String(localized: "Editing message \(number) in Up Next · Send saves it"),
+                spoken: String(localized: "Editing message \(number) in Up Next. Send saves it")
+            )
+        }
+        if let target = conversation.helperSteerTarget {
+            return chip("arrow.turn.up.right", String(localized: "To helper \(target.number) · it reads this after its current step"))
+        }
+        if conversation.editing != nil {
+            return chip("pencil", String(localized: "Editing · goes in a new chat; this one stays"))
+        }
+        if conversation.hasUndoneMessage {
+            return chip("arrow.uturn.backward", String(localized: "Undone · your message is back to edit"))
+        }
+        if let command = conversation.draftCommand {
+            return chip("terminal", CommandMode.hint(SlashCommands.info(command)))
+        }
+        return currentSkillNotice.map { chip($0.symbol, $0.message) }
+    }
+
     /// The buttons, chips and corners at this text size; the Mac keeps Large's.
     private var sizing: ComposerSizing {
         #if os(iOS)
@@ -752,6 +801,8 @@ struct ComposerView: View {
     /// From AX1 a compact width puts the chips on their own row, when one shows and the controls
     /// row is there to go with it (not while dictating or holding to record).
     private var showsChipRow: Bool {
+        // A turned phone is wide enough for them beside the buttons, and too short for a second row.
+        guard !rowsAreChips else { return false }
         #if os(iOS)
         guard sizing.usesChipRow(isCompactWidth: horizontalSizeClass == .compact) else { return false }
         #else
@@ -819,6 +870,26 @@ struct ComposerView: View {
         .composerChip()
         .fixedSize(horizontal: inRow, vertical: false)
         .layoutPriority(1)
+        if hasQueue, rowsAreChips {
+            QueueChip(conversation: conversation, focused: focused)
+                .composerChip()
+                .fixedSize()
+                .transition(Self.rowAppears)
+        }
+        if rowsAreChips {
+            if !cargo.isEmpty {
+                ComposerCargoChip(cargo: cargo, focused: focused)
+                    .composerChip()
+                    .fixedSize()
+                    .transition(Self.rowAppears)
+            }
+            // Words, so it gives way (truncates) where the row runs out of width.
+            if let stripChip {
+                stripChip
+                    .composerChip()
+                    .transition(Self.rowAppears)
+            }
+        }
         // What runs in the background (`processChip`): omitted when hidden so it takes no HStack
         // spacing, and the first to shrink when shown so it never pushes the buttons at the end.
         if conversation.processChip != .hidden {
@@ -2558,6 +2629,7 @@ struct CameraPicker: UIViewControllerRepresentable {
 /// When the "/" menu's catalog is asked for again: the chat starting to use the gateway protocol,
 /// or its connection coming up.
 private struct CatalogTrigger: Hashable {
+    var gateway: UUID
     var usesGateway: Bool
     var connected: Bool
 }
@@ -2610,11 +2682,50 @@ private struct FoldClearBottomBar<Bar: View>: ViewModifier {
         if #available(iOS 27.1, *) {
             content.modifier(FoldReadingBottomBar(ceiling: ceiling, bar: bar))
         } else {
-            content.safeAreaBar(edge: .bottom) { bar.environment(\.composerCeiling, ceiling) }
+            content.safeAreaBar(edge: .bottom) { bar.modifier(MeasuredBar(ceiling: ceiling)) }
         }
         #else
-        content.safeAreaBar(edge: .bottom) { bar.environment(\.composerCeiling, ceiling) }
+        content.safeAreaBar(edge: .bottom) { bar.modifier(MeasuredBar(ceiling: ceiling)) }
         #endif
+    }
+}
+
+/// Tells the bar's content where the top bar ends (`composerCeiling`) and how much height is left
+/// over the keyboard (`bottomBarLevel`, `bottomBarCap`). The bar's bottom edge is kept out of any
+/// view's state and only those two are, so a keyboard moving under a finger redraws nothing until
+/// one of them changes.
+private struct MeasuredBar: ViewModifier {
+    let ceiling: CGFloat?
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var edge = Edge()
+    @State private var level = ChatBarRoom.Level.full
+    @State private var cap: CGFloat?
+
+    private final class Edge { var bottom: CGFloat? }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.composerCeiling, ceiling)
+            .environment(\.bottomBarLevel, level)
+            .environment(\.bottomBarCap, cap)
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY.rounded() } action: { bottom in
+                edge.bottom = bottom
+                update()
+            }
+            .onChange(of: ceiling) { update() }
+            .onChange(of: typeSize) { update() }
+    }
+
+    private func update() {
+        let level = ChatBarRoom.level(ceiling: ceiling, bottom: edge.bottom, accessibilitySize: typeSize.isAccessibilitySize)
+        let cap = ChatBarRoom.cap(ceiling: ceiling, bottom: edge.bottom, level: level)
+        guard level != self.level || cap != self.cap else { return }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+            self.level = level
+            self.cap = cap
+        }
     }
 }
 
@@ -2644,7 +2755,7 @@ private struct FoldReadingBottomBar<Bar: View>: ViewModifier {
             .environment(\.foldBarInsets, reading.insets)
             .safeAreaBar(edge: .bottom) {
                 bar
-                    .environment(\.composerCeiling, menuCeiling)
+                    .modifier(MeasuredBar(ceiling: menuCeiling))
                     .padding(.leading, reading.insets.leading)
                     .padding(.trailing, reading.insets.trailing)
             }

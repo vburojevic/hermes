@@ -21,9 +21,10 @@ struct SidebarView: View {
     #endif
     /// Rename, Delete and what went wrong, asked for by the rows and shown over the list.
     @State private var actions = SidebarActions()
-    /// Until the window is on screen the chats list one screenful, so the window shows without
-    /// laying out every kept chat first (`docs/inbox.md` §1).
-    @State private var isFirstFrame = true
+    #if os(macOS)
+    /// Whether the list that isn't shown has been built yet (`lists`).
+    @State private var hiddenBuilt = false
+    #endif
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var query: String { workspace.searchText.trimmingCharacters(in: .whitespaces) }
@@ -67,10 +68,13 @@ struct SidebarView: View {
     private func rows(roster: BotRoster?, searching: Bool) -> SidebarRows {
         SidebarRows(workspace: workspace, roster: roster, query: searching ? query : "", isCompact: isCompact,
                     statusPlacement: statusPlacement, footerPlacement: footerPlacement,
-                    isFirstFrame: isFirstFrame, actions: actions)
+                    actions: actions)
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = LaunchTrace.body("SidebarView") { Self._printChanges() }
+        #endif
         lists
             // Plain rows: the sidebar list style adds its own insets and selection, which the
             // design doesn't use.
@@ -79,14 +83,6 @@ struct SidebarView: View {
             .environment(\.defaultMinListRowHeight, 10)
             .environment(\.sidebarShowsSelection, !isCompact)
             .onAppear { workspace.activity.listAppeared() }
-            .task {
-                #if os(macOS)
-                // The list's own task runs before the window's first frame is drawn.
-                await WindowOnScreen.wait()
-                #endif
-                isFirstFrame = false
-                LaunchTrace.mark("every chat listed (\(workspace.inboxSessions.count))", id: "every chat listed")
-            }
             .onDisappear { workspace.activity.listDisappeared() }
             .modifier(ArchivedToast(workspace: workspace) { actions.actionError = $0 })
             .sensoryFeedback(.selection, trigger: workspace.sidebarMode)
@@ -131,12 +127,23 @@ struct SidebarView: View {
         ZStack {
             // The search belongs to the list that's shown; the hidden one keeps what it showed,
             // and a switch clears the search anyway.
-            ChatsKeptListView(workspace: workspace, isShown: botRoster == nil,
-                              rows: rows(roster: nil, searching: botRoster == nil && isSearching))
-            if let roster = workspace.roster {
+            if botRoster == nil || hiddenBuilt {
+                ChatsKeptListView(workspace: workspace, isShown: botRoster == nil,
+                                  rows: rows(roster: nil, searching: botRoster == nil && isSearching))
+            }
+            if let roster = workspace.roster, botRoster != nil || hiddenBuilt {
                 BotsKeptListView(roster: roster, isShown: botRoster != nil,
                                  rows: rows(roster: roster, searching: botRoster != nil && isSearching))
             }
+        }
+        // The hidden list is built once the window has drawn the shown one, and stays from then
+        // on. Building both at once had AppKit measure every row of both lists in the frame that
+        // drew the window or switched the gateway (`docs/inbox.md` §5).
+        .task {
+            guard !hiddenBuilt else { return }
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            hiddenBuilt = true
         }
     }
     #else
@@ -379,7 +386,6 @@ private struct SidebarRows: View, Equatable {
     let isCompact: Bool
     let statusPlacement: ConnectionStatusPlacement
     let footerPlacement: SidebarFooterPlacement
-    let isFirstFrame: Bool
     let actions: SidebarActions
 
     @Environment(WindowRouter.self) private var router: WindowRouter?
@@ -393,8 +399,7 @@ private struct SidebarRows: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.workspace === rhs.workspace && lhs.roster === rhs.roster && lhs.query == rhs.query
             && lhs.isCompact == rhs.isCompact && lhs.statusPlacement == rhs.statusPlacement
-            && lhs.footerPlacement == rhs.footerPlacement && lhs.isFirstFrame == rhs.isFirstFrame
-            && lhs.actions === rhs.actions
+            && lhs.footerPlacement == rhs.footerPlacement && lhs.actions === rhs.actions
     }
 
     var body: some View {
@@ -440,7 +445,7 @@ private struct SidebarRows: View, Equatable {
             // What was said, not only titles (`docs/search.md`).
             SearchResultsSection(workspace: workspace)
         } else {
-            ChatSessionRows(workspace: workspace, isFirstFrame: isFirstFrame, actions: actions)
+            ChatSessionRows(workspace: workspace, actions: actions)
         }
         if !isCompact, footerPlacement.showsStatesInList {
             // Under the rows and above the footer, so neither covers the other (`docs/inbox.md` §6).
@@ -515,20 +520,28 @@ private struct SidebarRows: View, Equatable {
 /// row follows its own chat (`ListedSessionRow`).
 private struct ChatSessionRows: View {
     let workspace: BotWorkspace
-    let isFirstFrame: Bool
     let actions: SidebarActions
+
+    /// The chats listed: a screenful, then more as the person scrolls near the end of them. A Mac
+    /// list measures every row it lists, so the rest are listed only when a scroll reaches them
+    /// (`docs/inbox.md` §1).
+    @State private var limit = ChatListSnapshot.firstFrameRows
 
     var body: some View {
         let shown = workspace.inboxSessions
-        let listed = ChatListSnapshot.listed(shown, firstFrame: isFirstFrame)
+        let listed = shown.prefix(limit)
         // Each row learns the key of the row under it, so it can drop its hairline above the
         // selection while the selection is still read only by the rows (`docs/inbox.md` §2).
         // No `.equatable()` wrapper: SwiftUI already compares a row through its `==`, and the
         // wrapper hides the row's insets, swipes and selected wash from the list.
-        ForEach(InboxRowChrome.rowsBelow(listed) { $0.stableID }, id: \.row.stableID) { pair in
+        ForEach(Array(InboxRowChrome.rowsBelow(listed) { $0.stableID }.enumerated()), id: \.element.row.stableID) { index, pair in
             ListedSessionRow(session: pair.row, below: pair.below, workspace: workspace, actions: actions)
+                .onAppear {
+                    let grown = ChatListSnapshot.limit(afterShowing: index, listed: limit, of: shown.count)
+                    if grown != limit { limit = grown }
+                }
         }
-        // Nothing goes below a list cut for the first frame: it is whole a moment later.
+        // Nothing goes below a list cut short: scrolling to its end lists the rest.
         let isWhole = listed.count == shown.count
         if isWhole, workspace.inboxFilter == .unread, !shown.isEmpty {
             // Mark All as Read, at the end of the Unread list as in the filter menu
@@ -550,7 +563,12 @@ private struct ChatSessionRows: View {
                 // Keyed to the paging position: a page can bring too few rows the list shows to
                 // push these off screen (This App on a gateway used mostly from Telegram), and
                 // they would then wait for a scroll that can't come (`docs/inbox.md` §5).
-                .task(id: workspace.nextSessionOffset) { await workspace.loadMoreSessions() }
+                .task(id: workspace.nextSessionOffset) {
+                    // Scrolled to the end, so the page coming in is listed whole, as the rows
+                    // above it already are.
+                    limit = .max
+                    await workspace.loadMoreSessions()
+                }
         }
     }
 }

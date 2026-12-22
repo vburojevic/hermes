@@ -87,19 +87,27 @@ public struct Problem: Sendable, Equatable {
         public var method: String?
         /// The reason a socket close carried (`gateway_unavailable: <reason>`), on its own line.
         public var closeReason: String?
+        /// The name for code a refusal gave instead of words (`use_session_mutation_model`), which
+        /// the headline and cause never show.
+        public var token: String?
 
-        public init(domain: String, code: Int, status: Int? = nil, method: String? = nil, closeReason: String? = nil) {
+        public init(
+            domain: String, code: Int, status: Int? = nil, method: String? = nil, closeReason: String? = nil,
+            token: String? = nil
+        ) {
             self.domain = domain
             self.code = code
             self.status = status
             self.method = method
             self.closeReason = closeReason
+            self.token = token
         }
 
         public var text: String {
             var parts = ["\(domain) \(code)"]
             if let status { parts.append("HTTP \(status)") }
             if let method { parts.append(method) }
+            if let token { parts.append(token) }
             let line = parts.joined(separator: " · ")
             guard let closeReason else { return line }
             return line + "\ngateway_unavailable: \(closeReason)"
@@ -320,6 +328,7 @@ extension Problem {
         case let error as AppWidgetsClient.Failure: return widgetRead(error, bot: context.nameWord)
         case let error as KeychainStore.Failure: return keychainRead(error, in: context)
         case let error as FileRefusal: return fileRefused(error)
+        case let error as SessionMutation.Refusal: return sessionRefused(error)
         case let error as URLError:
             return of(HermesError.from(urlError: error, host: context.host ?? ""), in: context)
         case is CancellationError:
@@ -983,7 +992,8 @@ extension Problem {
     /// `chat.rpcFallback` for a socket refusal the app has no row for; a missing method is a
     /// version gap.
     public static func of(_ error: GatewayRPCError, in context: Context) -> Problem {
-        let detail = Detail(domain: "GatewayRPCError", code: error.code, method: context.method)
+        let detail = Detail(
+            domain: "GatewayRPCError", code: error.code, method: context.method, token: MachineToken.token(in: error.message))
         if error.code == -32601 {
             var context = context
             context.place = .backend
@@ -1000,7 +1010,14 @@ extension Problem {
         }
         return Problem(
             "chat.rpcFallback", .chat, "§8.1", tone: .refusal, headline: String(localized: "Hermes refused this (\(String(error.code)))"),
-            cause: VisibleText.of(firstLine(error.message)), actions: [.copyDetails], detail: detail)
+            cause: refusalWords(error.message), actions: [.copyDetails], detail: detail)
+    }
+
+    /// The first line of what a refusal said, as a person can read it: a name for code becomes
+    /// plain words, and hidden characters show.
+    static func refusalWords(_ message: String) -> String {
+        let line = firstLine(message)
+        return MachineToken.words(for: line) ?? VisibleText.of(line)
     }
 
     // MARK: Notifications, widgets, voice and plugins

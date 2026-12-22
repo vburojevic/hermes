@@ -176,7 +176,9 @@ struct HermesV1WireTests {
                 == "Hermes's compression settings need a checkpoint first, so this chat wasn't compacted.")
         #expect(words("runtime_coordination_required")
                 == "Hermes can't compact this chat from the app while its model runs this way.")
-        #expect(words("unsupported_compress_options") == "unsupported_compress_options")
+        // A reason the app has no words for never shows its name for code; Details keeps it
+        // (docs/errors.md §2.1).
+        #expect(words("unsupported_compress_options") == "The gateway rejected the request.")
         // The retired one-call method is no refusal: it stays the gateway's -32601.
         let retired = GatewayRPCError(code: -32601, message: "unknown method: session.compress")
         #expect(SessionMutation.refusal(retired, operation: "compress") as? GatewayRPCError == retired)

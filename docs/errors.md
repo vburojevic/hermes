@@ -94,6 +94,13 @@ And it follows these rules:
 | Details | For support and for people who want them | Behind Copy Details: the error's domain and code, the host and port, the check results from §3, the app version and the gateway's Hermes version. Never a secret. |
 | Fallback | What still works | When something lesser still works, say it: "Chats still work", "Using Hermes Voice", "Typed messages still send". |
 
+Hermes sometimes answers with a name for code instead of a sentence (`use_session_mutation_model`,
+`session_busy`, `invalid_params`). `MachineToken` finds one (a single word joined by `_`, `-` or
+`.`, with no spaces) on the first line, the one a banner shows, and the headline and cause say it in
+words: "This gateway couldn't change the setting here. It may need an update.", "Hermes is still
+busy with this chat. Try again when it's done.", and for a name the app doesn't know, "The gateway
+rejected the request." The name itself stays in Details, so Copy Details carries it.
+
 `HermesError` already has `errorDescription` and `recoverySuggestion`. In the target, every
 `LocalizedError` the app throws carries the cause and fix as separate parts, and every surface in
 §2.3 shows them or leads to a surface that does. A finished sentence is never wrapped in another
@@ -129,7 +136,7 @@ the code uses.
 | `BotModeProblem` / `BotModeBanner` | Top of a Bot chat (`BotRosterSections.swift:199-240`) | "Bots are offline" or "Sign in to see your Bots", then the roster's text, Retry / Sign In… | Headline, cause and fix from the roster's typed state (§7), the fixing action |
 | Sidebar failed state | Chat list with no chats loaded (`SidebarView.swift`: a row under Tasks and Skills that scrolls with them, so they stay in reach) | "Can't reach \(name)", description, Retry | Headline, cause, fix, fixing action |
 | Sidebar `botsProblem`, Bots grid `notLoaded` | Bots list and grid before the roster loads (`SidebarView.swift`: a row under the Bot rows, as above; `BotChatViews.swift:535-566`) | "Bots are offline" / "Can't reach your Bots" + text | Same as `BotModeProblem`; once the roster has loaded, a later failure still shows (today it draws nothing) |
-| `ErrorBanner` | Chat, for a request that failed (`ChatScreen.swift:1094-1127`) | Description only | Headline, cause, fix; Try Again when the request can be repeated |
+| `ErrorBanner` | Chat, for a request that failed (`ChatProblemBanner`) | Description only | Headline, cause, fix; Try Again when the request can be repeated; Dismiss (✕, 44 pt) inside the card, at its trailing edge, never beside it. In a short bar ([composer.md](composer.md) §1) two lines in all: the headline and its cause where the headline fits on one line, else the headline alone; the card opens the rest, and VoiceOver reads both whole |
 | `StateMessage` | Chat body when the chat can't load (`ChatScreen.swift:493-499`) | "Couldn't load this chat", description, Try Again | Headline, cause, fix |
 | `RefusedBanner` | Chat, when Hermes refuses a message (`ChatScreen.swift:1048`) | "Hermes didn't take this message" + reason | Unchanged in shape; every refusal reaches it, file refusals included (§10) |
 | `ConnectionStatus` | Sidebar footer (iPad, Mac), navigation subtitle (iPhone), Settings gateway rows | "Offline" for every failure | The status words in §5.3 |
@@ -710,7 +717,7 @@ fixing them once fixes most rows below:
 | `chat.notText` | CM 3811 | A file that isn't text, over the API server, without Bot Mode | `ErrorBanner` (wrapped) | "Hermes sent a response this app doesn't understand (“\(name)” isn't text. Turn on Bot Mode to send other files)" | Hidden in the wrapper | Blames Hermes | **Done.** `RefusedBanner`: "\(gateway) takes only text files without Bot Mode" + Set Up Bot Mode; the file stays in the draft (§10) |
 | `chat.noBotModeKey` | CM 3701-3727 | Add Key… or Sign In… from a turn while the backend socket is down | `ProviderKeySheet` / banner (wrapped) | "Hermes sent a response this app doesn't understand (Bot Mode isn't connected…)" | None | Blames Hermes | **Done.** "Bot Mode isn't connected, so the key can't go to \(gateway) from here" + the §7.2 row for why, and the `hermes auth` step as the fallback |
 | `chat.socket` | `GatewaySocket.swift:155-163` | Socket not open, handshake or call timeout | Banner / `TurnErrorRow` | "Not connected to the Hermes backend." / "The Hermes backend didn't answer. Check the address and that `hermes serve` is running." / "Hermes hasn't identified the running turn yet." / "Hermes didn't answer \(method) in time." | Partly | Shows a method name | **Done.** §7.2 `bot.notConnected`, `bot.handshake`, `bot.rpcTimeout`; the method goes in Copy details |
-| `chat.rpcFallback` | `GatewaySocket.swift:102-115` | An RPC error the app has no copy for | Banner / command card | "Request failed" | None | **Yes** | **Done.** "Hermes refused this (\(code))" + Hermes's message through `VisibleText`; Copy details |
+| `chat.rpcFallback` | `GatewaySocket.swift:102-115` | An RPC error the app has no copy for | Banner / command card | "Request failed" | None | **Yes** | **Done.** "Hermes refused this (\(code))" + Hermes's message through `VisibleText`, in words when it is only a name for code (§2.1); Copy details carries the name |
 
 ### 8.2 Runs, lost turns and providers
 
@@ -831,9 +838,9 @@ puts the card back with the reason.
 | `model.keyOffline` | `BotWorkspace.swift:1398-1406` | Saving a key with Bot Mode down | `ProviderKeySheet` | Wrapped in "doesn't understand" | None | Blames Hermes | **Done.** As `chat.noBotModeKey`; the sheet shows its headline and fix |
 | `model.unknown` | `/model` (CM 2405-2475) | An unknown model name | Command card | "No model called “\(name)” on this gateway." | None | No | **Done.** Same + "Choose one in the model picker, or type /model and a name from it." |
 | `model.reasoningSilent` | `/reasoning` | An invalid value | Nothing | (none) | None | **Yes** | **Done.** "“\(value)” isn't a reasoning level. Use \(levels)." |
-| `model.switchSilent` | `applyRunSettings`, `confirmModel` (CM) | The model or reasoning `config.set` fails | Nothing; the chat records the new setting | (none) | None | **Yes** | **Done.** "Couldn't switch to \(setting), so the chat keeps what it had" + the short cause; the old setting stays |
+| `model.switchSilent` | `applyRunSettings`, `confirmModel` (CM) | The model or reasoning `config.set` fails | Nothing; the chat records the new setting | (none) | None | **Yes** | **Done.** "Couldn't switch to \(setting), so the chat keeps what it had" + the short cause, never a method's name (§2.1); the old setting stays |
 | `cmd.noBotMode` | CM 2405-2475 | A command on a gateway without Bot Mode | Command note | "/\(name) runs over Bot Mode. Link this gateway's Hermes backend to use commands." | Words | No | **Done.** Same + Set Up Bot Mode |
-| `cmd.failed` | `executeOnGateway` (CM 2520-2543) | The command's RPC fails | Command card `.failed` | `GatewayRPCError.message` or the `botMode` description, else "" | None | Can show an empty failed card | **Done.** "/\(name) didn't run" + Hermes's message or the §7.2 short cause; never empty |
+| `cmd.failed` | `executeOnGateway` (CM 2520-2543) | The command's RPC fails | Command card `.failed` | `GatewayRPCError.message` or the `botMode` description, else "" | None | Can show an empty failed card | **Done.** "/\(name) didn't run" + Hermes's message, in words when it is only a name for code (§2.1), or the §7.2 short cause; never empty |
 | `cmd.completeSilent` | `completePath` (CM 2602-2610) | Path completion fails | Nothing | (none) | None | Silent `try?` | Stays quiet; logged (completion is a hint) |
 | `search.content` | `ChatSearch.swift:160` | Full-text search fails | Results note | "Couldn't search what was said (\(localizedDescription)). Showing titles that match." | Falls back | Raw system text in the sentence | **Done.** "Couldn't search what was said, so these are titles that match" + the short cause |
 | `search.botSilent` | `ChatSearch.swift:222` | One Bot's search fails | Nothing | (none) | None | **Yes** | **Done.** "\(bots) didn't answer, so its (their) chats aren't in these results" under the results |

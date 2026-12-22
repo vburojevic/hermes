@@ -40,12 +40,15 @@ public struct SpokenSentence: Hashable, Sendable {
     /// Its place in that block's `MarkdownBlock.readableText`, in `Character`s. Empty for a
     /// description.
     public var range: Range<Int>
+    /// The first sentence of what a call says next: a call reads all its replies in one queue.
+    public var startsReply: Bool
 
-    public init(text: String, kind: Kind = .words, block: Int, range: Range<Int>) {
+    public init(text: String, kind: Kind = .words, block: Int, range: Range<Int>, startsReply: Bool = false) {
         self.text = text
         self.kind = kind
         self.block = block
         self.range = range
+        self.startsReply = startsReply
     }
 }
 

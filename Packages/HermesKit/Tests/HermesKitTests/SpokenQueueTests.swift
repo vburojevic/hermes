@@ -105,6 +105,40 @@ struct SpokenQueueTests {
         #expect(readToTheEnd(&queue) == [5, 6, 7])
     }
 
+    /// A reply's sentences, its first marked as a call's are.
+    private func reply(_ texts: String...) -> [SpokenSentence] {
+        texts.enumerated().map { SpokenSentence(text: $1, block: 0, range: 0..<0, startsReply: $0 == 0) }
+    }
+
+    @Test func theReplyBeingHeardNeverHoldsAnEarlierOne() {
+        var queue = SpokenQueue()
+        #expect(queue.heardReply == nil)
+        queue.append(reply("One.", "Two."))
+        // The second reply is queued while the first is still heard.
+        queue.append(reply("Three.", "Four.", "Five."))
+        _ = queue.begin(0)
+        #expect(queue.heardReply?.said.map(\.text) == ["One."])
+        #expect(queue.heardReply?.next?.text == "Two.")
+        _ = queue.begin(1)
+        #expect(queue.heardReply?.said.map(\.text) == ["One.", "Two."])
+        #expect(queue.heardReply?.next == nil, "the next reply isn't this one's next sentence")
+        _ = queue.begin(3)
+        #expect(queue.heardReply?.said.map(\.text) == ["Three.", "Four."])
+        #expect(queue.heardReply?.next?.text == "Five.")
+    }
+
+    @Test func aReplyReadOnAfterARestartIsHeardFromWhereItGoesOn() {
+        // An engine restart queues only what's left of a reply: nothing in it starts one.
+        var queue = SpokenQueue()
+        queue.append(sentences(2, from: 3))
+        queue.append(reply("Next."))
+        _ = queue.begin(1)
+        #expect(queue.heardReply?.said.map(\.text) == ["Sentence 3.", "Sentence 4."])
+        #expect(queue.heardReply?.next == nil)
+        _ = queue.begin(2)
+        #expect(queue.heardReply?.said.map(\.text) == ["Next."])
+    }
+
     @Test func aStopForgetsWhatWasQueued() {
         var queue = SpokenQueue()
         queue.append(sentences(9))

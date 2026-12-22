@@ -11,6 +11,7 @@ struct PreviewTabView: View {
     let tab: InspectorTab
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.inspectorPaneFill) private var paneFill
 
     private var isDriving: Bool { inspector.driving?.tabID == tab.id }
 
@@ -21,7 +22,7 @@ struct PreviewTabView: View {
                 .padding(.bottom, 6)
             Divider().overlay(Theme.hairline)
             ZStack(alignment: .bottom) {
-                Theme.canvas
+                paneFill
                 PreviewWebView(controller: controller)
                     .opacity(isUnreachable ? 0 : 1)
                 if case .unreachable(let host) = controller.reach {
@@ -30,7 +31,7 @@ struct PreviewTabView: View {
                     StateMessage(symbol: "network", title: String(localized: "Open a page on your network?"),
                                  message: String(localized: "Hermes wants to open \(host), which is on this device's network. Pages there (a router, a NAS) open here only when you say so."),
                                  actionTitle: String(localized: "Open \(host)"), action: controller.allowLocalPage)
-                        .background(Theme.canvas)
+                        .background(paneFill)
                 } else if case .failed(let problem) = controller.reach {
                     // Why the page didn't load, in the shared card (`docs/errors.md` §10.3).
                     ScrollView {
@@ -41,7 +42,7 @@ struct PreviewTabView: View {
                         .padding(16)
                         .frame(maxWidth: .infinity)
                     }
-                    .background(Theme.canvas)
+                    .background(paneFill)
                     .accessibilityIdentifier("inspector.previewProblem")
                 }
                 if isDriving || (inspector.personInControl && inspector.hermesTabs.contains(tab.id)) {
@@ -292,6 +293,7 @@ private struct ReachNote: View {
     let host: String
 
     @State private var asked = false
+    @Environment(\.inspectorPaneFill) private var paneFill
 
     private var device: String {
         #if os(macOS)
@@ -351,7 +353,7 @@ private struct ReachNote: View {
         .padding(.vertical, 24)
         .frame(maxWidth: 360)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.canvas)
+        .background(paneFill)
     }
 }
 

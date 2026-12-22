@@ -22,6 +22,16 @@ extension Problem {
         }
     }
 
+    /// A change to the chat that Hermes refused (a branch, a compaction): the reason in the app's
+    /// words as the sentence it is, with the name for code Hermes gave in Details (§2.1).
+    static func sessionRefused(_ refusal: SessionMutation.Refusal) -> Problem {
+        let token = MachineToken.token(in: refusal.message)
+        return Problem(
+            "chat.invalidWrap", .chat, "§8.1", headline: VisibleText.of(refusal.localizedDescription),
+            actions: token == nil ? [.tryAgain] : [.tryAgain, .copyDetails],
+            detail: token.map { Detail(domain: "SessionMutation.Refusal", code: 0, method: refusal.operation, token: $0) })
+    }
+
     /// A file that isn't text, over the API server, without Bot Mode.
     public static func notText(file: String, gateway: String) -> Problem {
         Problem(

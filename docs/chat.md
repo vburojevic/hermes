@@ -883,8 +883,9 @@ of it is read from the reply alone, offline: nothing is fetched to draw it, and 
    then drawn in a page with scripts and every load turned off, Lockdown Mode, no storage and the
    reply pages' blocked addresses (§3b), which takes no taps, so the chat scrolls over it. The page
    opens only once the block is on screen, never while the reply is only measured. A still SVG (no
-   animation) is kept as an image once drawn, for its appearance and contrast, and its page closes;
-   a change of light, dark or contrast draws it again. Show Source swaps it for its XML.
+   animation, and no inline GIF, WebP or animated PNG) is kept as an image once drawn, for its
+   appearance and contrast, and its page closes; a change of light, dark or contrast draws it
+   again. Show Source swaps it for its XML.
 4. **Each block** is a card (code radius, 14 pt in, 10 above, 14 below) with its name ("Math",
    "Diagram", "SVG") and 28 pt buttons: Show Source (diagram and SVG), Copy Source, and Open Full
    Size, a sheet (on the Mac a window-sized sheet, at least 640 by 440 pt) with the drawing larger,
@@ -1087,6 +1088,25 @@ what a chat shows: each point says what it does instead of the work it once did 
       for VoiceOver, Speak Screen, Hover Text and Full Keyboard Access alike. The transcript's
       VoiceOver landing point exists only while VoiceOver is on, and appears as soon as it's
       turned on.
+11. **Launching and switching gateways draw the window once (Mac).** The split view and the chat
+    redraw only when the gateway, the chat or whether it's shown changes, not whenever the window
+    around them does. What the window keeps for them (the sidebar's layout, the chat a launch
+    settled on and the window's width) is written only when it changes: writing the same value
+    again redrew the whole window and re-read its toolbar. The width belongs to the window, so a
+    gateway's split view starts at the width the last one had instead of at zero and drawing
+    again once it measured. Before the first frame the window, the chat and the composer are now
+    drawn once each, not three times; over a launch's first minute the window draws 3 times
+    instead of 8. The chat's own measurements (the centred composer's lift, the top bar's edge)
+    redraw only the bar that uses them, never the chat.
+
+    A gateway switch on the Mac keeps the window: its split view, toolbar, detail column and chat
+    screen stay, and only what belongs to a gateway is built again (the window's restored place,
+    the sidebar, the sheets, the search palette and the media viewer, each tied to the gateway).
+    Building and laying out the whole window again was most of a switch's long frame. The
+    sidebar builds the list it shows first and the other mode's list a moment later
+    ([inbox.md](inbox.md) §5). The two builds of the chat a launch or switch still makes come
+    from the split view's own detail column and are left alone, since avoiding them would change
+    the window's structure.
 
 ## 4. Interaction
 
@@ -1320,6 +1340,11 @@ what a chat shows: each point says what it does instead of the work it once did 
   Nothing in the chat's bottom bar crosses the fold: held as a book, the composer moves into one
   half, and the jump pill follows it; in tabletop, the composer stays below the fold and its menus
   stop at it. Held flat, and everywhere else, the composer spans the chat as before.
+- **A short bar** (`ChatBarStack`, `ChatBarRoom`, `docs/composer.md` §1). While the keyboard is up
+  on a small screen, the bottom bar takes only the room there is: the composer is whole first, then
+  the problem banner, the goal, the player and the Inspector pill share what is left and scroll,
+  and the transcript keeps about three lines where the height allows. Nothing in the bar reaches the
+  navigation bar. The banner's Dismiss sits inside its card (`docs/errors.md` §2.3).
 - **A narrow Mac window** (`WindowLayout`, `screens/mac/narrow-window.elyx`). The window can be
   made as narrow as 480 pt (and 520 pt high). At 700 pt and wider everything is as above.
   - Under 700 pt the sidebar steps aside on its own; the window never resizes for it. The toolbar's

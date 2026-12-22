@@ -241,6 +241,93 @@ struct ChartScrubStateTests {
         #expect(empty.selectedIndex == nil)
     }
 
+    @Test func rawNumericSampleReadsTheSameAtRestSelectedAndSpoken() {
+        var state = ChartScrubState(samples: [.init(axisLabel: "Fri", value: 9420)], formatter: formatter)
+        #expect(state.headline.valueText == "9,420")
+        #expect(state.headline.spokenLabel == "Only Fri recorded, 9,420")
+
+        state.toggle(0)
+        #expect(state.headline.isSelected)
+        #expect(!state.headline.isMissing)
+        #expect(state.headline.valueText == "9,420")
+        #expect(state.headline.spokenLabel == "Fri, 9,420")
+        #expect(state.samples[0].valueText == "9,420")
+        #expect(state.samples[0].spokenSummary == "Fri, 9,420")
+
+        state.clear()
+        #expect(state.headline.valueText == "9,420")
+    }
+
+    @Test func rawNumericSamplesUseTheFormatterLocaleAndKeepZeroUnitsAndDetail() {
+        var state = ChartScrubState(
+            samples: [
+                .init(axisLabel: "Thu", value: 0),
+                .init(axisLabel: "Fri", value: 9420.5, unitText: "steps", detailText: "Goal met"),
+            ],
+            formatter: WidgetFormatter(locale: Locale(identifier: "de_DE"))
+        )
+        state.select(0)
+        #expect(state.headline.valueText == "0")
+        #expect(state.headline.spokenLabel == "Thu, 0")
+        state.select(1)
+        #expect(state.headline.valueText == "9.420,5")
+        #expect(state.headline.unitText == "steps")
+        #expect(state.headline.spokenLabel == "Fri, 9.420,5, steps, Goal met")
+    }
+
+    @Test func rawNumericSampleSpeaksItsValueBeforeAStateIsBuilt() {
+        let sample = ChartScrubState.Sample(axisLabel: "Fri", value: 9420)
+        #expect(sample.valueText == nil)
+        #expect(sample.spokenSummary == "Fri, \(WidgetFormatter.number(9420))")
+    }
+
+    @Test func suppliedSampleTextIsNeverReformatted() {
+        var state = ChartScrubState(
+            samples: [
+                .init(axisLabel: "Thu", value: 9420, valueText: "9.4K"),
+                .init(axisLabel: "Fri", value: 9420, spokenSummary: "Friday, over nine thousand"),
+                .init(axisLabel: "Sat", value: nil, valueText: "Rest day"),
+            ],
+            formatter: formatter
+        )
+        state.select(0)
+        #expect(state.headline.valueText == "9.4K")
+        #expect(state.headline.spokenLabel == "Thu, 9.4K")
+        state.select(1)
+        #expect(state.headline.valueText == "9,420")
+        #expect(state.headline.spokenLabel == "Friday, over nine thousand")
+        state.select(2)
+        #expect(state.headline.valueText == "Rest day")
+        #expect(state.headline.spokenLabel == "Sat, Rest day")
+    }
+
+    @Test func missingSamplesBesideRawOnesStayMissing() {
+        let gap = ChartScrubState.SeriesReading(label: "A", value: nil)
+        var state = ChartScrubState(
+            samples: [
+                .init(axisLabel: "Thu", value: nil),
+                .init(axisLabel: "Fri", value: 9420),
+                // The readings decide: a slot whose every series is a gap has no data to read out.
+                .init(axisLabel: "Sat", value: 9420, seriesReadings: [gap]),
+                // The primary value is a gap here, so the readout never borrows series B's number.
+                .init(axisLabel: "Sun", value: nil, seriesReadings: [gap, .init(label: "B", value: 7)]),
+            ],
+            formatter: formatter
+        )
+        for (index, day) in [(0, "Thu"), (2, "Sat")] {
+            state.select(index)
+            #expect(state.headline.isMissing)
+            #expect(state.headline.valueText == "No data")
+            #expect(state.headline.unitText == "not recorded")
+            #expect(state.headline.spokenLabel == "\(day), no data, not recorded")
+            #expect(state.samples[index].valueText == nil)
+        }
+        state.select(3)
+        #expect(!state.headline.isMissing)
+        #expect(state.headline.valueText == "—")
+        #expect(state.samples[3].valueText == nil)
+    }
+
     @Test func fractionMappingAndCompactAX5Axis() throws {
         var state = ChartScrubState(model: try stepsWeekModel(), formatter: formatter)
 

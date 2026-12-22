@@ -46,20 +46,40 @@ struct PathCompletion: Hashable {
 /// short of it (`docs/composer.md` §1). Set by the chat screens; `nil` leaves a menu its own cap.
 extension EnvironmentValues {
     @Entry var composerCeiling: CGFloat?
+    /// How much height the screen's bottom bar has, for the parts of it with a one-row form (the
+    /// queue, an error's banner; `docs/composer.md` §1). Set by `bottomBarClearOfFold`.
+    @Entry var bottomBarLevel = ChatBarRoom.Level.full
+    /// The most the bar takes of a short screen (`ChatBarRoom.cap`), `nil` where there is room.
+    @Entry var bottomBarCap: CGFloat?
 }
 
 /// Finds where a screen's top bar ends (`composerCeiling`): it fills the screen's safe area, so its
 /// top is the bar's bottom edge, and any banner's under it. (A frame's top plus its safe-area inset
 /// counted the bar twice where the screen's own frame already starts below it.)
 struct CeilingMarker: View {
-    @Binding var ceiling: CGFloat?
+    private let current: () -> CGFloat?
+    private let write: (CGFloat) -> Void
+
+    init(ceiling: Binding<CGFloat?>) {
+        current = { ceiling.wrappedValue }
+        write = { ceiling.wrappedValue = $0 }
+    }
+
+    /// Reads and writes the value only when it measures, so the screen that hands it over doesn't
+    /// observe the value: a binding reads it as it's made, and that redrew the whole chat for
+    /// each new measurement (`docs/chat.md` §3c).
+    init(read: @escaping () -> CGFloat?, write: @escaping (CGFloat) -> Void) {
+        current = read
+        self.write = write
+    }
 
     var body: some View {
         Color.clear
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { top in
-                ceiling = top
+                // Writing an unchanged value still redraws whatever reads it.
+                if current() != top { write(top) }
                 #if DEBUG
                 if UserDefaults.standard.bool(forKey: "HERMES_SCROLL_LOG") { print("MENULOG ceiling \(top)") }
                 #endif

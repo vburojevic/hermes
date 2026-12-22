@@ -166,16 +166,188 @@ private struct MenuRowStyle: ButtonStyle {
     }
 }
 
+// MARK: - Queue chip
+
+/// The queue on a turned phone with its keyboard up, where a row above the field would push the
+/// buttons under it behind the keyboard: how many wait, beside the send mode (§4d). It ends typing,
+/// which brings the tray back; Undo works from here, because it only lasts a few seconds.
+struct QueueChip: View {
+    let conversation: ConversationModel
+    var focused: Binding<Bool>
+
+    private var count: Int { conversation.gatewayQueued.count + conversation.queue.count }
+    private var title: String { String(localized: "Up next · \(count)") }
+
+    /// Why a message waits for the person: Hermes never got it, or may have.
+    static func tag(for item: QueuedFollowUp) -> String {
+        item.note == .mayHaveArrived ? String(localized: "Maybe sent") : String(localized: "Not sent")
+    }
+
+    private var tag: String? {
+        if let kept = conversation.queue.first(where: \.isHeld) { return Self.tag(for: kept) }
+        return conversation.upNextWait == .paused ? String(localized: "Paused") : nil
+    }
+
+    var body: some View {
+        if let removal = conversation.removedQueued {
+            chip(symbol: "arrow.uturn.backward", title: String(localized: "Undo"), tag: nil) {
+                conversation.undoRemoveQueued()
+            }
+            .accessibilityHint("Puts message \(conversation.removedNumber(removal)) back")
+        } else if count > 0 {
+            chip(symbol: "clock", title: title, tag: tag) { focused.wrappedValue = false }
+                .accessibilityLabel(spoken)
+                .accessibilityHint("Shows the messages")
+        }
+    }
+
+    private var spoken: String {
+        let messages = String(AttributedString(localized: "^[\(count) message](inflect: true)").characters)
+        return "\(String(localized: "Up next")), \(messages)" + (tag.map { ", " + $0.lowercased() } ?? "")
+    }
+
+    private func chip(symbol: String, title: String, tag: String?, action: @escaping () -> Void) -> some View {
+        ComposerRowChip(action: action) {
+            ComposerRowChipGlyph(symbol: symbol)
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.primaryText)
+            if let tag {
+                Text(tag)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondaryText)
+            }
+        }
+        .accessibilityIdentifier("composer.queueChip")
+        .accessibilityShowsLargeContentViewer {
+            Label(title, systemImage: symbol)
+        }
+    }
+}
+
+/// A row above the field as a chip among the buttons, where a turned phone with its keyboard up has
+/// no height for the row (`docs/composer.md` §1).
+struct ComposerRowChip<Content: View>: View {
+    let action: () -> Void
+    @ViewBuilder let content: Content
+
+    @Environment(\.composerChipSizing) private var composerSizing
+
+    private var sizing: ComposerSizing { composerSizing ?? .large }
+
+    var body: some View {
+        let hitMargin = max(ComposerSizing.minimumHitTarget - sizing.chipMinHeight, 0) / 2
+        Button(action: action) {
+            HStack(spacing: 6) { content }
+                .lineLimit(1)
+                .padding(.leading, 9)
+                .padding(.trailing, 11)
+                .frame(minHeight: sizing.chipMinHeight)
+                .overlay(Capsule().strokeBorder(Theme.hairline))
+                .padding(.vertical, hitMargin)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PressableStyle())
+        .padding(.vertical, -hitMargin)
+    }
+}
+
+struct ComposerRowChipGlyph: View {
+    let symbol: String
+
+    @Environment(\.composerChipSizing) private var composerSizing
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: (composerSizing ?? .large).chipGlyph(12), weight: .semibold))
+            .foregroundStyle(Theme.secondaryText)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The pictures, files, skills and quotes that go with the message, counted in one chip. Tapping it
+/// ends typing, which brings their rows back.
+struct ComposerCargoChip: View {
+    let cargo: ComposerCargo
+    var focused: Binding<Bool>
+
+    var body: some View {
+        ComposerRowChip(action: { focused.wrappedValue = false }) {
+            ForEach(cargo.parts) { part in
+                HStack(spacing: 4) {
+                    ComposerRowChipGlyph(symbol: part.kind.symbol)
+                    Text(part.count, format: .number)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.primaryText)
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { focused.wrappedValue = false }
+        .accessibilityLabel(spoken)
+        .accessibilityHint("Shows them above the message")
+        .accessibilityIdentifier("composer.cargoChip")
+        .accessibilityShowsLargeContentViewer {
+            Label(spoken, systemImage: cargo.parts.first?.kind.symbol ?? "paperclip")
+        }
+    }
+
+    private var spoken: String {
+        cargo.parts.map(Self.spoken).formatted(.list(type: .and, width: .narrow))
+    }
+
+    private static func spoken(_ part: ComposerCargo.Part) -> String {
+        let count = part.count
+        let words = switch part.kind {
+        case .pictures: AttributedString(localized: "^[\(count) picture](inflect: true)")
+        case .files: AttributedString(localized: "^[\(count) file](inflect: true)")
+        case .skills: AttributedString(localized: "^[\(count) skill](inflect: true)")
+        case .quotes: AttributedString(localized: "^[\(count) quote](inflect: true)")
+        }
+        return String(words.characters)
+    }
+}
+
+/// What Send does with the text, or what the composer just said, in as many words as fit. VoiceOver
+/// reads all of it, and tapping it ends typing, which brings the row and its ✕ back.
+struct ComposerStripChip: View {
+    let symbol: String
+    let text: String
+    let spoken: String
+    var focused: Binding<Bool>
+
+    var body: some View {
+        ComposerRowChip(action: { focused.wrappedValue = false }) {
+            ComposerRowChipGlyph(symbol: symbol)
+            Text(ComposerStripText.short(text))
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryText)
+        }
+        .accessibilityLabel(spoken)
+        .accessibilityHint("Shows it above the message")
+        .accessibilityIdentifier("composer.stripChip")
+        .accessibilityShowsLargeContentViewer {
+            Label(text, systemImage: symbol)
+        }
+    }
+}
+
 // MARK: - Queue tray
 
 /// Messages waiting for the reply to finish (`queueTray`), in send order. Each row the app can
 /// change has Edit and Remove on it (§4b); drag to reorder, tap to edit, long-press (right-click)
 /// for more. What the gateway holds itself is listed first, read-only. Stop pauses it (§4c).
+/// Where the bar is short of height (a phone with the keyboard up) it is one row, which opens the
+/// rest (§4d).
 struct QueueTray: View {
     let conversation: ConversationModel
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.bottomBarLevel) private var level
     @State private var showsAll = false
+    /// Opened from its one row, until there's room for all of it or a message is being edited.
+    @State private var isOpen = false
     /// The row the keyboard is on (Mac): Tab and the arrow keys move it.
     @FocusState private var focusedRow: QueuedFollowUp.ID?
 
@@ -270,7 +442,25 @@ struct QueueTray: View {
         }
     }
 
+    private var isShort: Bool { level != .full }
+
     var body: some View {
+        Group {
+            if isShort, !isOpen {
+                summary
+                    .padding(.top, 2)
+            } else {
+                tray
+                    .padding(.top, 10)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Up next")
+        .onChange(of: isShort) { _, short in if !short { isOpen = false } }
+        .onChange(of: isEditing) { _, editing in if editing { isOpen = false } }
+    }
+
+    private var tray: some View {
         VStack(alignment: .leading, spacing: 6) {
             header
             if let holdNote {
@@ -282,7 +472,14 @@ struct QueueTray: View {
                     .padding(.horizontal, 4)
                     .transition(.opacity)
             }
-            if usesAccessibilityLayout {
+            if isShort {
+                OpenQueueRoom {
+                    ScrollView {
+                        rows
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                }
+            } else if usesAccessibilityLayout {
                 ScrollView {
                     rows
                 }
@@ -293,8 +490,106 @@ struct QueueTray: View {
                 rows
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Up next")
+    }
+
+    // MARK: One row
+
+    #if os(macOS)
+    private static let summaryHeight: CGFloat = 32
+    #else
+    private static let summaryHeight: CGFloat = 44
+    #endif
+
+    /// The message the row shows: one that needs the person (not sent, or maybe sent), else the
+    /// first to go.
+    private var summarized: (text: String, tag: String?)? {
+        if let kept = items.first(where: \.isHeld) {
+            return (LastLine.flatten(kept.line), QueueChip.tag(for: kept))
+        }
+        return (held.first ?? items.first?.line).map { (LastLine.flatten($0), nil) }
+    }
+
+    /// The tray in one row: how many wait, the first of them, and Undo or Resume while there is
+    /// one to offer. The rest of the row opens the tray.
+    private var summary: some View {
+        HStack(spacing: 4) {
+            if let summarized {
+                Button {
+                    isOpen = true
+                } label: {
+                    summaryLabel(summarized.text, tag: summarized.tag)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(spokenSummary(summarized.text, tag: summarized.tag))
+                .accessibilityHint("Shows the messages")
+            } else if let removal {
+                Text("Message \(conversation.removedNumber(removal)) removed")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let removal {
+                summaryButton("Undo") { conversation.undoRemoveQueued() }
+                    .accessibilityHint("Puts message \(conversation.removedNumber(removal)) back")
+            } else if showsResume {
+                summaryButton("Resume") { conversation.resumeQueue() }
+                    .accessibilityHint("Sends the first message")
+            }
+        }
+        .padding(.horizontal, 4)
+        .frame(minHeight: Self.summaryHeight)
+    }
+
+    private func summaryLabel(_ text: String, tag: String?) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "clock")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.secondaryText)
+            Text("Up next · \(held.count + items.count)")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize()
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(Theme.primaryText)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let tag {
+                Text(tag)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Theme.secondaryText)
+                    .fixedSize()
+            }
+            Image(systemName: "chevron.down")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.tertiaryText)
+        }
+        .lineLimit(1)
+        .frame(minHeight: Self.summaryHeight)
+        .contentShape(Rectangle())
+    }
+
+    private func summaryButton(_ word: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(word)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.ink)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 8)
+                .frame(minHeight: Self.summaryHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// "Up next, 2 messages. Then check the NAS too, not sent". What the queue waits for is left
+    /// out beside a message that waits for the person instead.
+    private func spokenSummary(_ text: String, tag: String?) -> String {
+        let count = String(AttributedString(localized: "^[\(held.count + items.count) message](inflect: true)").characters)
+        let start = tag == nil ? spokenHeader : String(localized: "Up next")
+        return "\(start), \(count). \(text)" + (tag.map { ", " + $0.lowercased() } ?? "")
     }
 
     /// The gateway's rows, the app's and "+n more".
@@ -388,7 +683,7 @@ struct QueueTray: View {
 
     private var showsResume: Bool { isPaused && !items.isEmpty }
     private var showsClear: Bool { !items.isEmpty && !isEditing }
-    private var hasHeaderButtons: Bool { showsResume || showsClear }
+    private var hasHeaderButtons: Bool { showsResume || showsClear || isShort }
 
     /// Each keeps its word whole on one line.
     @ViewBuilder private var headerButtons: some View {
@@ -413,6 +708,21 @@ struct QueueTray: View {
             .foregroundStyle(Theme.secondaryText)
             .buttonStyle(.plain)
             .accessibilityLabel("Clear the queue")
+        }
+        if isShort {
+            Button {
+                isOpen = false
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.secondaryText)
+                    .frame(width: 44, height: Self.summaryHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.vertical, -10)
+            .padding(.trailing, -14)
+            .accessibilityLabel("Show less")
         }
     }
 
@@ -448,6 +758,20 @@ struct QueueTray: View {
             case .removed(let removal): "removed-" + removal.item.id.uuidString
             }
         }
+    }
+}
+
+/// The opened tray's rows in a short bar: as tall as they are up to `ChatBarRoom.openQueueHeight`,
+/// and scrolling past it.
+private nonisolated struct OpenQueueRoom: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let rows = subviews.first else { return .zero }
+        let ideal = rows.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? ideal.width, height: ChatBarRoom.openQueueHeight(ideal: ideal.height, offered: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
     }
 }
 
@@ -493,7 +817,7 @@ private struct QueueRow: View {
 
     private var note: String? { item.note?.line(gateway: conversation.gatewayName) }
     private var heldLabel: String {
-        item.note == .mayHaveArrived ? String(localized: "Maybe sent") : String(localized: "Not sent")
+        QueueChip.tag(for: item)
     }
 
     /// The quotes it goes with, in the order they were picked.

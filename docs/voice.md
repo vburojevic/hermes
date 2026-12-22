@@ -119,12 +119,14 @@ In Review it becomes the scrubbing waveform below, the whole recording fitted to
 
 **Scrubbing** (`voiceMessageScrubbing`, the bubble and Review alike): dragging along the waveform
 shows a playhead under the finger, a 2 pt `ink` line 34 pt tall with rounded ends. The three bars
-nearest it rise to 24, 22 and 18 pt (or their own height when taller), easing back as it moves on,
-and the length reads the scrub position ("0:06") in `text-primary` with tabular figures. A light
-haptic marks each whole second and a firmer one each end; nothing plays while the finger is down,
-and letting go plays from there when it was playing. On the Mac the pointer drags it the same way
-and the arrow keys move it 5 s while the bubble has focus. Reduce Motion keeps the bars at their
-height and moves only the playhead; Increase Contrast draws the unplayed bars in `text-secondary`.
+nearest it rise to 24, 22 and 18 pt (or their own height when taller; in proportion on the Bot's
+20 pt strip), dropping back as it moves on, and the length reads the scrub position ("0:06") in
+`text-primary` with tabular figures. A light haptic marks each whole second and a firmer one each
+end; nothing plays while the finger is down, and letting go plays from there when it was playing. On
+the Mac the pointer drags it the same way and the arrow keys move it 5 s while the bubble has focus.
+In Review the knob gives way to the playhead while the finger is down. Reduce Motion keeps the bars
+at their height and moves only the playhead; Increase Contrast draws the unplayed bars in
+`text-secondary`.
 
 **A Bot's audio** (`listenStrip`, `ListenStrip`): a reply's `MEDIA:<path>` line with an audio
 extension (Hermes's list: ogg, opus, mp3, m2a, wav, m4a, flac) becomes a strip before the reply's
@@ -197,17 +199,22 @@ reply's language reads on (`DeviceVoice`).
   counted in sentences of the reply, as the gateway gives no timings). Then the controls in one
   order everywhere: Back 15 s (`gobackward.15`), Play/Pause (34 pt `ink` circle, `on-ink` glyph),
   Ahead 15 s (`goforward.15`, 34 pt `control-fill` circle), the speed ("1.5×", footnote semibold,
-  tabular) and Close (`xmark`). Every control is at least 44 pt to touch.
+  tabular) and Close (`xmark`). Every control is at least 44 pt to touch. On iPhone the one row
+  leaves Ahead out: five controls would leave the sentence about ten letters. Ahead stays in Now
+  Playing, on the Lock Screen and in the two-row bar at accessibility sizes.
 - **Wide** (`listenBarWide`, iPad and Mac, 560 pt wide): the same, with "4 of 12" (sentences,
   caption1 semibold, `text-secondary`, tabular) beside the progress line. A click or drag on the
   line goes to that sentence. On the Mac, while the chat (not its field) has focus, Space plays
-  and pauses and ⌘← and ⌘→ go back and ahead; every control has a tooltip.
+  and pauses and ⌘← and ⌘→ go back and ahead; in a field, a web page (an artifact, a preview,
+  the browser) or a shared screen they keep their usual meaning, and other windows (Talk's
+  included) keep theirs. Every control has a tooltip.
 - **At accessibility sizes** the bar becomes two rows: the face, who and the sentence (two lines)
   on top, the five controls spread under it at their largest size; the progress line stays.
   VoiceOver reads the bar as "Listening to <Bot>" with the sentence as its value and Play/Pause,
-  Back, Ahead, Speed and Close as its own elements. Increase Contrast adds a 1 pt `glass-stroke`
-  edge and draws the unread track in `text-tertiary`. Nothing in the bar animates while it reads;
-  the progress line steps from sentence to sentence (without easing under Reduce Motion).
+  Back, Ahead, Speed and Close as its own elements. Increase Contrast adds a 1 pt `separator` edge
+  (the theme has no glass stroke of its own) and draws the unread track in `text-tertiary`. Nothing
+  in the bar animates while it reads; the progress line steps from sentence to sentence (without
+  easing under Reduce Motion).
 - Back 15 s goes to the sentence that was playing then; Ahead skips sentences worth about 15 s.
 - Now Playing (`NowPlayingPublisher`): the chat's title, the Bot, its face as artwork, Play/Pause,
   Back/Ahead 15 s, Stop and the speed (the same five steps; a speed between them goes to the
@@ -539,7 +546,7 @@ Both sides of the call as words, in place of the single caption (`talkCaptions`,
 `TalkScreen` and `TalkPanel`). The captions sit under the face, bottom-aligned, newest at the
 bottom, older lines sliding up under a fade.
 
-**iPhone** (full screen, 354 pt wide in a 402 pt window, about 236 pt tall, 16 pt between lines):
+**iPhone** (full screen, 354 pt wide in a 402 pt window, up to 236 pt tall, 16 pt between lines):
 
 | Line | Where | Label | Words |
 |---|---|---|---|
@@ -561,16 +568,24 @@ bottom, older lines sliding up under a fade.
   Latin scripts that's the next space; Japanese, Chinese and Thai, written without spaces, still
   show word by word as the tokenizer finds them. With Hermes Voice the
   sentence being said is `text-primary` and the next one `text-tertiary`, as the app knows which
-  sentence it fed, not each word's time (§4.2). Heard words lighten to settled once the
+  sentence it fed, not each word's time (§4.2). The line holds the reply being said from its first
+  sentence, never an earlier reply. Heard words lighten to settled once the
   transcriber settles them.
 - **Auto-scroll.** The newest line is always in view: a new or growing line pushes the others up
   (0.25 s ease-out), and lines that leave the top pass under a 64 pt fade from `canvas` through
   `canvas-veil` (55%) to `canvas-clear`. Nothing scrolls by hand here; the full record is the live
   Transcript (§4.3b).
+- **Sharing the screen.** The captions are as tall as their lines, up to 236 pt, and give way when
+  the screen is short: a card (§4.3), Voice Isolation, a running step and the controls take their
+  height first, and the captions keep what's left, never under 96 pt (about three lines). The
+  oldest lines leave first, and the fade is at most a third of what shows. Beside the face (compact
+  height) they keep at least 50 pt, and while a card shows there the hint and the Transcript pill
+  make room for it; the top bar's Transcript button opens the same sheet.
 - **One tap to the Transcript.** A tap anywhere on the captions, or the Transcript pill under
   them (`captionsJump`: a 30 pt `control-fill` capsule, `text.bubble` 14 pt, "Transcript"
   footnote semibold, `chevron.right` 9 pt `text-tertiary`), opens the live Transcript at the
-  latest line. The pill shows whenever the call has words. The top bar's Transcript button
+  latest line. The pill shows whenever the call has words, except beside a card in compact
+  height. The top bar's Transcript button
   (`TalkTopBar`, top right on full-screen Talk) stays, for when the captions are off or covered
   by a card, and takes the same `text.bubble` glyph; `captions.bubble` is only ever the Captions
   control, so one symbol never means both.
@@ -613,7 +628,8 @@ under it, and the microphone stays on.
 
 - **Header:** "Transcript" (headline); under it "Live · 2:14 · GPT-Live" (caption1 semibold,
   `text-secondary`, tabular figures: the call's length and engine, as in the call's header); a
-  Copy button (`doc.on.doc`, glass) and Done (`checkmark`, the prominent style). Copy puts the
+  round Copy button (`doc.on.doc`, glass) and a round Done (`checkmark`, the prominent style in
+  `ink`). Copy puts the
   whole call on the clipboard as text, one line each ("You (0:12): How full is the NAS?") with its
   steps; a short confirmation ("Copied") replaces the button's glyph for 1.5 s.
 - **Lines** (`transcriptLine`): a meta row with who (caption1 semibold, `text-secondary`) and when
@@ -624,13 +640,14 @@ under it, and the microphone stays on.
 - **Steps in place** (`transcriptStepRow`): Hermes's work for a turn sits between the lines it
   came between, as a `surface` card (14 pt corners, at least 44 pt tall): a 28 pt `control-fill`
   circle with the turn's tool glyph (`hammer` when it has several), its title (subheadline semibold,
-  "Checked the build settings"), the detail (footnote, `text-secondary`, tabular: "2 steps · 14 s",
-  "Approved · 2 steps · 22 s") and `chevron.right`. A tap closes the sheet, minimises the call and
+  "Checked the build settings"), the detail (footnote, `text-secondary`, tabular: "2 steps · 14 s")
+  and `chevron.right`. A tap closes the sheet, minimises the call and
   shows that turn in the chat. A running step's detail counts up and its title shimmers
   (`ShimmerText`), the one moving thing in the sheet.
-- **Following:** the sheet stays on the latest line as words come, unless the person scrolls up.
-  Then a "Latest" pill (`arrow.down`, footnote semibold, glass) shows at the bottom and goes back
-  down. Detents medium and large on iPhone; a form sheet on iPad; 480 by 560 pt on the Mac,
+- **Following:** the sheet stays on the latest line as words come, unless the person scrolls up
+  (`LatestFollower`): words arriving, or the sheet changing size, never count as scrolling.
+  Then a "Latest" pill (`arrow.down`, footnote semibold, a glass capsule) shows at the bottom and goes back
+  down; it leaves once the last line is in view. Detents medium and large on iPhone; a form sheet on iPad; 480 by 560 pt on the Mac,
   resizable.
 - **Empty:** before anyone has spoken, "Words show here as you talk." (subheadline,
   `text-secondary`), centred.
@@ -660,7 +677,9 @@ microphone stays on and the Bot keeps speaking.
     picker's menu, saved to the Bot's profile like Hermes's voice in §6.
   - Footer: "Changing either reconnects the call. What was said stays in the chat." The call
     reconnects at once on the new engine or voice, with its state line saying so
-    ("Reconnecting…"), and the turns so far go along as `history` (§4.1).
+    ("Reconnecting…") until it hears again, and the turns so far go along as `history` (§4.1).
+    A change the gateway doesn't take leaves the call as it was and says why in an alert over the
+    sheet (what failed, its cause and the fix), with OK to dismiss it.
 - **Sound** section (no footer):
   - "Captions", a switch (the same as the Captions control, §4.3a).
   - "Output" with the current route's glyph and name as its value (AirPods, iPhone, Speaker,
@@ -698,18 +717,20 @@ words a tap away and its delegated work beside them (`callTranscriptCard` when o
 - **Head:** a 36 pt `ink` circle with `waveform` in `on-ink`; "Talk with Hermes" (or the Bot's
   name, headline); the meta "6 min 12 s · 09:41–09:47" (footnote, `text-secondary`, tabular); and
   the engine tag (`callEngineTag`: `waveform` and the engine's name, caption2 semibold, on
-  `surface`, 6 pt corners), so a live call and a Hermes Voice one read apart at a glance. A call
-  that fell back names both ("GPT-Live → Hermes Voice"). The head's `chevron.down` turns to
-  `chevron.up` while the transcript is open.
+  `canvas`, as the card itself is `surface`, 6 pt corners), so a live call and a Hermes Voice one
+  read apart at a glance. A call that fell back names both ("GPT-Live → Hermes Voice"): the record
+  keeps the live engine it started on (`CallRecord.startedEngineTitle`) beside the one it ended
+  on. The head's `chevron.down` turns to `chevron.up` while the transcript is open.
 - **Ended by the call** (`callSummaryEnded`, §4.1a): when a live call was ended by its service
-  (`VoiceLiveCall.EndReason`), the meta reads its length and engine ("3 min 08 s · GPT-Live")
-  without the times, and a reason line follows the head ("The live voice session lost its
-  connection.", footnote, `text-secondary`).
+  (`VoiceLiveCall.EndReason`), the meta reads its length ("3 min 08 s") without the times, beside
+  the engine tag that names the engine, and a reason line follows the head ("The live voice session
+  lost its connection.", footnote, `text-secondary`).
 - **Body:** the summary (§4.3) and the facts as chips ("9 turns", "1 approval", "2 steps").
 - **Transcript, open in place:** under a `hairline`, the call's lines as in the live Transcript
   (§4.3b) at subheadline, each with its time, and each delegated turn as a `transcriptStepRow` on
-  `canvas` between the lines it came between; a tap opens that turn in the chat. The first 6
-  lines show, then "Show all 18 lines" (`chevron.down`) opens the rest in place.
+  `canvas` between the lines it came between; a tap opens that turn in the chat (the call's
+  turns show in the chat above the card, and the turn flashes). The first 6 lines show, then
+  "Show all 18 lines" (`chevron.down`) opens the rest in place.
 - **Actions:** "Transcript" (closed) or "Hide Transcript" (open), and "Talk Again", which reads
   "Call Again" when the call was ended by its service.
 - **Where the lines come from:** the call's `CallRecord` on this device (text only, no audio).
@@ -792,6 +813,9 @@ window.
   or the iPhone Duo's inner display, in landscape); the face beside the words in a compact-height
   window (an iPhone, or the Duo's outer display, in landscape: the 84 pt face in a column on the
   left, the words and the controls on the right); full screen otherwise.
+- **The compact face** (84 pt) also shows whenever something shares the screen with the words: a
+  card, an ask, a problem or Voice Isolation in a loud room, so the captions and the controls
+  still fit.
 - **Accessibility sizes** (`WindowLayout.TalkScreenStyle`): full-screen Talk shows the compact
   face, two whole lines of the latest words and no hint; the controls keep their size and drop
   their labels, which the Large Content Viewer shows on a long press.
@@ -832,8 +856,8 @@ window.
 - **Captions** on both: the panel's two lines and the Transcript pill (§4.3a), the live Transcript
   as a form sheet on iPad and a sheet on the call's window on the Mac (§4.3b).
 - **Controls:** the iPad panel has Mute, Audio, Captions and End, and Audio opens Audio & Voice as
-  a popover (§4.3c). The Mac window today has Mute, Captions and End; Audio joins them between
-  Mute and Captions, with "Audio & Voice…" in the menu bar item (§4.3c).
+  a popover (§4.3c). The Mac window has Mute, Audio, Captions and End, Audio opening the same
+  popover, with "Audio & Voice…" in the menu bar item (§4.3c).
 
 ### 4.6 "Hey Hermes"
 
@@ -1150,7 +1174,9 @@ when the role changes. On 27 the analyzer's input is converted by `AnalyzerInput
     ElevenLabs) using the gateway's credential; the first call on each engine and credential shows
     a disclosure notice before marking it seen (`LiveVoiceStartNotice`).
 - Replies spoken in the Bot's voice send the reply text to the gateway's speech provider.
-- Calls keep text only (`CallRecord` holds counts, engine title, end reason and a summary).
+- Calls keep text only, on the device that made them: `CallRecord` holds every line said on both
+  sides with its time, the steps Hermes ran, the counts, the engine titles, the end reason and a
+  summary. No audio is kept. The lines stay on that device; the gateway has only the turns.
 - The client-direct keys from `voice-config` and short-lived vendor tokens (`VoiceLiveToken`) live
   only in memory for the request or call that needs them: both print, dump and reflect as
   `<redacted>`, and are never logged or stored. Socket URLs are checked against `VoiceLiveHosts`.

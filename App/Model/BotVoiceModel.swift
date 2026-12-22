@@ -217,15 +217,19 @@ final class BotVoiceModel {
     /// Saves `typed` as `provider`'s voice, and only while `provider` is still the one picked, so a
     /// voice typed for one provider never lands on the next. An empty one saves the provider's
     /// default (`VoiceProfile.savedVoice`), which the row then shows.
-    func setVoice(_ typed: String, for provider: String) async {
+    /// True when a new voice was saved; false when nothing changed or the save failed, which
+    /// `failure` then says.
+    @discardableResult
+    func setVoice(_ typed: String, for provider: String) async -> Bool {
         guard provider == providerID, let id = VoiceProfile.savedVoice(typed, provider: provider),
-              let partial = VoiceProfile.voicePartial(id, provider: provider), id != (voice ?? "") else { return }
+              let partial = VoiceProfile.voicePartial(id, provider: provider), id != (voice ?? "") else { return false }
         let old = voice
         voice = id
         stopPreview()
-        guard await save(partial, undo: { if self.providerID == provider { self.voice = old } }) else { return }
+        guard await save(partial, undo: { if self.providerID == provider { self.voice = old } }) else { return false }
         if providerID == provider { await loadDirect() }
         await setup?.voiceChanged(profile: profile)
+        return true
     }
 
     func setSpeed(_ value: Double) async {

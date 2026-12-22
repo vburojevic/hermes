@@ -148,7 +148,7 @@ extension ScreenKeyInput: NSViewRepresentable {
 
     /// Keys by key code, text from the event's characters: no input method, so nothing is
     /// corrected or substituted on the way.
-    final class KeyCatcher: NSView {
+    final class KeyCatcher: NSView, TakesTypedKeys {
         var send: ([ScreenKeyboard.Stroke]) -> Void = { _ in }
         var resigned: () -> Void = {}
 

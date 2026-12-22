@@ -10,6 +10,8 @@ public struct SpokenReplyTracker: Sendable {
     public private(set) var trackedTurnID: String?
     public private(set) var isDone = false
     private var stream: SpokenStream
+    /// None of the turn being read has been given out yet: its first sentence starts the reply.
+    private var isAtStart = true
 
     /// - Parameter earlierTurnIDs: the assistant turns in the chat when the spoken message was sent.
     public init(earlierTurnIDs: Set<String>, detail: SpokenDetail = .describe, descriptions: SpokenDescriptions = .english) {
@@ -29,6 +31,7 @@ public struct SpokenReplyTracker: Sendable {
         guard trackedTurnID.hasPrefix("live-"), turnID.hasPrefix("live-") else { return false }
         self.trackedTurnID = turnID
         stream = SpokenStream(detail: stream.detail, descriptions: stream.descriptions)
+        isAtStart = true
         return true
     }
 
@@ -52,6 +55,10 @@ public struct SpokenReplyTracker: Sendable {
             if ready.isEmpty, answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let failure, !failure.isEmpty {
                 ready.append(SpokenSentence(text: failure, block: 0, range: 0..<0))
             }
+        }
+        if isAtStart, !ready.isEmpty {
+            ready[0].startsReply = true
+            isAtStart = false
         }
         return ready
     }

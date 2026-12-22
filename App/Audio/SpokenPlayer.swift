@@ -142,6 +142,8 @@ final class SpokenPlayer {
     private(set) var level: Float = 0
     /// The sentences queued, read and to read.
     var queued: [SpokenSentence] { queue.sentences }
+    /// What's been said of the reply being heard, and its next sentence.
+    var heardReply: (said: ArraySlice<SpokenSentence>, next: SpokenSentence?)? { queue.heardReply }
     /// Where reading is in them, and which sentence the voice is asked for next.
     private var queue = SpokenQueue()
     /// When the first audio of the current run started playing (for the latency overlay).

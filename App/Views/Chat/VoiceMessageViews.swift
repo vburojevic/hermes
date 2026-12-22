@@ -10,28 +10,58 @@ extension EnvironmentValues {
 
 /// The waveform drawn for sound everywhere (`blocks/audio.elyx`): rounded bars, ink for what has
 /// played (or everything, live), tertiary for the rest.
+///
+/// Scrubbing (`voiceMessageScrubbing`, `docs/voice.md` §2) adds the playhead under the finger, a
+/// 2 pt ink line 34 pt tall, and lifts the three bars nearest it (24, 22 and 18 pt on a 24 pt
+/// waveform, in proportion on a shorter one). Reduce Motion keeps the bars at their height.
 struct WaveformBars: View {
     let levels: [Float]
     /// 0…1 played; `nil` draws none played.
     var progress: Double?
     var barWidth: CGFloat = 3
     var gap: CGFloat = 2
+    /// The quietest bar's height: 3 pt in a message, 4 pt while recording (§2).
+    var minimumBar: CGFloat = 3
     /// Recording: the newest levels, one per bar, all ink.
     var isLive = false
+    /// Where a drag along it is, 0…1: draws the playhead there.
+    var scrub: Double?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var width: CGFloat = 0
 
     var body: some View {
+        let unplayed = contrast == .increased ? Theme.secondaryText : Theme.tertiaryText
+        let lifts = scrub != nil && !reduceMotion && !isLive
         Canvas { context, size in
             let step = barWidth + gap
             let count = max(1, Int((size.width + gap) / step))
             let bars = isLive ? Self.recent(levels, count: count) : Waveform.bars(levels, count: count)
             let playedBars = isLive ? count : Int((progress ?? 0) * Double(count) + 0.5)
+            // The lift is given for a 24 pt waveform.
+            let scale = Double(size.height) / 24
             for (index, level) in bars.enumerated() {
-                let height = max(3, size.height * CGFloat(min(1, max(0, level))))
+                var height = max(minimumBar, size.height * CGFloat(min(1, max(0, level))))
+                if lifts, let scrub {
+                    let lifted = WaveformScrub.height(bar: index, of: count, own: Double(height) / scale, playhead: scrub) * scale
+                    height = min(size.height, CGFloat(lifted))
+                }
                 let rect = CGRect(x: CGFloat(index) * step, y: (size.height - height) / 2, width: barWidth, height: height)
-                let color = index < playedBars ? Theme.ink : Theme.tertiaryText
+                let color = index < playedBars ? Theme.ink : unplayed
                 context.fill(Capsule().path(in: rect), with: .color(color))
             }
         }
+        .overlay(alignment: .leading) {
+            if let scrub {
+                Capsule()
+                    .fill(Theme.ink)
+                    .frame(width: 2, height: 34)
+                    .offset(x: max(0, min(width - 2, width * scrub - 1)))
+                    .allowsHitTesting(false)
+            }
+        }
+        .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
         .accessibilityHidden(true)
     }
 
@@ -162,11 +192,16 @@ final class ClipModel {
 /// On iPhone and iPad the scrub is UIKit's pan, begun only by a sideways drag: a SwiftUI drag
 /// on the waveform took the chat's vertical drags too, so the chat didn't scroll under a finger
 /// that started on a loaded clip.
+///
+/// Nothing plays while the finger is down; letting go plays from there when it was playing. A
+/// light haptic marks each whole second and a firmer one either end (`docs/voice.md` §2).
 private struct Scrubbing: ViewModifier {
     let clip: ClipModel?
     let ensureClip: () -> ClipModel
     let backend: BackendClient?
     @State private var width: CGFloat = 1
+    @State private var wasPlaying = false
+    @State private var ticks = ScrubTicks()
 
     func body(content: Content) -> some View {
         let isActive = clip.map { $0.player.clipID == $0.id } ?? false
@@ -178,28 +213,86 @@ private struct Scrubbing: ViewModifier {
             }
             #if os(iOS)
             .gesture(SidewaysSwipePan(tracksLocation: true, isEnabled: isActive,
-                                      changed: { x in clip?.scrubbing = fraction(x) },
-                                      ended: { x, _ in seek(to: fraction(x)) },
-                                      cancelled: { clip?.scrubbing = nil }))
+                                      changed: { x in scrub(to: fraction(x)) },
+                                      ended: { x, _ in finish(at: fraction(x)) },
+                                      cancelled: { cancel() }))
             #else
             .gesture(
                 DragGesture(minimumDistance: 4)
-                    .onChanged { value in clip?.scrubbing = fraction(value.location.x) }
-                    .onEnded { _ in seek(to: clip?.scrubbing ?? 0) },
+                    .onChanged { value in scrub(to: fraction(value.location.x)) }
+                    .onEnded { _ in finish(at: clip?.scrubbing ?? 0) },
                 isEnabled: isActive
             )
+            // The arrow keys move it 5 s while the waveform has focus.
+            .focusable(isActive)
+            .onKeyPress(.leftArrow) { skip(by: -5) }
+            .onKeyPress(.rightArrow) { skip(by: 5) }
             #endif
+            .scrubHaptics(ticks)
             .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
     }
 
-    private func seek(to target: Double) {
-        let model = ensureClip()
-        model.scrubbing = nil
-        Task { await model.seek(to: target, backend: backend) }
+    private func scrub(to target: Double) {
+        guard let clip else { return }
+        if clip.scrubbing == nil {
+            wasPlaying = clip.isPlaying
+            if wasPlaying { clip.player.pause() }
+        }
+        let duration = clip.duration ?? 0
+        ticks.note(from: (clip.scrubbing ?? clip.progress ?? 0) * duration, to: target * duration, duration: duration)
+        clip.scrubbing = target
     }
 
+    private func finish(at target: Double) {
+        let model = ensureClip()
+        model.scrubbing = nil
+        let resumes = wasPlaying
+        wasPlaying = false
+        Task {
+            await model.seek(to: target, backend: backend)
+            if resumes { await model.player.resume() }
+        }
+    }
+
+    private func cancel() {
+        clip?.scrubbing = nil
+        if wasPlaying, let clip { Task { await clip.player.resume() } }
+        wasPlaying = false
+    }
+
+    #if os(macOS)
+    private func skip(by seconds: TimeInterval) -> KeyPress.Result {
+        guard let clip else { return .ignored }
+        Task { await clip.skip(by: seconds, backend: backend) }
+        return .handled
+    }
+    #endif
+
     private func fraction(_ x: CGFloat) -> Double {
-        Double(min(1, max(0, x / max(1, width))))
+        WaveformScrub.fraction(at: Double(x), width: Double(width))
+    }
+}
+
+/// The haptics a scrub has earned so far, as counters `sensoryFeedback` watches.
+struct ScrubTicks: Equatable {
+    private(set) var seconds = 0
+    private(set) var ends = 0
+
+    mutating func note(from old: TimeInterval, to new: TimeInterval, duration: TimeInterval) {
+        guard duration > 0 else { return }
+        switch WaveformScrub.tick(from: old, to: new, duration: duration) {
+        case .second: seconds += 1
+        case .end: ends += 1
+        case .none: break
+        }
+    }
+}
+
+extension View {
+    /// A light tap at each whole second the playhead crosses, a firmer one at either end.
+    func scrubHaptics(_ ticks: ScrubTicks) -> some View {
+        sensoryFeedback(.impact(weight: .light), trigger: ticks.seconds)
+            .sensoryFeedback(.impact(weight: .medium), trigger: ticks.ends)
     }
 }
 
@@ -254,14 +347,14 @@ struct VoiceMessageBubble: View {
                 }
                 .buttonStyle(PressableStyle())
                 .accessibilityHidden(true)
-                WaveformBars(levels: levels, progress: model?.progress)
+                WaveformBars(levels: levels, progress: model?.progress, scrub: model?.scrubbing)
                     .frame(height: 24)
                     .frame(maxWidth: .infinity)
                     .modifier(Scrubbing(clip: model, ensureClip: ensureClip, backend: backend))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(timeLabel)
                         .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(model?.scrubbing != nil ? Theme.primaryText : Theme.secondaryText)
                     // The column is as wide as the longest speed at every text size, so the
                     // waveform and the bubble stay put when the speed changes.
                     ZStack(alignment: .leading) {
@@ -402,13 +495,13 @@ struct ListenStrip: View {
                 }
                 .buttonStyle(PressableStyle())
                 .accessibilityHidden(true)
-                WaveformBars(levels: levels, progress: model?.progress, barWidth: 2.5)
+                WaveformBars(levels: levels, progress: model?.progress, barWidth: 2.5, scrub: model?.scrubbing)
                     .frame(height: 20)
                     .frame(maxWidth: .infinity)
                     .modifier(Scrubbing(clip: model, ensureClip: ensureClip, backend: backend))
                 Text(timeLabel)
                     .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(model?.scrubbing != nil ? Theme.primaryText : Theme.secondaryText)
                 // At its own width, so every speed shows whole; the waveform gives way.
                 ClipSpeedButton()
                     .fixedSize()
