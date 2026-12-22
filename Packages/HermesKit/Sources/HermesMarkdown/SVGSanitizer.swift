@@ -15,17 +15,51 @@ public enum SVGSanitizer {
         /// room it takes; nil when it names neither.
         public let size: CGSize?
 
-        /// Whether the picture holds still: no CSS animation or transition and no inline GIF or
-        /// WebP, which can move. A still picture looks the same however long it is shown, so the
-        /// chat can draw it once and keep the image.
+        /// Whether the picture holds still: no CSS animation or transition, no inline GIF, WebP or
+        /// SVG, and no inline PNG that is (or can't be read to rule out) an animated PNG. A still
+        /// picture looks the same however long it is shown, so the chat can draw it once and keep
+        /// the image.
         public var isStill: Bool {
             let lowered = svg.lowercased()
-            return !SVGSanitizer.motion.contains { lowered.contains($0) }
+            return !SVGSanitizer.motion.contains { lowered.contains($0) } && !SVGSanitizer.carriesAnimatedPNG(svg)
         }
     }
 
-    /// What makes a kept picture move.
-    static let motion = ["@keyframes", "animation", "transition", "data:image/gif", "data:image/webp"]
+    /// What makes a kept picture move. An inline SVG is never kept today, but one could carry its
+    /// own animation, so it counts in case that changes.
+    static let motion = ["@keyframes", "animation", "transition", "data:image/gif", "data:image/webp", "data:image/svg+xml"]
+
+    /// Whether an inline PNG in the picture may move: one with an animation control (`acTL`) chunk,
+    /// which an animated PNG puts before its image data, or one that can't be read to tell.
+    static func carriesAnimatedPNG(_ svg: String) -> Bool {
+        let base64 = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/= \n\r\t")
+        var search = svg[...]
+        while let found = search.range(of: "data:image/png", options: .caseInsensitive) {
+            let rest = search[found.upperBound...]
+            guard let comma = rest.firstIndex(of: ","), rest[..<comma].lowercased().hasSuffix(";base64") else { return true }
+            let payload = rest[rest.index(after: comma)...].prefix { base64.contains($0) }
+            guard let data = Data(base64Encoded: String(payload), options: .ignoreUnknownCharacters),
+                  !pngMayMove(data) else { return true }
+            search = rest
+        }
+        return false
+    }
+
+    /// Walks a PNG's chunks up to its first image data, looking for `acTL`.
+    private static func pngMayMove(_ data: Data) -> Bool {
+        let bytes = [UInt8](data)
+        guard bytes.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) else { return true }
+        var offset = 8
+        while offset + 8 <= bytes.count {
+            let length = bytes[offset..<offset + 4].reduce(0) { $0 << 8 | Int($1) }
+            let type = String(decoding: bytes[offset + 4..<offset + 8], as: UTF8.self)
+            if type == "acTL" { return true }
+            if type == "IDAT" { return false }
+            offset += 12 + length
+        }
+        // Cut short before any image data: it can't be told apart from an animated one.
+        return true
+    }
 
     /// The SVG, cleaned; nil when it isn't one well-formed `<svg>` the chat can draw (a DTD or an
     /// entity, which could expand without end, included).
