@@ -397,6 +397,7 @@
 		EA53163D9414D3B731D2936B /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEAA2A42B66171ECCDA9F05E /* ShareViewController.swift */; };
 		EB0A522033F38EFED652E5FD /* PluginsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B7007FFF1EBBE3208FDDC9F /* PluginsUITests.swift */; };
 		EC61D9545174614E2E27CB99 /* FollowUps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 704C5D19D6138DE82884D59C /* FollowUps.swift */; };
+		ED82A9BB89A07DC00734F43B /* ChatBarStack.swift in Sources */ = {isa = PBXBuildFile; fileRef = 883D9CF79CC7C6199A77C2D0 /* ChatBarStack.swift */; };
 		EDB5720A2D6021DF4E9C21DE /* PluginCatalogViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 227CC70F5635186C441A8067 /* PluginCatalogViews.swift */; };
 		EE00BBB832C5017665D4C1B5 /* ComposerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66E1BF571A6BF9AFEE131A53 /* ComposerView.swift */; };
 		EEBB26CBEA825B506837FF01 /* TurnExtras.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61C5334C16DEA85C688B84F4 /* TurnExtras.swift */; };
@@ -681,6 +682,7 @@
 		87493507D634BECE0B953C8C /* ScreenKeyInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenKeyInput.swift; sourceTree = "<group>"; };
 		8784642FF3F7763D4A1B0D46 /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
 		882F4E9AE99A6D1804941B46 /* MacWelcome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacWelcome.swift; sourceTree = "<group>"; };
+		883D9CF79CC7C6199A77C2D0 /* ChatBarStack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatBarStack.swift; sourceTree = "<group>"; };
 		884108F1CD8A0CE7EB026AD8 /* FileTabViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileTabViews.swift; sourceTree = "<group>"; };
 		887C3587481BBCDBC04DA526 /* WelcomeTour.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomeTour.swift; sourceTree = "<group>"; };
 		8A2D7B3ABDAE231999604BAF /* NativeNavigationUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeNavigationUITests.swift; sourceTree = "<group>"; };
@@ -1385,6 +1387,7 @@
 			children = (
 				967F497D71C16BA410851985 /* ApprovalCard.swift */,
 				A9F5D3D1C902546563CD5B47 /* AssistantTurnView.swift */,
+				883D9CF79CC7C6199A77C2D0 /* ChatBarStack.swift */,
 				0803D44BCA43A81CF90D1E22 /* ChatProblemViews.swift */,
 				0363790D1D1BBE404C2C5C0F /* ChatScreen.swift */,
 				2BA130514841F895F341DD77 /* CommandViews.swift */,
@@ -2152,6 +2155,7 @@
 				C4F66DDD23BF244BE8A02FD7 /* CatalogPluginReviewView.swift in Sources */,
 				665755A319E2B05399C5E076 /* ChangesModel.swift in Sources */,
 				DF4AEC2AAF7424129F4B9C90 /* ChangesTabView.swift in Sources */,
+				ED82A9BB89A07DC00734F43B /* ChatBarStack.swift in Sources */,
 				BF759926C7D9EA05E762A8F8 /* ChatProblemViews.swift in Sources */,
 				6E4BC7F483F0439F749C448C /* ChatScreen.swift in Sources */,
 				6AF564FBE420E5E43FA5F787 /* ChatSearch.swift in Sources */,

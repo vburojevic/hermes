@@ -368,6 +368,8 @@ when the chat is at least 948 pt wide, two from 824 pt, and under 824 pt the pil
 toolbar; each opens a popover (340 pt wide, at most 520 tall). At the accessibility text sizes on
 iPhone and iPad, the pill is a bar as wide as the column that wraps, with the first group and "+N".
 The open list closes on a tap on its head or anywhere in the chat, a scroll, or typing.
+While someone types with too little height left (a turned iPhone, an iPhone Duo's cover, or a small
+iPhone at the accessibility sizes), the pill hides until typing ends ([composer.md](composer.md) §1).
 
 **What it shows.** Cards whose `assignee` is the Bot's profile (`default` for Hermes), archived
 cards left out and done cards for 24 hours. The line counts the groups ("2 need you · 1 running ·

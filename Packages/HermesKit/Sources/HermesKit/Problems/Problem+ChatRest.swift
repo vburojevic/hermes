@@ -151,8 +151,10 @@ extension Problem {
     /// The error from a gateway command, as its row: Hermes's own message when it gave one.
     public static func command(name: String, error: any Error, in context: Context) -> Problem {
         if let refused = error as? GatewayRPCError, !refused.message.isEmpty {
-            let words = VisibleText.of(firstLine(refused.message))
-            return commandFailed(name: name, cause: Problem("cmd.refused", .chat, "§8.6", tone: .refusal, headline: words))
+            let token = MachineToken.token(in: refused.message)
+            return commandFailed(name: name, cause: Problem(
+                "cmd.refused", .chat, "§8.6", tone: .refusal, headline: refusalWords(refused.message),
+                detail: token.map { Detail(domain: "GatewayRPCError", code: refused.code, token: $0) }))
         }
         return commandFailed(name: name, cause: chat(error, in: context))
     }

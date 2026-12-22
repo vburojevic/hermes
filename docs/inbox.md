@@ -406,11 +406,12 @@ shimmering, one line per Bot, at most two, then "+1 more" (`RoomTranscript.think
 - **Several quotes:** each Reply adds a passage to the bar, up to three, in the order they were
   picked (`QuotedReply.Draft`, `replyQuotes`). The same passage of the same message is added once
   (it flashes again). Two or three show under "Replying with N quotes", each with its own ✕; on a
-  short iPhone screen the list stops at 120 points and scrolls, and iPhone landscape with the
-  keyboard up shows only the head. With three in the bar, Reply adds nothing and the bar says "You
-  can quote up to 3 passages. Remove one to add another." (`replyQuotesLimit`) until one is
-  removed. The bar says the same when a draft set aside to edit a queued message comes back to a
-  bar with no room for all its quotes.
+  short iPhone screen the list stops at 120 points and scrolls. In iPhone landscape, typing on a
+  hardware keyboard shows only the head, and with the keyboard on screen the quotes are counted in a
+  chip in the buttons' row ([composer.md](composer.md) §1). With three in the bar, Reply adds
+  nothing and the bar says "You can quote up to 3 passages. Remove one to add another."
+  (`replyQuotesLimit`) until one is removed. The bar says the same when a draft set aside to edit a
+  queued message comes back to a bar with no room for all its quotes.
 - **Sent:** each quote as its own `> quote` lines, in order, each followed by a blank line, then
   your words (`QuotedReply`, at most 280 characters per quote). Quotes go only with words of
   your own: without them they stay in the bar. Every way a message goes takes the bar's quotes

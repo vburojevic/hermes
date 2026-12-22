@@ -497,7 +497,8 @@ extension Problem {
     }
 
     static func errorDetail(_ error: any Error) -> Detail {
+        let token = (error as? GatewayRPCError).flatMap { MachineToken.token(in: $0.message) }
         let error = error as NSError
-        return Detail(domain: error.domain, code: error.code)
+        return Detail(domain: error.domain, code: error.code, token: token)
     }
 }

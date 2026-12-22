@@ -81,6 +81,8 @@ struct ChatScreen: View, Equatable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Where the Bot's open cards are laid, read only while they're open (`BotCardsFrames`).
     @State private var cardsFrames = BotCardsFrames()
+    /// False while the keyboard leaves no height for the cards pill (`docs/composer.md` §1).
+    @State private var cardsPillFits = true
     /// Block-scoped quote & list copy overlay and quiet zero-reflow receipt (`docs/chat.md` §3).
     @State private var blockCopy = BlockCopyCoordinator()
 
@@ -229,6 +231,7 @@ struct ChatScreen: View, Equatable {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { heights.bar = $0; refitLift() }
                 #if !os(macOS)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { cardsFrames.barTop = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY.rounded() } action: { cardsFrames.barBottom = $0; refitCardsPill() }
                 #endif
         ))
         .safeAreaBar(edge: .top) {
@@ -241,7 +244,7 @@ struct ChatScreen: View, Equatable {
                     ConnectionBanner(workspace: workspace)
                 }
                 // The Bot's cards: a pill under the toolbar where the toolbar has no room for them.
-                if let botCards, botCards.isShown, case .bar(let groups, let opensPanel, let isLarge) = botCardsPlacement {
+                if let botCards, botCards.isShown, cardsPillFits, case .bar(let groups, let opensPanel, let isLarge) = botCardsPlacement {
                     BotCardsPill(model: botCards, groups: groups, opensPanel: opensPanel, isLarge: isLarge) { cardsFrames.pill = $0 }
                         .padding(.top, 8)
                         .padding(.horizontal, isLarge ? (isWide ? 20 : 10) : 0)
@@ -264,6 +267,10 @@ struct ChatScreen: View, Equatable {
             .animation(.snappy(duration: 0.2), value: conversation.findText == nil)
             .animation(.snappy(duration: 0.2), value: conversation.botName.map { roster?.isStartingFresh($0) == true } == true)
             .animation(.easeOut(duration: 0.2), value: botCards?.isShown == true)
+            #if !os(macOS)
+            // Its top edge stays put when the pill comes and goes, so hiding the pill can't bring it back.
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { cardsFrames.topBar = $0; refitCardsPill() }
+            #endif
         }
         // The panel lies over the chat and never sizes it: a list taller than the room would
         // push the composer down, which would give the list more room. It lies over the bars
@@ -276,6 +283,9 @@ struct ChatScreen: View, Equatable {
         .onChange(of: conversation.stableKey) { _, _ in blockCopy.dismiss() }
         .onChange(of: composerFocused) { _, focused in
             if focused { closeBotCardsPanel() }
+            #if !os(macOS)
+            refitCardsPill()
+            #endif
         }
         #if os(macOS)
         .modifier(ChatToolbar(isActive: isActive, items: toolbar))
@@ -729,58 +739,83 @@ struct ChatScreen: View, Equatable {
                 fittedRequestDock
                     .transition(reduceMotion ? .opacity : .risesFromComposer)
             }
-            GlassEffectContainer(spacing: 10) {
-                VStack(spacing: 10) {
-                    if let notice = conversation.refusedNotice {
-                        ChatRefusalNotice(notice: notice, conversation: conversation)
-                            .glassEffectID("refused", in: bottomGlass)
-                            .transition(ComposerView.rowAppears)
-                    } else if let banner = conversation.banner {
-                        ChatProblemBanner(problem: banner, conversation: conversation)
-                            .glassEffectID("banner", in: bottomGlass)
-                            .transition(ComposerView.rowAppears)
-                    }
-                    if let goal = conversation.goal {
-                        GoalBar(goal: goal, onClear: conversation.clearGoal)
-                            .glassEffectID("goal", in: bottomGlass)
-                            .transition(ComposerView.rowAppears)
-                    }
-                    // A reply being read aloud, from this chat or another (`miniPlayer`): 12 pt above
-                    // the composer (the stack's 10 and 2 more), riding up with it as it grows
-                    // (`docs/voice.md` §3).
-                    if ListenPlayer.shared.isActive {
-                        ListenMiniPlayer()
-                            .glassEffectID("listen", in: bottomGlass)
-                            .padding(.bottom, 2)
-                            .transition(ComposerView.rowAppears)
-                    }
-                    // iPhone and iPad portrait: the Inspector's pill (`inspectorPill`) above the composer.
-                    if !usesInspectorPanel, let inspector = conversation.shownInspector, !inspector.tabs.isEmpty, !inspector.isPresented {
-                        InspectorPill(inspector: inspector)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .transition(ComposerView.rowAppears)
-                    }
-                    ComposerView(
-                        conversation: conversation,
-                        workspace: workspace,
-                        focused: $composerFocused,
-                        onVoiceMode: voiceModeAction,
-                        showsModelPopover: $showsModelPopover,
-                        onPanelHeightChange: { heights.composer = $0; refitLift() }
-                    )
-                        .glassEffectID("composer", in: bottomGlass)
-                    if centersComposer, !startsInProject {
-                        centredChips
-                            .padding(.top, 6)
-                            .onGeometryChange(for: CGFloat.self) { ($0.size.height + 16).rounded() } action: { heights.chips = $0 }
-                            .transition(ComposerView.rowAppears)
+            // Before the request's card: its scroll view gives way, the composer doesn't.
+            ChatBarStack {
+                if hasBarParts {
+                    barParts
+                        .transition(ComposerView.rowAppears)
+                }
+                GlassEffectContainer(spacing: 10) {
+                    VStack(spacing: 10) {
+                        ComposerView(
+                            conversation: conversation,
+                            workspace: workspace,
+                            focused: $composerFocused,
+                            onVoiceMode: voiceModeAction,
+                            showsModelPopover: $showsModelPopover,
+                            onPanelHeightChange: { heights.composer = $0; refitLift() }
+                        )
+                            .glassEffectID("composer", in: bottomGlass)
+                        if centersComposer, !startsInProject {
+                            centredChips
+                                .padding(.top, 6)
+                                .onGeometryChange(for: CGFloat.self) { ($0.size.height + 16).rounded() } action: { heights.chips = $0 }
+                                .transition(ComposerView.rowAppears)
+                        }
                     }
                 }
             }
+            .layoutPriority(1)
         }
         .frame(maxWidth: Self.bottomBarMaxWidth)
         .padding(.horizontal, isWide ? 20 : 10)
         .modifier(ComposerLift(metrics: metrics, base: isWide ? 14 : 6))
+    }
+
+    /// The Inspector whose pill stands above the composer on iPhone and iPad portrait.
+    private var pilledInspector: InspectorModel? {
+        guard !usesInspectorPanel, let inspector = conversation.shownInspector,
+              !inspector.tabs.isEmpty, !inspector.isPresented else { return nil }
+        return inspector
+    }
+
+    private var hasBarParts: Bool {
+        conversation.refusedNotice != nil || conversation.banner != nil || conversation.goal != nil
+            || ListenPlayer.shared.isActive || pilledInspector != nil
+    }
+
+    /// What stands above the composer, scrolling where there is too little height for all of it.
+    private var barParts: some View {
+        ChatBarParts {
+            if let notice = conversation.refusedNotice {
+                ChatRefusalNotice(notice: notice, conversation: conversation)
+                    .glassEffectID("refused", in: bottomGlass)
+                    .transition(ComposerView.rowAppears)
+            } else if let banner = conversation.banner {
+                ChatProblemBanner(problem: banner, conversation: conversation)
+                    .glassEffectID("banner", in: bottomGlass)
+                    .transition(ComposerView.rowAppears)
+            }
+            if let goal = conversation.goal {
+                GoalBar(goal: goal, onClear: conversation.clearGoal)
+                    .glassEffectID("goal", in: bottomGlass)
+                    .transition(ComposerView.rowAppears)
+            }
+            // A reply being read aloud, from this chat or another (`miniPlayer`): 12 pt above
+            // the composer (the stack's 10 and 2 more), riding up with it as it grows
+            // (`docs/voice.md` §3).
+            if ListenPlayer.shared.isActive {
+                ListenMiniPlayer()
+                    .glassEffectID("listen", in: bottomGlass)
+                    .padding(.bottom, 2)
+                    .transition(ComposerView.rowAppears)
+            }
+            if let inspector = pilledInspector {
+                InspectorPill(inspector: inspector)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(ComposerView.rowAppears)
+            }
+        }
     }
 
     #if os(macOS)
@@ -919,8 +954,19 @@ struct ChatScreen: View, Equatable {
         return groups
     }
 
+    #if !os(macOS)
+    /// Typing with little height left hides the cards pill, so the composer and the chat get its row.
+    private func refitCardsPill() {
+        let fits = !composerFocused || ChatBarRoom.fitsCardsPill(
+            top: cardsFrames.topBar, bottom: cardsFrames.barBottom, accessibilitySize: dynamicTypeSize.isAccessibilitySize
+        )
+        guard fits != cardsPillFits else { return }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { cardsPillFits = fits }
+    }
+    #endif
+
     private var botCardsPanelIsOpen: Bool {
-        guard let botCards, botCards.isOpen, case .bar(_, true, _) = botCardsPlacement else { return false }
+        guard let botCards, botCards.isOpen, cardsPillFits, case .bar(_, true, _) = botCardsPlacement else { return false }
         return true
     }
 
@@ -1478,6 +1524,9 @@ private final class BotCardsFrames {
     var layer: CGRect = .zero
     /// The open cards end 12 pt above the bottom bar.
     var barTop: CGFloat?
+    /// The top bar's upper edge and the bottom bar's lower one, for whether the pill fits between.
+    @ObservationIgnored var topBar: CGFloat?
+    @ObservationIgnored var barBottom: CGFloat?
 }
 
 /// What the chat shows from its measurements: how far the centred composer is raised in an empty

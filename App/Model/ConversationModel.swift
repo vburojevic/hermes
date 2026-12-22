@@ -3500,19 +3500,10 @@ final class ConversationModel: Identifiable {
                 let parent = stableKey.flatMap { workspace?.session(forKey: $0) }
                 workspace?.openBranch(storedID: stored, title: title, from: parent, thenSend: text)
             } catch {
-                banner = branchBanner(error)
+                banner = problem(error, .backend)
                 if let text { draft = text }
             }
         }
-    }
-
-    /// A branch Hermes refused keeps its reason in the app's words (`SessionMutation.Refusal`),
-    /// shown as the sentence it is; anything else gets its own row (`docs/errors.md` §8).
-    private func branchBanner(_ error: any Error) -> Problem {
-        if let refusal = error as? SessionMutation.Refusal {
-            return problem(HermesError.invalidResponse(refusal.localizedDescription), .backend)
-        }
-        return problem(error, .backend)
     }
 
     /// Where the branch ends: the rows from the start of the chat through a point.
@@ -7474,7 +7465,7 @@ extension ConversationModel {
             // docs/errors.md §8.6 list.compact: Hermes answered and didn't compact. A socket that
             // dropped goes back to the send, which waits for it.
             live = nil
-            showBanner(.compactFailed(cause: branchBanner(error))) { [weak self] in
+            showBanner(.compactFailed(cause: problem(error, .backend))) { [weak self] in
                 self?.start(text: "/compact", images: [], files: [])
             }
             return

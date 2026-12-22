@@ -195,4 +195,69 @@ struct ProblemChatRestTests {
         #expect(problem.headline == "Couldn't load the models")
         #expect(problem.actions == [.tryAgain])
     }
+
+    // MARK: Names for code (§2.1)
+
+    @Test(arguments: [
+        ("use_session_mutation_model", "This gateway couldn't change the setting here. It may need an update."),
+        ("invalid_params", "The gateway rejected the request."),
+        ("some_new-code.v2", "The gateway rejected the request."),
+    ])
+    func aRefusalThatIsOnlyANameForCodeReadsAsWords(token: String, words: String) {
+        let refusal = Problem.of(GatewayRPCError(code: 4001, message: token), in: Self.gateway)
+        let switched = Problem.runSettingNotApplied("GLM 5", cause: refusal)
+        #expect(refusal.cause == words)
+        #expect(switched.headline == "Couldn't switch to GLM 5, so the chat keeps what it had")
+        #expect(switched.cause == words)
+        #expect(switched.explanation?.contains(token) == false)
+        #expect(switched.detail?.text == "GatewayRPCError 4001 · \(token)")
+    }
+
+    @Test func aCommandRefusedWithANameForCodeReadsAsWords() {
+        let problem = Problem.command(
+            name: "model", error: GatewayRPCError(code: 4001, message: "use_session_mutation_model"), in: Self.gateway)
+        #expect(problem.headline == "/model didn't run")
+        #expect(problem.cause == "This gateway couldn't change the setting here. It may need an update.")
+        #expect(problem.detail?.text == "GatewayRPCError 4001 · use_session_mutation_model")
+    }
+
+    @Test func aRefusalInWordsKeepsThem() {
+        let refusal = Problem.of(GatewayRPCError(code: 4999, message: "No such model"), in: Self.gateway)
+        #expect(refusal.cause == "No such model")
+        #expect(refusal.detail?.text == "GatewayRPCError 4999")
+    }
+
+    @Test func aPluginRefusedWithANameForCodeReadsAsWords() {
+        let failure = PluginFailure.of(GatewayRPCError(code: 4001, message: "invalid_params"), gateway: "Studio Mac")
+        #expect(failure.line == "The gateway rejected the request.")
+        #expect(failure.detail.text == "GatewayRPCError 4001 · invalid_params")
+    }
+
+    @Test func aSessionChangeRefusedWithANameForCodeReadsAsWords() {
+        let refusal = SessionMutation.Refusal(operation: "model", reason: "", message: "invalid_params")
+        #expect(refusal.errorDescription == "The gateway rejected the request.")
+        let problem = Problem.chat(refusal, in: Self.gateway)
+        #expect(problem.headline == "The gateway rejected the request.")
+        #expect(problem.detail?.text == "SessionMutation.Refusal 0 · model · invalid_params")
+        #expect(problem.actions.contains(.copyDetails))
+        #expect(Problem.compactFailed(cause: problem).detail == problem.detail)
+    }
+
+    @Test func aSessionChangeRefusedInWordsKeepsThem() {
+        let refusal = SessionMutation.Refusal(operation: "branch", reason: "not_found", message: "Session not found")
+        let problem = Problem.chat(refusal, in: Self.gateway)
+        #expect(problem.headline == "This chat is no longer on the gateway.")
+        #expect(problem.detail == nil)
+    }
+
+    @Test func aNameForCodeWithMoreLinesStaysInDetails() {
+        let message = "invalid_params\nfield: model"
+        let refusal = Problem.of(GatewayRPCError(code: 4001, message: message), in: Self.gateway)
+        #expect(refusal.cause == "The gateway rejected the request.")
+        #expect(refusal.detail?.text == "GatewayRPCError 4001 · invalid_params")
+        let command = Problem.command(name: "model", error: GatewayRPCError(code: 4001, message: message), in: Self.gateway)
+        #expect(command.detail?.text == "GatewayRPCError 4001 · invalid_params")
+        let failure = PluginFailure.of(GatewayRPCError(code: 4001, message: message), gateway: "Studio Mac")
+        #expect(failure.detail.text == "GatewayRPCError 4001 · invalid_params")
+    }
 }

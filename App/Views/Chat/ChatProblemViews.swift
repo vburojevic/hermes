@@ -207,19 +207,10 @@ struct ChatProblemBanner: View {
     @State private var details = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        // A stack, not a group: it is there for `onChange` before there is a banner.
+        VStack(spacing: 0) {
             if let presenter {
-                ProblemBanner(presenter: presenter) { details = true }
-                Button { conversation.banner = nil } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(Theme.secondaryText)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .accessibilityLabel("Dismiss")
+                ProblemBanner(presenter: presenter, onDismiss: { conversation.banner = nil }) { details = true }
             }
         }
         .onChange(of: problem, initial: true) { _, problem in
@@ -361,8 +352,9 @@ private struct ProblemDetailsSheet: View {
     }
 }
 
-/// Dismiss, in the corner of a row: 44 pt to hit, without making the row taller.
-private struct DismissProblem: View {
+/// Dismiss, in the corner of a row or at the end of a banner: 44 pt to hit, without making it
+/// taller.
+struct DismissProblem: View {
     let action: () -> Void
 
     var body: some View {
