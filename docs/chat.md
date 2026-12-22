@@ -883,8 +883,9 @@ of it is read from the reply alone, offline: nothing is fetched to draw it, and 
    then drawn in a page with scripts and every load turned off, Lockdown Mode, no storage and the
    reply pages' blocked addresses (§3b), which takes no taps, so the chat scrolls over it. The page
    opens only once the block is on screen, never while the reply is only measured. A still SVG (no
-   animation) is kept as an image once drawn, for its appearance and contrast, and its page closes;
-   a change of light, dark or contrast draws it again. Show Source swaps it for its XML.
+   animation, and no inline GIF, WebP or animated PNG) is kept as an image once drawn, for its
+   appearance and contrast, and its page closes; a change of light, dark or contrast draws it
+   again. Show Source swaps it for its XML.
 4. **Each block** is a card (code radius, 14 pt in, 10 above, 14 below) with its name ("Math",
    "Diagram", "SVG") and 28 pt buttons: Show Source (diagram and SVG), Copy Source, and Open Full
    Size, a sheet (on the Mac a window-sized sheet, at least 640 by 440 pt) with the drawing larger,

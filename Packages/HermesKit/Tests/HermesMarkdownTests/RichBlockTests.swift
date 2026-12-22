@@ -178,6 +178,50 @@ struct SVGSanitizerTests {
         #expect(!gif.isStill)
     }
 
+    /// A 1×1 PNG, and the same with an `acTL` chunk before its image data (an animated PNG).
+    static let stillPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+    static let animatedPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACGFjVEwAAAACAAAAAPONk3AAAAANSURBVHicY/jPwPAfAAUAAf+JmT0dAAAAAElFTkSuQmCC"
+
+    @Test func stillPNGInsideHoldsStill() throws {
+        let source = #"<svg width="10" height="10"><rect width="4" height="4"/><image href="data:image/png;base64,"# + Self.stillPNG + #"" width="1" height="1"/></svg>"#
+        let result = try #require(SVGSanitizer.sanitize(source))
+        #expect(result.svg.contains("data:image/png"))
+        #expect(result.isStill)
+    }
+
+    @Test func animatedPNGInsideMoves() throws {
+        let source = #"<svg><image href="data:image/png;base64,"# + Self.animatedPNG + #"" width="1" height="1"/></svg>"#
+        let result = try #require(SVGSanitizer.sanitize(source))
+        #expect(result.svg.contains("data:image/png"))
+        #expect(!result.isStill)
+        // After a still one, too, and with the base64 broken over lines.
+        let wrapped = String(Self.animatedPNG.prefix(40)) + "\n" + String(Self.animatedPNG.dropFirst(40))
+        let second = #"<svg><image href="data:image/png;base64,"# + Self.stillPNG + #""/><image xlink:href="DATA:image/PNG;base64,"#
+            + wrapped + #""/></svg>"#
+        let both = try #require(SVGSanitizer.sanitize(second))
+        #expect(!both.isStill)
+    }
+
+    @Test func unreadablePNGInsideCountsAsMoving() throws {
+        // Only a signature, not base64, or not a PNG at all: none can be ruled out as animated.
+        for payload in ["base64,iVBORw0KGgo=", "base64,!!!!", "base64,R0lGODlhAQABAAAAACw=", "charset=utf-8,%89PNG"] {
+            let result = try #require(SVGSanitizer.sanitize(#"<svg><image href="data:image/png;"# + payload + #""/></svg>"#))
+            #expect(!result.isStill, "\(payload)")
+        }
+    }
+
+    @Test func inlineSVGInsideMoves() throws {
+        // The sanitizer drops an inline SVG image, so what is drawn holds still…
+        let animated = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjxzdHlsZT5yZWN0e2FuaW1hdGlvbjpzIDFzIGluZmluaXRlfTwvc3R5bGU+PHJlY3QvPjwvc3ZnPg=="
+        let cleaned = try #require(SVGSanitizer.sanitize(#"<svg><image href="data:image/svg+xml;base64,"# + animated + #""/></svg>"#))
+        #expect(cleaned.removedSomething)
+        #expect(cleaned.isStill)
+        // …but a kept one would count as moving, since it can carry its own animation.
+        let kept = SVGSanitizer.Result(svg: #"<svg><image href="data:image/svg+xml;base64,"# + animated + #""/></svg>"#,
+                                       removedSomething: false, size: nil)
+        #expect(!kept.isStill)
+    }
+
     @Test func refusesEntitiesAndBrokenXML() {
         #expect(SVGSanitizer.sanitize(#"<!DOCTYPE svg [<!ENTITY a "aaaa">]><svg>&a;</svg>"#) == nil)
         #expect(SVGSanitizer.sanitize("<svg><rect></svg>") == nil)
