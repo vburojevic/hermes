@@ -1339,6 +1339,11 @@ what a chat shows: each point says what it does instead of the work it once did 
   Nothing in the chat's bottom bar crosses the fold: held as a book, the composer moves into one
   half, and the jump pill follows it; in tabletop, the composer stays below the fold and its menus
   stop at it. Held flat, and everywhere else, the composer spans the chat as before.
+- **A short bar** (`ChatBarStack`, `ChatBarRoom`, `docs/composer.md` §1). While the keyboard is up
+  on a small screen, the bottom bar takes only the room there is: the composer is whole first, then
+  the problem banner, the goal, the player and the Inspector pill share what is left and scroll,
+  and the transcript keeps about three lines where the height allows. Nothing in the bar reaches the
+  navigation bar. The banner's Dismiss sits inside its card (`docs/errors.md` §2.3).
 - **A narrow Mac window** (`WindowLayout`, `screens/mac/narrow-window.elyx`). The window can be
   made as narrow as 480 pt (and 520 pt high). At 700 pt and wider everything is as above.
   - Under 700 pt the sidebar steps aside on its own; the window never resizes for it. The toolbar's

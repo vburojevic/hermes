@@ -46,6 +46,11 @@ struct PathCompletion: Hashable {
 /// short of it (`docs/composer.md` §1). Set by the chat screens; `nil` leaves a menu its own cap.
 extension EnvironmentValues {
     @Entry var composerCeiling: CGFloat?
+    /// How much height the screen's bottom bar has, for the parts of it with a one-row form (the
+    /// queue, an error's banner; `docs/composer.md` §1). Set by `bottomBarClearOfFold`.
+    @Entry var bottomBarLevel = ChatBarRoom.Level.full
+    /// The most the bar takes of a short screen (`ChatBarRoom.cap`), `nil` where there is room.
+    @Entry var bottomBarCap: CGFloat?
 }
 
 /// Finds where a screen's top bar ends (`composerCeiling`): it fills the screen's safe area, so its

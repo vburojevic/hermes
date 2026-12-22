@@ -274,6 +274,22 @@ when the turn ends. When nothing can go then, it only lifts the pause and Up Nex
 usual. The next turn that starts also resumes it. Hermes Agent has no paused queue of its own (no
 `queue_held`), so this is the app's own queue only.
 
+## 4d. One row while the keyboard is up
+
+Where the bar is short of height ([composer.md](composer.md) §1), the tray is one 44 pt row (32 pt
+on the Mac): "Up next · 2", then the first message on one line. A message that is Not sent or
+Maybe sent shows instead of the first, with those words beside it, because it waits for the person.
+The row never says what the queue waits for. Resume stays on it while the queue is paused, and Undo
+while there's a message to put back.
+
+Tapping the row opens the tray: the header with Clear and **Show less** (a chevron), and the rows,
+which scroll past three of them. It folds again with Show less, when a message goes into the field
+to be edited, and once there's room for the whole tray, as when the keyboard goes away.
+
+A turned phone with its keyboard up has the height for the field and its buttons only, so there the
+queue is a chip beside the send mode: "Up next · 2", with Not sent, Maybe sent or Paused after it.
+Tapping it ends typing, which brings the tray back. After a removal the chip is Undo.
+
 ## 5. Accessibility
 
 - The mode chip reads "Send mode, Steer, button". The menu options read their title and detail,
@@ -288,6 +304,9 @@ usual. The next turn that starts also resumes it. Hermes Agent has no paused que
   their own, "Edit message 2" and "Remove message 2". The drag handle, number badge and paperclip
   are hidden from VoiceOver. A held gateway item has the hint "Waiting on <gateway>; it can't be
   changed here".
+- The tray's one row (§4d) reads "Up next, sends when this reply is done, 2 messages. the message",
+  or "Up next, 2 messages. the message, not sent", with the hint "Shows the messages".
+- The turned phone's chip (§4d) reads "Up next, 2 messages" with the same hint.
 - Remove announces "Message 2 removed" and moves VoiceOver to Undo, which reads "Undo, puts message
   2 back". The editing strip's ✕ reads "Cancel editing". With Reduce Motion rows fade without
   sliding, and a dragged or moved row takes its place without a spring.
@@ -313,6 +332,10 @@ usual. The next turn that starts also resumes it. Hermes Agent has no paused que
   never offered again.
 - With a message in Up Next, a relaunch (once the chat opens) and an idle reconnect send it by
   itself, once; Not sent and Maybe sent messages stay for a Send.
+- On an iPhone with the keyboard up, two queued messages take one row, which opens them; with the
+  keyboard down both rows show.
+- On a turned iPhone with the keyboard up, the queue is a chip beside the send mode and every button
+  under the field shows; tapping the chip puts the keyboard away and brings the tray back.
 - The Mac shortcuts match the Settings caption.
 - Against the mock backend, a message with the word "snapshot" starts a long turn to steer,
   redirect and queue against (`run_snapshots_turn` in `Tools/mock-hermes/chats.py`).
