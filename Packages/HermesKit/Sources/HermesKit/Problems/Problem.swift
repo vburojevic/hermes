@@ -1120,6 +1120,30 @@ extension Problem {
             fallback: botMode ? String(localized: "Chats work without Bot Mode.") : fallback, status: status)
     }
 
+    // MARK: A Bot's chat (§7.2)
+
+    /// The row as a Bot's own chat shows it. "Chats still work." reads there as if this chat did,
+    /// so the line names the chats that do, and a refused sign-in says what this one waits for.
+    public func inBotChat() -> Problem {
+        guard family == .botMode, fallback == Self.chatsStillWork else { return self }
+        let needsSignIn = actions.contains(.signIn) || actions.contains(.editSignIn)
+        return Problem(
+            id, family, section, tone: tone, headline: headline, cause: cause, fix: fix, actions: actions, detail: detail,
+            fallback: needsSignIn
+                ? String(localized: "Gateway chats still work. Sign in to Bot Mode to message here.")
+                : String(localized: "Gateway chats still work."),
+            status: status)
+    }
+
+    /// Whether a busy Mac is why the composer waits (`bot.composer`). A sign-in that's needed
+    /// wins: Bot Mode and the access gateway stay shut until the person signs in, however busy
+    /// the Mac is.
+    public static func waitsOnBusyMac(
+        isOffline: Bool, isBusy: Bool, botModeNeedsSignIn: Bool, accessNeedsSignIn: Bool
+    ) -> Bool {
+        isOffline && isBusy && !botModeNeedsSignIn && !accessNeedsSignIn
+    }
+
     /// `access.draft`: a service token that can't be sent as typed, said under Edit Gateway's
     /// fields, where Access is the row above it.
     public static func accessDraft(_ message: String) -> Problem {

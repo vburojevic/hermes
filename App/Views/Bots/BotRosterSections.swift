@@ -345,6 +345,7 @@ struct BotActions: View {
 
 /// Why Bot Mode isn't available right now, over a Bot's chat: the banner names it and offers
 /// its one fix, and Details opens the card with what Hermes checked (`docs/errors.md` §7.2).
+/// Its words are a Bot chat's (`Problem.inBotChat`), after Check Again too.
 struct BotModeProblem: View {
     let roster: BotRoster
     let problem: Problem
@@ -353,8 +354,8 @@ struct BotModeProblem: View {
     @State private var opened = false
 
     var body: some View {
-        ProblemHost(problem: problem, make: { problem in
-            roster.problemPresenter(for: problem) { action in
+        ProblemHost(problem: problem.inBotChat(), make: { problem in
+            roster.problemPresenter(for: problem, wording: { $0.inBotChat() }) { action in
                 if let workspace = roster.workspace {
                     router?.perform(action, for: workspace, botMode: true)
                 }

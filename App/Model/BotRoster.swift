@@ -67,10 +67,13 @@ final class BotRoster {
 
     /// Drives an error view for Bot Mode: Check Again walks the ladder against the backend, and a
     /// ladder that finds nothing wrong connects again (a stop included: the person asked).
-    func problemPresenter(for problem: Problem, onAction: @escaping (Problem.Action) -> Void) -> ProblemPresenter {
+    /// `wording` puts what the ladder finds in the words of the place showing it.
+    func problemPresenter(
+        for problem: Problem, wording: @escaping (Problem) -> Problem = { $0 }, onAction: @escaping (Problem.Action) -> Void
+    ) -> ProblemPresenter {
         ProblemPresenter(
             problem: problem, url: link.url, context: problemContext,
-            environment: .backend(client, signsIn: link.signIn != .automatic), onAction: onAction,
+            environment: .backend(client, signsIn: link.signIn != .automatic), wording: wording, onAction: onAction,
             onRecovered: { [weak self] in Task { await self?.reconnectNow() } })
     }
     private(set) var state: State = .idle {
