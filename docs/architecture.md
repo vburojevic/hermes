@@ -170,8 +170,9 @@ resize) stays off the main thread or does less of the same work. The rules the c
   replacing it. Widget view state is read on the queue that saves it, so an early save waits
   behind the read. Tips start 300 ms after the first frame. A Keychain
   item is moved to this-device-only once, when its attributes say it isn't yet, so a read
-  doesn't also write. The chat measures its heights out of its state and redraws only when the
-  centred composer's lift or the top bar's edge moves (`ChatMetrics`).
+  doesn't also write. The chat measures its heights out of its state; the centred composer's
+  lift and the top bar's edge are observed only by the bottom bar that uses them, so a new
+  measurement redraws that bar and never the chat (`ChatMetrics`).
 - **Work that takes long runs on the cooperative pool.** Reading caches from disk, building a
   transcript, the last line of each chat, image normalizing and thumbnails, sent images, the share
   inbox, Live Activity updates, opening a push and preparing speech recognition are

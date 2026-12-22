@@ -324,7 +324,7 @@ struct OutboxItem: Equatable {
 /// Keeps each chat's queue on the device (Application Support), attachments included, so it
 /// survives a restart; and, apart from it, the chat's outbox (`OutboxItem`).
 enum FollowUpQueueStore {
-    private nonisolated struct Entry: Codable, Sendable {
+    fileprivate nonisolated struct Entry: Codable, Sendable {
         var id: UUID
         var text: String
         var parts: MessageParts?
@@ -339,7 +339,7 @@ enum FollowUpQueueStore {
         var note: String?
     }
 
-    private nonisolated struct StoredFile: Codable, Sendable {
+    fileprivate nonisolated struct StoredFile: Codable, Sendable {
         var name: String
         var blob: String
     }
@@ -359,25 +359,70 @@ enum FollowUpQueueStore {
     private static var tickets = 0
     /// Writes go one after another, in the order they were asked for.
     private static var lastWrite: Task<Void, Never>?
+    /// Folders read off the main actor at launch (`preload`), taken once by `read`.
+    private static var preloaded = PreloadedReads<StoredFolder>()
 
-    private static let queues = "FollowUpQueues"
-    private static let outboxes = "Outbox"
+    private nonisolated static let queues = "FollowUpQueues"
+    private nonisolated static let outboxes = "Outbox"
 
-    private static func path(for key: String, in root: String) -> String {
-        let safe = key.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" ? String($0) : "_" }.joined()
-        return "\(root)/\(safe)"
+    private nonisolated static func path(for key: String, in root: String) -> String {
+        StoredQueueFolder.path(for: key, in: root)
     }
 
-    private static func folder(for key: String, in root: String) -> URL {
+    private nonisolated static func folder(for key: String, in root: String) -> URL {
         HermesStorage.supportRoot.appending(path: path(for: key, in: root), directoryHint: .isDirectory)
     }
 
     /// The folder to read, with the release Mac app's own one from the shared folder carried over
     /// (`StorageLayout.itemToRead`).
-    private static func folderToRead(for key: String, in root: String) -> URL {
+    private nonisolated static func folderToRead(for key: String, in root: String) -> URL {
         HermesStorage.supportItemToRead(path(for: key, in: root), isDirectory: true) { legacy in
             (try? Data(contentsOf: legacy.appending(path: "queue.json"))).flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } != nil
         }
+    }
+
+    /// One folder as it is on disk: its entries and their attachments; none for a folder that
+    /// isn't there.
+    fileprivate nonisolated struct StoredFolder: Sendable {
+        var entries: [Entry] = []
+        var blobs: [String: Data] = [:]
+
+        init(reading folder: URL) {
+            guard let data = try? Data(contentsOf: folder.appending(path: "queue.json")),
+                  let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return }
+            self.entries = entries
+            for name in entries.flatMap({ $0.images + $0.files.map(\.blob) }) {
+                blobs[name] = try? Data(contentsOf: folder.appending(path: name))
+            }
+        }
+    }
+
+    /// Queues and outboxes read ahead, off the main actor (`preload`).
+    nonisolated struct Preloaded: Sendable {
+        fileprivate var folders: [String: StoredFolder] = [:]
+    }
+
+    /// Reads the queue and outbox of each key off the main actor, so the chats a launch restores
+    /// (`BotWorkspace.restoreWaitingChats`) read no disk on the main thread. Hand the result to
+    /// `adopt` before making them.
+    nonisolated static func preload(keys: some Sequence<String>) -> Preloaded {
+        var preloaded = Preloaded()
+        for key in Set(keys) {
+            for root in [queues, outboxes] {
+                preloaded.folders[path(for: key, in: root)] = StoredFolder(reading: folderToRead(for: key, in: root))
+            }
+        }
+        return preloaded
+    }
+
+    /// Makes `preload`'s reads the answer to the next read of each folder, except folders written
+    /// since. `forget` lets go of the ones nobody asked for.
+    static func adopt(_ read: Preloaded) {
+        preloaded.offer(read.folders)
+    }
+
+    static func forget(_ read: Preloaded) {
+        preloaded.drop(read.folders.keys)
     }
 
     static func load(key: String) -> [QueuedFollowUp] {
@@ -397,21 +442,20 @@ enum FollowUpQueueStore {
     }
 
     private static func read(key: String, in root: String) -> [OutboxItem] {
-        if let pending = unwritten[path(for: key, in: root)] { return pending.items }
-        let folder = folderToRead(for: key, in: root)
-        guard let data = try? Data(contentsOf: folder.appending(path: "queue.json")),
-              let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return [] }
-        return entries.map { entry in
+        let path = path(for: key, in: root)
+        if let pending = unwritten[path] { return pending.items }
+        let stored = preloaded.take(path) ?? StoredFolder(reading: folderToRead(for: key, in: root))
+        return stored.entries.map { entry in
             let message = QueuedFollowUp(
                 id: entry.id,
                 text: entry.text,
                 parts: entry.parts,
                 skills: entry.skills,
                 images: entry.images.compactMap { name in
-                    (try? Data(contentsOf: folder.appending(path: name))).flatMap { ImageAttachment(jpegData: $0) }
+                    stored.blobs[name].flatMap { ImageAttachment(jpegData: $0) }
                 },
                 files: entry.files.compactMap { file in
-                    (try? Data(contentsOf: folder.appending(path: file.blob))).map { FileAttachment(name: file.name, data: $0) }
+                    stored.blobs[file.blob].map { FileAttachment(name: file.name, data: $0) }
                 },
                 isHeld: entry.held ?? false,
                 note: UpNextNote(storedKey: entry.note)
@@ -427,6 +471,7 @@ enum FollowUpQueueStore {
         tickets += 1
         let ticket = tickets
         unwritten[path] = (items, ticket)
+        preloaded.wrote(path)
         var blobs: [(name: String, data: Data)] = []
         let isOutbox = root == outboxes
         let entries = items.map { outboxItem in
@@ -482,27 +527,36 @@ enum FollowUpQueueStore {
 /// Keeps each gateway's waiting new chats (`WaitingChat`) on the device, in Application Support
 /// beside their messages (the outbox), so they survive a restart.
 nonisolated enum WaitingChatStore {
+    /// Writes and reads take turns here, off the main thread: a read waits for the writes asked
+    /// for before it.
+    private static let disk = DispatchQueue(label: "co.caffeinatedcode.hermes.waiting-chats", qos: .userInitiated)
+
     private static func path(for gateway: UUID) -> String {
         "WaitingChats/\(gateway.uuidString).json"
     }
 
+    /// Reads the list off the main thread (`SavedChats`), after any write still under way.
     static func load(gateway: UUID) -> [WaitingChat] {
-        // The release Mac app's own file from the shared folder is carried over (`StorageLayout.itemToRead`).
-        let file = HermesStorage.supportItemToRead(path(for: gateway), isDirectory: false) { legacy in
-            (try? Data(contentsOf: legacy)).flatMap { try? JSONDecoder().decode([WaitingChat].self, from: $0) } != nil
+        disk.sync {
+            // The release Mac app's own file from the shared folder is carried over (`StorageLayout.itemToRead`).
+            let file = HermesStorage.supportItemToRead(path(for: gateway), isDirectory: false) { legacy in
+                (try? Data(contentsOf: legacy)).flatMap { try? JSONDecoder().decode([WaitingChat].self, from: $0) } != nil
+            }
+            guard let data = try? Data(contentsOf: file) else { return [] }
+            return (try? JSONDecoder().decode([WaitingChat].self, from: data)) ?? []
         }
-        guard let data = try? Data(contentsOf: file) else { return [] }
-        return (try? JSONDecoder().decode([WaitingChat].self, from: data)) ?? []
     }
 
+    /// Encodes the list where it's called and writes it off the main thread, in order.
     static func save(_ chats: [WaitingChat], gateway: UUID) {
         let file = HermesStorage.supportRoot.appending(path: path(for: gateway))
         guard !chats.isEmpty else {
-            try? FileManager.default.removeItem(at: file)
+            disk.async { try? FileManager.default.removeItem(at: file) }
             return
         }
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(chats) {
+        guard let data = try? JSONEncoder().encode(chats) else { return }
+        disk.async {
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: file, options: .atomic)
         }
     }

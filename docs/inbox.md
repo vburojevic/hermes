@@ -97,8 +97,13 @@ new). Each row's last message (`LastLineBook`): Hermes' list rows carry the firs
 the app reads the last one itself and keeps it on the device (`LastLinesCache`, in Caches with the
 transcripts), with the time it was written and the chat activity it was read at. A launch shows
 them before the gateway answers; a line kept without its time is read again once. The list
-itself is kept the same way and its first screenful is in the window's first frame, the rest
-right after it ([connecting-and-voice.md](connecting-and-voice.md) §8).
+itself is kept the same way and its first screenful is in the window's first frame
+([connecting-and-voice.md](connecting-and-voice.md) §8). The list then grows 40 rows at a time as a
+scroll nears the end of the rows listed (`ChatListSnapshot.limit`): a Mac list measures every row
+it lists, on screen or not, so listing all 200 after the first frame, or after a gateway switch
+rebuilt the list, held the window up while it measured rows nobody could see. Once every chat
+shown is listed the limit stops growing, and once a scroll reaches the gateway's next page, the
+list stays whole.
 
 - **The chats the app follows** (open, or opened this launch): the line follows the chat as it
   changes, the reply that just ended included, before Hermes stores it (`rowLastLine`: the rows,
@@ -470,8 +475,10 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
   AppKit compared and measured the whole list again, which held up the window for a quarter of a
   second or more. While Bots shows, the chats list keeps what it showed before the switch, with
   no search results in it (entering Bots clears the search). The filter button stays in the
-  toolbar in both modes, so a switch doesn't build the toolbar again. iPhone and iPad keep one
-  list for every mode.
+  toolbar in both modes, so a switch doesn't build the toolbar again. A launch or gateway switch
+  builds the list that shows first and the other one 0.4 s later, so the window's first frame
+  measures one list's rows, not both; switching mode before then builds the other list at once.
+  iPhone and iPad keep one list for every mode.
 - **Empty lists** (`CaughtUpState`): an Only with nothing in it shows "You're all caught up". A
   Show that holds nothing, once every page is in, says so, with or without an Only: "No chats
   from this app" (This App), "No chats from other platforms", "No scheduled runs", each with

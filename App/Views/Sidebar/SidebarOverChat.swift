@@ -82,7 +82,7 @@ struct SidebarOverChat: View {
     }
 
     private func close() {
-        router.layout.closeSidebarOver()
+        router.updateLayout { $0.closeSidebarOver() }
     }
 }
 #endif

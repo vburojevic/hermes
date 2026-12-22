@@ -92,7 +92,7 @@ final class WindowRouter {
         // A narrow window's sidebar comes over the chat first, and its field takes the focus once
         // it's on screen (`SidebarOverChat`).
         if layout.isNarrow, !layout.showsSidebarOver {
-            layout.toggleSidebar()
+            updateLayout { $0.toggleSidebar() }
             searchesWhenSidebarShows = true
             return
         }
@@ -131,11 +131,20 @@ final class WindowRouter {
     /// What the window shows at its width (`docs/chat.md` §4): the sidebar beside the chat, over
     /// it or put away, and the Inspector beside the chat or over it. `MainView` measures the
     /// window; the sidebar button and View > Show/Hide Sidebar go through `toggleSidebar()`.
-    var layout = WindowLayout()
+    private(set) var layout = WindowLayout()
+
+    /// Changes the layout, and tells the views reading it only when that changed it. Changed in
+    /// place (`layout.resize(…)`), the layout told every one of them it had changed even when it
+    /// hadn't, so each gateway switch and each pick redrew the split view (`docs/chat.md` §3c).
+    func updateLayout(_ change: (inout WindowLayout) -> Void) {
+        var updated = layout
+        change(&updated)
+        if updated != layout { layout = updated }
+    }
 
     /// ⌃⌘S and the sidebar button: beside the chat in a wide window, over it in a narrow one.
     func toggleSidebar() {
-        layout.toggleSidebar()
+        updateLayout { $0.toggleSidebar() }
     }
 
     /// ⌥⌘F brought the sidebar over the chat: its search field takes the focus as it appears.

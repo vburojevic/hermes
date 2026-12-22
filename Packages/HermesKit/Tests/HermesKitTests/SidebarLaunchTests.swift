@@ -64,16 +64,34 @@ struct SidebarLaunchTests {
         #expect(ChatListSnapshot.read(empty) == nil)
     }
 
-    /// The first frame lists the newest screenful in order; after it, every row, even a short list.
-    @Test func firstFrameListsOneScreenful() {
-        let rows = Self.chats(ChatListSnapshot.maxRows)
-        let first = ChatListSnapshot.listed(rows, firstFrame: true)
-        #expect(first.map(\.id) == rows.prefix(ChatListSnapshot.firstFrameRows).map(\.id))
-        #expect(ChatListSnapshot.listed(rows, firstFrame: false).map(\.id) == rows.map(\.id))
+    /// A list starts with a screenful and grows a step only when a row near its end comes on
+    /// screen, so the rows above the end never list more.
+    @Test func listGrowsNearItsEnd() {
+        let first = ChatListSnapshot.firstFrameRows
+        let margin = ChatListSnapshot.growthMargin
+        let step = ChatListSnapshot.growthRows
+        #expect(ChatListSnapshot.limit(afterShowing: 0, listed: first, of: 200) == first)
+        #expect(ChatListSnapshot.limit(afterShowing: first - margin - 1, listed: first, of: 200) == first)
+        #expect(ChatListSnapshot.limit(afterShowing: first - margin, listed: first, of: 200) == first + step)
+        #expect(ChatListSnapshot.limit(afterShowing: first - 1, listed: first, of: 200) == first + step)
+        // A row of the grown list near the old end doesn't grow it again.
+        #expect(ChatListSnapshot.limit(afterShowing: first - 1, listed: first + step, of: 200) == first + step)
+        #expect(ChatListSnapshot.limit(afterShowing: first + step - 1, listed: first + step, of: 200) == first + 2 * step)
+    }
 
-        let few = Self.chats(5)
-        #expect(ChatListSnapshot.listed(few, firstFrame: true).map(\.id) == few.map(\.id))
-        #expect(ChatListSnapshot.listed([HermesSession](), firstFrame: true).isEmpty)
+    /// A list that shows every row it has doesn't grow, however near the end a row comes on
+    /// screen; one row short of that, it does.
+    @Test func wholeListStaysAsItIs() {
+        let first = ChatListSnapshot.firstFrameRows
+        #expect(ChatListSnapshot.limit(afterShowing: first - 1, listed: first, of: first) == first)
+        #expect(ChatListSnapshot.limit(afterShowing: 4, listed: first, of: 5) == first)
+        #expect(ChatListSnapshot.limit(afterShowing: first - 1, listed: first, of: first + 1) == first + ChatListSnapshot.growthRows)
+    }
+
+    /// A list grown to everything stays that way: the limit never wraps around.
+    @Test func unboundedListStaysUnbounded() {
+        #expect(ChatListSnapshot.limit(afterShowing: .max - 1, listed: .max, of: 200) == .max)
+        #expect(ChatListSnapshot.limit(afterShowing: 5, listed: .max, of: 200) == .max)
     }
 
     /// The launch reads the file on the main thread before the first frame, so a full page has to
