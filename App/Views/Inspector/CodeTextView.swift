@@ -405,6 +405,7 @@ private struct CodeTextRepresentable: UIViewRepresentable {
     func updateUIView(_ view: CodeUITextView, context: Context) {
         context.coordinator.parent = self
         view.isEditable = isEditable
+        view.gutterFill = UIColor(context.environment.inspectorPaneFill)
         if view.text != text {
             let selection = view.selectedRange
             view.text = text
@@ -448,6 +449,10 @@ final class CodeUITextView: UITextView {
     private let gutter = GutterView()
     private let underlay = LineTintView()
     private var gutterWidth: CGFloat = 36
+    /// The gutter's fill: what the code sits on (`inspectorPaneFill`), so it reads as one page.
+    var gutterFill = UIColor(Theme.canvas) {
+        didSet { if gutterFill != oldValue { gutter.setNeedsDisplay() } }
+    }
 
     init() {
         let storage = NSTextStorage()
@@ -553,7 +558,7 @@ final class CodeUITextView: UITextView {
 
         override func draw(_ rect: CGRect) {
             guard let textView else { return }
-            UIColor(Theme.canvas).setFill()
+            textView.gutterFill.setFill()
             UIRectFill(bounds)
             let font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .monospacedDigitSystemFont(ofSize: 11, weight: .regular))
             let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor(Theme.tertiaryText)]

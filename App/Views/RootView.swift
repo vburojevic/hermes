@@ -1016,6 +1016,7 @@ struct MainView: View, Equatable {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(WindowRouter.self) private var router: WindowRouter?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var columnVisibility = NavigationSplitViewVisibility.all
     /// iPad: the Inspector hid the sidebar.
     @State private var teamHidesSidebar = false
@@ -1024,6 +1025,9 @@ struct MainView: View, Equatable {
     @State private var windowWidth: CGFloat = 0
     /// The window's size as last shown, which `windowWidth` follows (`LayoutBucket.moves`).
     @State private var windowSize = CGSize.zero
+    /// The whole window's height, the keyboard's share included, in 16 pt steps: whether the
+    /// window is wider than tall (`docs/inspector.md` §1a).
+    @State private var windowHeight: CGFloat = 0
     #endif
     @State private var boardHidesSidebar = false
     /// A window taller than wide or under 700 pt (an iPad, or the iPhone Duo's inner display, in
@@ -1167,6 +1171,16 @@ struct MainView: View, Equatable {
             windowSize = size
             windowWidth = size.width
         }
+        .environment(\.windowHeight, windowHeight)
+        .background {
+            // Measured past every safe area: the keyboard's slide shortens the chat, and a
+            // portrait window then read as landscape and docked the Inspector beside the chat.
+            Color.clear
+                .ignoresSafeArea()
+                .onGeometryChange(for: CGFloat.self) { LayoutBucket.rounded($0.size.height, step: 16) } action: { height in
+                    if height != windowHeight { windowHeight = height }
+                }
+        }
         #endif
         #if os(macOS)
         .modifier(NarrowWindow(workspace: workspace, columnVisibility: $columnVisibility))
@@ -1219,11 +1233,13 @@ struct MainView: View, Equatable {
             }
         }
         // iPad: the Inspector hides the sidebar while it's open beside the chat; the system's
-        // sidebar button brings it back.
+        // sidebar button brings it back. At once under Reduce Motion or Low Power Mode, as the
+        // Review Desk does (`docs/inspector.md` §1a).
         .onChange(of: router?.inspectorIsOpen ?? false) { _, isOpen in
             guard horizontalSizeClass != .compact else { return }
             teamHidesSidebar = isOpen
-            withAnimation(Theme.snappy) { columnVisibility = isOpen ? .detailOnly : restingVisibility }
+            let animation = reduceMotion || PowerState.shared.isLowPower ? nil : Theme.snappy
+            withAnimation(animation) { columnVisibility = isOpen ? .detailOnly : restingVisibility }
         }
         // iPad: the Board takes the sidebar's room (`ipadBoard`); its back button returns to the
         // project.

@@ -13,6 +13,9 @@ struct InspectorPanel: View {
     var style = Style.panel
     /// Shows only this tab (a tab's own window).
     var onlyTab: String?
+    /// The iPad's Review Desk (`reviewDeskDiffAndBoardPane`, `docs/inspector.md` §1a): the tab's
+    /// content in an opaque card inset from the column, so no glass lies over glass.
+    var deskPane = false
 
     @Environment(\.colorScheme) private var colorScheme
     /// The column's width, which decides where + goes.
@@ -50,6 +53,7 @@ struct InspectorPanel: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .modifier(DeskPane(isOn: deskPane))
         }
         .background(style == .sheet ? Color.clear : Theme.canvas)
         #if os(iOS)
@@ -76,6 +80,25 @@ struct InspectorPanel: View {
             AddressPrompt(inspector: inspector)
         } message: {
             Text("A page, a localhost port on \(inspector.gatewayMachineName), or a file on it.")
+        }
+    }
+}
+
+/// The Review Desk's opaque card around a tab's content: `surface`, a hairline and the card
+/// radius, 8 pt in from the column's edges.
+private struct DeskPane: ViewModifier {
+    let isOn: Bool
+
+    func body(content: Content) -> some View {
+        if isOn {
+            content
+                .environment(\.inspectorPaneFill, Theme.surface)
+                .background(Theme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+                .padding([.horizontal, .bottom], 8)
+        } else {
+            content
         }
     }
 }
@@ -140,7 +163,9 @@ struct InspectorTabStrip: View {
             }
         }
         .padding(.horizontal, 5)
-        .frame(height: 40)
+        // 40 pt at the standard sizes; the accessibility sizes grow it with the chips' titles.
+        .padding(.vertical, 5)
+        .frame(minHeight: 40)
         .glassEffect(.regular, in: Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Inspector tabs"))
@@ -280,7 +305,8 @@ struct InspectorTabChip: View {
             }
         }
         .padding(.horizontal, 10)
-        .frame(height: 30)
+        .padding(.vertical, 4)
+        .frame(minHeight: 30)
         .background {
             if isSelected {
                 Capsule()

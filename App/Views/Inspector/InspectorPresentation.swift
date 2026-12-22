@@ -11,11 +11,18 @@ struct InspectorPresentation: ViewModifier {
     let workspace: BotWorkspace
     /// Beside the chat (Mac, iPad landscape); otherwise a sheet.
     let usesPanel: Bool
+    /// The chat's composer focus: full screen hands the keyboard back by clearing it, so the text
+    /// view doesn't take first responder again on its next update.
+    let composerFocused: Binding<Bool>
+    /// Whether the desk covers the chat, for the chat screen: the call pill then moves onto the
+    /// desk, above its bar, instead of over it.
+    let deskCoversChat: Binding<Bool>
 
     @Environment(WindowRouter.self) private var router: WindowRouter?
     /// The window's width, for the panel's 60% limit. Never the chat's own: the panel's column
     /// would then size itself from its own width, around and around.
     @Environment(\.windowWidth) private var windowWidth
+    @Environment(\.windowHeight) private var windowHeight
     @State private var shownInspector: InspectorModel?
     /// Where the panel is: over the chat or beside it. It follows `opensOverChat` a turn later, so
     /// the column never goes in the middle of the window's own resize: AppKit left it docked past
@@ -27,6 +34,11 @@ struct InspectorPresentation: ViewModifier {
     @Environment(\.dynamicTypeSize) private var typeSize
     /// The chat's size, for the sheet's placement; the column is the caller's call (`usesPanel`).
     @State private var size = CGSize.zero
+    /// The iPad's Review Desk: its width preset and the one it docks back to (`docs/inspector.md`
+    /// §1a). The window, the Inspector and the chat are read afresh each time (`liveDesk`).
+    @State private var desk = ReviewDeskState(
+        viewport: .init(width: 0, height: 0, isRegularWidth: false), preset: ReviewDeskLaunch.preset
+    )
     #endif
 
     /// The chat's Inspector if it shows one: a chat that never opened anything has none, and
@@ -43,6 +55,86 @@ struct InspectorPresentation: ViewModifier {
             isAccessibilitySize: typeSize.isAccessibilitySize
         )
         return placement == .column ? .formSheet : placement
+    }
+    #endif
+
+    #if os(iOS)
+    /// The Review Desk as it is now: the remembered preset with the window, Reduce Motion, Low
+    /// Power Mode and the open Inspector read live. The reply it's anchored to is only marked
+    /// here; the views that show it find it in the chat's rows themselves, so a streamed reply
+    /// never redraws the chat around them.
+    private var liveDesk: ReviewDeskState {
+        var state = desk
+        state.updateViewport(.init(
+            width: Double(windowWidth > 0 ? windowWidth : size.width),
+            height: Double(windowHeight > 0 ? windowHeight : size.height),
+            isRegularWidth: widthClass == .regular, isAccessibilitySize: typeSize.isAccessibilitySize,
+            prefersInstantTransitions: reduceMotion || PowerState.shared.isLowPower
+        ))
+        guard ReviewDesk.isAvailable, let inspector = conversation.inspectorIfLoaded, inspector.isPresented else {
+            state.close()
+            return state
+        }
+        state.open()
+        // Only whether there is one, for the ⌘[ hint: finding the reply waits for ⌘[ itself.
+        let showsChanges = inspector.selected?.kind == .turnChanges
+        state.updateSourceAnchor(showsChanges ? .init(turnID: inspector.changesTurn ?? "latest") : nil)
+        return state
+    }
+
+    /// Changes the desk at once under Reduce Motion or Low Power Mode, with the spring otherwise.
+    private func changeDesk(_ change: (inout ReviewDeskState) -> Void) {
+        var state = liveDesk
+        change(&state)
+        withAnimation(state.animation) { desk = state }
+    }
+
+    /// ⌃⌘F, ⌘[ and Esc on the desk (`docs/inspector.md` §1a). ⌘[ scrolls the chat to the reply
+    /// the changes came from and flashes it, docking a full-screen desk first.
+    private func perform(_ command: ReviewDeskState.KeyboardCommand) {
+        guard let inspector = conversation.inspectorIfLoaded else { return }
+        var state = liveDesk
+        if command == .toggleFullScreen, !usesPanel { return }
+        if command == .returnToSource {
+            state.updateSourceAnchor(ReviewDesk.anchor(for: inspector, in: conversation))
+        }
+        let outcome = state.handle(command)
+        withAnimation(state.animation) {
+            desk = state
+            if !state.isPresented { inspector.isPresented = false }
+        }
+        if case .returnedToSource(let anchor, _) = outcome.effect {
+            conversation.flash(anchor.scrollAnchorID)
+        }
+    }
+
+    /// The desk's column: the width presets, the reply the changes came from, then the tab in an
+    /// opaque card.
+    private func dockedDesk(_ inspector: InspectorModel, _ state: ReviewDeskState) -> some View {
+        VStack(spacing: 8) {
+            let header = VStack(spacing: 8) {
+                ReviewDeskColumnControls(
+                    selected: state.selectedPreset, hints: state.keyboardHintSummary,
+                    stacks: state.viewport.stacksControlsVertically, isInstant: state.transitionStyle == .instant
+                ) { preset in
+                    changeDesk { $0.selectPreset(preset) }
+                }
+                .padding([.horizontal, .top], 8)
+                ReviewDeskSourceCard(inspector: inspector, conversation: conversation) { _ in perform(.returnToSource) }
+                    .padding(.horizontal, 8)
+            }
+            if typeSize.isAccessibilitySize {
+                // At the accessibility sizes the stacked pills and the source card are taller
+                // than the column: they scroll in its top part and leave the rest to the tab.
+                ScrollView { header }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: size.height * 0.45)
+            } else {
+                header
+            }
+            InspectorPanel(inspector: inspector, conversation: conversation, workspace: workspace, style: .panel, deskPane: true)
+        }
+        .background(Theme.canvas)
     }
     #endif
 
@@ -64,7 +156,54 @@ struct InspectorPresentation: ViewModifier {
         let inspector = inspector
         let isPresented = inspector?.isPresented == true
         let isOverChat = overChat
+        #if os(iOS)
+        let deskState = liveDesk
+        let isDeskFullScreen = usesPanel && deskState.presentation.isFullScreen
+        let isDeskDocked = usesPanel && deskState.presentation.isDocked
+        #else
+        let isDeskFullScreen = false
+        #endif
         content
+            #if os(iOS)
+            // Full screen covers the chat, which stays where it was underneath: its scroll place,
+            // draft and cards. The one call pill stays above it, in the chat screen's own inset.
+            .accessibilityHidden(isDeskFullScreen)
+            .environment(\.panelOverChat, isDeskFullScreen)
+            .environment(\.deskCoversChat, isDeskFullScreen)
+            .overlay {
+                if isDeskFullScreen, let inspector {
+                    ReviewDeskFullScreen(
+                        inspector: inspector, conversation: conversation, workspace: workspace,
+                        hints: deskState.keyboardHintSummary,
+                        dock: { perform(.toggleFullScreen) },
+                        close: { perform(.closeDesk) },
+                        returnToSource: { _ in perform(.returnToSource) }
+                    )
+                    .transition(.opacity)
+                }
+            }
+            .background {
+                if isDeskDocked || isDeskFullScreen {
+                    ReviewDeskShortcuts(
+                        toggleFullScreen: { perform(.toggleFullScreen) },
+                        returnToSource: { perform(.returnToSource) }
+                    )
+                }
+            }
+            .onChange(of: isPresented) { _, open in
+                // Closed from anywhere: the next open docks beside the chat again.
+                if !open { desk.close() }
+            }
+            .onChange(of: isDeskFullScreen, initial: true) { _, full in
+                deskCoversChat.wrappedValue = full
+                // The desk covers the composer, so its keyboard would only cover the diff. The
+                // draft stays in the composer and shows on the desk's chip.
+                if full {
+                    composerFocused.wrappedValue = false
+                    Keyboard.dismiss()
+                }
+            }
+            #endif
             #if os(macOS)
             .environment(\.panelOverChat, isOverChat && isPresented)
             .overlay {
@@ -81,15 +220,24 @@ struct InspectorPresentation: ViewModifier {
             }
             #endif
             .inspector(isPresented: Binding(
-                get: { usesPanel && !isOverChat && conversation.inspectorIfLoaded?.isPresented == true },
+                get: { usesPanel && !isOverChat && !isDeskFullScreen && conversation.inspectorIfLoaded?.isPresented == true },
                 // The column going because the window narrowed isn't the person closing it: the
-                // panel moves over the chat. The width is read now, not when the body ran.
-                set: { if !$0, usesPanel, !opensOverChat { conversation.inspectorIfLoaded?.isPresented = false } }
+                // panel moves over the chat. The width is read now, not when the body ran. Nor is
+                // it when the desk goes full screen.
+                set: { if !$0, usesPanel, !opensOverChat, !isFullScreenNow { conversation.inspectorIfLoaded?.isPresented = false } }
             )) {
                 if let inspector {
-                    InspectorPanel(inspector: inspector, conversation: conversation, workspace: workspace, style: .panel)
-                        .modifier(PanelChrome())
-                        .inspectorColumnWidth(min: 380, ideal: 600, max: maxPanelWidth)
+                    #if os(iOS)
+                    if isDeskDocked {
+                        // The preset's width, never a drag (`reviewDeskColumnControls`).
+                        dockedDesk(inspector, deskState)
+                            .inspectorColumnWidth(deskState.columnMetrics.deskWidth)
+                    } else {
+                        plainPanel(inspector)
+                    }
+                    #else
+                    plainPanel(inspector)
+                    #endif
                 }
             }
             #if os(iOS)
@@ -99,7 +247,7 @@ struct InspectorPresentation: ViewModifier {
             )) {
                 if let inspector {
                     InspectorSheet(inspector: inspector, conversation: conversation, workspace: workspace,
-                                   placement: sheetPlacement)
+                                   placement: sheetPlacement, desk: ReviewDesk.isAvailable ? liveDesk : nil)
                 }
             }
             // Read only for whether the chat is wider than tall and 700 pt wide, so it moves in
@@ -117,9 +265,14 @@ struct InspectorPresentation: ViewModifier {
                     Task { overChat = over }
                 }
             }
-            .onChange(of: ObjectIdentifier(conversation), initial: true) { _, _ in
+            .onChange(of: ObjectIdentifier(conversation), initial: true) { old, new in
                 // Another chat in the same screen: the last one's Inspector is off screen now.
                 syncPlacement()
+                #if os(iOS)
+                // The full-screen desk belonged to the last chat: the next one opens docked. The
+                // first run keeps the preset the desk started with.
+                if old != new { _ = desk.dockBesideChat() }
+                #endif
             }
             .onDisappear {
                 shownInspector?.placement = .hidden
@@ -138,6 +291,21 @@ struct InspectorPresentation: ViewModifier {
             #endif
     }
 
+    private func plainPanel(_ inspector: InspectorModel) -> some View {
+        InspectorPanel(inspector: inspector, conversation: conversation, workspace: workspace, style: .panel)
+            .modifier(PanelChrome())
+            .inspectorColumnWidth(min: 380, ideal: 600, max: maxPanelWidth)
+    }
+
+    /// Whether the desk is full screen, read when asked rather than when the body ran.
+    private var isFullScreenNow: Bool {
+        #if os(iOS)
+        usesPanel && liveDesk.presentation.isFullScreen
+        #else
+        false
+        #endif
+    }
+
     /// Tells the chat's Inspector, and the window, whether it shows; the last chat's Inspector,
     /// when the screen moved on to another chat, is off screen now.
     private func syncPlacement() {
@@ -148,6 +316,39 @@ struct InspectorPresentation: ViewModifier {
         router?.inspectorIsOpen = usesPanel && inspector?.isPresented == true
     }
 }
+
+#if os(iOS)
+/// ⌃⌘F (full screen and back) and ⌘[ (back to the reply) while the iPad's desk shows. ⌥⌘I is the
+/// Chat menu's Show Inspector. iPad only: on the Mac ⌃⌘F is the window's own full screen.
+private struct ReviewDeskShortcuts: View {
+    let toggleFullScreen: () -> Void
+    let returnToSource: () -> Void
+
+    var body: some View {
+        Group {
+            Button("Full Screen") { toggleFullScreen() }
+                .keyboardShortcut("f", modifiers: [.control, .command])
+            Button("Back to Source") { returnToSource() }
+                .keyboardShortcut("[", modifiers: .command)
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The desk's preset at launch: `-HERMES_REVIEW_DESK balanced|wideDesk|expand` in Debug builds,
+/// for screenshots (`docs/development.md`); 50 / 50 otherwise.
+private enum ReviewDeskLaunch {
+    static var preset: ReviewDeskState.ColumnPreset {
+        #if DEBUG
+        UserDefaults.standard.string(forKey: "HERMES_REVIEW_DESK").flatMap(ReviewDeskState.ColumnPreset.init(rawValue:)) ?? .balanced
+        #else
+        .balanced
+        #endif
+    }
+}
+#endif
 
 #if DEBUG
 /// `-HERMES_INSPECTOR_FILE <path>` opens that file (relative to the chat's folder) in the first
@@ -171,9 +372,25 @@ private enum DebugInspectorFile {
 extension EnvironmentValues {
     /// The window's width, measured around the split view's columns (`MainView`); 0 where unknown.
     @Entry var windowWidth: CGFloat = 0
+    /// The whole window's height on iPad and iPhone, the keyboard's share included (`MainView`);
+    /// 0 where unknown.
+    @Entry var windowHeight: CGFloat = 0
     /// A panel shows over the chat (a narrow Mac window's sidebar or Inspector) and answers Esc,
     /// so the chat's own Esc (an approval's Deny) steps aside while it does.
     @Entry var panelOverChat = false
+    /// The iPad's review desk covers the whole chat (full screen). The chat's bars hide from
+    /// VoiceOver themselves: UIKit hosts a safe area bar outside the chat, where hiding the chat
+    /// doesn't reach.
+    @Entry var deskCoversChat = false
+}
+
+/// Takes a chat's bar out of the accessibility tree while the review desk covers the chat.
+struct HiddenUnderDesk: ViewModifier {
+    @Environment(\.deskCoversChat) private var covered
+
+    func body(content: Content) -> some View {
+        content.accessibilityHidden(covered)
+    }
 }
 
 #if os(macOS)
@@ -237,6 +454,8 @@ private struct InspectorSheet: View {
     let conversation: ConversationModel
     let workspace: BotWorkspace
     let placement: WindowLayout.InspectorPlacement
+    /// The iPad's Review Desk, collapsed into this sheet; nil on the iPhone.
+    var desk: ReviewDeskState?
 
     @State private var detent = PresentationDetent.medium
     @Environment(\.colorScheme) private var colorScheme
@@ -253,6 +472,11 @@ private struct InspectorSheet: View {
         VStack(spacing: 0) {
             if isLarge || inspector.showsOpenGrid || inspector.tabs.isEmpty {
                 header
+            }
+            // The sheet covers the chat, so one line says a decision waits there; its card stays
+            // the only place to answer it (`reviewDeskSingleDecisionBanner`).
+            if let desk {
+                ReviewDeskDecisionBanner(conversation: conversation, desk: desk)
             }
             if inspector.showsOpenGrid || inspector.tabs.isEmpty {
                 InspectorOpenGrid(inspector: inspector)

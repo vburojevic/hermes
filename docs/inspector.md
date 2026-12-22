@@ -83,8 +83,9 @@ follows its behaviour where this doc is silent.
 - **iPad and the iPhone Duo's inner display** (`WindowLayout.inspectorPlacement`, decided by the
   window's size and size class, never the device or its orientation):
   - In a regular-width window wider than tall and at least 700 pt wide (landscape), the panel sits
-    beside the chat with the same widths as on the Mac, and the sidebar hides while it's open (the
-    toolbar's sidebar button brings it back). The window's width decides, not the chat's: a chat
+    beside the chat, and the sidebar hides while it's open (the toolbar's sidebar button brings it
+    back). On an iPad it's the Review Desk, with fixed widths and full screen (§1a); the Duo's inner
+    display keeps the Mac's widths. The window's width decides, not the chat's: a chat
     beside the sidebar on the Duo's inner display is only 661 pt wide and still gets the column.
   - A column narrower than 585 pt (the Duo's inner display in landscape, where 60% of the window
     gives it 570 pt) moves + from the tab row into the strip's … menu as New Tab, which opens the
@@ -132,6 +133,45 @@ follows its behaviour where this doc is silent.
 - **Memory:** two minutes after a chat leaves the screen, its Preview tabs let go of their web views
   (one WebContent process each). The tabs stay, and a page loads again when it's next shown. Tabs in
   their own window keep theirs.
+
+### 1a Review Desk (iPad)
+
+The iPad's Inspector beside the chat is a review desk (design: `ipadReviewDeskLandscape`,
+`ipadReviewDeskFullScreen`, `ipadReviewDeskPortraitCollapse`, `ipadReviewDeskAx5`). Its rules are
+`ReviewDeskState`'s, in HermesKit, and `ReviewDeskViews.swift` draws it.
+
+- **Widths** (`reviewDeskColumnControls`): a bar at the top of the column picks 50 / 50, Wide Desk
+  or Expand. 50 / 50 gives the desk half the window and Wide Desk 58%, never under 380 pt, never
+  over 60% of the window, and always leaving the chat 320 pt. The width is the preset's, not a drag.
+  The keys for what can be done now sit under the pills, which stack at accessibility sizes, where
+  they and the source card scroll in the column's top part.
+- **Full screen:** Expand, or ⌃⌘F, covers the chat with the desk: Back to Turn N on the left, the
+  tab's title, Dock Beside Chat on the right, the composer's draft as a chip ("Draft kept: …") and
+  the keys at the bottom. The software keyboard goes away, since the composer is covered. Dock
+  Beside Chat, or ⌃⌘F again, returns to the last docked width; Esc closes the Inspector. The chat
+  stays mounted underneath, so its scroll place, draft and attachments stay where they were, and
+  VoiceOver reads only the desk. Closing the Inspector or going to another chat forgets full
+  screen, so the next open docks beside the chat.
+- **Source turn** (`reviewDeskSourceAnchor`): while the desk shows a turn's Changes, a card above
+  the tab names the reply they came from ("Turn 4 · Source of these changes", or "Source turn"
+  while earlier messages aren't loaded) and holds the start of its answer. Back to Turn N, or ⌘[,
+  scrolls the chat to that reply and flashes it, docking a full-screen desk first.
+- **The tab's pane** (`reviewDeskDiffAndBoardPane`): the tab's content sits on an opaque `surface`
+  card, never glass on glass, inside the desk's canvas. The tabs paint their own fill in that
+  colour too (`inspectorPaneFill`), so the card shows from edge to edge.
+- **Collapse:** in portrait, or a window under 700 pt, the desk becomes the form sheet of §1. The
+  window's whole height decides, the keyboard's share included, so typing never docks it. A
+  decision waiting in the chat (an approval or a question) shows once at the top of it
+  (`reviewDeskSingleDecisionBanner`): "1 decision waits in the chat". Its card stays in the chat,
+  the only place to answer it, so the banner never doubles it.
+- **Calls:** the minimized call pill stays the chat's one pill. Docked, it spans the chat's
+  column only, so the desk's controls stay clear. In full screen it moves onto the desk, above
+  Back to Turn N and Dock Beside Chat, so it never covers them.
+- **Keys:** ⌥⌘I shows and hides the Inspector (the Chat menu's), ⌃⌘F toggles full screen and ⌘[
+  goes back to the source turn. On the Mac, ⌃⌘F stays the window's full screen.
+- **Motion:** a new width lands at once while the picked button's colors fade, full screen fades in
+  and out, and the sidebar springs away. Under Reduce Motion or Low Power Mode all of it changes at
+  once.
 
 ## 2. What opens
 
@@ -562,6 +602,10 @@ rebinding) isn't caught.
   name, with Quick Look's own reading of what's in it.
 - The pill reads "Inspector, localhost:5173, Hermes is using this, 2 more tabs", hint "Opens the
   Inspector".
+- The Review Desk's width bar reads as "Inspector width", its pills as buttons with the selected
+  one marked; Expand reads "Expand to full screen". Full screen is modal: VoiceOver lands on its
+  bar, never reaches the chat under it (its composer and banners included), and the escape
+  gesture closes it. The decision banner reads as one line (§1a).
 - On the Mac, a tab window's header reads as one element ("From: Release notes · Turn 3, Window
   1 · Home") with Return to Source as its own button; the stale banner reads as one element with
   Reopen Turn N after it. The panel's focus line reads its source and keys once.
@@ -611,6 +655,10 @@ rebinding) isn't caught.
   when its window closes.
 - In a Mac window under 840 pt the panel opens over the chat; ⌥⌘I, Esc and the toolbar button
   close it, ⌘L and ⌥⌘1–9 still work, and widening the window puts it back beside the chat.
+- On an iPad in landscape, 50 / 50 and Wide Desk resize the desk, Expand and ⌃⌘F cover the chat
+  and come back with the chat's scroll place and draft unchanged, and ⌘[ flashes the source turn.
+  In portrait the sheet shows one decision banner while the approval card stays in the chat, and
+  a minimized call keeps one pill (§1a).
 - On the Mac, against the mock's "many edits" reply: ⌘K with Changed Files focused starts with
   Actions & Results; ⌥⌘W moves the tab into its own window with "From: <chat> · Turn N";
   ⌘[ there brings the chat in front at that turn; Esc and ⌘W dock it back and the composer has

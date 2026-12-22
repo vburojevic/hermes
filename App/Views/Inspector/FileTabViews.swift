@@ -136,13 +136,15 @@ struct FileTabView: View {
     let inspector: InspectorModel
     let editor: FileEditorModel
 
-    @State private var width: CGFloat = 0
+    /// Whether the panel is wide enough for the project tree. Only this is kept, never the width
+    /// itself: a width the layout read back on every pass rebuilt the tab without end.
+    @State private var isWide = false
 
     var body: some View {
         HStack(spacing: 0) {
-            if width >= 560, let root = inspector.workingFolder, editor.path.hasPrefix(root) {
+            if isWide, let root = inspector.workingFolder, editor.path.hasPrefix(root) {
                 FilesTabView(inspector: inspector, tree: inspector.tree(root: root), selectedPath: editor.path)
-                    .frame(width: min(200, width * 0.34))
+                    .frame(width: 200)
                     .task { await inspector.tree(root: root).reveal(editor.path) }
                 Divider().overlay(Theme.hairline)
             }
@@ -158,7 +160,12 @@ struct FileTabView: View {
                 FileEditorView(inspector: inspector, editor: editor)
             }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        // A margin either side of the edge, so a width that settles near it can't add the tree
+        // and drop it again on every pass.
+        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
+            let wide = isWide ? width >= 520 : width >= 560
+            if wide != isWide { isWide = wide }
+        }
     }
 }
 
