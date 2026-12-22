@@ -556,7 +556,10 @@ group chats and the Bot Screen follow in §7.3 and §7.4.
 
 Every row here names the backend's real host. The checks in §3 run against the backend's own
 address, so a DNS failure there gets `conn.dns`'s fix with the backend's name in it. "Chats still
-work." follows every Bot Mode headline, because the gateway can be fine while Bot Mode is not.
+work." follows the Bot Mode headlines, because the gateway can be fine while Bot Mode is not. In a
+Bot's chat, which is the one that doesn't work, it reads "Gateway chats still work. Sign in to Bot
+Mode to message here." for a sign-in and "Gateway chats still work." for the rest
+(`Problem.inBotChat`).
 
 | ID | Headline | Likely cause | Fix | Actions | Checks |
 |---|---|---|---|---|---|
@@ -589,7 +592,7 @@ work." follows every Bot Mode headline, because the gateway can be fine while Bo
 | `bot.refreshSilent` | After the roster loaded: a quiet line in the Bots list ("Couldn't refresh your Bots · \(short cause)") with Retry; the roster stays | | | Retry | The ladder |
 | `bot.loadedHidden` | The same line, above the cached Bots | | | Retry | |
 | `bot.statusMode` | `ConnectionStatus` reads Bot Mode in every sidebar mode: "Connected · Bots offline" | | | | |
-| `bot.composer` | §5.3 status words with the short cause | | | | |
+| `bot.composer` | §5.3 status words with the short cause. "\(gateway) is busy" only when the busy Mac is the reason: a sign-in that's needed, for Bot Mode or the access gateway, reads "Sign-in needed" (`Problem.waitsOnBusyMac`) | | | | |
 | `bot.setupUnreachable` | The row for the cause, its own fix (never `hermes serve` for a Keychain or route cause) | | | | The ladder |
 | `bot.featureRows` | "Needs Bot Mode: \(short cause)" with the cause's fix | | | | |
 | `bot.probe` | The row for the cause, with the backend's host. Automatic + `auth_required` names the sign-ins the backend offers | | | | `chk.botSignIn` |

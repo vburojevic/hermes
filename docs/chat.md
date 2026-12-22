@@ -1177,7 +1177,9 @@ what a chat shows: each point says what it does instead of the work it once did 
     not there, it waits in Up Next held. Deleting the waiting chat sends nothing more, and deletes
     the chat on Hermes if Hermes made it.
   - The composer says "Offline · messages wait for <Mac>" or "<Mac> is busy"; attachments and Send
-    stay available, Talk waits for the gateway.
+    stay available, Talk waits for the gateway. While Bot Mode or the access gateway wants a
+    sign-in, it says "Sign-in needed" and never "is busy", however busy the Mac is
+    (`Problem.waitsOnBusyMac`).
 - **Unread.** A chat with something new opens at the New Messages line, a quarter of the way
   down; reaching the end marks it read on the gateway. Every chat, a Bot's included, shows the
   turn header's live line until the first words; group chats name who's thinking

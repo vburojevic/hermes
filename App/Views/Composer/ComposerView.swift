@@ -107,9 +107,16 @@ struct ComposerView: View {
     }
 
     /// The Mac answers but is too loaded to take the Bots yet (`BotRoster.isBusy`): not offline,
-    /// as the sidebar says too.
+    /// as the sidebar says too. A sign-in that's needed is the reason instead, busy or not.
     private var isWaitingOnBusyMac: Bool {
-        isOffline && (roster?.isBusy == true || workspace.isBusy)
+        Problem.waitsOnBusyMac(
+            isOffline: isOffline, isBusy: roster?.isBusy == true || workspace.isBusy,
+            botModeNeedsSignIn: botModeNeedsSignIn, accessNeedsSignIn: workspace.accessRefusal?.isSignIn == true)
+    }
+
+    private var botModeNeedsSignIn: Bool {
+        if case .signInRequired = roster?.state { return true }
+        return false
     }
 
     private var placeholder: String {

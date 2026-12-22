@@ -21,6 +21,8 @@ final class ProblemPresenter {
     private let context: Problem.Context
     private let steps: [ConnectionCheck.Step]
     private let environment: ConnectionCheck.Environment?
+    /// The place's own words for a problem Check Again finds, such as `Problem.inBotChat`.
+    private let wording: (Problem) -> Problem
     private var results: [ConnectionCheck.StepResult] = []
     private var tailnet: Bool?
     private var check: ConnectionCheck?
@@ -31,12 +33,14 @@ final class ProblemPresenter {
     /// `url` and `environment` are what Check Again probes; without them it goes to `onAction`.
     init(
         problem: Problem, url: URL? = nil, context: Problem.Context, environment: ConnectionCheck.Environment? = nil,
-        signsIn: Bool = true, onAction: @escaping (Problem.Action) -> Void = { _ in }, onRecovered: @escaping () -> Void = {}
+        signsIn: Bool = true, wording: @escaping (Problem) -> Problem = { $0 },
+        onAction: @escaping (Problem.Action) -> Void = { _ in }, onRecovered: @escaping () -> Void = {}
     ) {
         self.problem = problem
         self.url = url
         self.context = context
         self.environment = environment
+        self.wording = wording
         self.onAction = onAction
         self.onRecovered = onRecovered
         steps = url.map { ProblemChecklist.steps(for: $0, signsIn: signsIn && environment?.signIn != nil) } ?? []
@@ -128,7 +132,7 @@ final class ProblemPresenter {
         results = report.steps
         tailnet = report.tailnet
         isChecking = false
-        let found = report.problem
+        let found = report.problem.map(wording)
         problem = found
         rebuildRows()
         if let found {

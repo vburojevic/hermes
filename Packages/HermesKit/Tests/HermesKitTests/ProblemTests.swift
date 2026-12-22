@@ -485,6 +485,85 @@ struct ProblemTests {
         #expect(rpc.detail?.method == "session.create")
     }
 
+    // MARK: A Bot's chat (§7.2)
+
+    @Test func aRefusedSignInInABotChatSaysWhatTheChatWaitsFor() {
+        let refusals = [BackendLink.SignIn.token, .password, .automatic].map { signIn in
+            var context = Self.backend
+            context.signIn = signIn
+            return Problem.botRefused(in: context)
+        } + [
+            Self.backendProblem(GatewaySocket.Failure.signInRefused("mac-studio.local")),
+            Self.backendProblem(BackendClient.Failure.tokenNotFound),
+            Problem.botSignInMissing(in: Self.backend),
+        ]
+        #expect(refusals.map(\.id) == [
+            "bot.refused", "bot.refused", "bot.refused", "bot.close4401", "bot.tokenWithheld", "bot.signInMissing",
+        ])
+        for refused in refusals {
+            // The sidebar and Setup keep the line written for them.
+            #expect(refused.fallback == "Chats still work.")
+            let inChat = refused.inBotChat()
+            #expect(inChat.fallback == "Gateway chats still work. Sign in to Bot Mode to message here.")
+            expectOnlyTheFallbackChanged(from: refused, to: inChat)
+        }
+    }
+
+    @Test func otherBotModeProblemsInABotChatNameTheChatsThatWork() {
+        let problems = [
+            Self.backendProblem(HermesError.unreachable(host: "mac-studio.local", reason: .cannotConnect)),
+            Self.backendProblem(GatewaySocket.Failure.originRefused("mac-studio.local")),
+            Self.backendProblem(GatewaySocket.Failure.lost("mac-studio.local")),
+            Problem.botWrongServer(address: "mac-studio.local:8642", in: Self.backend),
+        ]
+        for problem in problems {
+            #expect(problem.fallback == "Chats still work.")
+            let inChat = problem.inBotChat()
+            #expect(inChat.fallback == "Gateway chats still work.")
+            expectOnlyTheFallbackChanged(from: problem, to: inChat)
+        }
+    }
+
+    @Test func aBotChatLeavesEveryOtherProblemAlone() {
+        let connection = Self.gatewayProblem(HermesError.unreachable(host: "mac-studio.local", reason: .cannotConnect))
+        #expect(connection.family == .connection)
+        #expect(connection.inBotChat() == connection)
+
+        // No fallback stays no fallback, and one with its own words keeps them.
+        let stopped = Problem.gatewayUnavailable(reason: nil, in: Self.backend)
+        #expect(stopped.family == .botMode)
+        #expect(stopped.fallback == nil)
+        #expect(stopped.inBotChat() == stopped)
+        let form = Problem.botRefused(in: Self.backend).inForm(botMode: true)
+        #expect(form.fallback == "Chats work without Bot Mode.")
+        #expect(form.inBotChat() == form)
+
+        let once = Problem.botRefused(in: Self.backend).inBotChat()
+        #expect(once.inBotChat() == once)
+    }
+
+    private func expectOnlyTheFallbackChanged(from problem: Problem, to inChat: Problem) {
+        #expect(inChat.id == problem.id)
+        #expect(inChat.headline == problem.headline)
+        #expect(inChat.cause == problem.cause)
+        #expect(inChat.fix == problem.fix)
+        #expect(inChat.actions == problem.actions)
+        #expect(inChat.detail == problem.detail)
+        #expect(inChat.status == problem.status)
+        #expect(inChat.emphasis == problem.emphasis)
+    }
+
+    /// Every combination: only a chat that's offline on a busy Mac, with no sign-in to give, waits
+    /// on the Mac.
+    @Test(arguments: 0..<16)
+    func theComposerWaitsOnABusyMacOnlyWhenNoSignInIsNeeded(_ bits: Int) {
+        let isOffline = bits & 1 != 0, isBusy = bits & 2 != 0
+        let botMode = bits & 4 != 0, access = bits & 8 != 0
+        let waits = Problem.waitsOnBusyMac(
+            isOffline: isOffline, isBusy: isBusy, botModeNeedsSignIn: botMode, accessNeedsSignIn: access)
+        #expect(waits == (bits == 3))
+    }
+
     @Test func closeKindsTravelWithTheClose() {
         #expect(GatewaySocket.Failure.signInRefused("h").closeKind == .signInRefused)
         #expect(GatewaySocket.Failure.originRefused("h").closeKind == .originRefused)
