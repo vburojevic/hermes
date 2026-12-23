@@ -1066,8 +1066,12 @@ class LiveVoice(Backend):
         self.assertEqual((status, body), (200, {"ok": True, "available": False, "models": [], "default": "gemini-3.8-live"}))
         self.call("PUT", "/api/env", {"key": "GEMINI_API_KEY", "value": "gm-test-not-real"})
         _, body = self.call("GET", "/api/audio/voice-live/gemini/models")
-        self.assertEqual((body["available"], body["models"], body["default"]),
+        self.assertEqual((body["available"], [row["id"] for row in body["models"]], body["default"]),
                          (True, ["gemini-3.8-live", "gemini-2.5-flash-native-audio-latest"], "gemini-3.8-live"))
+        self.assertEqual(set(body["models"][0]), {"id", "label", "description", "conversational"})
+        self.live(gemini_models="empty")
+        _, body = self.call("GET", "/api/audio/voice-live/gemini/models")
+        self.assertEqual((body["available"], body["models"]), (True, []))
         self.live(gemini_models="fail")
         status, body = self.call("GET", "/api/audio/voice-live/gemini/models")
         self.assertEqual(status, 502)

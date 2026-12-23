@@ -896,7 +896,7 @@ struct VoiceLiveSetupTests {
 
     @Test func aRejectedKeyIsPartlySetUp() {
         var rejected = facts(grokReady)
-        rejected.liveKeyRejected = APIKeyRejected(status: 502, message: "xAI rejected the key", key: nil)
+        rejected.liveKeysRejected = [.grokLive: APIKeyRejected(status: 502, message: "xAI rejected the key", key: nil)]
         let status = status(rejected)
         #expect(status.state == .limited)
         #expect(status.detail == "xAI rejected XAI_API_KEY")
@@ -908,6 +908,8 @@ struct VoiceLiveSetupTests {
         gemini.geminiModels = GeminiLiveModels(json: try json(#"{"available":true,"models":[]}"#))
         #expect(status(gemini).state == .limited)
         #expect(status(gemini).detail == "The Gemini key reaches no Live model")
+        #expect(status(gemini).fix == SetupFix(title: "Add Key…"))
+        #expect(status(gemini).fallback?.hasPrefix("Talk uses Hermes Voice") == true)
         gemini.geminiModels = GeminiLiveModels(json: try json(#"{"available":true,"models":[{"id":"gemini-3.8-live"}]}"#))
         #expect(status(gemini).state == .ready)
         #expect(status(gemini).detail == "Gemini Live · Kore")
@@ -959,6 +961,75 @@ struct VoiceLiveSetupTests {
         let geminiResult = status(failedGemini)
         #expect(geminiResult.state == .limited)
         #expect(geminiResult.detail?.contains("Gemini model list failed") == true)
+        // The call asks for the configured model itself, so Gemini still answers, as the card says.
+        #expect(geminiResult.fallback == "Talk still uses Gemini Live for calls.")
+        #expect(failedGemini.enginesThatCantStart.isEmpty)
+    }
+
+    /// Talk as Setup and the health strip list it, and what the Call voice card says answers.
+    private func talk(_ facts: VoiceFacts) throws -> SetupStatus {
+        let statuses = VoiceSetupRules.consolidatedStatuses(facts, device: "iPhone")
+        #expect(!statuses.contains { $0.id == "voice.call" })
+        return try #require(statuses.first { $0.id == "voice.talk" })
+    }
+
+    private func answers(_ facts: VoiceFacts, saved: String = "auto") -> VoiceCallPlan.Answers {
+        VoiceCallPlan(state: .ready(listsEngines: true), live: facts.live, savedMode: saved, usesHermesVoiceHere: false,
+                      cantStart: facts.enginesThatCantStart).answers
+    }
+
+    private func autoFacts(ready: [VoiceLiveEngine]) -> VoiceFacts {
+        facts(VoiceLiveStatus(mode: "gpt-live", available: true, selected: "auto", engines: Dictionary(
+            uniqueKeysWithValues: VoiceLiveEngine.allCases.map { ($0, .init(available: ready.contains($0), hasAPIKey: ready.contains($0))) })))
+    }
+
+    private let refused = APIKeyRejected(status: 502, message: "OpenAI rejected the key", key: "OPENAI_API_KEY")
+
+    @Test func autoWalksPastARefusedKeyAndTalkNamesTheEngineThatAnswers() throws {
+        var auto = autoFacts(ready: [.gptLive, .grokLive])
+        #expect(try talk(auto).state == .ready)
+        #expect(try talk(auto).detail == "Auto · GPT-Live, 2 of 4 engines")
+
+        auto.liveKeysRejected = [.gptLive: refused]
+        #expect(answers(auto) == .live(.grokLive))
+        let status = try talk(auto)
+        #expect(status.state == .limited)
+        #expect(status.detail == "OpenAI rejected OPENAI_API_KEY")
+        #expect(status.fallback == "Until that's fixed, Auto uses Grok Voice for calls.")
+        #expect(status.fix == SetupFix(title: "Add Key…"))
+    }
+
+    @Test func autoWithEveryKeyRefusedFallsBackToHermesVoice() throws {
+        var auto = autoFacts(ready: [.gptLive])
+        auto.liveKeysRejected = [.gptLive: refused]
+        #expect(answers(auto) == .hermesVoice(.noneReady))
+        #expect(try talk(auto).state == .limited)
+        #expect(try talk(auto).fallback?.hasPrefix("Talk uses Hermes Voice") == true)
+    }
+
+    @Test func aChosenEngineWithARefusedKeyFallsBackToHermesVoiceAlthoughAnotherIsReady() throws {
+        var chosen = facts(VoiceLiveStatus(mode: "gpt-live", available: true, selected: "gpt-live", engines: [
+            .gptLive: .init(available: true, hasAPIKey: true), .grokLive: .init(available: true, hasAPIKey: true),
+        ]))
+        chosen.liveKeysRejected = [.gptLive: refused]
+        #expect(answers(chosen, saved: "gpt-live") == .hermesVoice(.engineNotReady(.gptLive)))
+        #expect(try talk(chosen).fallback?.hasPrefix("Talk uses Hermes Voice") == true)
+    }
+
+    @Test func theReadyCountLeavesOutEnginesThatCantStart() throws {
+        var auto = autoFacts(ready: [.gptLive, .grokLive, .geminiLive])
+        auto.liveKeysRejected = [.grokLive: refused]
+        auto.geminiModels = GeminiLiveModels(json: try json(#"{"available":true,"models":[]}"#))
+        #expect(auto.enginesThatCantStart == [.grokLive, .geminiLive])
+        #expect(try talk(auto).state == .ready)
+        #expect(try talk(auto).detail == "Auto · GPT-Live, 1 of 4 engines")
+    }
+
+    @Test func aFailedLiveStatusIsTalksOwn() throws {
+        var failed = VoiceFacts()
+        failed.liveStatusError = "Voice live status failed"
+        #expect(try talk(failed).state == .unknown)
+        #expect(try talk(failed).detail?.contains("Voice live status failed") == true)
     }
 }
 
@@ -1840,6 +1911,18 @@ struct LiveDelegationBridgeTests {
         store.prepareForCheck(profile: nil, userInitiated: true)
         #expect(store.rejection(profile: "", engine: .gptLive) == nil)
         #expect(store.rejection(profile: "researcher", engine: .grokLive) == nil)
+    }
+
+    @Test func aConnectedCallClearsOnlyItsOwnEnginesRejection() {
+        var store = LiveKeyRejectionStore()
+        let err = APIKeyRejected(status: 502, message: "Invalid key", key: nil)
+        store.record(err, profile: "", engine: .gptLive)
+        store.record(err, profile: "", engine: .grokLive)
+        store.record(err, profile: "researcher", engine: .gptLive)
+
+        store.clearAfterRepair(profile: "", engine: .gptLive)
+        #expect(store.rejections(profile: "") == [.grokLive: err])
+        #expect(store.rejections(profile: "researcher") == [.gptLive: err])
     }
 
     @Test func enginesStateSuppressesSpuriousCredentialRowsWhenUnavailable() {

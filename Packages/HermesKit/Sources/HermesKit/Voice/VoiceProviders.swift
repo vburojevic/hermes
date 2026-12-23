@@ -136,8 +136,10 @@ public struct VoiceFacts: Sendable, Equatable {
     /// Observed from `POST /api/audio/voice-live/session` (`release_id` present vs absent on a
     /// Nous session) or `POST /release` 404. Nil when not yet observed.
     public var liveReleaseSupported: Bool?
-    /// The last call's key was refused by its vendor (the structured 502).
-    public var liveKeyRejected: APIKeyRejected?
+    /// Keys their vendor refused (the structured 502), by the engine whose call or preview hit it.
+    public var liveKeysRejected: [VoiceLiveEngine: APIKeyRejected] = [:]
+    /// The refused key of the engine the gateway resolved.
+    public var liveKeyRejected: APIKeyRejected? { live?.engine.flatMap { liveKeysRejected[$0] } }
     /// Gemini Live's models (`GET /api/audio/voice-live/gemini/models`), when they were read.
     public var geminiModels: GeminiLiveModels?
     /// Why `GET /api/audio/voice-live/gemini/models` failed (502/503/network).

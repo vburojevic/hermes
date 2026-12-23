@@ -1,5 +1,12 @@
 import Foundation
 
+extension VoiceFacts {
+    /// The engines a call can't start on, whatever the gateway says of them.
+    public var enginesThatCantStart: Set<VoiceLiveEngine> {
+        VoiceSetupRules.enginesThatCantStart(rejected: liveKeysRejected.keys, geminiModels: geminiModels)
+    }
+}
+
 /// Talk, Listen and voice messages as setup statuses (`docs/voice.md` §6.1, `docs/setup.md`):
 /// what each uses on this gateway or Bot, what it falls back to and why, and how to set it up.
 public enum VoiceSetupRules {
@@ -20,6 +27,56 @@ public enum VoiceSetupRules {
         // One detector per gateway: shown with the gateway's own voice, not each Bot's.
         if facts.wantsWake, profile == nil { statuses.append(wake(facts, device: device)) }
         return statuses
+    }
+
+    /// Engines the gateway calls available whose calls are known to fail: their key was refused, or
+    /// Gemini's key reaches no live model. A model list that couldn't be read proves nothing.
+    public static func enginesThatCantStart(rejected: some Sequence<VoiceLiveEngine>,
+                                            geminiModels: GeminiLiveModels?) -> Set<VoiceLiveEngine> {
+        var engines = Set(rejected)
+        if geminiModels?.isEmpty == true { engines.insert(.geminiLive) }
+        return engines
+    }
+
+    /// `statuses` with the live call folded into the one Talk row (`setupLiveVoice`,
+    /// `docs/setup.md` §4.16): "Auto · GPT-Live, 2 of 4 engines" without a separate `voice.call`.
+    public static func consolidatedStatuses(_ facts: VoiceFacts, device: String, profile: String? = nil) -> [SetupStatus] {
+        var statuses = statuses(facts, device: device, profile: profile)
+        let callID = id("call", profile: profile)
+        let talkID = id("talk", profile: profile)
+        guard let callIndex = statuses.firstIndex(where: { $0.id == callID }) else { return statuses }
+        let call = statuses.remove(at: callIndex)
+        guard let talkIndex = statuses.firstIndex(where: { $0.id == talkID }) else { return statuses }
+        var state = call.state
+        var detail = call.detail
+        // Without a live status its read failed, and Talk says why.
+        if let live = facts.live {
+            // Hermes Voice stands in for an engine that isn't set up, so Talk still works.
+            if state == .notSetUp, facts.microphoneAllowed != false, facts.botModeConnected { state = .limited }
+            if state == .ready || detail == nil { detail = modeSummary(live, facts: facts) ?? detail }
+        }
+        statuses[talkIndex] = SetupStatus(id: talkID, state: state, title: String(localized: "Talk"), detail: detail,
+                                          fallback: call.fallback, fix: call.fix, steps: call.steps, docs: call.docs)
+        return statuses
+    }
+
+    /// The mode and the engine that answers, with how many can: "Auto · Grok Voice, 2 of 4 engines".
+    private static func modeSummary(_ live: VoiceLiveStatus, facts: VoiceFacts) -> String? {
+        if live.selected == VoiceCallPlan.hermesVoiceMode || (live.engine == nil && live.available) {
+            return String(localized: "Hermes Voice")
+        }
+        let ready = VoiceCallPlan.readyEngines(live: live, cantStart: facts.enginesThatCantStart)
+        let count = VoiceLiveEngine.allCases.count
+        if live.selected == VoiceCallPlan.autoMode {
+            guard let engine = VoiceCallPlan.autoEngine(live, ready: ready) else { return String(localized: "Auto · none ready") }
+            return live.listsEngines
+                ? String(localized: "Auto · \(engine.title), \(ready.count) of \(count) engines")
+                : String(localized: "Auto · \(engine.title)")
+        }
+        guard let engine = live.engine else { return nil }
+        return live.listsEngines
+            ? String(localized: "\(engine.title), \(ready.count) of \(count) engines")
+            : String(localized: "\(engine.title) · \((live.voice ?? engine.defaultVoice).capitalized)")
     }
 
     /// What every voice status id starts with.
@@ -163,11 +220,18 @@ public enum VoiceSetupRules {
                 fallback: fallback, fix: SetupFix(title: String(localized: "Add Key…")),
                 steps: liveKeySteps(engine, profile: profile, listsEngines: live.listsEngines), docs: talkDocs)
         }
+        // Auto walks past an engine that can't start, so the next one answers, not Hermes Voice.
+        var standIn = fallback
+        if live.selected == VoiceCallPlan.autoMode,
+           let next = VoiceCallPlan.autoEngine(live, ready: VoiceCallPlan.readyEngines(live: live, cantStart: facts.enginesThatCantStart)),
+           next != engine {
+            standIn = String(localized: "Until that's fixed, Auto uses \(next.title) for calls.")
+        }
         if let rejected = facts.liveKeyRejected {
             let key = rejected.key ?? VoiceProviders.live(engine).keys.first ?? "the key"
             return SetupStatus(
                 id: id, state: .limited, title: title, detail: String(localized: "\(engine.vendor) rejected \(key)"),
-                fallback: fallback, fix: SetupFix(title: String(localized: "Add Key…")),
+                fallback: standIn, fix: SetupFix(title: String(localized: "Add Key…")),
                 steps: [SetupStep(String(localized: "On the gateway's computer, replace the key:"),
                                   command: command("config set \(key) <your key>", profile: profile))],
                 docs: talkDocs)
@@ -176,12 +240,13 @@ public enum VoiceSetupRules {
             return SetupStatus(
                 id: id, state: .limited, title: title,
                 detail: String(localized: "Couldn't read Gemini Live models: \(error)"),
-                fallback: fallback, docs: talkDocs)
+                // The call asks for the configured model itself; only the list is missing.
+                fallback: String(localized: "Talk still uses Gemini Live for calls."), docs: talkDocs)
         }
         if engine == .geminiLive, facts.geminiModels?.isEmpty == true {
             return SetupStatus(
                 id: id, state: .limited, title: title, detail: String(localized: "The Gemini key reaches no Live model"),
-                fallback: fallback,
+                fallback: standIn, fix: SetupFix(title: String(localized: "Add Key…")),
                 steps: [SetupStep(String(localized: "Check that the key's Google project has the Gemini API turned on, or use another key:"),
                                   command: command("config set GEMINI_API_KEY <your key>", profile: profile))],
                 docs: talkDocs)
@@ -516,6 +581,10 @@ public struct LiveKeyRejectionStore: Sendable, Equatable {
         entries[Key(profile: profile, engine: engine)]
     }
 
+    public func rejections(profile: String) -> [VoiceLiveEngine: APIKeyRejected] {
+        Dictionary(uniqueKeysWithValues: entries.filter { $0.key.profile == profile }.map { ($0.key.engine, $0.value) })
+    }
+
     /// Clears rejections only when `userInitiated == true` (explicit Check Again / pull-to-refresh);
     /// automatic status refreshes preserve every recorded rejection.
     public mutating func prepareForCheck(profile: String?, engine: VoiceLiveEngine? = nil, userInitiated: Bool) {
@@ -531,7 +600,7 @@ public struct LiveKeyRejectionStore: Sendable, Equatable {
         }
     }
 
-    /// Clears rejection after saving a key or completing OAuth sign-in for `(profile, engine)`.
+    /// Clears rejection after saving a key, completing OAuth sign-in or connecting a call for `(profile, engine)`.
     public mutating func clearAfterRepair(profile: String, keyName: String? = nil, engine: VoiceLiveEngine? = nil) {
         if let engine {
             entries.removeValue(forKey: Key(profile: profile, engine: engine))

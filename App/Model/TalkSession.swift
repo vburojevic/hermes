@@ -1408,6 +1408,7 @@ final class TalkSession: Identifiable, TalkDisplay {
             transport.close()
             throw error
         }
+        voiceSetup.noteLiveCallConnected(engine: liveEngine, profile: botProfile)
         approvalGate.setCallActive(transport.state == .live)
         voice.cue(.start)
         updatePhase()

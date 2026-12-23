@@ -99,6 +99,8 @@ struct LiveEngineInfo: Identifiable, Equatable {
     let voice: String
     let model: String
     let steps: [SetupStep]
+    /// What a ready engine runs on, as `summaryLine` names it: "ChatGPT sign-in", "xAI API key".
+    var runsOn: String?
 
     var id: String { engine.rawValue }
 }
@@ -339,6 +341,13 @@ final class VoiceSetup {
         geminiModelsErrors[profileKey(for: profile)]
     }
 
+    /// Engines the gateway calls available whose calls are known to fail (`VoiceSetupRules`).
+    func enginesThatCantStart(for profile: String?) -> Set<VoiceLiveEngine> {
+        let key = profileKey(for: profile)
+        return VoiceSetupRules.enginesThatCantStart(rejected: rejectionStore.rejections(profile: key).keys,
+                                                    geminiModels: geminiModelsByProfile[key])
+    }
+
     /// Records whether a real live session observed `/release` support (`release_id` returned on
     /// `POST session` vs absent on a Nous session or HTTP 404 from `POST release`).
     func noteLiveReleaseSupport(_ supported: Bool, profile: String?) {
@@ -349,10 +358,20 @@ final class VoiceSetup {
     }
 
     /// Structured 502 `api_key_rejected` at start: marks that `(profile, engine)` Partly set up
-    /// with its key name and Replace guidance until the key is saved or explicitly rechecked.
+    /// with its key name and Replace guidance until the key is saved or explicitly rechecked, or a
+    /// call connects with it (`noteLiveCallConnected`).
     func noteLiveKeyRejected(_ error: APIKeyRejected, engine: VoiceLiveEngine, profile: String?) {
         let key = profileKey(for: profile)
         rejectionStore.record(error, profile: key, engine: engine)
+        Task { await check(profile: profile) }
+    }
+
+    /// A live call connected, so the vendor takes the engine's key again: a refusal recorded
+    /// before (the key was replaced on the gateway, or the vendor had a bad moment) is over.
+    func noteLiveCallConnected(engine: VoiceLiveEngine, profile: String?) {
+        let key = profileKey(for: profile)
+        guard rejectionStore.rejection(profile: key, engine: engine) != nil else { return }
+        rejectionStore.clearAfterRepair(profile: key, engine: engine)
         Task { await check(profile: profile) }
     }
 
@@ -682,7 +701,8 @@ final class VoiceSetup {
                     rejectedKey: nil, runsOnNous: true, hasSubscription: hasSub, hasAPIKey: hasKey,
                     usesChatGPTVoices: false,
                     supportsSignIn: supportsSignIn, supportsAuthChoice: supportsAuthChoice,
-                    auth: auth, voice: voice, model: model, steps: steps
+                    auth: auth, voice: voice, model: model, steps: steps,
+                    runsOn: String(localized: "Nous credits")
                 )
             }
             let source = listsEngines
@@ -695,7 +715,8 @@ final class VoiceSetup {
                 runsOnNous: false, hasSubscription: hasSub, hasAPIKey: hasKey,
                 usesChatGPTVoices: usesChatGPT,
                 supportsSignIn: supportsSignIn, supportsAuthChoice: supportsAuthChoice,
-                auth: auth, voice: voice, model: model, steps: steps
+                auth: auth, voice: voice, model: model, steps: steps,
+                runsOn: source
             )
         }
         let needs = needsLine(for: engine, listsEngines: listsEngines)
@@ -983,9 +1004,7 @@ final class VoiceSetup {
             facts.liveReleaseSupported = liveReleaseSupportByProfile[key]
             facts.botModeConnected = true
             facts.microphoneAllowed = Self.microphoneAllowed
-            if let activeEngine = realtime?.engine {
-                facts.liveKeyRejected = rejectionStore.rejection(profile: key, engine: activeEngine)
-            }
+            facts.liveKeysRejected = rejectionStore.rejections(profile: key)
             if realtime?.listsEngines == true {
                 do {
                     let models = try await backend.geminiLiveModels(profile: asked)
@@ -1019,7 +1038,7 @@ final class VoiceSetup {
                 } catch {}
             }
             if let profile { botFacts[profile] = facts } else { self.facts = facts }
-            return Self.consolidatedStatuses(facts, device: Self.device, profile: profile)
+            return VoiceSetupRules.consolidatedStatuses(facts, device: Self.device, profile: profile)
         } catch {
             clearLiveState(for: key)
             Self.logger.error("voice setup: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
@@ -1045,66 +1064,6 @@ final class VoiceSetup {
             }
             return Problem.shortCause(of: Problem.of(error, in: context))
         }
-    }
-
-    /// Folds `VoiceSetupRules`'s live call status into the single `voice.talk` row (`setupLiveVoice`,
-    /// `docs/setup.md` §4.16): "Auto · GPT-Live, 2 of 4 engines" without a separate `voice.call` row.
-    private static func consolidatedStatuses(_ facts: VoiceFacts, device: String, profile: String?) -> [SetupStatus] {
-        var statuses = VoiceSetupRules.statuses(facts, device: device, profile: profile)
-        let callID = VoiceSetupRules.id("call", profile: profile)
-        let talkID = VoiceSetupRules.id("talk", profile: profile)
-        guard let callIndex = statuses.firstIndex(where: { $0.id == callID }),
-              let talkIndex = statuses.firstIndex(where: { $0.id == talkID }) else {
-            return statuses
-        }
-        let call = statuses.remove(at: callIndex)
-        guard let live = facts.live else {
-            // Live status read failed with a real error (not 404): surface `.unknown` with error.
-            statuses[talkIndex] = SetupStatus(
-                id: talkID,
-                state: call.state,
-                title: String(localized: "Talk"),
-                detail: call.detail,
-                fallback: call.fallback,
-                fix: call.fix,
-                steps: call.steps,
-                docs: call.docs
-            )
-            return statuses
-        }
-        let readyCount = VoiceLiveEngine.allCases.filter { live.engines[$0]?.available == true }.count
-        let modeSummary: String = {
-            if live.selected == "chained" || (live.engine == nil && live.available) {
-                return String(localized: "Hermes Voice")
-            }
-            if live.selected == "auto" {
-                if let engine = live.engine, live.available {
-                    return live.listsEngines
-                        ? String(localized: "Auto · \(engine.title), \(readyCount) of \(VoiceLiveEngine.allCases.count) engines")
-                        : String(localized: "Auto · \(engine.title)")
-                }
-                return String(localized: "Auto · none ready")
-            }
-            if let engine = live.engine {
-                return live.listsEngines
-                    ? String(localized: "\(engine.title), \(readyCount) of \(VoiceLiveEngine.allCases.count) engines")
-                    : String(localized: "\(engine.title) · \((live.voice ?? engine.defaultVoice).capitalized)")
-            }
-            return call.detail ?? String(localized: "Hermes Voice")
-        }()
-        let talkState: SetupStatus.State = call.state == .notSetUp && facts.microphoneAllowed != false && facts.botModeConnected
-            ? .limited : call.state
-        statuses[talkIndex] = SetupStatus(
-            id: talkID,
-            state: talkState,
-            title: String(localized: "Talk"),
-            detail: call.state == .ready ? modeSummary : (call.detail ?? modeSummary),
-            fallback: call.fallback,
-            fix: call.fix,
-            steps: call.steps,
-            docs: call.docs
-        )
-        return statuses
     }
 
     private static func unknown(profile: String?, reason: String, update: Bool = false) -> [SetupStatus] {
