@@ -49,8 +49,9 @@ final class WidgetStore {
     /// Ratings of a flashcard session in progress, by widget id.
     private(set) var ratings: [String: [(card: String, rating: WidgetAnswer.Rating)]] = [:]
     /// Local interactions (sort, filter, a guide's step…), by widget id: what's saved. Cards read
-    /// them through `slots`, so a change redraws only the card it belongs to.
-    @ObservationIgnored private var views: [String: WidgetViewState] = [:]
+    /// them through `slots`, so a change redraws only the card it belongs to. The saved ones are
+    /// read in the background (`restoreViews`).
+    @ObservationIgnored private var views = SavedValues<WidgetViewState>()
     @ObservationIgnored private var slots: [String: WidgetViewBox] = [:]
     /// A save of `views` waiting for changes to settle.
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
@@ -106,25 +107,14 @@ final class WidgetStore {
         }
     }
 
-    /// The saved view state is still being read in the background (`restoreViews`).
-    @ObservationIgnored private var viewsPending = true
-    /// Views forgotten before the saved ones were read, so they don't come back with them.
-    @ObservationIgnored private var forgottenEarly: Set<String> = []
-
     /// What this run changed before the saved view state was read wins over it.
     private func restoreViews(_ saved: [String: WidgetViewState]) {
-        guard viewsPending else { return }
-        viewsPending = false
-        let earlier = views
-        let restored = saved.filter { !forgottenEarly.contains($0.key) }.merging(earlier) { _, current in current }
-        forgottenEarly = []
-        guard restored != earlier else { return }
-        views = restored
+        guard case .changed(let needsSave) = views.restore(saved) else { return }
         for (id, slot) in slots {
             let state = views[id] ?? WidgetViewState()
             if slot.state != state { slot.state = state }
         }
-        if !earlier.isEmpty || restored.count != saved.count { saveViewsSoon() }
+        if needsSave { saveViewsSoon() }
     }
 
     // MARK: - Payloads
@@ -663,22 +653,18 @@ final class WidgetStore {
     func updateView(_ id: String, _ change: (inout WidgetViewState) -> Void) {
         var state = views[id] ?? WidgetViewState()
         change(&state)
-        guard state != views[id] else { return }
-        views[id] = state
+        guard views.update(id, to: state) else { return }
         slot(id).state = state
         saveViewsSoon()
     }
 
     /// A chat's cache was dropped: its widgets' view state goes with it.
     func forgetViews(_ ids: some Sequence<String>) {
-        var changed = false
-        let ids = Array(ids)
-        if viewsPending { forgottenEarly.formUnion(ids) }
-        for id in ids where views.removeValue(forKey: id) != nil {
-            changed = true
+        let forgotten = views.forget(ids)
+        for id in forgotten {
             if let slot = slots[id], slot.state != WidgetViewState() { slot.state = WidgetViewState() }
         }
-        if changed { saveViewsSoon() }
+        if !forgotten.isEmpty { saveViewsSoon() }
     }
 
     /// Saves the view state once changes stop for a moment: a run of taps writes once. The
@@ -697,7 +683,7 @@ final class WidgetStore {
         guard let pendingSave else { return }
         pendingSave.cancel()
         self.pendingSave = nil
-        WidgetCache.saveViews(views, gateway: gatewayID, wait: wait)
+        WidgetCache.saveViews(views.values, gateway: gatewayID, wait: wait)
     }
 
     func hide(_ id: String) {
@@ -708,7 +694,7 @@ final class WidgetStore {
         flushViews(wait: false)
         lifecycle.forEach { NotificationCenter.default.removeObserver($0) }
         lifecycle = []
-        viewsPending = false
+        views.stopAwaitingSaved()
         bulkMarking?.cancel()
         bulkMarking = nil
         flushes.values.forEach { $0.cancel() }

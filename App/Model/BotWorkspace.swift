@@ -1,7 +1,6 @@
 import Foundation
 import HermesKit
 import Observation
-import Synchronization
 import struct SwiftUI.Transaction
 import func SwiftUI.withTransaction
 
@@ -767,14 +766,14 @@ final class BotWorkspace: Identifiable {
     /// Applies what a previous run left on the device once it is read: right away when the read
     /// is already done, so the rows are in the first frame, else as soon as it lands.
     private func restore(_ saved: SavedChats) {
-        if let contents = saved.contents {
+        if let contents = saved.read.contents {
             restore(contents)
             return
         }
         let endpoint = bot.baseURL
         Task { [weak self] in
             let contents = await saved.read.value
-            guard let self, self.bot.baseURL == endpoint else { return }
+            guard let self, SavedChatsMerge.applies(readFor: endpoint, now: self.bot.baseURL) else { return }
             // Without animation: the rows join the list as they were, not as one sliding insert.
             var transaction = Transaction()
             transaction.disablesAnimations = true
@@ -783,7 +782,7 @@ final class BotWorkspace: Identifiable {
     }
 
     private func restore(_ contents: SavedChats.Contents) {
-        if let cached = contents.sessions { restoreCachedSessions(cached) }
+        restoreCachedSessions(contents.sessions)
         // The waiting chats' queues were read with the list, off the main thread.
         FollowUpQueueStore.adopt(contents.queues)
         restoreWaitingChats(contents.waiting)
@@ -806,11 +805,11 @@ final class BotWorkspace: Identifiable {
     /// read before the first frame (`SavedChats`), so the rows are in the window when it shows
     /// rather than sliding in after it as one animated insert. Once the gateway's list is in, or a
     /// chat started meanwhile, the device's copy is out of date and stays out.
-    private func restoreCachedSessions(_ cached: [HermesSession]) {
-        guard !hasFetchedSessions, allSessions.isEmpty else { return }
-        allSessions = ScheduledRuns.kept(cached)
-        nextSessionOffset = cached.count
-        LaunchTrace.mark("cached chats shown (\(cached.count))", id: "cached chats")
+    private func restoreCachedSessions(_ cached: [HermesSession]?) {
+        guard let list = SavedChatsMerge.list(cached, hasFetched: hasFetchedSessions, current: allSessions) else { return }
+        allSessions = list.sessions
+        nextSessionOffset = list.nextOffset
+        LaunchTrace.mark("cached chats shown (\(list.nextOffset))", id: "cached chats")
     }
 
     /// Applies edited settings; reconnects when the address or key changed. New access settings
@@ -1376,10 +1375,9 @@ final class BotWorkspace: Identifiable {
         guard !kept.isEmpty else { return }
         // The device's copy can land after the first frame, and a chat started meanwhile is
         // already listed (and saved over the copy): that one stays, and the kept ones join it.
-        let current = Set(waitingChats.map(\.key))
         var restored: [WaitingChat] = []
         var sends: [(ConversationModel, QueuedFollowUp)] = []
-        for chat in kept where !current.contains(chat.key) {
+        for chat in SavedChatsMerge.joining(kept, current: waitingChats) {
             switch chat.resume {
             case .send:
                 guard let message = FollowUpQueueStore.loadOutbox(key: chat.outboxKey).first?.message else { continue }
@@ -2287,7 +2285,7 @@ final class SelectionTracker {
 /// What a gateway's workspace restores from the device at launch, the chat list and the chats a
 /// previous run kept waiting with their messages, read and decoded off the main thread. Started
 /// before the gateway's secrets are read, so it is usually done by the time the workspace is built.
-nonisolated final class SavedChats: Sendable {
+nonisolated struct SavedChats: Sendable {
     struct Contents: Sendable {
         var sessions: [HermesSession]?
         var waiting: [WaitingChat]
@@ -2295,25 +2293,13 @@ nonisolated final class SavedChats: Sendable {
         var queues: FollowUpQueueStore.Preloaded
     }
 
-    let read: Task<Contents, Never>
-    private let done: Done
+    let read: EarlyRead<Contents>
 
     init(gateway: UUID) {
-        let done = Done()
-        self.done = done
-        read = Task.detached(priority: .userInitiated) {
+        read = EarlyRead {
             let waiting = WaitingChatStore.load(gateway: gateway)
-            let contents = Contents(sessions: SessionsCache.load(gateway), waiting: waiting,
-                                    queues: FollowUpQueueStore.preload(keys: waiting.map(\.outboxKey)))
-            done.value.withLock { $0 = contents }
-            return contents
+            return Contents(sessions: SessionsCache.load(gateway), waiting: waiting,
+                            queues: FollowUpQueueStore.preload(keys: waiting.map(\.outboxKey)))
         }
-    }
-
-    /// The contents once read; nil while the read is still going.
-    var contents: Contents? { done.value.withLock { $0 } }
-
-    private final class Done: Sendable {
-        let value = Mutex<Contents?>(nil)
     }
 }

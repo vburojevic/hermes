@@ -1103,12 +1103,10 @@ final class Workspaces {
     /// Counts gateways added and removed. Building a waiting one changes nothing a reader sees,
     /// so a view that asks for one never changes state it reads.
     private var revision = 0
-    @ObservationIgnored private var workspaces: [UUID: BotWorkspace] = [:]
-    @ObservationIgnored private var waiting: Set<UUID> = []
-    /// Until the first frame (`buildWaiting`), `values` leaves the waiting gateways waiting: a
-    /// window's first activation can come before it, and building them there is the cost the
-    /// first frame was spared.
-    @ObservationIgnored private var holdsWaiting = true
+    /// Which are built and which wait. Until the first frame (`buildWaiting`), `values` leaves the
+    /// waiting gateways waiting: a window's first activation can come before it, and building them
+    /// there is the cost the first frame was spared.
+    @ObservationIgnored private var builds = LazyBuilds<UUID, BotWorkspace>()
     /// Builds a saved gateway's workspace.
     @ObservationIgnored var builder: ((UUID) -> BotWorkspace?)?
 
@@ -1118,8 +1116,7 @@ final class Workspaces {
             return workspace(id)
         }
         set {
-            waiting.remove(id)
-            workspaces[id] = newValue
+            builds.store(newValue, for: id)
             revision += 1
         }
     }
@@ -1127,50 +1124,52 @@ final class Workspaces {
     /// Every gateway's workspace, the waiting ones built first once the first frame is drawn.
     var values: [BotWorkspace] {
         _ = revision
-        if !holdsWaiting { buildWaiting() }
-        return Array(workspaces.values)
+        if !builds.holdsWaiting { buildWaiting() }
+        return builds.built
     }
 
     /// Every gateway, built or not.
     var keys: [UUID] {
         _ = revision
-        return Array(workspaces.keys) + Array(waiting)
+        return builds.ids
     }
 
     var isEmpty: Bool {
         _ = revision
-        return workspaces.isEmpty && waiting.isEmpty
+        return builds.isEmpty
     }
 
     /// The workspaces built so far, for work that only concerns those (stopping connections).
     var built: [BotWorkspace] {
         _ = revision
-        return Array(workspaces.values)
+        return builds.built
     }
 
     /// A saved gateway that is built when first asked for.
     func wait(for id: UUID) {
-        guard workspaces[id] == nil else { return }
-        waiting.insert(id)
-        revision += 1
+        if builds.wait(for: id) { revision += 1 }
     }
 
     /// Called after the first frame, outside any view's body, so the readers that saw only the
     /// built gateways (`values` until now) are told once that the others exist.
     func buildWaiting() {
-        holdsWaiting = false
+        let waiting = builds.release()
         guard !waiting.isEmpty else { return }
         for id in waiting { _ = workspace(id) }
         revision += 1
     }
 
     private func workspace(_ id: UUID) -> BotWorkspace? {
-        if let workspace = workspaces[id] { return workspace }
-        // Out of the waiting set first, so a build that reads its own gateway back (a put-back
-        // address) finds none rather than starting another.
-        guard waiting.remove(id) != nil, let workspace = builder?(id) else { return nil }
-        workspaces[id] = workspace
-        return workspace
+        switch builds.ask(for: id) {
+        case .built(let workspace): return workspace
+        case .none: return nil
+        case .build:
+            // Built between asking and storing, so a build that reads its own gateway back (a
+            // put-back address) finds none rather than starting another.
+            guard let workspace = builder?(id) else { return nil }
+            builds.store(workspace, for: id)
+            return workspace
+        }
     }
 }
 
