@@ -774,6 +774,310 @@ def file_into_sections():
     scout["revision"] += 1
 
 
+# ── Deterministic deep-return fixtures ────────────────────────────────────────
+
+DEEP_RETURN_BOARD = "hermes-app"
+DEEP_RETURN_PROJECT = "p_4f2a9c1e"
+DEEP_RETURN_FOLDER = f"{os.path.expanduser('~')}/Code/hermes-app-deep-return"
+DEEP_RETURN_LINKED_SESSION = "dr_linked_turn"
+DEEP_RETURN_NO_LINK_SESSION = "dr_no_link_turn"
+DEEP_RETURN_OPS_SESSION = "dr_ops_turn"
+DEEP_RETURN_RESEARCHER_SESSION = "dr_researcher_turn"
+DEEP_RETURN_CARD_ID = "t_d0000142"
+DEEP_RETURN_DELETED_CARD_ID = "t_dead0142"
+DEEP_RETURN_DECOY_CARD_ID = "t_dec00001"
+DEEP_RETURN_OPS_CARD_ID = "t_00000143"
+DEEP_RETURN_CHECKPOINT_HASH = "8a4f2c910b3e4d5f6a7c8e901234567890abcdef"
+DEEP_RETURN_SCENARIOS = ("linked", "ready", "deleted_card", "profile_mismatch", "backend_unavailable",
+                         "checkpoint_busy", "checkpoint_restore")
+# `turn_ids` holds each seeded turn's ID as the app folds it: "t" + the row ID of the turn's first
+# assistant message ("tm<id>", HermesKit `Transcript`), so fixtures name turns the way the app does.
+DEEP_RETURN_STATE = {"seeded": False, "scenario": "linked", "turn_ids": {"linked": None, "no_link": None}}
+
+
+def deep_return_fixtures():
+    """Deterministic IDs and scope metadata for deep-return scenarios."""
+    return {
+        "seeded": DEEP_RETURN_STATE["seeded"],
+        "scenario": DEEP_RETURN_STATE["scenario"],
+        "board_slug": DEEP_RETURN_BOARD,
+        "project_id": DEEP_RETURN_PROJECT,
+        "folder": DEEP_RETURN_FOLDER,
+        "linked": {
+            "profile": "default",
+            "session_id": DEEP_RETURN_LINKED_SESSION,
+            "turn_id": DEEP_RETURN_STATE["turn_ids"]["linked"],
+            "turn_number": 4,
+            "board_card_id": DEEP_RETURN_CARD_ID,
+            "checkpoint_hash": DEEP_RETURN_CHECKPOINT_HASH,
+            "checkpoint_short_hash": "cp-" + DEEP_RETURN_CHECKPOINT_HASH[:6],
+            "files": [
+                "Sources/Sync/Reconnect.swift",
+                "Tests/Sync/WakeTests.swift",
+                "Sources/Sync/Sync.swift",
+            ],
+        },
+        "no_link": {
+            "profile": "default",
+            "session_id": DEEP_RETURN_NO_LINK_SESSION,
+            "turn_id": DEEP_RETURN_STATE["turn_ids"]["no_link"],
+            "turn_number": 2,
+            "title": "Tighten backoff jitter",
+            "board_card_id": None,
+            "checkpoint_hash": None,
+            "title_decoy_card_id": DEEP_RETURN_DECOY_CARD_ID,
+            "files": ["Sources/Sync/Backoff.swift"],
+        },
+        "deleted_card": {
+            "profile": "default",
+            "session_id": DEEP_RETURN_LINKED_SESSION,
+            "turn_id": DEEP_RETURN_STATE["turn_ids"]["linked"],
+            "turn_number": 4,
+            "board_card_id": DEEP_RETURN_DELETED_CARD_ID,
+        },
+        "profile_mismatch": {
+            "requested_profile": "ops",
+            "active_profile": "researcher",
+            "ops_session_id": DEEP_RETURN_OPS_SESSION,
+            "researcher_session_id": DEEP_RETURN_RESEARCHER_SESSION,
+            "ops_board_card_id": DEEP_RETURN_OPS_CARD_ID,
+        },
+    }
+
+
+def seed_deep_return(scenario="linked"):
+    """Seeds deterministic deep-return sessions, Board cards and checkpoints without mutating
+    existing demo chats or boards until `--deep-return` or `/api/mock/deep-return/*` is called."""
+    if scenario not in DEEP_RETURN_SCENARIOS:
+        return 400, {"detail": f"scenario must be one of: {', '.join(DEEP_RETURN_SCENARIOS)}"}
+    configure_failure({})
+    checkpoints = globals().get("MOCK_CHECKPOINTS")
+    if checkpoints is not None:
+        with checkpoints.LOCK:
+            checkpoints.STATE["busy"] = False
+            checkpoints.STATE["container"] = False
+
+    base_ts = int(time.time()) - 1800
+
+    # 1. Profile-scoped Bot sessions for mismatch refusal testing (`ops` vs `researcher`).
+    with LOCK:
+        for sid in (DEEP_RETURN_OPS_SESSION, DEEP_RETURN_RESEARCHER_SESSION):
+            STORED.pop(sid, None)
+        ops_sid = add_session("ops", "Ops certificate rotation", source="desktop", started=base_ts - 600,
+                              sid=DEEP_RETURN_OPS_SESSION)
+        add_message(ops_sid, "user", "Rotate TLS certificates on the backup node.", base_ts - 600)
+        add_message(ops_sid, "assistant", "Rotated TLS certificates and verified the chain.", base_ts - 540)
+
+        res_sid = add_session("researcher", "Wake reconnect backoff", source="desktop", started=base_ts - 300,
+                              sid=DEEP_RETURN_RESEARCHER_SESSION)
+        add_message(res_sid, "user", "Fix wake reconnect backoff and verify tests.", base_ts - 300)
+        add_message(res_sid, "assistant", "Fixed wake reconnect backoff and verified all three required checks.",
+                    base_ts - 240)
+
+    # 2. Gateway-backed turns for verified diff + explicit kanban_create + no-link decoy + checkpoints.
+    reconnect_old = [
+        "import Foundation",
+        "",
+        "struct Reconnect {",
+        "    func wake() async throws { try await connect() }",
+        "}",
+    ]
+    reconnect_new = [
+        "import Foundation",
+        "",
+        "struct Reconnect {",
+        "    func wake() async throws {",
+        "        backoff.reset()",
+        "        try await connectWithBackoff(maxAttempts: 5)",
+        "    }",
+        "}",
+    ]
+    sync_old = [
+        "import Foundation",
+        "",
+        "struct Sync {",
+        "    var retryLimit = 1",
+        "}",
+    ]
+    sync_new = [
+        "import Foundation",
+        "",
+        "struct Sync {",
+        "    var retryLimit = 5",
+        "    var jitterMilliseconds = 100",
+        "}",
+    ]
+    wake_tests_new = [
+        "import Testing",
+        "",
+        "@Test func reconnectsAfterWake() { #expect(true) }",
+    ]
+    backoff_old = ["func delay(step: Int) -> Int { step * 100 }"]
+    backoff_new = ["func delay(step: Int) -> Int { min(100 * (1 << step), 8000) }"]
+
+    gateway = GATEWAY[0] if GATEWAY else None
+    turn_ids = {"linked": None, "no_link": None}
+    if gateway is not None:
+        with gateway.LOCK:
+            for sid in (DEEP_RETURN_LINKED_SESSION, DEEP_RETURN_NO_LINK_SESSION):
+                gateway.SESSIONS.pop(sid, None)
+                gateway.MESSAGES.pop(sid, None)
+
+            gateway.session_row(DEEP_RETURN_LINKED_SESSION, "Wake reconnect backoff", "hermes_app",
+                                base_ts - 900, base_ts + 120, "Fix wake reconnect backoff")
+            gateway.SESSIONS[DEEP_RETURN_LINKED_SESSION]["_cwd"] = DEEP_RETURN_FOLDER
+            gateway.SESSIONS[DEEP_RETURN_LINKED_SESSION]["_branch"] = "fix/wake-reconnect"
+            for turn_index in range(1, 4):
+                when = base_ts - (4 - turn_index) * 180
+                gateway.add_message(DEEP_RETURN_LINKED_SESSION, "user", f"Step {turn_index}: inspect reconnect logs.",
+                                    timestamp=when)
+                gateway.add_message(DEEP_RETURN_LINKED_SESSION, "assistant", f"Checked step {turn_index}.",
+                                    timestamp=when + 20, finish_reason="stop")
+
+            turn4_ts = base_ts
+            gateway.add_message(DEEP_RETURN_LINKED_SESSION, "user", "Fix wake reconnect backoff and add tests.",
+                                timestamp=turn4_ts)
+            edits = [
+                ("call_dr_patch_1", "patch", {"path": "Sources/Sync/Reconnect.swift",
+                                              "old_string": "\n".join(reconnect_old),
+                                              "new_string": "\n".join(reconnect_new)}, {"success": True}, 10),
+                ("call_dr_write_2", "write_file", {"path": "Tests/Sync/WakeTests.swift",
+                                                   "content": "\n".join(wake_tests_new)}, {"success": True}, 15),
+                ("call_dr_patch_3", "patch", {"path": "Sources/Sync/Sync.swift",
+                                              "old_string": "\n".join(sync_old),
+                                              "new_string": "\n".join(sync_new)}, {"success": True}, 20),
+                ("call_dr_kanban_4", "kanban_create", {"title": "Wake reconnect backoff",
+                                                       "board": DEEP_RETURN_BOARD,
+                                                       "project_id": DEEP_RETURN_PROJECT},
+                 {"ok": True, "task_id": DEEP_RETURN_CARD_ID, "status": "review",
+                  "project_id": DEEP_RETURN_PROJECT}, 25),
+            ]
+            for call_id, tool_name, tool_args, tool_result, offset_s in edits:
+                row = gateway.add_message(
+                    DEEP_RETURN_LINKED_SESSION, "assistant", "", timestamp=turn4_ts + offset_s - 1,
+                    finish_reason="tool_calls",
+                    tool_calls=[{"id": call_id, "type": "function",
+                                 "function": {"name": tool_name, "arguments": json.dumps(tool_args)}}],
+                )
+                turn_ids["linked"] = turn_ids["linked"] or f"tm{row['id']}"
+                gateway.add_message(DEEP_RETURN_LINKED_SESSION, "tool", json.dumps(tool_result),
+                                    timestamp=turn4_ts + offset_s, tool_call_id=call_id, tool_name=tool_name)
+            gateway.add_message(
+                DEEP_RETURN_LINKED_SESSION, "assistant",
+                "Fixed the wake reconnect backoff and updated the tests. All three required checks on #142 pass.",
+                timestamp=turn4_ts + 40, finish_reason="stop",
+            )
+
+            # Unlinked turn: edits one file, no Board card ID, no checkpoint (with same-title decoy on Board).
+            gateway.session_row(DEEP_RETURN_NO_LINK_SESSION, "Tighten backoff jitter", "hermes_app",
+                                base_ts - 400, base_ts - 100, "Tighten backoff jitter")
+            gateway.SESSIONS[DEEP_RETURN_NO_LINK_SESSION]["_cwd"] = f"{os.path.expanduser('~')}/Code/hermes-no-link"
+            gateway.SESSIONS[DEEP_RETURN_NO_LINK_SESSION]["_branch"] = "main"
+            gateway.add_message(DEEP_RETURN_NO_LINK_SESSION, "user", "Check current backoff settings.",
+                                timestamp=base_ts - 400)
+            gateway.add_message(DEEP_RETURN_NO_LINK_SESSION, "assistant", "Current delay is linear.",
+                                timestamp=base_ts - 380, finish_reason="stop")
+            gateway.add_message(DEEP_RETURN_NO_LINK_SESSION, "user", "Tighten backoff jitter",
+                                timestamp=base_ts - 200)
+            row = gateway.add_message(
+                DEEP_RETURN_NO_LINK_SESSION, "assistant", "", timestamp=base_ts - 190,
+                finish_reason="tool_calls",
+                tool_calls=[{"id": "call_dr_nolink_1", "type": "function",
+                             "function": {"name": "patch",
+                                          "arguments": json.dumps({"path": "Sources/Sync/Backoff.swift",
+                                                                   "old_string": "\n".join(backoff_old),
+                                                                   "new_string": "\n".join(backoff_new)})}}],
+            )
+            turn_ids["no_link"] = f"tm{row['id']}"
+            gateway.add_message(DEEP_RETURN_NO_LINK_SESSION, "tool", json.dumps({"success": True}),
+                                timestamp=base_ts - 185, tool_call_id="call_dr_nolink_1", tool_name="patch")
+            gateway.add_message(DEEP_RETURN_NO_LINK_SESSION, "assistant", "Tightened backoff jitter in Backoff.swift.",
+                                timestamp=base_ts - 170, finish_reason="stop")
+
+    # 3. Kanban Board cards (linked, decoy with matching title, ops card; deleted card omitted on deleted_card).
+    kanban = globals().get("MOCK_KANBAN")
+    if kanban is not None:
+        with kanban.LOCK:
+            for cid in (DEEP_RETURN_CARD_ID, DEEP_RETURN_DELETED_CARD_ID, DEEP_RETURN_DECOY_CARD_ID,
+                        DEEP_RETURN_OPS_CARD_ID):
+                kanban.CARDS.pop(cid, None)
+                kanban.COMMENTS.pop(cid, None)
+                kanban.RUNS.pop(cid, None)
+                kanban.LOGS.pop(cid, None)
+            if DEEP_RETURN_BOARD in kanban.EVENTS:
+                kanban.EVENTS[DEEP_RETURN_BOARD] = [
+                    ev for ev in kanban.EVENTS[DEEP_RETURN_BOARD]
+                    if ev.get("task_id") not in (DEEP_RETURN_CARD_ID, DEEP_RETURN_DELETED_CARD_ID,
+                                                 DEEP_RETURN_DECOY_CARD_ID, DEEP_RETURN_OPS_CARD_ID)
+                ]
+
+            if scenario != "deleted_card":
+                linked_card = kanban.new_card(
+                    DEEP_RETURN_BOARD, DEEP_RETURN_CARD_ID, "Wake reconnect backoff", "review",
+                    assignee="researcher", created=base_ts - 600, started_at=base_ts - 120,
+                    session_id=DEEP_RETURN_LINKED_SESSION,
+                    completion_contract="https://github.com/caffeinated/hermes-app/pull/142",
+                )
+                kanban.add_run(
+                    linked_card, status="done", started=base_ts - 120, ended=base_ts + 40,
+                    outcome="review_requested",
+                    summary="Fixed wake reconnect backoff and added wake reconnect tests.",
+                    metadata={"changed_files": [
+                        {"path": "Sources/Sync/Reconnect.swift", "additions": 28, "deletions": 9},
+                        {"path": "Tests/Sync/WakeTests.swift", "additions": 24, "deletions": 2},
+                        {"path": "Sources/Sync/Sync.swift", "additions": 12, "deletions": 0},
+                    ]},
+                )
+                kanban.emit(linked_card, "review_requested", {"reviewer": "researcher"}, at=base_ts + 40)
+                kanban.emit(linked_card, "pr_acceptance", kanban.receipt(True), at=base_ts + 41)
+
+            kanban.new_card(
+                DEEP_RETURN_BOARD, DEEP_RETURN_DECOY_CARD_ID, "Tighten backoff jitter", "ready",
+                assignee="researcher", created=base_ts - 300, session_id=None,
+                summary="Unrelated card sharing a title to verify no title-based linking.",
+            )
+            kanban.new_card(
+                DEEP_RETURN_BOARD, DEEP_RETURN_OPS_CARD_ID, "Ops certificate rotation", "ready",
+                assignee="ops", created=base_ts - 500, session_id=DEEP_RETURN_OPS_SESSION,
+                summary="Belongs to @ops profile.",
+            )
+
+    # 4. Deterministic checkpoint in `DEEP_RETURN_FOLDER` (pre-Turn 4 state + file created after).
+    if checkpoints is not None:
+        with checkpoints.LOCK:
+            checkpoints.STORE[DEEP_RETURN_FOLDER] = [{
+                "hash": DEEP_RETURN_CHECKPOINT_HASH,
+                "ts": base_ts + 5,
+                "message": "before patch",
+                "files": {
+                    "Sources/Sync/Reconnect.swift": list(reconnect_old),
+                    "Sources/Sync/Sync.swift": list(sync_old),
+                },
+            }]
+            checkpoints.FILES[DEEP_RETURN_FOLDER] = {
+                "Sources/Sync/Reconnect.swift": list(reconnect_new),
+                "Sources/Sync/Sync.swift": list(sync_new),
+                "Tests/Sync/WakeTests.swift": list(wake_tests_new),
+            }
+            if scenario == "checkpoint_busy":
+                checkpoints.STATE["busy"] = True
+        with LOCK:
+            for runtime in RUNTIME.values():
+                if runtime.get("stored") == DEEP_RETURN_LINKED_SESSION:
+                    runtime["checkpoints"] = True
+
+    if scenario == "backend_unavailable":
+        # The whole Bot Mode backend is down: the Board answers 503 and its socket, which carries the
+        # checkpoint calls, closes 1011. The gateway's transcript stays readable, and `/api/mock/*`
+        # keeps answering so a later scenario can bring the backend back.
+        configure_failure({"status": 503, "message": "Backend unavailable", "close": 1011})
+
+    DEEP_RETURN_STATE["seeded"] = True
+    DEEP_RETURN_STATE["turn_ids"] = turn_ids
+    DEEP_RETURN_STATE["scenario"] = scenario
+    return 200, {"ok": True, **deep_return_fixtures()}
+
+
 # ── Projections ──────────────────────────────────────────────────────────────
 
 def preview_of(session):
@@ -4143,6 +4447,8 @@ class Handler(BaseHTTPRequestHandler):
                                         **extra, **STATUS_EXTRA, "gateway_running": running})
         if url.path == "/api/health":
             return self.send_json(200, {"ok": True})
+        if url.path == "/api/mock/deep-return/fixtures":
+            return self.send_json(200, deep_return_fixtures())
         public = PUBLIC_ROUTES.get(url.path)
         if public:
             status, content_type, data = public(query)
@@ -4357,6 +4663,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, rotate_token(body))
         if url.path == "/api/mock/fail":
             return self.send_json(200, configure_failure(body))
+        if url.path == "/api/mock/deep-return/reset":
+            return self.send_json(*seed_deep_return("linked"))
+        if url.path == "/api/mock/deep-return/scenario":
+            return self.send_json(*seed_deep_return(body.get("scenario") or "linked"))
         if url.path == "/api/mock/relay":
             return self.send_json(*set_relay(body))
         if url.path == "/api/mock/active-agents":
@@ -4996,6 +5306,8 @@ def main():
     parser.add_argument("--dev-port", type=int, default=5173, help="the Inspector's localhost dev server (inspector.py)")
     parser.add_argument("--checkpoints", choices=["on", "off"], default="on",
                         help="checkpoints.enabled on the gateway (off: the Turn On state)")
+    parser.add_argument("--deep-return", action="store_true",
+                        help="seed deterministic deep-return fixtures (linked card, deleted 404, profile mismatch, checkpoints)")
     parser.add_argument("--no-model", action="store_true",
                         help="the gateway has no model provider yet: setup asks for one (onboarding.py)")
     parser.add_argument("--inbox-demo", action="store_true",
@@ -5166,6 +5478,7 @@ def main():
         checkpoints = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(checkpoints)
         checkpoints.install(globals(), gateway, chats, enabled=args.checkpoints == "on")
+        globals()["MOCK_CHECKPOINTS"] = checkpoints
         spec = importlib.util.spec_from_file_location("mock_search", here / "search.py")
         search = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(search)
@@ -5285,6 +5598,8 @@ def main():
                    start=args.genui)
     if CONFIG.get("session_authority"):
         install_authority_dispatch()  # after every plugin, so it sees each one's commands
+    if args.deep_return:
+        seed_deep_return("linked")
     if not args.quiet_world:
         threading.Thread(target=ambient, daemon=True).start()
     server = ThreadingHTTPServer((args.host, args.port), Handler)

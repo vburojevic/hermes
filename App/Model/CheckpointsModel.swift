@@ -22,6 +22,8 @@ final class CheckpointsModel {
         case review(turnID: String)
         /// `undoConfirm`: Undo a reply, or Restore All for a checkpoint.
         case confirm(Target)
+        /// `checkpointRestoreConfirmSheet`: Restore… on a turn's chain card.
+        case restoreFiles(RestoreTarget)
         /// `checkpointsTimeline` (iPhone) or `macCheckpoints`, optionally on one checkpoint.
         case timeline(selected: String?)
         /// `checkpointsOffSheet`.
@@ -31,6 +33,7 @@ final class CheckpointsModel {
             switch self {
             case .review(let turnID): "review-\(turnID)"
             case .confirm(let target): "confirm-\(target.checkpoint.id)"
+            case .restoreFiles(let target): "files-\(target.checkpoint.id)"
             case .timeline: "timeline"
             case .off: "off"
             }
@@ -42,6 +45,13 @@ final class CheckpointsModel {
         let checkpoint: Checkpoint
         /// Set when it is a reply's Undo.
         var turnID: String?
+    }
+
+    /// What Restore Files goes back to, with the turn's own files for while the diff loads.
+    struct RestoreTarget: Hashable {
+        let checkpoint: Checkpoint
+        var turnNumber: Int?
+        var turnFiles: [DeepReturnAffectedFile] = []
     }
 
     @ObservationIgnored private weak var conversation: ConversationModel?
@@ -272,10 +282,13 @@ final class CheckpointsModel {
     /// The checkpoint's hash now: listed again, matched by time and message.
     private func currentHash(of checkpoint: Checkpoint, runtime: String) async throws -> String {
         guard let client else { return checkpoint.hash }
+        return try await listAgain(client, runtime: runtime).current(checkpoint)?.hash ?? checkpoint.hash
+    }
+
+    private func listAgain(_ client: CheckpointsClient, runtime: String) async throws -> CheckpointList {
         let fresh = try await client.list(sessionID: runtime)
         if fresh != list { list = fresh }
-        let key = Self.stableKey(checkpoint)
-        return fresh.checkpoints.first { Self.stableKey($0) == key }?.hash ?? checkpoint.hash
+        return fresh
     }
 
     static func sentence(_ failure: CheckpointFailure) -> String {
@@ -407,6 +420,125 @@ final class CheckpointsModel {
                 alertRetry = { [weak self] in await self?.restoreFile(file, from: checkpoint) }
             }
         }
+    }
+
+    /// The files a turn's checkpoint holds go back one by one, so the chat keeps its turns and
+    /// Back to Turn N still has one (`docs/checkpoints.md` §2.1). Hermes saves a snapshot before
+    /// each, and prunes, so nothing starts unless the checkpoint lasts until the last file. Stops
+    /// at the first refusal and says how many files went back.
+    func restoreFiles(_ target: RestoreTarget) async -> Bool {
+        guard let conversation, isOnline, !chatIsWorking, let client, let diff = diff(for: target.checkpoint) else { return false }
+        let checkpoint = target.checkpoint
+        let files = DeepReturnRestorePlan(diff: diff).files
+        let busy = Self.filesKey(checkpoint)
+        working.insert(busy)
+        defer { working.remove(busy) }
+        guard let runtime = await conversation.runtimeForCheckpoints() else {
+            alert = String(localized: "Hermes couldn't open this chat. No files changed.")
+            alertRetry = { [weak self] in _ = await self?.restoreFiles(target) }
+            return false
+        }
+        var done = 0
+        var failure: String?
+        var retries = false
+        for file in files {
+            do {
+                // Each restore saves a snapshot first, which can prune and renumber the rest.
+                let fresh = try await listAgain(client, runtime: runtime)
+                guard let current = fresh.current(checkpoint) else {
+                    failure = CheckpointFailure.goneSentence
+                    break
+                }
+                if DeepReturnRestoreRoom(checkpoint: current, files: files.count - done, list: fresh) == .runsOut {
+                    failure = DeepReturnRestoreRoom.runsOutSentence(files: files.count)
+                    break
+                }
+                let result = try await client.restore(sessionID: runtime, hash: current.hash,
+                                                      filePath: DeepReturnRestorePlan.checkpointPath(of: file))
+                guard result.success else {
+                    failure = result.error ?? String(localized: "Hermes couldn't restore \(file.fileName).")
+                    retries = result.error == nil
+                    break
+                }
+                done += 1
+            } catch {
+                if let refused = CheckpointFailure(error: error) {
+                    failure = Self.sentence(refused)
+                } else {
+                    failure = restoreFailed(String(localized: "Hermes couldn't restore \(file.fileName)."), error)
+                    retries = true
+                }
+                break
+            }
+        }
+        await refresh(force: true)
+        await loadDiff(checkpoint, force: true)
+        guard let failure else { return true }
+        alert = done == 0 ? failure : String(localized: "\(failure) \(done) of \(files.count) files went back.")
+        if retries { alertRetry = { [weak self] in _ = await self?.restoreFiles(target) } }
+        return false
+    }
+
+    /// Restore… on a turn's chain card asks before anything on disk changes. The card may be older
+    /// than the folder's list, so a checkpoint that isn't in it is looked for again, and the person
+    /// hears when it is gone.
+    func confirmRestoreFiles(_ summary: DeepReturnCheckpointSummary, turnNumber: Int?, turnFiles: [DeepReturnAffectedFile]) {
+        let shown = Checkpoint(hash: summary.hash, date: summary.savedAt, message: summary.message)
+        func ask(_ checkpoint: Checkpoint) {
+            overChanges { $0.sheet = .restoreFiles(RestoreTarget(checkpoint: checkpoint, turnNumber: turnNumber, turnFiles: turnFiles)) }
+        }
+        if let checkpoint = list?.current(shown) {
+            ask(checkpoint)
+            return
+        }
+        Task { [weak self] in
+            do {
+                guard let fresh = try await self?.listForDeepReturn() else { return }
+                if let checkpoint = fresh.current(shown) {
+                    ask(checkpoint)
+                } else {
+                    self?.overChanges { $0.alert = CheckpointFailure.goneSentence }
+                }
+            } catch {
+                self?.overChanges {
+                    $0.alert = $0.restoreFailed(String(localized: "Hermes couldn't list this chat's checkpoints."), error)
+                }
+            }
+        }
+    }
+
+    /// The chat shows one sheet at a time, so the Changes sheet goes before what it asked for.
+    func overChanges(_ show: @escaping (CheckpointsModel) -> Void) {
+        guard let inspector = conversation?.inspectorIfLoaded, inspector.changesSheet != nil else {
+            show(self)
+            return
+        }
+        inspector.changesSheet = nil
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(450))
+            if let self { show(self) }
+        }
+    }
+
+    static func filesKey(_ checkpoint: Checkpoint) -> String { "files:\(stableKey(checkpoint))" }
+
+    /// Lists the folder's checkpoints for a turn's links, and keeps the list.
+    func listForDeepReturn() async throws -> CheckpointList {
+        guard let conversation, let client, let runtime = await conversation.runtimeForCheckpoints() else {
+            throw URLError(.notConnectedToInternet)
+        }
+        let fresh = try await client.list(sessionID: runtime)
+        if fresh != list { list = fresh }
+        return fresh
+    }
+
+    func diffForDeepReturn(_ hash: String) async throws -> CheckpointDiff {
+        guard let conversation, let client, let runtime = await conversation.runtimeForCheckpoints() else {
+            throw URLError(.notConnectedToInternet)
+        }
+        let diff = try await client.diff(sessionID: runtime, hash: hash)
+        if let checkpoint = checkpoints.first(where: { $0.hash == hash }) { diffs[Self.stableKey(checkpoint)] = diff }
+        return diff
     }
 
     /// The alert has gone: its Try Again goes with it.

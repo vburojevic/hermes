@@ -13,6 +13,12 @@ struct TurnChangesTabView: View {
     @FocusState private var listFocused: Bool
     @Environment(\.inspectorPaneFill) private var paneFill
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// At the largest sizes the turn's links scroll with its files: above them they'd leave the
+    /// diff no room.
+    private var linksScroll: Bool { typeSize.isAccessibilitySize }
+
     private var key: String? { inspector.changesTurn ?? conversation.latestChangesKey }
 
     var body: some View {
@@ -21,6 +27,11 @@ struct TurnChangesTabView: View {
             if let changes, !changes.isEmpty {
                 let file = selectedFile(in: changes)
                 header(changes)
+                if let key, !linksScroll {
+                    DeepReturnTurnCard(turnKey: key, conversation: conversation)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 8)
+                }
                 fileList(changes, selected: file?.path)
                 Divider().overlay(Theme.hairline)
                 if let file {
@@ -35,6 +46,9 @@ struct TurnChangesTabView: View {
                     .foregroundStyle(Theme.secondaryText)
             }
         }
+        // The tab fills its pane, and its minimum never comes from what it shows: on the Mac AppKit
+        // re-solved the pane's constraints without end, and the Inspector never opened.
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .background(paneFill)
     }
 
@@ -69,6 +83,11 @@ struct TurnChangesTabView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 2) {
+                    if let key, linksScroll {
+                        DeepReturnTurnCard(turnKey: key, conversation: conversation)
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, 8)
+                    }
                     ForEach(changes.files) { file in
                         Button { select(file.path) } label: {
                             ChangedFileRow(file: file, isSelected: file.path == selected)
@@ -96,7 +115,7 @@ struct TurnChangesTabView: View {
 
     /// Up to about five rows, then the list scrolls: the diff keeps most of the panel.
     private func listHeight(_ count: Int) -> CGFloat {
-        CGFloat(min(count, 5)) * 50 + 8
+        linksScroll ? 340 : CGFloat(min(count, 5)) * 50 + 8
     }
 
     private func fileBar(_ file: ChangedFile) -> some View {
