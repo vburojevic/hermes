@@ -3448,6 +3448,111 @@ struct LiveDelegationBridgeTests {
         #expect(uncertainAction == .reconcileSupersededTurn(capturedTurnID: "live-stop-policy", answerLost: true))
     }
 
+    /// Cancelled redirects leave nothing behind once their tasks end, whether the cancel came before
+    /// the frame went out or while Hermes was answering, and none of them acts afterwards.
+    @MainActor
+    @Test func cancelledRedirectsLeaveNoTokensOnceTheirTasksFinish() async {
+        @MainActor final class Chat {
+            var redirects = LiveRedirectTasks()
+            var gates: [UUID: CheckedContinuation<Void, Never>] = [:]
+            var sent: Set<UUID> = []
+            var actions: [UUID: LiveRedirectGuard.Action] = [:]
+
+            func wait(_ token: UUID) async {
+                await withCheckedContinuation { gates[token] = $0 }
+            }
+
+            /// Mirrors `ConversationModel.redirect`, held at the socket or at Hermes's answer.
+            func redirect(_ pending: LiveRedirectGuard.Pending, holdsAnswer: Bool) -> Task<Void, Never> {
+                let task = Task {
+                    defer { redirects.finish(pending.id) }
+                    var result: JSONValue?
+                    var failure: (any Error)?
+                    do {
+                        result = try await LiveRedirectDispatcher.dispatch(
+                            acquireSocket: { if !holdsAnswer { await wait(pending.id) } },
+                            sessionAuthority: { _ in false },
+                            generation: { nil },
+                            validateBeforeSend: { !Task.isCancelled },
+                            buildParams: { _, _ in [:] },
+                            send: { _, _ in
+                                sent.insert(pending.id)
+                                if holdsAnswer { await wait(pending.id) }
+                                return .object(["status": .string("redirected")])
+                            }
+                        )
+                    } catch {
+                        failure = error
+                    }
+                    // The turn, runtime and delegation all still match, so only the cancel can drop it.
+                    actions[pending.id] = LiveRedirectGuard.resolve(
+                        outcome: SteerOutcome.redirect(result: result, error: failure),
+                        wasCancelled: Task.isCancelled,
+                        pending: pending,
+                        currentLiveTurnID: pending.turnID,
+                        currentLiveIsFinished: false,
+                        currentRuntime: pending.runtime,
+                        activeDelegationID: pending.delegationID,
+                        isStopping: false,
+                        hasRunningTool: false
+                    )
+                }
+                redirects.track(task, for: pending)
+                return task
+            }
+        }
+
+        let chat = Chat()
+        var tasks: [Task<Void, Never>] = []
+        var spoken: Set<UUID> = []
+        var answering: Set<UUID> = []
+        for index in 0..<20 {
+            let pending = LiveRedirectGuard.Pending(
+                turnID: "live-long-chat", runtime: "rt-1", delegationID: "del-1", isDelegatedVoice: true
+            )
+            let holdsAnswer = index.isMultiple(of: 2)
+            spoken.insert(pending.id)
+            if holdsAnswer { answering.insert(pending.id) }
+            tasks.append(chat.redirect(pending, holdsAnswer: holdsAnswer))
+        }
+        let typed = LiveRedirectGuard.Pending(turnID: "live-long-chat", runtime: "rt-1")
+        tasks.append(chat.redirect(typed, holdsAnswer: false))
+        while chat.gates.count < tasks.count { await Task.yield() }
+        #expect(chat.redirects.tokens == spoken.union([typed.id]))
+        #expect(chat.sent == answering)
+
+        let cancelled = chat.redirects.cancel(forTurnID: "live-long-chat", delegationID: "del-1", voiceOnly: true)
+        #expect(Set(cancelled.map(\.id)) == spoken)
+        #expect(chat.redirects.tokens == [typed.id])
+
+        for gate in chat.gates.values { gate.resume() }
+        for task in tasks { await task.value }
+
+        #expect(chat.redirects.tokens.isEmpty)
+        #expect(spoken.allSatisfy { chat.actions[$0] == .drop })
+        #expect(chat.actions[typed.id] == .changeCourse)
+        // Those cancelled before their frame went out never sent it.
+        #expect(chat.sent == answering.union([typed.id]))
+    }
+
+    /// A deferred redirect has no task yet, so dropping it must take it out of the turn's control:
+    /// nothing else remembers that it was cancelled.
+    @Test func droppedDeferredRedirectIsNeverHandedBackForDispatch() {
+        var control = VoiceTurnControl()
+        control.beginSubmit(turnID: "live-deferred", requiresGatewayReceipt: true)
+        let dropped = UUID()
+        let kept = UUID()
+        for (token, delegationID) in [(dropped, "del-dropped"), (kept, "del-kept")] {
+            #expect(control.requestRedirect(
+                turnID: "live-deferred", token: token, text: "Check volume 2", aside: .live,
+                delegationID: delegationID, currentLiveTurnID: "live-deferred", isRemoteTurn: false,
+                promotedVoiceTurnIDs: [], isWorking: true, isStopping: false, waitsForChat: false
+            ) == .deferUntilConfirmed)
+        }
+        #expect(control.cancelDeferredRedirects(forTurnID: nil, delegationID: "del-dropped") == [dropped])
+        #expect(control.confirmSubmit(turnID: "live-deferred").deferredRedirects.map(\.token) == [kept])
+    }
+
     @Test func lateTypedRedirectAfterTurnChangesNeverArmsOrReadsOnNewTurn() {
         let typedPending = LiveRedirectGuard.Pending(
             id: UUID(), turnID: "live-turn-A", runtime: "rt-1",

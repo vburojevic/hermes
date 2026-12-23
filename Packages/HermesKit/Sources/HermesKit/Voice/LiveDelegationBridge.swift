@@ -1277,6 +1277,50 @@ public enum LiveRedirectGuard {
     }
 }
 
+/// The redirects still waiting on Hermes, each with the task that carries it.
+///
+/// Cancelling a redirect cancels its task and forgets it at once. The task's own cancelled state
+/// (`Task.isCancelled`) is the only record of it, and ends with the task, so a long chat keeps
+/// nothing for the redirects it cancelled.
+public struct LiveRedirectTasks: Sendable {
+    private var entries: [UUID: (pending: LiveRedirectGuard.Pending, task: Task<Void, Never>)] = [:]
+
+    public init() {}
+
+    /// The redirects still tracked, by their token.
+    public var tokens: Set<UUID> { Set(entries.keys) }
+
+    public mutating func track(_ task: Task<Void, Never>, for pending: LiveRedirectGuard.Pending) {
+        entries[pending.id] = (pending, task)
+    }
+
+    /// Cancels and forgets the redirects `LiveRedirectGuard.shouldCancel` picks, and returns them.
+    public mutating func cancel(
+        forTurnID turnID: String?,
+        delegationID: String?,
+        voiceOnly: Bool
+    ) -> [LiveRedirectGuard.Pending] {
+        let matching = entries.values.filter {
+            LiveRedirectGuard.shouldCancel(
+                pending: $0.pending,
+                forTurnID: turnID,
+                delegationID: delegationID,
+                voiceOnly: voiceOnly
+            )
+        }
+        for entry in matching {
+            entries.removeValue(forKey: entry.pending.id)
+            entry.task.cancel()
+        }
+        return matching.map(\.pending)
+    }
+
+    /// A redirect's task ended, however it went.
+    public mutating func finish(_ token: UUID) {
+        entries.removeValue(forKey: token)
+    }
+}
+
 /// Shared cancellation- and ownership-checked dispatch sequence for `session.redirect` /
 /// `session.steer` across both session-authority and legacy sockets (`BotRoster.correct`).
 ///
