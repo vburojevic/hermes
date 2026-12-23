@@ -476,17 +476,10 @@ struct LiveVoiceEngineView: View {
     let voiceModel: BotVoiceModel?
 
     @State private var keyEntry: VoiceKeyEntry?
-    @Environment(\.dynamicTypeSize) private var typeSize
+    /// The voice list shows the sign-in sheet itself while it's open.
+    @State private var showsVoices = false
 
-    private var info: LiveEngineInfo {
-        setup.liveEngineInfos(for: profile).first { $0.engine == engine }
-            ?? LiveEngineInfo(
-                engine: engine, state: .notSetUp, summaryLine: "", detail: nil, rejectedKey: nil,
-                runsOnNous: false, hasSubscription: false, hasAPIKey: false, usesChatGPTVoices: false,
-                supportsSignIn: false, supportsAuthChoice: false,
-                auth: "api_key", voice: engine.defaultVoice, model: engine.defaultModel, steps: []
-            )
-    }
+    private var info: LiveEngineInfo { setup.liveInfo(for: engine, profile: profile) }
 
     private var config: LiveVoiceConfig { setup.liveConfig(for: profile) }
     private var geminiModels: GeminiLiveModels? { setup.geminiModels(for: profile) }
@@ -504,7 +497,7 @@ struct LiveVoiceEngineView: View {
         }
         .formStyle(.grouped)
         .navigationTitle(engine.title)
-        .voiceSetup(setup, profile: profile, keyEntry: $keyEntry, showsSignIn: true)
+        .voiceSetup(setup, profile: profile, keyEntry: $keyEntry, showsSignIn: !showsVoices)
         .task {
             if engine == .elevenLabsLive {
                 await voiceModel?.loadElevenLabsIfNeeded()
@@ -524,35 +517,7 @@ struct LiveVoiceEngineView: View {
             .padding(.vertical, 2)
             .accessibilityElement(children: .combine)
 
-            if info.supportsSignIn, let provider = engine.signInProvider, let signInTitle = engine.signInButtonTitle {
-                let busy = setup.signingInProvider == provider
-                Button {
-                    Task { await setup.signIn(provider: provider, profile: profile) }
-                } label: {
-                    HStack(spacing: 8) {
-                        if busy { Spinner() }
-                        Text(busy ? String(localized: "Signing In…") : signInTitle)
-                            .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, alignment: .leading)
-                    }
-                }
-                .disabled(setup.signingInProvider != nil)
-            }
-
-            let keyName = info.rejectedKey ?? engine.primaryEnvKey
-            let keyTitle = info.rejectedKey != nil
-                ? String(localized: "Replace \(keyName)…")
-                : engine.addKeyButtonTitle
-            Button {
-                keyEntry = VoiceKeyEntry(
-                    name: keyName,
-                    profile: profile,
-                    engine: engine,
-                    destination: setup.destination(for: profile)
-                )
-            } label: {
-                Text(keyTitle)
-                    .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, alignment: .leading)
-            }
+            LiveVoiceAccessButtons(setup: setup, profile: profile, info: info, keyEntry: $keyEntry)
 
             if info.state != .ready {
                 SetupSteps(steps: info.steps)
@@ -594,7 +559,9 @@ struct LiveVoiceEngineView: View {
     @ViewBuilder private var voiceAndModelSection: some View {
         Section {
             NavigationLink {
-                LiveVoicePickerView(setup: setup, profile: profile, engine: engine, usesChatGPT: info.usesChatGPTVoices, voiceModel: voiceModel)
+                LiveVoicePickerView(setup: setup, profile: profile, engine: engine, voiceModel: voiceModel)
+                    .onAppear { showsVoices = true }
+                    .onDisappear { showsVoices = false }
                     .settingsPage(back: engine.title)
             } label: {
                 LabeledContent("Voice", value: voiceDisplayName)
@@ -749,8 +716,13 @@ private struct LiveVoicePickerView: View {
     let setup: VoiceSetup
     let profile: String?
     let engine: VoiceLiveEngine
-    let usesChatGPT: Bool
     let voiceModel: BotVoiceModel?
+
+    @State private var keyEntry: VoiceKeyEntry?
+
+    private var info: LiveEngineInfo { setup.liveInfo(for: engine, profile: profile) }
+    private var usesChatGPT: Bool { info.usesChatGPTVoices }
+    private var needsSetup: Bool { info.state == .notSetUp || info.rejectedKey != nil }
 
     private var selectedVoice: String {
         let stored = setup.liveConfig(for: profile).voice(for: engine)
@@ -769,27 +741,123 @@ private struct LiveVoicePickerView: View {
 
     var body: some View {
         Form {
+            if needsSetup {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        SetupStateLabel(state: info.state)
+                        Text(info.detail ?? info.summaryLine)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.primaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 2)
+                    .accessibilityElement(children: .combine)
+                    LiveVoiceAccessButtons(setup: setup, profile: profile, info: info, keyEntry: $keyEntry)
+                }
+            }
             Section {
                 ForEach(voices) { voice in
                     VoiceChoiceRow(
                         voice: voice,
                         kind: engine.title,
                         isSelected: selectedVoice.caseInsensitiveCompare(voice.id) == .orderedSame,
-                        canPreview: engine == .gptLive && !usesChatGPT && (voiceModel?.canPreview(voice.id, realtime: true) == true),
-                        isPreviewing: voiceModel?.previewing == voice.id,
-                        onSelect: { Task { await setup.setEngineVoice(engine, voice: voice.id, profile: profile) } },
-                        onPreview: { voiceModel?.preview(voice.id, realtime: true) }
-                    )
+                        preview: voiceModel?.previewState(voice.id, engine: engine),
+                        onSelect: { Task { await choose(voice.id) } },
+                        onPreview: { voiceModel?.preview(voice.id, engine: engine) }
+                    ) {
+                        if let kind = voiceModel?.previewNote(voice.id, engine: engine) {
+                            VoicePreviewNote(kind: kind, voiceName: voice.name, provider: engine.title) {
+                                voiceModel?.previewAfterSaving(voice.id, engine: engine) { await choose(voice.id) }
+                            } access: {
+                                LiveVoiceAccessButtons(setup: setup, profile: profile, info: info, keyEntry: $keyEntry)
+                            }
+                        }
+                    }
                 }
             } footer: {
-                if engine == .gptLive && usesChatGPT {
-                    Text("ChatGPT sign-in uses its own voice list (Sol, Arbor, Breeze and others).")
+                VStack(alignment: .leading, spacing: 6) {
+                    if engine == .gptLive {
+                        if usesChatGPT {
+                            Text("ChatGPT sign-in uses its own voice list (Sol, Arbor, Breeze and others).")
+                        }
+                        Text("GPT-Live plays a sample only in the voice you chose.")
+                    }
+                    if engine != .elevenLabsLive {
+                        Text("A sample is one sentence said in a short live call, on the same plan or key as Talk.")
+                    }
                 }
             }
         }
         .formStyle(.grouped)
         .navigationTitle("Voice")
-        .onDisappear { voiceModel?.stopPreview() }
+        .voiceSetup(setup, profile: profile, keyEntry: $keyEntry, showsSignIn: true)
+        // Set up now: the row that asked for it can play.
+        .onChange(of: needsSetup) { if !needsSetup { voiceModel?.stopPreview() } }
+        .stopsVoicePreviews(voiceModel)
+    }
+
+    /// Saves the voice through the previews' model, so a sample never speaks in the last one.
+    @discardableResult
+    private func choose(_ voice: String) async -> Bool {
+        if let voiceModel { return await voiceModel.setLiveVoice(voice, for: engine, in: setup) }
+        return await setup.setEngineVoice(engine, voice: voice, profile: profile)
+    }
+}
+
+/// Sign In and Add Key for one live engine, on its page and beside a preview that needs them.
+private struct LiveVoiceAccessButtons: View {
+    let setup: VoiceSetup
+    let profile: String?
+    let info: LiveEngineInfo
+    @Binding var keyEntry: VoiceKeyEntry?
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var engine: VoiceLiveEngine { info.engine }
+
+    var body: some View {
+        if info.supportsSignIn, let provider = engine.signInProvider, let signInTitle = engine.signInButtonTitle {
+            let busy = setup.signingInProvider == provider
+            Button {
+                Task { await setup.signIn(provider: provider, profile: profile) }
+            } label: {
+                HStack(spacing: 8) {
+                    if busy { Spinner() }
+                    Text(busy ? String(localized: "Signing In…") : signInTitle)
+                        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, alignment: .leading)
+                }
+            }
+            .disabled(setup.signingInProvider != nil)
+        }
+
+        let keyName = info.rejectedKey ?? engine.primaryEnvKey
+        let keyTitle = info.rejectedKey != nil
+            ? String(localized: "Replace \(keyName)…")
+            : engine.addKeyButtonTitle
+        Button {
+            keyEntry = VoiceKeyEntry(
+                name: keyName,
+                profile: profile,
+                engine: engine,
+                destination: setup.destination(for: profile)
+            )
+        } label: {
+            Text(keyTitle)
+                .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, alignment: .leading)
+        }
+    }
+}
+
+private extension VoiceSetup {
+    /// The engine's row, or a not set up one while the gateway hasn't listed it.
+    func liveInfo(for engine: VoiceLiveEngine, profile: String?) -> LiveEngineInfo {
+        liveEngineInfos(for: profile).first { $0.engine == engine }
+            ?? LiveEngineInfo(
+                engine: engine, state: .notSetUp, summaryLine: "", detail: nil, rejectedKey: nil,
+                runsOnNous: false, hasSubscription: false, hasAPIKey: false, usesChatGPTVoices: false,
+                supportsSignIn: false, supportsAuthChoice: false,
+                auth: "api_key", voice: engine.defaultVoice, model: engine.defaultModel, steps: []
+            )
     }
 }
 
@@ -848,15 +916,24 @@ struct BotVoiceView: View {
                         VoiceChoiceRow(
                             voice: voice, kind: String(localized: "realtime"),
                             isSelected: model.realtimeVoice == voice.id,
-                            canPreview: model.canPreview(voice.id, realtime: true), isPreviewing: model.previewing == voice.id,
+                            preview: model.previewState(voice.id, engine: .gptLive),
                             onSelect: { Task { await model.setRealtimeVoice(voice.id) } },
-                            onPreview: { model.preview(voice.id, realtime: true) }
-                        )
+                            onPreview: { model.preview(voice.id, engine: .gptLive) }
+                        ) {
+                            if let kind = model.previewNote(voice.id, engine: .gptLive) {
+                                VoicePreviewNote(kind: kind, voiceName: voice.name, provider: VoiceLiveEngine.gptLive.title) {
+                                    model.previewAfterSaving(voice.id, engine: .gptLive) {
+                                        await model.setRealtimeVoice(voice.id)
+                                        return model.realtimeVoice == voice.id
+                                    }
+                                } access: {}
+                            }
+                        }
                     }
                 } header: {
                     Text("Realtime (Talk)")
                 } footer: {
-                    Text(realtimePreviewNote)
+                    Text("GPT-Live plays a sample only in the voice you chose.")
                 }
             }
             Section {
@@ -877,18 +954,24 @@ struct BotVoiceView: View {
                                     .focused($typingVoice)
                                     .onSubmit { saveTypedVoice() }
                                     .autocorrectionDisabled()
-                                if model.canPreview(typedVoice, realtime: false) {
-                                    VoicePreviewButton(name: model.voiceTitle, isPreviewing: model.previewing == typedVoice) {
-                                        model.preview(typedVoice, realtime: false)
-                                    }
-                                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                                VoicePreviewButton(name: typedVoiceTitle, state: model.previewState(typedVoice, engine: nil)) {
+                                    model.preview(typedVoice, engine: nil)
                                 }
+                                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                             }
                         }
                         // The saved voice, as it is now, until the person types another.
                         .onAppear { showSavedVoice() }
                         .onChange(of: model.voice) { if !typingVoice { showSavedVoice() } }
                         .onChange(of: typingVoice) { _, typing in if !typing { saveTypedVoice() } }
+                        if let kind = model.previewNote(typedVoice, engine: nil) {
+                            VoicePreviewNote(kind: kind, voiceName: typedVoiceTitle, provider: model.provider.title) {
+                                let voice = typedVoice
+                                model.previewAfterSaving(voice, engine: nil) {
+                                    await model.setVoice(voice, for: model.providerID)
+                                }
+                            } access: {}
+                        }
                     } else {
                         NavigationLink {
                             ProviderVoicesView(model: model)
@@ -896,6 +979,20 @@ struct BotVoiceView: View {
                         } label: {
                             LabeledContent("Voice", value: model.voiceTitle)
                         }
+                    }
+                } else {
+                    // One voice, so nothing to pick, but still something to hear.
+                    LabeledContent("Voice") {
+                        HStack(spacing: 12) {
+                            Text("Default")
+                            VoicePreviewButton(name: model.provider.title, state: model.previewState("", engine: nil)) {
+                                model.preview("", engine: nil)
+                            }
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                        }
+                    }
+                    if let kind = model.previewNote("", engine: nil) {
+                        VoicePreviewNote(kind: kind, voiceName: model.provider.title, provider: model.provider.title) {} access: {}
                     }
                 }
                 Picker("Speed", selection: Binding(get: { model.speed }, set: { value in Task { await model.setSpeed(value) } })) {
@@ -908,7 +1005,7 @@ struct BotVoiceView: View {
             } footer: {
                 Text("Saved to \(model.title)’s profile on the gateway (tts.provider, tts.\(model.providerID).\(model.provider.voiceKey ?? "voice")).")
                 if model.direct == nil {
-                    Text("Previews come from the gateway, so only the saved voice plays.")
+                    Text("Previews come from the gateway, which speaks only in the voice you chose.")
                 }
             }
         }
@@ -922,17 +1019,14 @@ struct BotVoiceView: View {
         .overlay {
             if model.isLoading { Spinner(size: .regular) }
         }
-        .onDisappear {
-            model.stopPreview()
-            saveTypedVoice()
-        }
+        .stopsVoicePreviews(model)
+        .onDisappear { saveTypedVoice() }
     }
 
-    /// Which Realtime voices preview, and with what (`docs/voice.md` §6).
-    private var realtimePreviewNote: String {
-        model.canPreview(VoiceProfile.defaultRealtimeVoice, realtime: true)
-            ? String(localized: "Marin and Cedar preview with OpenAI’s speech model. The others play only in Talk.")
-            : String(localized: "Realtime voices preview with OpenAI’s speech model when OpenAI is the voice for replies. They all play in Talk.")
+    /// The typed voice's name, or the saved one's while the field is empty.
+    private var typedVoiceTitle: String {
+        let typed = typedVoice.trimmingCharacters(in: .whitespaces)
+        return typed.isEmpty ? model.voiceTitle : typed
     }
 
     private func showSavedVoice() {
@@ -972,7 +1066,7 @@ struct BotVoiceView: View {
     }
 }
 
-/// The provider's voices, with previews where the gateway allows them.
+/// The provider's voices, each with a preview (`docs/voice.md` §6).
 private struct ProviderVoicesView: View {
     let model: BotVoiceModel
 
@@ -990,34 +1084,50 @@ private struct ProviderVoicesView: View {
                     VoiceChoiceRow(
                         voice: voice, kind: model.provider.title,
                         isSelected: model.voice == voice.id,
-                        canPreview: model.canPreview(voice.id, realtime: false), isPreviewing: model.previewing == voice.id,
+                        preview: model.previewState(voice.id, engine: nil),
                         onSelect: { Task { await model.setVoice(voice.id, for: model.providerID) } },
-                        onPreview: { model.preview(voice.id, realtime: false) }
-                    )
+                        onPreview: { model.preview(voice.id, engine: nil) }
+                    ) {
+                        if let kind = model.previewNote(voice.id, engine: nil) {
+                            VoicePreviewNote(kind: kind, voiceName: voice.name, provider: model.provider.title) {
+                                model.previewAfterSaving(voice.id, engine: nil) {
+                                    await model.setVoice(voice.id, for: model.providerID)
+                                }
+                            } access: {}
+                        }
+                    }
                 }
             } footer: {
                 if model.direct == nil {
-                    Text("Previews come from the gateway, so only the saved voice plays.")
+                    Text("Previews come from the gateway, which speaks only in the voice you chose.")
                 }
             }
         }
         .navigationTitle("Voice")
-        .onDisappear { model.stopPreview() }
+        .stopsVoicePreviews(model)
     }
 }
 
-/// A voice to pick (`voiceRow`, `voiceRowSelected`): a radio, its name and character, and a
-/// preview button.
-private struct VoiceChoiceRow: View {
+/// A voice to pick (`voiceRow`, `voiceRowSelected`): a radio, its name and character, a
+/// preview button, and under them why that preview said nothing.
+private struct VoiceChoiceRow<Note: View>: View {
     let voice: BotVoiceModel.Voice
     let kind: String
     let isSelected: Bool
-    let canPreview: Bool
-    let isPreviewing: Bool
+    /// Nil while the voices are still loading.
+    let preview: BotVoiceModel.PreviewState?
     let onSelect: () -> Void
     let onPreview: () -> Void
+    @ViewBuilder let note: Note
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            choice
+            note
+        }
+    }
+
+    private var choice: some View {
         HStack(spacing: 12) {
             Button(action: onSelect) {
                 HStack(spacing: 12) {
@@ -1041,8 +1151,8 @@ private struct VoiceChoiceRow: View {
             // "Marin, Warm and unhurried, realtime" (`docs/voice.md` §6).
             .accessibilityLabel([voice.name, voice.detail, kind].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
             .accessibilityAddTraits(isSelected ? .isSelected : [])
-            if canPreview {
-                VoicePreviewButton(name: voice.name, isPreviewing: isPreviewing, action: onPreview)
+            if let preview {
+                VoicePreviewButton(name: voice.name, state: preview, action: onPreview)
                     // The radio and this button stop growing at the first accessibility size, so
                     // the name keeps its room and never breaks inside a word.
                     .dynamicTypeSize(...DynamicTypeSize.accessibility1)
@@ -1051,25 +1161,97 @@ private struct VoiceChoiceRow: View {
     }
 }
 
-/// A voice row's play or stop button. Its own view, so its size follows the capped text size.
+/// Why a voice's preview said nothing, and what makes it play, right under it.
+private struct VoicePreviewNote<Access: View>: View {
+    let kind: BotVoiceModel.PreviewNote.Kind
+    let voiceName: String
+    let provider: String
+    let onChoose: () -> Void
+    @ViewBuilder let access: Access
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            switch kind {
+            case .chooseFirst:
+                text(String(localized: "\(provider) plays only the voice you chose."))
+                Button("Choose \(voiceName) and Play", action: onChoose)
+            case .setUpFirst:
+                text(String(localized: "Set up \(provider) to hear this voice."))
+                access
+            case .problem(let problem):
+                text(problem)
+            }
+        }
+        .font(.subheadline)
+        // Each button takes its own taps instead of the whole row.
+        .buttonStyle(.borderless)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func text(_ words: String) -> some View {
+        Text(words)
+            .foregroundStyle(Theme.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+            .onAppear { AccessibilityNotification.Announcement(words).post() }
+    }
+}
+
+/// A voice row's play or stop button: Play, a spinner while the voice is on its way, and Stop
+/// beside moving sound bars while it speaks. Its own view, so its size follows the capped text size.
 private struct VoicePreviewButton: View {
     let name: String
-    let isPreviewing: Bool
+    let state: BotVoiceModel.PreviewState
     let action: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pausesDecorativeMotion) private var motionPaused
     /// Grows with the text, from 34 pt at the default size.
     @ScaledMetric(relativeTo: .body) private var size: CGFloat = 34
 
+    private var isOn: Bool { state != .idle }
+
     var body: some View {
-        Button(action: action) {
-            Image(systemName: isPreviewing ? "stop.fill" : "play.fill")
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(isPreviewing ? Theme.inkForeground : Theme.primaryText)
-                .frame(width: size, height: size)
-                .background(isPreviewing ? Theme.ink : Theme.controlFill, in: Circle())
+        HStack(spacing: 10) {
+            if state == .playing {
+                Image(systemName: "waveform")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                    .symbolEffect(
+                        .variableColor.iterative,
+                        isActive: !reduceMotion && !motionPaused && !PowerState.shared.isLowPower)
+                    .accessibilityHidden(true)
+            } else if state == .loading {
+                Spinner()
+            }
+            Button(action: action) {
+                Image(systemName: isOn ? "stop.fill" : "play.fill")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(isOn ? Theme.inkForeground : Theme.primaryText)
+                    .frame(width: size, height: size)
+                    .background(isOn ? Theme.ink : Theme.controlFill, in: Circle())
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel(isOn ? "Stop preview" : "Preview \(name)")
+            .accessibilityValue(state == .loading ? Text("Loading") : Text(verbatim: ""))
         }
-        .buttonStyle(PressableStyle())
-        .accessibilityLabel(isPreviewing ? "Stop preview" : "Preview \(name)")
+    }
+}
+
+private extension View {
+    /// A preview ends with its page, and when the app leaves the screen.
+    func stopsVoicePreviews(_ model: BotVoiceModel?) -> some View {
+        modifier(StopsVoicePreviews(model: model))
+    }
+}
+
+private struct StopsVoicePreviews: ViewModifier {
+    let model: BotVoiceModel?
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content
+            .onDisappear { model?.leavePreviews() }
+            .onChange(of: scenePhase) { if scenePhase == .background { model?.leavePreviews() } }
     }
 }
 

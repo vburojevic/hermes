@@ -1044,7 +1044,7 @@ the text (`.title2`, `.caption2` bold, 34 pt at the default size) up to the firs
 size, then stop, so at the largest sizes the name keeps its room and never breaks inside a word.
 VoiceOver reads the row as
 "Marin, Warm and unhurried, realtime", selected or not, and the button as "Preview Marin", or
-"Stop preview" while it plays.
+"Stop preview" while it loads or plays.
 
 **A Bot's voice** (`botVoicePicker`, `BotVoiceView`, `BotVoiceModel`; Edit Bot → Voice): read with
 `GET /api/config?profile=` and saved with `PUT /api/config?profile=` (Hermes deep-merges the
@@ -1065,25 +1065,69 @@ partial config sent):
   so previews never use the settings of a provider the Bot left. Talk, Listen and voice messages
   read the profile's config on each use, so a new voice takes effect on the next sentence.
 
-Previews (`VoicePreview` in HermesKit) say one sentence. Each tap plays out loud or says why it
-can't, under the picker, in the provider's own words when it refused:
+**Previews** (`VoicePreview` and `LiveVoicePreviewEngine` in HermesKit, `BotVoiceModel`,
+`LiveVoicePreviewPlayer`): every voice row in the Live Voice and Replies lists has a Play button. It
+says one sentence, or says under the row why it can't.
 
-- **Direct**: when `GET /api/audio/voice-config` hands out client-direct settings for the saved
-  provider (`openai-speech` for OpenAI and DeepInfra, `elevenlabs-tts`, at the `base_url` it
-  names), any voice in the list previews straight from the provider, with the saved model and
-  speed. The key is used for that request only, through a session that never follows a redirect
-  to another server.
-- **Gateway**: otherwise the saved voice previews through `POST /api/audio/speak`, which takes
-  no voice and speaks with the profile's own. Other voices show no preview button, and the
-  footer says "Previews come from the gateway, so only the saved voice plays."
-- **Realtime**: Marin and Cedar preview with OpenAI's speech model (`gpt-4o-mini-tts`) when
-  OpenAI is the direct provider for replies. The other Realtime voices exist only in a live
-  session, so they show no preview button. The section's footer says which voices preview.
+| Voices | What plays |
+|---|---|
+| GPT-Live's Marin and Cedar, when voice-config hands out an OpenAI key | OpenAI's speech model (`gpt-4o-mini-tts`), whichever provider speaks the replies |
+| ElevenLabs voices saved by id, when voice-config hands out an ElevenLabs key | ElevenLabs' speech endpoint |
+| Any other live voice | A sample from the engine itself |
+| Replies, when voice-config is `direct` for the saved provider (`openai-speech` for OpenAI and DeepInfra, `elevenlabs-tts`, at the `base_url` it names) | The provider's speech endpoint, any voice, with the saved model and speed |
+| Replies otherwise | `POST /api/audio/speak`, which takes no voice and speaks with the profile's saved one |
 
-A voice without a preview never shows a button that does nothing: its row has none, and the
-section's footer says which voices play and from where. A new preview stops the one playing, and
-leaving the page or picking another voice stops it too. A preview reads the provider's key once
-when it starts, so a key saved meanwhile is used from the next preview on.
+"Hands out a key" is voice-config's `tts` or `stt` side being `direct` for that provider: a key only
+in the gateway's environment, with other providers saved for both, reaches the app through neither,
+so the engine says the sentence itself. Marin and Cedar also need that side to be at OpenAI's own
+address: a speech or transcription server of the person's own, on this machine too, may have other
+voices under those names or none, so it is never asked and the sample is used. A key is used for its
+one request, through a session that never follows a redirect to another server.
+
+A **sample** is a live session opened for one sentence and closed as soon as it has been said, with
+Google Search off (`no_search`):
+
+- **Gemini Live**: `POST /api/audio/voice-live/session` with `voice` set to the row's. The profile's
+  own voice stays as it is.
+- **Grok Voice and ElevenLabs**: Hermes ignores a request's voice for these, so the app names it in
+  its `session.update` (`session.voice`, and `session.audio.output.voice` for ElevenLabs).
+- **GPT-Live**: Hermes ignores a request's voice here too, and OpenAI fixes the voice when the
+  session starts, so only the chosen voice can be heard. It is asked with
+  `session.instructions.append` on the Live API and `session.commentary.append` on a ChatGPT
+  sign-in, then sent `session.close`. However the sample ends (said, stopped, refused or timed out)
+  the app closes its side first, so nothing is heard after a stop, and then sends the session's
+  `release_id`, when there is one, to `POST /api/audio/voice-live/release`. The clip doesn't wait
+  for that answer, which gets 25 seconds, as after a call.
+- One sample runs at a time: the next waits until the last session is over and given back, for 5
+  seconds at most.
+- A sample gives up after 20 seconds and keeps at most 8 seconds of sound. It ends with the vendor's
+  own end of turn, or for GPT-Live, which sends none, when the voice goes quiet (`SentenceMeter`).
+- It runs on what Talk runs on, a plan, a key or Nous credits, and the list's footer says so.
+- iPhone and iPad send GPT-Live silence from an audio device of their own, so no microphone
+  permission is asked for. On the Mac the microphone track is off and WebRTC plays the sentence
+  itself, so macOS may ask for the microphone the first time, and the sentence isn't kept.
+
+What was spoken is kept in memory (`ClipCache`) by engine, voice and what paid for it, so playing it
+again is instant and costs nothing. Replies' clips also go by their provider and speed. The gateway
+and GPT-Live speak whatever voice is saved, so their previews wait while a new voice, provider or
+speed is being saved, and a clip made while one changed plays but isn't kept (`VoiceChanges`). The
+Mac's GPT-Live samples aren't kept either: each one is a new session.
+
+The button is Play, then a stop button with a `Spinner` while the voice is on its way (after 0.5 s,
+like every other), then with moving sound bars while it speaks (still with Reduce Motion or Low
+Power Mode). A second tap, another row's Play, picking a voice, provider or speed, leaving the page,
+sending the app to the background or starting a call stops it, and closes its session. During a call
+Play says "Previews wait until your call ends."
+
+When a row can't play, it says so under its name:
+
+- **Only the chosen voice plays** (GPT-Live samples, and Replies through the gateway): "GPT-Live
+  plays only the voice you chose." with "Choose Quartz and Play", which saves the voice, then plays
+  it. Play alone never changes the saved voice.
+- **The engine isn't set up**: "Set up Grok Voice to hear this voice." with its sign-in and Add Key
+  buttons, the ones the list shows on top while the engine needs them.
+- **It failed**: the provider's own words when it refused, or the short cause. A rejected key also
+  marks the engine's access, as a refused call does.
 
 A typed voice belongs to the provider it was typed for: switching the provider saves a pending
 name for the old one first and never carries it over. A cleared name saves the provider's default
@@ -1162,7 +1206,9 @@ device-only Talk engine row. What a call does with the choice is §4.1a.
   ChatGPT / SuperGrok sign-in, vendor API key (billed per minute), or Nous credits (billed per
   second, GPT-Live). Voice & Model (`liveVoiceRow`) saves `voice.<engine>.voice` and `.model`.
   GPT-Live's voice list (`voiceLiveVoices`) defaults to Cedar; with ChatGPT sign-in it speaks in
-  the sign-in's own voices (Sol, Arbor, Breeze and others), and the footer says so.
+  the sign-in's own voices (Sol, Arbor, Breeze and others), and the footer says so. Every voice in
+  an engine's list has a preview (§6), and an engine that isn't set up shows its state, sign-in and
+  Add Key above its voices.
 - **Gemini Live** (`voiceLiveGemini`): Voice (Kore), Model from `GET
   /api/audio/voice-live/gemini/models`, Turn Detection (Patient, Balanced, Snappy) and Google
   Search (off).
@@ -1241,6 +1287,8 @@ when the role changes. On 27 the analyzer's input is converted by `AnalyzerInput
 - Calls keep text only, on the device that made them: `CallRecord` holds every line said on both
   sides with its time, the steps Hermes ran, the counts, the engine titles, the end reason and a
   summary. No audio is kept. The lines stay on that device; the gateway has only the turns.
+- A voice preview (§6) sends the sample sentence, and nothing of yours, to the provider that speaks
+  it. Its sound is kept only in memory.
 - The client-direct keys from `voice-config` and short-lived vendor tokens (`VoiceLiveToken`) live
   only in memory for the request or call that needs them: both print, dump and reflect as
   `<redacted>`, and are never logged or stored. Socket URLs are checked against `VoiceLiveHosts`.
@@ -1258,6 +1306,7 @@ one-time `?ticket=`; a Bot is `?profile=`.
 | The Bot's voice | `WS /api/audio/speak-stream?profile=` (one sentence a socket: `{text, done}`, `{stop}`), `POST /api/audio/speak`, `POST /api/audio/tts-lease` |
 | Live voice | `POST /api/audio/voice-live/session {engine?, sdp?, history, model?, voice?, resume_handle?, no_search?}` (WebRTC to GPT-Live, or vendor WebSocket to Grok Voice, Gemini Live or ElevenLabs), `POST /api/audio/voice-live/release {engine, release_id}` on hang-up; delegations as `prompt.submit` / `session.redirect` / `session.steer` (`surface: "voice-live"`, `voice_context`, `voice_aside?`) |
 | Steer while working, interrupt | `session.steer`, `session.redirect`, `session.interrupt` |
+| Voice previews (§6) | `GET /api/audio/voice-config` for a direct key, else `POST /api/audio/voice-live/session {engine, voice?, no_search: true}` and, for GPT-Live, `POST /api/audio/voice-live/release`; Replies without a direct key: `POST /api/audio/speak` |
 | Voices and live config | `PUT /api/config?profile=` (`tts.*`, `stt.*`, `voice.*`), `GET /api/audio/elevenlabs/voices` |
 | Hey Hermes | `wake.status`, `wake.start {surface: "gui", client_capture: true, persist?}`, `wake.feed {pcm, sample_rate: 16000}`, `wake.resume`, `wake.stop`; event `wake.detected {phrase, profile, start_new_session}` |
 | Talk's words from the gateway | `WS /api/audio/transcribe-stream?profile=` (one utterance a socket: `{sample_rate}`, int16 PCM, `{eos}` → `partial {text}`, `final {transcript}`, `error {message}`); `POST /api/audio/transcribe` for a turn it lost |
@@ -1341,6 +1390,9 @@ one-time `?ticket=`; a Bot is `?profile=`.
   full transcript is when this device doesn't have it.
 - Scrubbing a voice message shows the playhead and the time under the finger, with a haptic each
   second; the Listen bar keeps one control order on every device and fits AX5 in two rows.
+- Every voice of every live engine and of Replies has a Play button: it says one sentence, or says
+  why it can't with the fix beside it. A second tap, another row, leaving the page or a call stops
+  it, no live session stays open after it, and playing the same voice again opens none.
 - The rings follow the voice, and hold still with Reduce Motion, Low Power Mode, a backgrounded
   app or an occluded Mac window.
 - Each of these in light and dark, with Increase Contrast, at AX5 and with VoiceOver, on iPhone,

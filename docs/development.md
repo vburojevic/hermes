@@ -1733,8 +1733,8 @@ handed_off, unconfirmed, unknown), `auth_fallback` (`{"reason": "quota", "from":
 "to": "api_key"}` or `"refused"` / `"nous"`), `session_error` per engine (`missing`, `rejected` or
 `failed`), `status_fail`, `gemini_models: "fail"`, `heard` (what the vendor hears after 1.5 s of
 audio, or a list heard 5 s of audio apart), `heard_pace` (seconds between its words, default 0),
-and `vendor_close` with `close_after` (`closed`, `drop`, `session_limit` or `go_away` after
-that many seconds); `{"legacy": true}` answers as v1.0.2, GPT-Live only. A Grok, ElevenLabs or
+`session_delay` (seconds a session takes to open) and `vendor_close` with `close_after` (`closed`,
+`drop`, `session_limit` or `go_away` after that many seconds); `{"legacy": true}` answers as v1.0.2, GPT-Live only. A Grok, ElevenLabs or
 Gemini session points the app at the mock's own vendor socket (`/api/mock/voice-vendor/<engine>`),
 which checks the token the session handed out, calls `ask_hermes` for a request, `steer_hermes` for
 "steer" or "instead" and `cancel_hermes` for "cancel", says what Hermes sends back, stops when cut
