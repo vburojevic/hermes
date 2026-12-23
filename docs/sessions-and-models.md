@@ -105,9 +105,29 @@ Not built yet: truncating retries (`prompt.submit {truncate_before_row_id, confi
 | Usage | the turn's `usage` | Over the gateway, `message.complete` carries `input`, `output`, `total`, `cost_usd`, `context_used`, `context_max` and `context_percent`. API server runs report token counts only. Show Usage in the reply menu opens the usage footer (a setting shows it under every reply) |
 | "This chat is 86% full" (`contextNotice`) | `context_percent` of the newest reply | Shown under the newest finished reply at 80% or more, so only for gateway turns. Its Compact button runs `/compress` |
 | Compact (normal chat) | `slash.exec {session_id, command: "compress"}` | Like any gateway command, it shows a command card with Hermes's answer. `/compact` is an alias |
-| Compact Chat (Bot Chat) | `session.compress {session_id}`; with the session authority (Hermes 1.0, which answers `session.compress` -32601) `session.mutate {operation: "compress", payload: {}}` with the chat's `expected_revision` and `expected_generation`, which compress must carry, read first and retried once after a lost race (`SessionMutation`, [chat.md](chat.md) §4) | From the Bot's … menu, `/compact`, `/compress`, `/new` or `/reset`. Waits up to 300 s, reloads the transcript when something was removed and shows `summary.headline`, then `summary.note` when Hermes adds one, as a quiet line. The chat keeps its id: Hermes compacts in place. A refusal (`session_busy`: "Hermes is still writing a reply in this chat. Compact it when the reply is done.") shows "Couldn't compact this chat" with Details, whose card has Try Again |
+| Compact Chat (Bot Chat) | `session.compress {session_id}`; with the session authority, `session.mutate {operation: "compress", payload: {}}` | From the Bot's … menu, `/compact`, `/compress`, `/new` or `/reset`. Shows Hermes's summary as a quiet line. The chat stays the same chat in the app, wherever Hermes keeps the compacted messages (Compact Chat, below) |
 | `/status` and other gateway commands | `slash.exec`, else `command.dispatch` | See `docs/commands-and-references.md`. Without the gateway, a command card says it runs over Bot Mode |
 | Goal bar | `/goal <text>` runs on the gateway; ✕ sends `slash.exec {command: "goal clear"}` | The bar shows what was set on this device, stored per chat in `UserDefaults`. `/goal clear`, `stop`, `off` or `done` clears it |
+
+**Compact Chat (Bot Chat).**
+
+- **The call.** The session authority (Hermes 1.0) answers `session.compress` with -32601, so the app
+  sends `session.mutate` instead. Compress must carry the chat's `expected_revision` and
+  `expected_generation`: they're read first, and the call is retried once after a lost race
+  (`SessionMutation`, [chat.md](chat.md) §4).
+- **The answer.** The app waits up to 300 s. When something was removed it reloads the transcript, then
+  it shows `summary.headline`, and `summary.note` when Hermes adds one.
+- **`compression.in_place: true`** (Hermes's default): the compacted messages stay in the same stored
+  session. `target_session_id` doesn't change.
+- **`compression.in_place: false`**: Hermes ends the stored session and goes on in a new child session,
+  which `target_session_id` names.
+- **The reload is the same for both.** The app asks for `/api/sessions/{id}/messages` with the id it
+  holds and `include_compacted=true`, and doesn't need `target_session_id`: Hermes follows the id to the
+  child and answers with the messages from before the compaction and the child's own. With the session
+  authority the answer keeps the chat's id. Without it the answer carries the child's id, which the app
+  takes over.
+- **A refusal** (`session_busy`: "Hermes is still writing a reply in this chat. Compact it when the reply
+  is done.") shows "Couldn't compact this chat" with Details, whose card has Try Again.
 
 Not built yet:
 
