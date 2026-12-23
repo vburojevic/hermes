@@ -242,8 +242,9 @@ read-only.
   queue, outlined in ink with an ink number, its text dimmed, "Editing" with a pencil where the
   buttons were, and no handle. It is never sent while it is in the field (`UpNext.next` skips it),
   and Steer Now, Move and Remove refuse it. Its attachments and skills come into the field, its
-  quotes go back in the reply bar and its own words in the field, and anything already typed or
-  quoted is set aside until the edit ends. The strip reads "Editing message 2 in Up Next · Send
+  quotes go back in the reply bar and its own words in the field, and anything already in the
+  composer (text, quotes, images, files, skills, a command waiting for its argument) is set aside
+  until the edit ends (`ComposerDraft`). The strip reads "Editing message 2 in Up Next · Send
   saves it" (spoken "Editing message 2 in Up Next. Send saves it"). Send saves it in place; if
   it is no longer in the queue, it goes last. The strip's ✕ ("Cancel editing") and Escape leave
   it unchanged and bring back what was set aside. Picking another mode on the chip sends it now
@@ -325,7 +326,8 @@ Tapping it ends typing, which brings the tray back. After a removal the chip is 
 - Stop leaves the queue intact and paused, gives back what the gateway held (Not sent), and Resume
   or Send then sends the first item. While paused, rows offer Remove only.
 - Editing a queued message keeps its place and number; it never sends while in the field. Send
-  saves it, ✕ or Escape leave it as it was, and the draft set aside comes back either way.
+  saves it, ✕ or Escape leave it as it was, and the draft set aside comes back either way, with its
+  images, files and skills, even when it had no text.
 - Remove shows "Message 2 removed" with Undo for 5 s; Undo puts it back in its place.
 - Up Next never says "sends when this reply is done" with no reply running or above messages that only go with a Send.
 - A steer Hermes carries into the next turn shows as that turn's message, once, even when the turn
