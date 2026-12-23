@@ -47,6 +47,9 @@ struct ComposerSendTests {
             #expect(ComposerSend.decide(archiving) == nil)
         }
         #expect(ComposerSend.decide(.init(hasContent: false, hasQueued: true, isStartingFresh: true)) == nil)
+        // An answer to a waiting question, and a note to a helper, are sends to the old chat too.
+        #expect(ComposerSend.decide(.init(hasContent: true, answersRequest: true, isStartingFresh: true)) == nil)
+        #expect(ComposerSend.decide(.init(hasContent: true, isWorking: true, steersHelper: true, isStartingFresh: true)) == nil)
     }
 
     @Test func aLiveTurnIsSteered() {

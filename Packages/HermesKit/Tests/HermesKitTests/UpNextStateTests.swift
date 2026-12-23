@@ -237,6 +237,9 @@ struct UpNextStateTests {
                               isEditing: { _ in false }) == .lift)
         #expect(UpNext.resume(queue, turnHoldsChat: false, reachable: true, waitsForChat: true,
                               isEditing: { _ in false }) == .lift)
+        // The chat is being archived: the queue goes in the new one, no longer paused.
+        #expect(UpNext.resume(queue, turnHoldsChat: false, reachable: true, waitsForChat: false, isStartingFresh: true,
+                              isEditing: { _ in false }) == .lift)
     }
 
     @Test func rowsBehindARemovedMessageKeepTheirNumbersUntilItFoldsAway() {

@@ -84,6 +84,8 @@ struct UpNextDrainTests {
         UpNext.Chat(turnHoldsChat: false, reachable: true, sendsOnLoad: true),
         // Loaded in the background after a relaunch, never opened: its queue stays.
         UpNext.Chat(turnHoldsChat: false, reachable: true, opened: false),
+        // Being archived for a fresh start: a turn that ends meanwhile sends nothing.
+        UpNext.Chat(turnHoldsChat: false, reachable: true, isStartingFresh: true),
     ])
     func waits(chat: UpNext.Chat) {
         #expect(!chat.isFree)

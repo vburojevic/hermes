@@ -463,7 +463,8 @@ final class ConversationModel: Identifiable {
         didSet {
             // Undo ends with the next change to the queue (`UpNextRemoval`, docs/follow-ups.md §4b).
             if let removedQueued, !removedQueued.holds(in: queue) { endRemovedQueued() }
-            guard queue != oldValue, let queueKey else { return }
+            // Once a new chat took this one's place, the Bot's kept queue is that chat's.
+            guard queue != oldValue, !hasLetGo, let queueKey else { return }
             FollowUpQueueStore.save(queue, key: queueKey)
         }
     }
@@ -704,16 +705,20 @@ final class ConversationModel: Identifiable {
             hasContent: hasContent, hasQueued: !queue.isEmpty && editingQueued == nil, isWorking: isWorking,
             isStopping: isStopping, isFinishing: isFinishing, isTurnOpen: isBotTurnOpen,
             steersHelper: canSteerHelper, isReachable: isReachable, answersRequest: composerRoute.answers && hasDraftText,
-            isStartingFresh: isStartingFresh
+            isStartingFresh: holdsForFreshStart
         ))
     }
 
-    /// This Bot's chat is being archived for a fresh start: nothing is sent until the new chat opens
-    /// (`ComposerSend`, `docs/bots-groups-skills.md` §1.5).
-    private var isStartingFresh: Bool {
-        guard let botName, let roster else { return false }
-        return roster.isStartingFresh(botName)
+    /// This Bot's chat is being archived for a fresh start, or a new one took its place: nothing is
+    /// sent here, and what would be waits in Up Next for the new chat (`FreshStart`,
+    /// `docs/bots-groups-skills.md` §1.5).
+    private var holdsForFreshStart: Bool {
+        guard let botName else { return false }
+        return FreshStart.holdsSends(isArchiving: roster?.isStartingFresh(botName) == true, isOtherChat: isOtherBotChat, hasLetGo: hasLetGo)
     }
+
+    /// A new chat took this one's place after Archive and Start Fresh (`pickUp(from:)`).
+    @ObservationIgnored private var hasLetGo = false
 
     /// Something typed while a turn runs can go out now.
     var canSendFollowUp: Bool {
@@ -780,7 +785,7 @@ final class ConversationModel: Identifiable {
     var canSendCommand: Bool {
         guard let draftCommand else { return false }
         let waitsOnlyForSend = SlashCommands.known(draftCommand)?.confirmsOnSend == true
-        guard waitsOnlyForSend || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !isStartingFresh else { return false }
+        guard waitsOnlyForSend || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !holdsForFreshStart else { return false }
         if isBotChat { return roster?.isConnected == true }
         return usesGateway || workspace?.client != nil
     }
@@ -1330,7 +1335,9 @@ final class ConversationModel: Identifiable {
     func sendMessage(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if isWorking, !isStopping, turnUsesGateway {
+        if holdsForFreshStart {
+            waitInUpNext(QueuedFollowUp(text: trimmed))
+        } else if isWorking, !isStopping, turnUsesGateway {
             steer(trimmed)
         } else if isWorking || isFinishing || isBotTurnOpen {
             queue.insert(QueuedFollowUp(text: trimmed), at: 0)
@@ -2430,6 +2437,7 @@ final class ConversationModel: Identifiable {
     /// Try Again on a command that didn't run (`docs/errors.md` §8.6): its card goes and the
     /// command runs again.
     func retryCommand(_ entry: CommandEntry) {
+        guard !holdsForFreshStart else { return }
         removeLocal(entry.id)
         runCommand(entry.name, argument: entry.argument)
     }
@@ -2612,6 +2620,9 @@ final class ConversationModel: Identifiable {
     }
 
     func send() {
+        // Before anything leaves the field: what's typed, an answer and an edited message too, stays
+        // there and moves to the new chat.
+        guard !holdsForFreshStart else { return }
         if let target = helperSteerTarget, hasDraftText {
             let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
             draft = ""
@@ -2891,6 +2902,7 @@ final class ConversationModel: Identifiable {
     /// stop, steer, queue…); the rest run on the gateway (`slash.exec`, then
     /// `command.dispatch`), and the chat shows a command card with what came of it.
     func runCommand(_ rawName: String, argument rawArgument: String?) {
+        guard !holdsForFreshStart else { return }
         let name = SlashCommands.canonical(rawName)
         let argument = rawArgument?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasArgument = !(argument ?? "").isEmpty
@@ -3448,14 +3460,25 @@ final class ConversationModel: Identifiable {
     private func sendOrQueue(_ item: QueuedFollowUp, voice: VoiceTurn? = nil) {
         let resolvedVoice = voice ?? item.voice
         let goesNow = UpNext.goesNow(turnRunning: isWorking || isFinishing || isBotTurnOpen, waitsForChat: waitsForChat,
-                                     othersWaiting: queue.contains { !$0.isHeld }, queuePaused: queuePaused)
+                                     othersWaiting: queue.contains { !$0.isHeld }, queuePaused: queuePaused,
+                                     isStartingFresh: holdsForFreshStart)
         guard goesNow else {
             var queued = item
             queued.voice = resolvedVoice
-            animateRows { queue.append(queued) }
+            waitInUpNext(queued)
             return
         }
         start(id: item.id, text: item.text, images: item.images, files: item.files, skills: item.skills, parts: item.parts, voice: resolvedVoice)
+    }
+
+    /// Last in Up Next. A call or a screen that still has a chat Archive and Start Fresh replaced
+    /// hands its message to the new one.
+    private func waitInUpNext(_ item: QueuedFollowUp) {
+        if hasLetGo, let botName, let current = roster?.conversation(for: botName), current !== self {
+            current.sendOrQueue(item)
+        } else {
+            animateRows { queue.append(item) }
+        }
     }
 
     func sendWhenLoaded(_ text: String) {
@@ -3552,6 +3575,10 @@ final class ConversationModel: Identifiable {
     func sendSpoken(_ text: String, voice: VoiceTurn? = nil) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return true }
+        if holdsForFreshStart {
+            sendOrQueue(QueuedFollowUp(text: text), voice: voice)
+            return true
+        }
         if isWorking, !isStopping, !waitsForChat {
             steer(text, aside: voice?.aside)
             return true
@@ -3576,10 +3603,12 @@ final class ConversationModel: Identifiable {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .rejected }
         let reachable = isBotChat ? roster?.isConnected == true : usesGateway || workspace?.client != nil
-        guard reachable else { return .rejected }
+        // A chat Start Fresh replaced can't follow the turn: it would run in the new one.
+        guard reachable, !hasLetGo else { return .rejected }
         let item = QueuedFollowUp(text: text, voice: voice)
         let goesNow = UpNext.goesNow(turnRunning: isWorking || isFinishing || isBotTurnOpen, waitsForChat: waitsForChat,
-                                     othersWaiting: queue.contains { !$0.isHeld }, queuePaused: queuePaused)
+                                     othersWaiting: queue.contains { !$0.isHeld }, queuePaused: queuePaused,
+                                     isStartingFresh: holdsForFreshStart)
         guard goesNow else {
             animateRows { queue.append(item) }
             return .queued(queuedID: item.id)
@@ -3802,8 +3831,8 @@ final class ConversationModel: Identifiable {
             try? FileManager.default.removeItem(at: recording)
         }
         guard !text.isEmpty || !files.isEmpty else { return }
-        if isWorking || isFinishing || isBotTurnOpen || waitsForChat {
-            animateRows { queue.append(QueuedFollowUp(text: text, files: files)) }
+        if isWorking || isFinishing || isBotTurnOpen || waitsForChat || holdsForFreshStart {
+            waitInUpNext(QueuedFollowUp(text: text, files: files))
             return
         }
         start(text: text, images: [], files: files)
@@ -3856,7 +3885,7 @@ final class ConversationModel: Identifiable {
     /// Sends what's in the field while a turn runs, the way `mode` says (the chip's pick, or the
     /// default). Editing a queued message, Send puts it back in its place.
     func sendFollowUp(_ mode: FollowUpMode? = nil) {
-        guard editingQueued != nil || canSendFollowUp else { return }
+        guard editingQueued != nil || canSendFollowUp, !holdsForFreshStart else { return }
         let route = composerRoute
         var parts = draftParts
         addTypedReferences(to: &parts)
@@ -4588,7 +4617,8 @@ final class ConversationModel: Identifiable {
         let chat = UpNext.Chat(turnHoldsChat: isWorking || isFinishing || isBotTurnOpen || nextTurn.isHolding,
                                reachable: isReachable, paused: queuePaused, waitsForChat: waitsForChat,
                                expectsGatewayTurn: !expectedFromGateway.isEmpty, sendsOnLoad: sendOnLoad != nil,
-                               opened: openedSinceLaunch || !(afterLoad || keptFromRelaunch))
+                               opened: openedSinceLaunch || !(afterLoad || keptFromRelaunch),
+                               isStartingFresh: holdsForFreshStart)
         guard let first = UpNext.next(in: queue, chat: chat, isHeld: \.isHeld, isEditing: isBeingEdited) else { return }
         sendQueued(first)
     }
@@ -4619,7 +4649,7 @@ final class ConversationModel: Identifiable {
     /// Sends a queued message now, as the next turn (`prompt.submit {queued: true}`: the gateway
     /// never makes it a steer).
     func sendQueued(_ item: QueuedFollowUp) {
-        guard !isWorking, !isFinishing, !isBotTurnOpen, !isBeingEdited(item) else { return }
+        guard !isWorking, !isFinishing, !isBotTurnOpen, !isBeingEdited(item), !holdsForFreshStart else { return }
         captionsByText[item.text] = .fromQueue
         // The tray gives up the message as it appears in the chat, in one movement.
         animateRows {
@@ -4710,7 +4740,7 @@ final class ConversationModel: Identifiable {
     /// waited for ends: the first message goes as an empty-field Send would send it.
     private func resumeFirst(turnHoldsChat: Bool) {
         switch UpNext.resume(queue, turnHoldsChat: turnHoldsChat, reachable: isReachable, waitsForChat: waitsForChat,
-                             isEditing: isBeingEdited) {
+                             isStartingFresh: holdsForFreshStart, isEditing: isBeingEdited) {
         case .send(let first): sendQueued(first)
         case .whenTurnEnds: resumesAfterStop = true
         case .lift: drainQueueIfIdle()
@@ -4719,7 +4749,7 @@ final class ConversationModel: Identifiable {
 
     /// Steer Now: a queued message goes into the running turn as a steer.
     func steerNow(_ item: QueuedFollowUp) {
-        guard rowActions(for: item).sendNow else { return }
+        guard rowActions(for: item).sendNow, !holdsForFreshStart else { return }
         guard isWorking else {
             sendQueued(item)
             return
@@ -4854,6 +4884,12 @@ final class ConversationModel: Identifiable {
     /// `id` is the message's own: a queued one keeps its id, so Hermes knows it again if it already
     /// has it (`PromptSubmitContract`).
     private func start(id: UUID = UUID(), text: String, images: [ImageAttachment], files: [FileAttachment], skills: [String] = [], prompt: String? = nil, parts: MessageParts? = nil, voice: VoiceTurn? = nil) {
+        // Whatever asked for a turn, none starts in a chat being archived: it goes in the new one.
+        guard !holdsForFreshStart else {
+            // A command's message goes as Hermes wrote it; a skill's goes with its skill.
+            waitInUpNext(QueuedFollowUp(id: id, text: skills.isEmpty ? prompt ?? text : text, parts: parts, skills: skills, images: images, files: files, voice: voice))
+            return
+        }
         recoveryTask?.cancel() // a new turn: whatever an earlier one left uncertain shows with it
         lastPromotedQueuedID = nil
         lastPromotedTurnID = nil
@@ -8254,6 +8290,11 @@ extension ConversationModel {
             reported?(.failed)
             return
         }
+        // Archive and Start Fresh is taking the chat away: the card stays until it's over.
+        guard !holdsForFreshStart else {
+            reported?(.failed)
+            return
+        }
         // A `/v1/runs` turn's question goes back over HTTP, whatever else this gateway talks.
         if runQuestions.owns(request.id) {
             answerRunQuestion(request, with: result, receipt: receipt, symbol: symbol, reported: reported)
@@ -9818,7 +9859,7 @@ struct BotChatMark: Equatable {
 extension ConversationModel {
     /// The chat was archived on Hermes and a new one takes its place: this one lets go of its
     /// session and forgets what the device kept of it, so nothing brings the archived chat back.
-    /// Up Next stays: it's kept for the Bot, and its messages go to the new chat.
+    /// Up Next stays: the new chat takes it over with the draft (`pickUp(from:)`).
     func letGoForFreshStart() async {
         if let roster = gatewayRoster, let runtime = runtimeSessionID {
             if (try? await roster.sessionAuthority()) == true {
@@ -9839,6 +9880,35 @@ extension ConversationModel {
         }
         keptTurn = KeptTurn()
         if let cacheKey { await TranscriptCache.removeNow(cacheKey) }
+    }
+
+    /// The new chat takes over from the archived one: what the person was writing, with its
+    /// attachments, skills and quotes, a queued message being edited, and Up Next, paused if Stop
+    /// had paused it. From here on the old chat sends nothing and leaves the kept queue alone.
+    func pickUp(from old: ConversationModel) {
+        old.hasLetGo = true
+        openedSinceLaunch = openedSinceLaunch || old.openedSinceLaunch
+        // A draft staged for the new chat while it opened stays, unless the person was writing.
+        if old.hasDraftText || old.draftCommand != nil || !hasDraftText {
+            draft = old.draft
+            draftReferences = old.draftReferences
+            draftCommand = old.draftCommand
+        }
+        attachments = old.attachments + attachments
+        files = old.files + files
+        skills = old.skills
+        replyingTo = old.replyingTo
+        stashedDraft = old.stashedDraft
+        editingQueued = old.editingQueued
+        let taken = FreshStart.upNext(from: old.queue, into: queue, removed: old.withdrawnQueuedIDs, isPaused: old.queuePaused)
+        queue = taken.queue
+        queuePaused = taken.isPaused
+    }
+
+    /// The archive is over, with a new chat or a refusal: what waited in Up Next meanwhile goes, in
+    /// a chat that has already loaded. One still loading sends it once it has.
+    func freshStartEnded() {
+        if loadState == .loaded, !isFetching { drainQueueIfIdle(afterLoad: true) }
     }
 
     /// When this Bot's chat started fresh, for the divider at its top: only while the chat shows
@@ -9976,10 +10046,10 @@ extension ConversationModel {
     }
 
     private func sendWidgetMessage(_ text: String, answer: WidgetAnswer) {
-        if isWorking || isFinishing || isBotTurnOpen || waitsForChat {
+        if isWorking || isFinishing || isBotTurnOpen || waitsForChat || holdsForFreshStart {
             // Behind the running turn: it never steers or redirects it.
             workspace?.widgets.noteSent(answer, queued: true)
-            animateRows { queue.append(QueuedFollowUp(text: text)) }
+            waitInUpNext(QueuedFollowUp(text: text))
         } else {
             workspace?.widgets.noteSent(answer, queued: false)
             start(text: text, images: [], files: [])
