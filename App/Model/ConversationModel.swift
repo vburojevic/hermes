@@ -3622,8 +3622,7 @@ final class ConversationModel: Identifiable {
     /// In-flight `session.redirect` tasks keyed by their unique token so `stop()`,
     /// `stopOwnedTurn(id:)`, and `cancelOwnedRedirects(forTurnID:delegationID:)` invalidate them
     /// immediately before `correctionGeneration` or a late RPC can enqueue work or mutate a new turn.
-    @ObservationIgnored private var pendingRedirects: [UUID: (pending: LiveRedirectGuard.Pending, task: Task<Void, Never>)] = [:]
-    @ObservationIgnored private var cancelledRedirectTokens: Set<UUID> = []
+    @ObservationIgnored private var pendingRedirects = LiveRedirectTasks()
     @ObservationIgnored private var activeVoiceDelegationID: String?
     /// Production voice turn ownership and pre-receipt deferral gate (`VoiceTurnControl`).
     @ObservationIgnored private var voiceTurnControl = VoiceTurnControl()
@@ -3645,7 +3644,6 @@ final class ConversationModel: Identifiable {
 
     private func dropDeferredRedirects(_ tokens: [UUID]) {
         for token in tokens {
-            cancelledRedirectTokens.insert(token)
             redirectResolutions[token] = .dropped
         }
     }
@@ -3686,10 +3684,6 @@ final class ConversationModel: Identifiable {
             return
         }
         for deferred in actions.deferredRedirects {
-            guard !cancelledRedirectTokens.contains(deferred.token) else {
-                redirectResolutions[deferred.token] = .dropped
-                continue
-            }
             redirect(deferred.text, aside: deferred.aside, delegationID: deferred.delegationID,
                      isDelegatedVoice: true, redirectToken: deferred.token)
         }
@@ -3740,22 +3734,9 @@ final class ConversationModel: Identifiable {
             activeVoiceDelegationID = nil
         }
         dropDeferredRedirects(voiceTurnControl.cancelDeferredRedirects(forTurnID: turnID, delegationID: delegationID))
-        let matching = pendingRedirects.compactMap { token, entry -> UUID? in
-            LiveRedirectGuard.shouldCancel(
-                pending: entry.pending,
-                forTurnID: turnID,
-                delegationID: delegationID,
-                voiceOnly: voiceOnly
-            ) ? token : nil
-        }
-        for token in matching {
-            cancelledRedirectTokens.insert(token)
-            if let entry = pendingRedirects.removeValue(forKey: token) {
-                entry.task.cancel()
-                if entry.pending.isDelegatedVoice {
-                    redirectResolutions[token] = .dropped
-                }
-            }
+        let cancelled = pendingRedirects.cancel(forTurnID: turnID, delegationID: delegationID, voiceOnly: voiceOnly)
+        for pending in cancelled where pending.isDelegatedVoice {
+            redirectResolutions[pending.id] = .dropped
         }
     }
 
@@ -4121,7 +4102,7 @@ final class ConversationModel: Identifiable {
         if isDelegatedVoice { activeVoiceDelegationID = delegationID }
         let task = Task { [weak self] in
             defer {
-                self?.pendingRedirects.removeValue(forKey: token)
+                self?.pendingRedirects.finish(token)
             }
             var result: JSONValue?
             var failure: (any Error)?
@@ -4133,7 +4114,7 @@ final class ConversationModel: Identifiable {
                     text: text,
                     aside: aside,
                     validateBeforeSend: { [weak self] in
-                        guard let self, !Task.isCancelled, !self.cancelledRedirectTokens.contains(token) else {
+                        guard let self, !Task.isCancelled else {
                             return false
                         }
                         guard let pending else { return !self.isStopping && self.runtimeSessionID == runtime }
@@ -4165,7 +4146,7 @@ final class ConversationModel: Identifiable {
             }
             guard let self else { return }
             let outcome = SteerOutcome.redirect(result: result, error: failure)
-            let wasCancelled = Task.isCancelled || self.cancelledRedirectTokens.remove(token) != nil
+            let wasCancelled = Task.isCancelled
             let action: LiveRedirectGuard.Action
             if let pending {
                 let hasRunningTool = self.live?.turn.steps.contains(where: {
@@ -4240,7 +4221,7 @@ final class ConversationModel: Identifiable {
             }
         }
         if let pending {
-            pendingRedirects[token] = (pending, task)
+            pendingRedirects.track(task, for: pending)
         }
     }
 
@@ -8781,10 +8762,6 @@ extension ConversationModel {
             stop(voiceOnlyRedirects: true)
         } else {
             for deferred in remoteControl.redirectsToDispatch {
-                guard !cancelledRedirectTokens.contains(deferred.token) else {
-                    redirectResolutions[deferred.token] = .dropped
-                    continue
-                }
                 redirect(deferred.text, aside: deferred.aside, delegationID: deferred.delegationID,
                          isDelegatedVoice: true, redirectToken: deferred.token)
             }
