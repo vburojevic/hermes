@@ -96,9 +96,13 @@ final class TalkCenter {
 
     /// Pinned workspace/profile/engine/key target opened from a live-call notice action.
     var pendingVoiceTarget: VoiceSettingsTarget?
-    /// Service-ended call records for empty chats that have no `sessionID` yet, keyed by the
-    /// originating `ConversationModel`'s identity.
-    private(set) var emptyChatRecords: [ObjectIdentifier: CallRecord] = [:]
+    /// Calls from chats that had no `sessionID` yet when they ended. They become that chat's when
+    /// its first message creates it.
+    private struct UnfiledCall {
+        weak var conversation: ConversationModel?
+        let record: UUID
+    }
+    private var unfiledCalls: [UnfiledCall] = []
 
     private init() {
         if let data = defaults.data(forKey: Self.recordsKey), let saved = try? JSONDecoder().decode([CallRecord].self, from: data) {
@@ -267,7 +271,6 @@ final class TalkCenter {
             stopWaiting()
         }
         let session = TalkSession(conversation: conversation, workspace: workspace)
-        emptyChatRecords.removeValue(forKey: ObjectIdentifier(conversation))
         self.session = session
         isExpanded = true
         #if os(iOS)
@@ -284,8 +287,9 @@ final class TalkCenter {
         end(reason: nil)
     }
 
-    /// Ends the call. When `reason` is non-nil (service dropped or hit its limit), the summary card
-    /// lands in the chat with the reason and Call Again even before the first delegated turn.
+    /// Ends the call. Its card lands in the chat when anything was said, passed on to Hermes or
+    /// not. With a `reason` (the service dropped it or hit its limit) it always does, with the
+    /// reason and Call Again.
     func end(reason: VoiceLiveCall.EndReason?) {
         guard let session else { return }
         self.session = nil
@@ -296,22 +300,34 @@ final class TalkCenter {
         TalkActivity.shared.end()
         guard let record = session.end(reason: reason) else { return }
         Self.logger.info("call ended after \(Int(record.duration)) s, \(record.turns) turns")
-        guard record.turns > 0 || record.endReason != nil else { return }
-        if record.session == nil, record.endReason != nil {
-            emptyChatRecords[ObjectIdentifier(session.conversation)] = record
+        guard record.turns > 0 || record.endReason != nil || record.hasWords else { return }
+        if record.session == nil {
+            unfiledCalls.removeAll { $0.conversation == nil }
+            unfiledCalls.append(UnfiledCall(conversation: session.conversation, record: record.id))
         }
         save(record)
-        if record.turns > 0 {
+        if record.turns > 0 || record.hasWords {
             Task { await summarise(record, conversation: session.conversation) }
         }
     }
 
+    /// The last call from a chat that has no messages, until another one starts there.
     func emptyChatRecord(for conversation: ConversationModel) -> CallRecord? {
-        emptyChatRecords[ObjectIdentifier(conversation)]
+        guard session?.conversation !== conversation else { return nil }
+        if let filed = records(for: conversation.sessionID).last { return filed }
+        guard let id = unfiledCalls.last(where: { $0.conversation === conversation })?.record else { return nil }
+        return records.first { $0.id == id }
     }
 
-    func clearEmptyChatRecord(for conversation: ConversationModel) {
-        emptyChatRecords.removeValue(forKey: ObjectIdentifier(conversation))
+    /// The chat exists now: the calls made before its first message are kept with it.
+    func fileCalls(of conversation: ConversationModel, in chat: String) {
+        let calls = unfiledCalls.filter { $0.conversation === conversation }.map(\.record)
+        guard !calls.isEmpty else { return }
+        unfiledCalls.removeAll { $0.conversation === conversation }
+        for var record in records where calls.contains(record.id) {
+            record.session = chat
+            save(record)
+        }
     }
 
     func toggleMute() {
@@ -335,7 +351,10 @@ final class TalkCenter {
     /// own summary from the transcript with the Foundation Models framework, labelled as such
     /// (`docs/voice.md` §4.3). No audio is kept, only the text.
     private func summarise(_ record: CallRecord, conversation: ConversationModel) async {
-        let lines = conversation.rows.compactMap { item -> (isUser: Bool, text: String)? in
+        // A routine's reply during the call isn't what the call did.
+        let outsiders = CallTranscript.outsiders(in: conversation.rows)
+        let replies = conversation.rows.compactMap { item -> (isUser: Bool, text: String)? in
+            guard !outsiders.contains(item.id) else { return nil }
             switch item {
             case .user(let entry):
                 guard let at = entry.timestamp, at >= record.startedAt.addingTimeInterval(-2) else { return nil }
@@ -347,9 +366,13 @@ final class TalkCenter {
                 return nil
             }
         }
-        var updated = record
-        if let last = lines.last(where: { !$0.isUser })?.text, Self.isSummary(last) {
-            updated.summary = last
+        // What was only spoken counts too, and a call that was all talk has nothing else.
+        let spoken = (record.lines ?? []).filter { !$0.text.isEmpty }.map { (isUser: $0.isUser, text: $0.text) }
+        let lines = spoken.isEmpty ? replies : spoken
+        guard lines.contains(where: \.isUser), lines.contains(where: { !$0.isUser }) else { return }
+        var summary: (text: String, isByDevice: Bool)?
+        if let last = replies.last(where: { !$0.isUser })?.text, Self.isSummary(last) {
+            summary = (last, false)
         } else if case .available = SystemLanguageModel.default.availability {
             let transcript = VoiceTurn.context(lines)
             // The model's context is 4K tokens: the last 3,000 or so (about 12,000 characters).
@@ -358,10 +381,13 @@ final class TalkCenter {
                 plain sentences: what was asked and what was done. No preamble, no lists.
                 """)
             if let response = try? await session.respond(to: String(transcript.suffix(12_000))) {
-                updated.summary = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                updated.summaryByDevice = true
+                summary = (response.content.trimmingCharacters(in: .whitespacesAndNewlines), true)
             }
         }
+        // The call may have been filed with its chat meanwhile.
+        guard let summary, var updated = records.first(where: { $0.id == record.id }) else { return }
+        updated.summary = summary.text
+        updated.summaryByDevice = summary.isByDevice
         save(updated)
     }
 

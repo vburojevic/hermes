@@ -18,7 +18,7 @@ import Synchronization
 final class LiveSocketAudioIO {
     private let graph: AudioGraph
     private let inputSampleRate: Int
-    private var outputSampleRate: Int
+    private(set) var outputSampleRate: Int
     private var outputFormat: AVAudioFormat
     private var consumerID: UUID?
     private var chain: AudioPlayerChain?
@@ -371,6 +371,7 @@ final class RealtimeSocketTalk: LiveVoiceTransport {
     var onUserSpeechStarted: ((UInt64) -> Void)?
     var onPersonTurn: ((UInt64?, String, Bool) -> Bool)?
     var onPersonWords: ((String) -> Void)?
+    var onTranscript: ((LiveVoiceCallTranscript.Event, Bool) -> Void)?
     var onReleaseSupportObserved: ((Bool) -> Void)?
     var onEnded: ((VoiceLiveCall.EndReason) -> Void)?
 
@@ -399,6 +400,10 @@ final class RealtimeSocketTalk: LiveVoiceTransport {
     @ObservationIgnored private var sessionUpdateSent = false
     @ObservationIgnored private var readyWaiter: CheckedContinuation<Void, any Error>?
     @ObservationIgnored private var userHasSpoken = false
+    /// The item `heard` shows a guess for, and the last one that got its final words: a guess that
+    /// arrives after those is old.
+    @ObservationIgnored private var guessedInputID: String?
+    @ObservationIgnored private var lastCompletedInputID: String?
     @ObservationIgnored private var pendingNotes: [String] = []
     @ObservationIgnored private var sawSessionLimitError = false
     @ObservationIgnored private var isMuted = false
@@ -726,7 +731,12 @@ final class RealtimeSocketTalk: LiveVoiceTransport {
     }
 
     private func handle(_ json: JSONValue) {
-        switch RealtimeSocketWire.decode(json) {
+        let event = RealtimeSocketWire.decode(json)
+        // The captions and the call's transcript read every word (`docs/voice.md` §4.1b). Audio
+        // counts below, once it is known to play.
+        let words = LiveVoiceCallTranscript.Event(socket: event, outputSampleRate: Double(audioIO?.outputSampleRate ?? 24_000))
+        if let words, !words.isAudio { onTranscript?(words, isOverBot) }
+        switch event {
         case .sessionCreated:
             if !sessionUpdateSent, let update = pendingSessionUpdate {
                 sessionUpdateSent = true
@@ -745,6 +755,7 @@ final class RealtimeSocketTalk: LiveVoiceTransport {
             let overlapAtOnset = isOverBot
             if let target = audioIO?.interruptPlayout() {
                 sendFrame(RealtimeSocketWire.truncateFrame(itemID: target.itemID, audioEndMS: target.heardMS))
+                onTranscript?(.voiceInterrupted(itemID: target.itemID, heardMS: target.heardMS), overlapAtOnset)
             }
             let outputs = turnCoordinator.handleSpeechStarted(
                 itemID: itemID,
@@ -764,7 +775,20 @@ final class RealtimeSocketTalk: LiveVoiceTransport {
             )
             apply(outputs)
 
+        case .inputTranscriptUpdated(let itemID, let transcript):
+            // Grok's guess at the words so far, which it still rewrites. Shown, never acted on:
+            // approvals and goodbyes wait for the item's own transcript.
+            if itemID == nil || itemID != lastCompletedInputID,
+               !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guessedInputID = itemID
+                heard = transcript
+            }
+
         case .inputTranscriptCompleted(let itemID, let transcript):
+            // The coordinator may have nothing to say about this item; its guess goes either way.
+            if guessedInputID == itemID { heard = "" }
+            guessedInputID = nil
+            lastCompletedInputID = itemID
             let outputs = turnCoordinator.handleInputTranscriptCompleted(
                 itemID: itemID,
                 transcript: transcript,
@@ -786,6 +810,7 @@ final class RealtimeSocketTalk: LiveVoiceTransport {
         case .outputAudioDelta(let itemID, let pcm16):
             if audioIO?.enqueue(pcm16: pcm16, itemID: itemID) == true {
                 lastResponseSpoke = true
+                if let words { onTranscript?(words, false) }
             }
 
         case .outputTranscriptDelta(_, let delta):

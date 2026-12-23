@@ -347,6 +347,50 @@ remains the brain for delegated work:
   which keeps its width (`macTalkLiveFallbackLargest`, `macTalkLiveApprovalLargest`,
   `macTalkReconnectingLargest` in `screens/mac/talk-live-largest.elyx`).
 
+### 4.1b What a call writes down
+
+A live voice answers small talk and quick questions itself. Only what it hands to Hermes reaches
+the chat, so the call keeps its own record of every spoken word (`LiveVoiceCallTranscript`, in
+HermesKit). `TalkSession` owns one for the whole call, across reconnects and engine changes. The
+captions (§4.3a), the live Transcript (§4.3b) and the call's card (§4.3d) all read it.
+
+It authorizes nothing. Spoken approvals and answers go through `LiveApprovalGate` and the turn
+coordinators alone, which drop words that come late or can't be tied to the start of an answer.
+Dropping them is right there and wrong in a transcript, so the two hear the same events separately
+and neither reads the other.
+
+| Engine | Your words | The voice's words | Cut off |
+|---|---|---|---|
+| GPT-Live | Deltas with their place in the audio; a repeated stretch counts once | Deltas | Kept whole: WebRTC plays the audio, so the app doesn't know how much was heard |
+| Grok Voice | Guesses at the whole utterance (`input_audio_transcription.updated`), each replacing the last, then the final words | Deltas, then the whole reply | Ends at the last whole word heard |
+| ElevenLabs | Deltas, then the final words | Deltas, then the whole reply | Ends at the last whole word heard |
+| Gemini Live | Deltas | Deltas | Ends at the last whole word heard |
+| Hermes Voice | Already messages in the chat. Answers to a card, "stop" and a goodbye, which never get there, are kept here, and so are words still being heard as the call ends | Replies are already in the chat; what the call itself asks is kept here | As the chat has it |
+
+- **Late words are kept.** Words that arrive after the voice has started to answer still join the
+  utterance they belong to, by its item. Words without an item join it for 3 s.
+- **Nothing shows twice.** An utterance Hermes takes as a request is a message in the chat, so its
+  spoken line goes. A reply the voice reads out for Hermes is in the chat too, and is recognized
+  by its words.
+- **A request can come before its words.** Hermes may have it before the engine has written it down.
+  The small talk before it stays a line, and the request's own words, when they arrive in the next
+  5 s, don't become one. When the app can't tell whether words belong to a request, it keeps them:
+  a line shown twice is better than one lost.
+- **In the order it was said.** With Hermes Voice an answer to a card is written down before the
+  next question the call asks. When something was said while a turn worked (the questions it asked,
+  small talk), the turn's steps stay where the work began and its words come after what was said.
+- **"Mm-hm" isn't a line.** Up to three words of nodding along, said over the voice, are left out,
+  unless the voice had just asked something.
+- **A reply you talk over** ends in "…" after the last whole word you heard. One the service itself
+  stops early keeps the words it had said, as they came.
+- **Only the call's own lines.** A routine, another Bot or automation can write into the chat while
+  you talk. That message isn't yours and its reply isn't read out, so neither is in the call's
+  transcript or its summary. Both stay in the chat, outside the call's card (§4.3d).
+- **Hanging up loses nothing.** The end of a call, a reconnect and a change of engine all keep the
+  lines still being said.
+
+Grok's guesses are for reading only. An approval waits for the final words, as before.
+
 ### 4.2 The audio graph (Hermes Voice)
 
 - One engine for the whole call, with voice processing on the input (echo cancellation, noise
@@ -531,7 +575,7 @@ remains the brain for delegated work:
   Hermes's last reply when it's short enough to be one; otherwise the device writes it with the
   Foundation Models framework from the last 12,000 characters of the transcript, labelled
   "Summary by Apple Intelligence". No audio is kept, only the text (`CallRecord`, on this
-  device).
+  device). A call where nothing was handed to Hermes gets its card too, as long as anyone spoke.
 - **Waiting, minimised** (`talkWaitingMinimised`): the pill reads "Calling <Bot>" and the state
   ("Waiting for Bot Mode"), with Cancel instead of Mute and End. Tap it to open the call screen.
 - The live Transcript (§4.3b) shows the call's words so far: the Transcript pill under the
@@ -564,13 +608,23 @@ bottom, older lines sliding up under a fade.
 - **Words, never letters.** Lines break between words only. Words join a line whole: a live
   engine's transcript delta (`input_transcript.added`, `output_transcript.added`) is split at the
   call language's word boundaries (`TalkPreferences.language`, through `NLTokenizer(unit: .word)`),
-  and its last piece waits for the next delta or the turn's end, so no line reflows mid-word. In
+  and its last piece waits for the next delta, a pause of 0.7 s or the turn's end, so no line
+  reflows mid-word. Finished words show whole, with or without a full stop. In
   Latin scripts that's the next space; Japanese, Chinese and Thai, written without spaces, still
   show word by word as the tokenizer finds them. With Hermes Voice the
   sentence being said is `text-primary` and the next one `text-tertiary`, as the app knows which
   sentence it fed, not each word's time (§4.2). The line holds the reply being said from its first
-  sentence, never an earlier reply. Heard words lighten to settled once the
+  sentence, never an earlier reply. A question the call asks is a line of its own, never part of
+  the reply around it. Heard words lighten to settled once the
   transcriber settles them.
+- **Every word, in every phase** (live voice, §4.1b). Your words show while the voice speaks and
+  while Hermes works, not only while it listens, and late ones still join their line. They stay
+  for 4 s after the last one, or until the reply to them ends. A line with a reply below it stays
+  in its place: only the newest line is the live one. Grok's words show as it hears them and may
+  change until they settle.
+- **The short caption** (`TalkSession.caption`, the single caption of the Live Activity and of the
+  phases without live captions) keeps the last 160 characters, or 90 of each side when both speak,
+  and always starts at a whole word.
 - **Auto-scroll.** The newest line is always in view: a new or growing line pushes the others up
   (0.25 s ease-out), and lines that leave the top pass under a 64 pt fade from `canvas` through
   `canvas-veil` (55%) to `canvas-clear`. Nothing scrolls by hand here; the full record is the live
@@ -657,6 +711,9 @@ under it, and the microphone stays on.
   long words never break. Increase Contrast draws your lines in `text-primary` and the live tail
   in `text-secondary`. On the Mac, ⌘C with no selection copies the whole call, Esc closes, and the
   lines are selectable.
+- **Which lines:** the chat's messages from this call and everything only spoken (§4.1b), in the
+  order they were said. A turn's words show after its steps, or further down when something was said
+  in between (§4.1b).
 
 ### 4.3c Audio & Voice in a call
 
@@ -733,9 +790,16 @@ words a tap away and its delegated work beside them (`callTranscriptCard` when o
   "Show all 18 lines" (`chevron.down`) opens the rest in place.
 - **Actions:** "Transcript" (closed) or "Hide Transcript" (open), and "Talk Again", which reads
   "Call Again" when the call was ended by its service.
-- **Where the lines come from:** the call's `CallRecord` on this device (text only, no audio).
-  On another device, or after it's gone, the card shows the turns that are in the chat, which
-  carry their Spoken mark, with "The full transcript is on the device that made the call."
+- **Where the lines come from:** the call's `CallRecord` on this device (text only, no audio): the
+  chat's messages from the call and everything only spoken (§4.1b). The spoken lines aren't
+  messages, so Hermes doesn't get them as part of the chat. This device keeps the last 200 calls,
+  for 30 days. On another device, or after it's gone, the card shows the turns that are in the chat,
+  which carry their Spoken mark, with "The full transcript is on the device that made the call."
+- **What the card folds away:** the call's own messages and replies. What a routine, another Bot or
+  automation wrote meanwhile stays in the chat with its reply (§4.1b).
+- **Where the card goes:** after the call's last message. A call with no message in the chat has
+  its card where it happened, between the messages before and after it (`CallFolding`). One made
+  in a new chat shows there at once, and is kept with the chat when its first message creates it.
 - **Accessibility:** the head reads "Call with Hermes, 6 minutes 12 seconds, GPT-Live"; the lines
   read as in §4.3b. At AX sizes the engine tag goes under the meta and the chips wrap. Increase
   Contrast strokes the tag and the step rows with `separator`. Open and close don't animate under
@@ -1269,6 +1333,8 @@ one-time `?ticket=`; a Bot is `?profile=`.
 - Audio & Voice opens from the call without ending or pausing it: a new engine or voice
   reconnects the call with its turns kept, Output opens the system's route picker, and Mic Mode
   opens the system's Mic Mode, on iPhone, iPad and Mac (from the menu bar too).
+- Everything said on a live call is in its Transcript and, after it, in its card: words said over
+  the voice, words that came as it began to answer, and a call where Hermes was never asked.
 - An ended call's card names its engine, opens its lines and steps in place, and says where the
   full transcript is when this device doesn't have it.
 - Scrubbing a voice message shows the playhead and the time under the finger, with a haptic each

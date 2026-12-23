@@ -1,4 +1,5 @@
 import Foundation
+import HermesMarkdown
 import NaturalLanguage
 
 /// One line of a call (`docs/voice.md` §4.3b, §4.3d): what one side said, when in the call, and
@@ -12,13 +13,34 @@ public struct CallLine: Identifiable, Hashable, Sendable, Codable {
     public var offset: TimeInterval?
     /// The steps the Bot's turn ran before these words (`transcriptStepRow`).
     public var work: CallWork?
+    /// Seconds into the call when that work was over and the words after it could begin; nil
+    /// without work, or while a step still runs.
+    public var wordsOffset: TimeInterval?
 
-    public init(id: String, isUser: Bool, text: String, offset: TimeInterval? = nil, work: CallWork? = nil) {
+    public init(id: String, isUser: Bool, text: String, offset: TimeInterval? = nil, work: CallWork? = nil,
+                wordsOffset: TimeInterval? = nil) {
         self.id = id
         self.isUser = isUser
         self.text = text
         self.offset = offset
         self.work = work
+        self.wordsOffset = wordsOffset
+    }
+
+    private static let wordsSuffix = "-words"
+
+    /// The chat turn this line shows: its own id, also for words that `parted` from their steps.
+    public var turnID: String {
+        id.hasSuffix(Self.wordsSuffix) ? String(id.dropLast(Self.wordsSuffix.count)) : id
+    }
+
+    /// The turn as two lines, its steps when they started and its words when they began, for a
+    /// call that said something in between. The steps keep the turn's id, which opens it in the
+    /// chat. Nil without both.
+    var parted: (steps: CallLine, words: CallLine)? {
+        guard work != nil, !text.isEmpty, let wordsOffset else { return nil }
+        return (CallLine(id: id, isUser: isUser, text: "", offset: offset, work: work),
+                CallLine(id: id + Self.wordsSuffix, isUser: isUser, text: text, offset: wordsOffset))
     }
 
     /// The line for one of the call's turns: the person's words, or the Bot's spoken answer with
@@ -28,7 +50,8 @@ public struct CallLine: Identifiable, Hashable, Sendable, Codable {
         let text = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || work != nil else { return nil }
         return CallLine(id: turn.id, isUser: false, text: text,
-                        offset: CallTranscript.offset(of: turn.startedAt, in: callStart), work: work)
+                        offset: CallTranscript.offset(of: turn.startedAt, in: callStart), work: work,
+                        wordsOffset: CallTranscript.offset(of: CallWork.end(of: turn), in: callStart))
     }
 }
 
@@ -92,6 +115,17 @@ public struct CallWork: Hashable, Sendable, Codable {
         )
     }
 
+    /// When the last of `turn`'s steps was over; nil when it ran none, one still runs or its time
+    /// isn't known.
+    static func end(of turn: AssistantTurn) -> Date? {
+        var end: Date?
+        for case .tool(let tool) in turn.steps {
+            guard tool.status != .running, let start = tool.startedAt, let duration = tool.duration else { return nil }
+            end = max(end ?? .distantPast, start.addingTimeInterval(duration))
+        }
+        return end
+    }
+
     /// "2 steps · 14 s", "1 step · 1 min 4 s"; while running, the steps alone (the view counts
     /// the time up).
     public var detail: String {
@@ -148,6 +182,73 @@ public enum CallTranscript {
         }
     }
 
+    /// The rows that are never part of a call, by id (§4.1b): a message from a routine, another Bot
+    /// or automation, and the turn that answers it. Nobody said that message in the call and its
+    /// reply isn't read out, so both stay in the chat alone. `previous` is the row before the
+    /// first one, when `rows` is a window on the chat.
+    public static func outsiders(in rows: [TranscriptItem], after previous: TranscriptItem? = nil) -> Set<String> {
+        func isFromSomeoneElse(_ row: TranscriptItem?) -> Bool {
+            if case .user(let entry)? = row { !entry.isFromPerson } else { false }
+        }
+        var outsiders: Set<String> = []
+        var answersSomeoneElse = isFromSomeoneElse(previous)
+        for row in rows {
+            // Only the turn right after a message answers it, as in `Delivery.answering(in:)`.
+            if case .assistant = row, answersSomeoneElse { outsiders.insert(row.id) }
+            answersSomeoneElse = isFromSomeoneElse(row)
+            if answersSomeoneElse { outsiders.insert(row.id) }
+        }
+        return outsiders
+    }
+
+    /// The chat's rows that belong to the call (§4.3b): what the person said or typed since `since`
+    /// and the Bot's turns, `spoken` giving a turn's words as said aloud, without the `outsiders`.
+    public static func lines(of rows: [TranscriptItem], since: Date, callStart: Date?,
+                             spoken: (AssistantTurn) -> String) -> [CallLine] {
+        let outsiders = Self.outsiders(in: rows)
+        var lines: [CallLine] = []
+        for row in rows where !outsiders.contains(row.id) {
+            switch row {
+            case .user(let entry):
+                guard (entry.timestamp ?? .now) >= since else { continue }
+                lines.append(CallLine(id: entry.id, isUser: true, text: entry.text,
+                                      offset: offset(of: entry.timestamp, in: callStart)))
+            case .assistant(let turn):
+                guard (turn.startedAt ?? .now) >= since,
+                      let line = CallLine.of(turn, spoken: spoken(turn), callStart: callStart) else { continue }
+                lines.append(line)
+            default:
+                continue
+            }
+        }
+        return lines
+    }
+
+    /// The chat's lines and the ones only spoken (§4.1b), in the order they were said. Each side
+    /// keeps its own order, and a line without a time stays behind the one before it. A turn that
+    /// something was said during (the questions it asked, small talk while it worked) shows its
+    /// steps before that and its words after it.
+    public static func merged(chat: [CallLine], spoken: [CallLine]) -> [CallLine] {
+        guard !spoken.isEmpty else { return chat }
+        var merged: [CallLine] = []
+        merged.reserveCapacity(chat.count + spoken.count)
+        var rest = spoken[...]
+        func takeSpoken(upTo offset: TimeInterval) {
+            while let next = rest.first, (next.offset ?? 0) <= offset { merged.append(rest.removeFirst()) }
+        }
+        for line in chat {
+            if let offset = line.offset { takeSpoken(upTo: offset) }
+            if let (steps, words) = line.parted, let offset = words.offset, let next = rest.first, (next.offset ?? 0) <= offset {
+                merged.append(steps)
+                takeSpoken(upTo: offset)
+                merged.append(words)
+            } else {
+                merged.append(line)
+            }
+        }
+        return merged + rest
+    }
+
     /// How many lines the call's card shows before "Show all 18 lines" (§4.3d).
     public static let cardPreviewCount = 6
 
@@ -195,7 +296,7 @@ public enum CallCaptions {
     /// lines, so it shows once, as the live line.
     public static func lines(history: [CallLine], live: CaptionLine?, limit: Int) -> [CaptionLine] {
         var lines = earlier(history, live: live).filter { !$0.text.isEmpty }
-            .map { CaptionLine(id: $0.id, isUser: $0.isUser, settled: $0.text) }
+            .map { CaptionLine(id: $0.turnID, isUser: $0.isUser, settled: $0.text) }
         if let live, !live.text.isEmpty { lines.append(live) }
         return Array(lines.suffix(max(0, limit)))
     }
@@ -207,12 +308,34 @@ public enum CallCaptions {
         func stepsOnly(_ line: CallLine) -> CallLine? {
             line.work.map { _ in CallLine(id: line.id, isUser: line.isUser, text: "", offset: line.offset, work: line.work) }
         }
-        var lines = history.compactMap { $0.id == live.id ? stepsOnly($0) : $0 }
+        var lines = history.compactMap { $0.turnID == live.id ? stepsOnly($0) : $0 }
+        // Found by its id: a line before it with words it repeats is another one.
+        guard !history.contains(where: { $0.turnID == live.id }) else { return lines }
         if let index = lines.lastIndex(where: { !$0.text.isEmpty }), lines[index].isUser == live.isUser,
            live.text.isEmpty || sameTurn(lines[index].text, live.text) {
             if let steps = stepsOnly(lines[index]) { lines[index] = steps } else { lines.remove(at: index) }
         }
         return lines
+    }
+
+    /// The line Hermes Voice is saying (§4.3a): the reply's sentences up to the one being heard,
+    /// then the next, under the reply's turn. What the call itself asks out loud is a line of its
+    /// own already (`spoken`, §4.1b), so it shows under that line's id and never among the reply's
+    /// words.
+    public static func hermesVoiceLine(said: [SpokenSentence], next: SpokenSentence?, turnID: String?,
+                                       spoken: [CallLine]) -> CaptionLine? {
+        func ownLine(_ sentence: SpokenSentence) -> CallLine? {
+            // Only a sentence from no place in a reply can be the call's own.
+            guard sentence.range.isEmpty else { return nil }
+            return spoken.last { !$0.isUser && letters($0.text) == letters(sentence.text) }
+        }
+        guard let current = said.last else { return nil }
+        if let line = ownLine(current) {
+            return CaptionLine(id: line.id, isUser: false, settled: joined([current.text]), isLive: true)
+        }
+        let words = joined(said.filter { ownLine($0) == nil }.map(\.text))
+        let rest = next.flatMap { ownLine($0) == nil ? " " + joined([$0.text]) : nil } ?? ""
+        return CaptionLine(id: turnID ?? "live", isUser: false, settled: words, unsettled: rest, isLive: true)
     }
 
     /// The latest line of each side, in the order they were said (the panel, §4.3a).
