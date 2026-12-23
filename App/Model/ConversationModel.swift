@@ -618,8 +618,9 @@ final class ConversationModel: Identifiable {
     /// it queued), so that turn shows the message as it starts.
     @ObservationIgnored private var expectedFromGateway: [ExpectedGatewayTurn] = []
     @ObservationIgnored private var carryOverTimeout: Task<Void, Never>?
-    /// The draft set aside while a queued message is edited in the field.
-    @ObservationIgnored private var stashedDraft: (text: String, references: [MessageReference], quotes: QuotedReply.Draft)?
+    /// The draft set aside while a queued message is edited in the field, attachments and skills
+    /// included.
+    @ObservationIgnored private var stashedDraft: ComposerDraft<ImageAttachment, FileAttachment>?
 
     /// Side answers (Ask Aside), shown apart from the turn and not part of the history.
     private(set) var asides: [Aside] = []
@@ -4769,42 +4770,51 @@ final class ConversationModel: Identifiable {
         guard rowActions(for: item).edit else { return }
         if editingQueued != nil { cancelEditingQueued() }
         guard let current = queue.first(where: { $0.id == item.id }) else { return }
-        if hasDraftText || !replyingTo.isEmpty { stashedDraft = (draft, draftReferences, replyingTo) }
+        stashedDraft = composerDraft.setAside
         editingQueued = EditingQueued(original: current)
-        draftCommand = nil
         // Its quotes go back in the bar and its own words in the field; Send puts them together
         // again.
         let opened = openQuoted(current.text)
         let shift = current.text.utf16.count - opened.message.utf16.count
-        replyingTo = opened.draft
-        draft = opened.message
-        draftReferences = MessageParts.valid((current.parts?.references ?? []).map { var moved = $0; moved.location -= shift; return moved }, in: opened.message)
-        attachments = current.images
-        files = current.files
-        skills = current.skills
+        composerDraft = ComposerDraft(
+            text: opened.message,
+            references: MessageParts.valid((current.parts?.references ?? []).map { var moved = $0; moved.location -= shift; return moved }, in: opened.message),
+            quotes: opened.draft, images: current.images, files: current.files, skills: current.skills
+        )
     }
 
     /// The strip's ✕, or Escape: the message stays as it was, and the draft from before comes back.
     func cancelEditingQueued() {
         guard editingQueued != nil else { return }
         editingQueued = nil
-        draft = ""
-        draftReferences = []
-        replyingTo.removeAll()
-        attachments = []
-        files = []
-        skills = []
+        composerDraft = ComposerDraft()
         restoreStashedDraft()
     }
 
-    /// The draft set aside by `editQueued` comes back. Quotes still in the bar stay first: an
-    /// edited message sent without words of its own leaves its quotes there.
+    /// The draft set aside by `editQueued` comes back, beside any quotes the edited message left
+    /// in the bar (`ComposerDraft.restored`).
     private func restoreStashedDraft() {
         guard let stashed = stashedDraft else { return }
         stashedDraft = nil
-        draft = stashed.text
-        draftReferences = MessageParts.valid(stashed.references, in: stashed.text)
-        replyingTo = replyingTo.merging(stashed.quotes)
+        composerDraft = stashed.restored(beside: replyingTo)
+    }
+
+    /// All the composer holds for the next message, read and replaced as one.
+    private var composerDraft: ComposerDraft<ImageAttachment, FileAttachment> {
+        get {
+            ComposerDraft(text: draft, references: draftReferences, command: draftCommand, quotes: replyingTo,
+                          images: attachments, files: files, skills: skills)
+        }
+        set {
+            // The text first: setting it drops references that don't fit it.
+            draft = newValue.text
+            draftReferences = newValue.references
+            draftCommand = newValue.command
+            replyingTo = newValue.quotes
+            attachments = newValue.images
+            files = newValue.files
+            skills = newValue.skills
+        }
     }
 
     /// Sends the last user message again after a failed turn, images included.
