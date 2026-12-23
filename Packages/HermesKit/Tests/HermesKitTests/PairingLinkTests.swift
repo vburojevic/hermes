@@ -78,7 +78,8 @@ struct PairingLinkTests {
         #expect(gatewayOnly.isReachableFromOtherDevices)
         #expect(gatewayOnly.forOtherDevices.backend == nil)
         #expect(gatewayOnly.apiKey == "k" && gatewayOnly.name == "This Mac")
-        let both = local.at(host: "100.101.102.103", backend: try #require(URL(string: "http://100.101.102.103:9119")))
+        let backendURL = try #require(URL(string: "http://100.101.102.103:9119"))
+        let both = local.at(host: "100.101.102.103", backend: backendURL)
         #expect(both.forOtherDevices.backend?.url.absoluteString == "http://100.101.102.103:9119")
         #expect(PairingLink(url: both.url) == both)
         // An IPv6 tailnet address goes in brackets.

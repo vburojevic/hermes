@@ -59,7 +59,8 @@ struct AnswerHandOverTests {
             .init(id: "protection", question: questions[1], choices: ["No or not sure (Recommended)", "Yes"]),
         ]), receivedAt: start.addingTimeInterval(11))
         var notice = Notice(id: "receipt-9", kind: "receipt:checkmark.circle", text: "Answered on another device")
-        notice.question = try #require(SettledQuestion.withdrawn(request: request, outcome: .elsewhere))
+        let settled = try #require(SettledQuestion.withdrawn(request: request, outcome: .elsewhere))
+        notice.question = settled
         return notice
     }
 
