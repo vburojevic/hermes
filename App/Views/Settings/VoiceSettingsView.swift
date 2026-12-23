@@ -2,8 +2,9 @@ import HermesKit
 import HermesMarkdown
 import SwiftUI
 
-/// Settings → Voice & Audio (`voiceSettings`, `docs/voice.md` §6): how Talk, voice messages,
-/// Listen and transcription behave on this device. Hermes's voice lives on the gateway.
+/// Settings → Voice & Audio (`voiceAudio`, Mac `macVoiceAudio`; `docs/voice.md` §6): the voice a
+/// call speaks in, setup folded to one line, then calls, reading aloud and transcription. Each card
+/// says whether its choices are kept on the gateway or on this device.
 struct VoiceSettingsView: View {
     let workspace: BotWorkspace?
 
@@ -25,6 +26,10 @@ struct VoiceSettingsView: View {
     @State private var showsHermesVoice = false
     @State private var keyEntry: VoiceKeyEntry?
     @State private var openedTargetEngine: OpenedLiveEngine?
+    @State private var isFrontmost = true
+
+    /// Whose voice the gateway's own profile keeps.
+    private static let owner = "Hermes"
 
     private struct OpenedLiveEngine: Identifiable, Hashable {
         let profile: String?
@@ -35,147 +40,25 @@ struct VoiceSettingsView: View {
     var body: some View {
         let setup = workspace.map(VoiceSetup.of)
         Form {
-            // What the gateway has, and how to set up what it hasn’t (`docs/voice.md` §6.1).
             if let setup {
-                VoiceSetupSections(setup: setup, keyEntry: $keyEntry, onChooseVoice: hermesVoice.map { _ in { showsHermesVoice = true } })
-                LiveVoiceSettingsSection(
-                    setup: setup,
-                    profile: nil,
-                    voiceModel: hermesVoice,
-                    useHermesVoiceOnThisDevice: $useHermesVoiceOnThisDevice
-                )
-            } else {
-                Section {
-                    Toggle("Use Hermes Voice on this device", isOn: $useHermesVoiceOnThisDevice)
-                } header: {
-                    Text("Live Voice")
-                } footer: {
-                    Text("Connect a gateway with Bot Mode to configure live voice engines. Talk uses Hermes Voice on this \(VoiceSetup.device).")
-                }
+                CallVoiceCard(
+                    setup: setup, profile: nil, voiceModel: hermesVoice, owner: Self.owner,
+                    usesHermesVoiceHere: useHermesVoiceOnThisDevice, keyEntry: $keyEntry,
+                    onOpenEngine: { openedTargetEngine = OpenedLiveEngine(profile: nil, engine: $0) })
+                VoiceHealthStrip(
+                    setup: setup, keyEntry: $keyEntry,
+                    onChooseVoice: hermesVoice.map { _ in { showsHermesVoice = true } })
             }
-
-            Section {
-                if let hermesVoice {
-                    NavigationLink {
-                        BotVoiceView(model: hermesVoice, showsLiveVoice: false)
-                            .settingsPage(back: String(localized: "Voice & Audio"))
-                    } label: {
-                        LabeledContent("Hermes’s voice", value: hermesVoice.isLoading ? "" : hermesVoice.realtimeTitle)
-                    }
-                }
-                Picker("Answer after a pause of", selection: $pause) {
-                    Text("Short").tag(Endpointer.Pause.short.rawValue)
-                    Text("Normal").tag(Endpointer.Pause.normal.rawValue)
-                    Text("Long").tag(Endpointer.Pause.long.rawValue)
-                }
-            } header: {
-                Text("Talk voice")
-            } footer: {
-                let clause = VoiceSetupRules.hermesVoiceTranscriptionClause(
-                    wantsGatewayTranscription: transcribeOn == .gateway,
-                    gatewayTranscribes: setup?.gatewayTranscribes(profile: nil),
-                    device: VoiceSetup.device
-                )
-                Text("Hermes Voice \(clause) and answers in Hermes’s voice after a pause.")
-            }
-
-            // docs/voice.md §4.2 and §4.7.
-            Section {
-                Toggle("Working sound", isOn: $workingSound)
-                    .disabled(!sounds)
-                Toggle("End call by voice", isOn: $endByVoice)
-            } header: {
-                Text("During a call")
-            } footer: {
-                if sounds {
-                    #if os(macOS)
-                    Text("A quiet pulse while Hermes works on an answer, so a silence doesn’t sound like a dropped call. Realtime calls on the Mac stay quiet, so GPT-Live doesn’t hear it. Say “hang up” or “bye for now” to end a call.")
-                    #else
-                    Text("A quiet pulse while Hermes works on an answer, so a silence doesn’t sound like a dropped call. Say “hang up” or “bye for now” to end a call.")
-                    #endif
-                } else {
-                    Text("The working sound needs Sounds and haptics. Say “hang up” or “bye for now” to end a call.")
-                }
-            }
-
-            Section {
-                Toggle("Hey Hermes", isOn: $heyHermes)
-                    .onChange(of: heyHermes) {
-                        HeyHermes.shared.update(workspace: workspace, retry: true)
-                        guard let workspace else { return }
-                        Task { await VoiceSetup.of(workspace).checkSetup() }
-                    }
-                if heyHermes {
-                    WakeStatusLine(retry: { HeyHermes.shared.update(workspace: workspace, retry: true) })
-                }
-            } footer: {
-                #if os(iOS)
-                Text("Say “Hey Hermes” to start a call while this \(VoiceSetup.device) is charging and Hermes is open. The microphone streams to the gateway while it listens, and the gateway’s wake word engine hears the words; Hermes may install that engine the first time.")
-                #else
-                Text("Say “Hey Hermes” to start a call while Hermes is open. The microphone streams to the gateway while it listens, and the gateway’s wake word engine hears the words; Hermes may install that engine the first time.")
-                #endif
-            }
-
-            Section("Voice Messages") {
-                Picker("Voice replies", selection: $replies) {
-                    ForEach(TalkPreferences.Replies.allCases) { choice in
-                        Text(choice.title).tag(choice)
-                    }
-                }
-                #if os(iOS)
-                if UIDevice.current.userInterfaceIdiom == .phone {
-                    Toggle("Raise to Listen", isOn: $raiseToListen)
-                }
-                Toggle("AirPods studio-quality mic", isOn: $studioMic)
-                #endif
-            }
-
-            Section("Listen") {
-                Picker("Speed", selection: $speed.rate) {
-                    ForEach(ListenSpeed.steps, id: \.self) { value in
-                        Text(ListenSpeed.label(value)).tag(value)
-                    }
-                }
-                Picker("Code and tables", selection: $codeAndTables) {
-                    Text("Describe them").tag(SpokenDetail.describe.rawValue)
-                    Text("Skip").tag(SpokenDetail.skip.rawValue)
-                }
-            }
-
-            Section {
-                Picker("Transcribe on", selection: $transcribeOn) {
-                    Text("This \(VoiceSetup.device)").tag(TalkPreferences.TranscribeOn.device)
-                    Text("The Gateway").tag(TalkPreferences.TranscribeOn.gateway)
-                }
-                .onChange(of: transcribeOn) {
-                    // Its status shows only while the gateway is chosen.
-                    guard let workspace else { return }
-                    Task { await VoiceSetup.of(workspace).checkSetup() }
-                }
-                Picker("Language", selection: $language) {
-                    Text("Device Language").tag("")
-                    ForEach(languages, id: \.identifier) { locale in
-                        Text(DictationLanguageMenu.name(locale)).tag(locale.identifier)
-                    }
-                }
-            } header: {
-                Text("Transcription")
-            } footer: {
-                if transcribeOn == .gateway {
-                    Text("In a call, your voice goes to the gateway as you speak and its provider transcribes it, which may be paid. Voice messages and dictation transcribe on this device.")
-                } else {
-                    Text("Speech models download once per language and work offline. Nothing you say leaves this device until you send it.")
-                }
-            }
-
-            Section {
-                Toggle("Sounds and haptics", isOn: $sounds)
-            } footer: {
-                Text("A tone when Talk starts listening, sends and ends.")
-            }
+            voiceCalls(setup)
+            readAloud
+            transcription
         }
         .formStyle(.grouped)
-        .voiceSetup(workspace.map(VoiceSetup.of), profile: nil, keyEntry: $keyEntry)
+        // An engine's page and its voices show the sign-in sheet themselves while they're open.
+        .voiceSetup(setup, profile: nil, keyEntry: $keyEntry, showsSignIn: isFrontmost)
+        .onAppear { isFrontmost = true }
+        .onDisappear { isFrontmost = false }
+        .stopsVoicePreviews(hermesVoice)
         .navigationTitle("Voice & Audio")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -213,6 +96,163 @@ struct VoiceSettingsView: View {
         }
     }
 
+    // MARK: Voice Calls
+
+    @ViewBuilder
+    private func voiceCalls(_ setup: VoiceSetup?) -> some View {
+        if let setup {
+            VoiceCallRows(
+                setup: setup, profile: nil, owner: Self.owner, voiceModel: hermesVoice,
+                usesHermesVoiceHere: useHermesVoiceOnThisDevice, backTitle: String(localized: "Voice & Audio"),
+                keyEntry: $keyEntry)
+        }
+        Section {
+            Toggle("Use Hermes Voice on this device", isOn: $useHermesVoiceOnThisDevice)
+                .accessibilityIdentifier("voice.live.deviceOverride")
+            // A live engine hears the pause itself.
+            if showsPause(setup) {
+                Picker("Answer after a pause of", selection: $pause) {
+                    Text("Short").tag(Endpointer.Pause.short.rawValue)
+                    Text("Normal").tag(Endpointer.Pause.normal.rawValue)
+                    Text("Long").tag(Endpointer.Pause.long.rawValue)
+                }
+                .accessibilityIdentifier("voice.pause")
+            }
+            // docs/voice.md §4.2 and §4.7.
+            Toggle("Working sound", isOn: $workingSound)
+                .disabled(!sounds)
+            Toggle("End call by voice", isOn: $endByVoice)
+        } header: {
+            VoiceCardHeader(title: setup == nil ? String(localized: "Voice Calls") : nil, scope: .device)
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                if setup == nil {
+                    Text("Connect a gateway with Bot Mode to configure live voice engines. Talk uses Hermes Voice on this \(VoiceSetup.device).")
+                }
+                if sounds {
+                    #if os(macOS)
+                    Text("A quiet pulse while Hermes works on an answer, so a silence doesn’t sound like a dropped call. Realtime calls on the Mac stay quiet, so GPT-Live doesn’t hear it. Say “hang up” or “bye for now” to end a call.")
+                    #else
+                    Text("A quiet pulse while Hermes works on an answer, so a silence doesn’t sound like a dropped call. Say “hang up” or “bye for now” to end a call.")
+                    #endif
+                } else {
+                    Text("The working sound needs Sounds and haptics. Say “hang up” or “bye for now” to end a call.")
+                }
+            }
+        }
+        Section {
+            Toggle("Hey Hermes", isOn: $heyHermes)
+                .onChange(of: heyHermes) {
+                    HeyHermes.shared.update(workspace: workspace, retry: true)
+                    guard let workspace else { return }
+                    Task { await VoiceSetup.of(workspace).checkSetup() }
+                }
+            if heyHermes {
+                WakeStatusLine(retry: { HeyHermes.shared.update(workspace: workspace, retry: true) })
+            }
+        } header: {
+            VoiceCardHeader(scope: .device)
+        } footer: {
+            #if os(iOS)
+            Text("Say “Hey Hermes” to start a call while this \(VoiceSetup.device) is charging and Hermes is open. The microphone streams to the gateway while it listens, and the gateway’s wake word engine hears the words; Hermes may install that engine the first time.")
+            #else
+            Text("Say “Hey Hermes” to start a call while Hermes is open. The microphone streams to the gateway while it listens, and the gateway’s wake word engine hears the words; Hermes may install that engine the first time.")
+            #endif
+        }
+    }
+
+    private func showsPause(_ setup: VoiceSetup?) -> Bool {
+        guard let setup else { return true }
+        return VoiceCallPlan(
+            state: setup.liveEnginesState(for: nil), live: setup.liveStatus(for: nil),
+            savedMode: setup.liveConfig(for: nil).voiceChatMode, usesHermesVoiceHere: useHermesVoiceOnThisDevice,
+            cantStart: setup.enginesThatCantStart(for: nil)
+        ).showsPause
+    }
+
+    // MARK: Read Aloud & Voice Messages
+
+    @ViewBuilder
+    private var readAloud: some View {
+        if let hermesVoice {
+            Section {
+                RepliesVoiceRow(model: hermesVoice) { showsHermesVoice = true }
+            } header: {
+                VoiceCardHeader(title: String(localized: "Read Aloud & Voice Messages"), scope: .gateway(Self.owner))
+            }
+        }
+        Section {
+            Picker("Speed", selection: $speed.rate) {
+                ForEach(ListenSpeed.steps, id: \.self) { value in
+                    Text(ListenSpeed.label(value)).tag(value)
+                }
+            }
+            Picker("Code and tables", selection: $codeAndTables) {
+                Text("Describe them").tag(SpokenDetail.describe.rawValue)
+                Text("Skip").tag(SpokenDetail.skip.rawValue)
+            }
+            Picker("Voice replies", selection: $replies) {
+                ForEach(TalkPreferences.Replies.allCases) { choice in
+                    Text(choice.title).tag(choice)
+                }
+            }
+            #if os(iOS)
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                Toggle("Raise to Listen", isOn: $raiseToListen)
+            }
+            Toggle("AirPods studio-quality mic", isOn: $studioMic)
+            #endif
+        } header: {
+            VoiceCardHeader(title: hermesVoice == nil ? String(localized: "Read Aloud & Voice Messages") : nil, scope: .device)
+        }
+    }
+
+    // MARK: Transcription & Audio
+
+    private var transcription: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Transcribe calls on")
+                    .foregroundStyle(Theme.primaryText)
+                    .accessibilityHidden(true)
+                Picker("Transcribe calls on", selection: $transcribeOn) {
+                    Text("This \(VoiceSetup.device)").tag(TalkPreferences.TranscribeOn.device)
+                    Text("The Gateway").tag(TalkPreferences.TranscribeOn.gateway)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityIdentifier("voice.transcribeOn")
+                Group {
+                    if transcribeOn == .gateway {
+                        Text("In a call, your voice goes to the gateway as you speak and its provider transcribes it, which may be paid. Voice messages and dictation transcribe on this device.")
+                    } else {
+                        Text("Private and free: nothing you say leaves this \(VoiceSetup.device) until you send it. Speech models download once per language and work offline.")
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 4)
+            .onChange(of: transcribeOn) {
+                // Its status shows only while the gateway is chosen.
+                guard let workspace else { return }
+                Task { await VoiceSetup.of(workspace).checkSetup() }
+            }
+            Picker("Language", selection: $language) {
+                Text("Device Language").tag("")
+                ForEach(languages, id: \.identifier) { locale in
+                    Text(DictationLanguageMenu.name(locale)).tag(locale.identifier)
+                }
+            }
+            Toggle("Sounds and haptics", isOn: $sounds)
+        } header: {
+            VoiceCardHeader(title: String(localized: "Transcription & Audio"), scope: .device)
+        } footer: {
+            Text("A tone when Talk starts listening, sends and ends.")
+        }
+    }
+
     private func consumePendingVoiceTarget() {
         guard let target = TalkCenter.shared.pendingVoiceTarget,
               let workspace, workspace.bot.id == target.workspaceID else { return }
@@ -239,190 +279,553 @@ struct VoiceSettingsView: View {
     }
 }
 
-/// Live Voice mode picker, per-device override and engine rows (`liveModeRow`, `liveEngineRow`,
-/// `voiceSettings`, `ipadVoiceLive`, `macSettingsVoice`; `docs/voice.md` §6.2).
-struct LiveVoiceSettingsSection: View {
+// MARK: - The page's parts
+
+/// Where a card's choices are kept (`voiceScopeTag`, Mac `macVoiceScopeLabel`; `docs/voice.md` §6).
+enum VoiceScope {
+    /// The profile's, shared by every device: "On the gateway · Hermes".
+    case gateway(String)
+    /// This device's alone.
+    case device
+
+    var title: String {
+        switch self {
+        case .gateway(let owner): String(localized: "On the gateway · \(owner)")
+        case .device: String(localized: "On this \(VoiceSetup.device) only")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .gateway: return "server.rack"
+        case .device:
+            #if os(macOS)
+            return "laptopcomputer"
+            #else
+            return UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+            #endif
+        }
+    }
+}
+
+/// A card's title and scope tag (`voicePillarHeader`). A pillar's later cards carry only the tag.
+private struct VoiceCardHeader: View {
+    var title: String?
+    let scope: VoiceScope
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let title {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(Theme.primaryText)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            // Wraps at the largest text sizes, so it isn't a one-line tag.
+            Label(scope.title, systemImage: scope.symbol)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .textCase(nil)
+        .padding(.bottom, 2)
+    }
+}
+
+/// The voice a call speaks in here: the live engine's own, or the replies voice for Hermes Voice.
+@MainActor
+private struct CallVoice {
+    let plan: VoiceCallPlan
+    let name: String
+    /// The engine and what it runs on, "GPT-Live · OpenAI API key".
+    let line: String?
+    /// Why Hermes Voice answers instead of the live voice the person may expect.
+    let reason: String?
+    /// The answering engine's voices, in its own order.
+    let voices: [BotVoiceModel.Voice]
+    let voiceID: String
+    let engine: VoiceLiveEngine?
+
+    init(setup: VoiceSetup, profile: String?, model: BotVoiceModel?, usesHermesVoiceHere: Bool) {
+        let live = setup.liveStatus(for: profile)
+        let config = setup.liveConfig(for: profile)
+        plan = VoiceCallPlan(
+            state: setup.liveEnginesState(for: profile), live: live,
+            savedMode: config.voiceChatMode, usesHermesVoiceHere: usesHermesVoiceHere,
+            cantStart: setup.enginesThatCantStart(for: profile)
+        )
+        switch plan.answers {
+        case .live(let engine):
+            let info = setup.liveInfo(for: engine, profile: profile)
+            let voices = LiveVoicePickerView.voices(for: engine, usesChatGPT: info.usesChatGPTVoices, model: model)
+            let id = LiveVoiceEngineView.resolvedVoiceID(
+                stored: config.voice(for: engine), in: voices, engine: engine, usesChatGPT: info.usesChatGPTVoices)
+            self.engine = engine
+            self.voices = voices
+            voiceID = id
+            name = voices.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }?.name ?? id.capitalized
+            line = [engine.title, info.runsOn].compactMap(\.self).joined(separator: " · ")
+            reason = nil
+        case .hermesVoice(let why):
+            engine = nil
+            voices = []
+            voiceID = model?.voice ?? ""
+            name = model.map(\.voiceTitle) ?? String(localized: "Hermes Voice")
+            line = model.map { String(localized: "Hermes Voice · \($0.provider.title)") }
+            reason = switch why {
+            case .chosen: nil
+            case .thisDevice: String(localized: "Hermes Voice is on for this \(VoiceSetup.device) only.")
+            case .noneReady: String(localized: "No live voice is ready, so calls use Hermes Voice.")
+            case .engineNotReady(let engine): String(localized: "\(engine.title) isn’t ready, so calls use Hermes Voice.")
+            case .noLiveVoice: String(localized: "This gateway has no live voice, so calls use Hermes Voice.")
+            }
+        case .checking, .unknown:
+            engine = nil
+            voices = []
+            voiceID = ""
+            name = plan.answers == .checking ? String(localized: "Checking…") : String(localized: "Can’t check")
+            line = nil
+            reason = plan.answers == .checking ? nil : String(localized: "The gateway didn’t say which voice answers calls. Engines has the reason.")
+        }
+    }
+}
+
+/// The voice a call speaks in, at the top of the page (`callVoiceCard`, Mac `macCallVoiceCard`;
+/// `docs/voice.md` §6): what answers and why, Play Preview, and the modes one tap away.
+private struct CallVoiceCard: View {
     let setup: VoiceSetup
     let profile: String?
     let voiceModel: BotVoiceModel?
-    @Binding var useHermesVoiceOnThisDevice: Bool
-    var showsDeviceOverride: Bool = true
-    var backTitle: String = String(localized: "Voice & Audio")
+    /// Whose profile it's saved in: "Hermes", or the Bot's name.
+    let owner: String
+    let usesHermesVoiceHere: Bool
+    @Binding var keyEntry: VoiceKeyEntry?
+    /// An engine that isn't set up opens its page instead of being chosen.
+    let onOpenEngine: (VoiceLiveEngine) -> Void
+
     @AppStorage(TalkPreferences.Key.transcribeOn) private var transcribeOn = TalkPreferences.TranscribeOn.device
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var live: VoiceLiveStatus? { setup.liveStatus(for: profile) }
-    private var config: LiveVoiceConfig { setup.liveConfig(for: profile) }
-    private var infos: [LiveEngineInfo] { setup.liveEngineInfos(for: profile) }
-    private var isLegacy: Bool { live?.listsEngines == false }
-
-    private var modeBinding: Binding<String> {
-        Binding(
-            get: {
-                if isLegacy {
-                    return config.voiceChatMode == "chained" ? "chained" : VoiceLiveEngine.gptLive.rawValue
-                }
-                return config.voiceChatMode
-            },
-            set: { newMode in
-                Task { await setup.setVoiceChatMode(newMode, profile: profile) }
-            }
-        )
-    }
-
-    private var autoTitle: String {
-        guard let live else { return String(localized: "Auto") }
-        if let engine = live.engine, live.available {
-            return String(localized: "Auto · \(engine.title)")
-        }
-        return String(localized: "Auto · none ready")
+    private var call: CallVoice {
+        CallVoice(setup: setup, profile: profile, model: voiceModel, usesHermesVoiceHere: usesHermesVoiceHere)
     }
 
     var body: some View {
+        let call = call
         Section {
-            Picker("Mode", selection: modeBinding) {
-                if !isLegacy {
-                    Text(autoTitle).tag("auto")
-                }
-                Text("GPT-Live").tag(VoiceLiveEngine.gptLive.rawValue)
-                if !isLegacy {
-                    Text("Grok Voice").tag(VoiceLiveEngine.grokLive.rawValue)
-                    Text("Gemini Live").tag(VoiceLiveEngine.geminiLive.rawValue)
-                    Text("ElevenLabs").tag(VoiceLiveEngine.elevenLabsLive.rawValue)
-                }
-                Text("Hermes Voice").tag("chained")
-            }
-            .disabled(live == nil)
-            .accessibilityIdentifier("voice.live.mode")
-
-            if isLegacy {
-                Label {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Update Hermes for more voices")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Theme.primaryText)
-                        Text("Hermes 1.0.3 or newer adds Grok Voice, Gemini Live, ElevenLabs and provider sign-in.")
-                            .font(.caption)
-                            .foregroundStyle(Theme.secondaryText)
+            summary(call)
+            if let voiceModel, canPreview(call), let kind = voiceModel.previewNote(call.voiceID, engine: call.engine) {
+                VoicePreviewNote(kind: kind, voiceName: call.name, provider: call.engine?.title ?? voiceModel.provider.title) {
+                    voiceModel.previewAfterSaving(call.voiceID, engine: call.engine) {
+                        await save(call.voiceID, for: call.engine)
                     }
-                } icon: {
-                    Image(systemName: "arrow.up.circle")
-                        .foregroundStyle(Theme.secondaryText)
+                } access: {
+                    if let engine = call.engine {
+                        LiveVoiceAccessButtons(
+                            setup: setup, profile: profile, info: setup.liveInfo(for: engine, profile: profile), keyEntry: $keyEntry)
+                    }
                 }
-                .accessibilityElement(children: .combine)
             }
-
-            if showsDeviceOverride {
-                Toggle("Use Hermes Voice on this device", isOn: $useHermesVoiceOnThisDevice)
-                    .accessibilityIdentifier("voice.live.deviceOverride")
+            if !call.plan.choices.isEmpty {
+                #if os(macOS)
+                menus(call)
+                #else
+                VoiceEngineChips(choices: call.plan.choices, onPick: pick)
+                #endif
+            }
+            if setup.liveStatus(for: profile)?.listsEngines == false {
+                LiveVoicePrerequisite(
+                    title: String(localized: "Update Hermes for more voices"),
+                    detail: String(localized: "Hermes 1.0.3 or newer adds Grok Voice, Gemini Live, ElevenLabs and provider sign-in."),
+                    symbol: "arrow.up.circle"
+                )
             }
         } header: {
-            Text("Live Voice")
+            VoiceCardHeader(title: String(localized: "Call Voice"), scope: .gateway(owner))
         } footer: {
             Text(privacyFooter)
         }
+    }
 
-        Section("Engines") {
-            switch setup.liveEnginesState(for: profile) {
-            case .ready:
-                ForEach(infos) { info in
-                    NavigationLink {
-                        LiveVoiceEngineView(setup: setup, profile: profile, engine: info.engine, voiceModel: voiceModel)
-                            .settingsPage(back: backTitle)
-                    } label: {
-                        LiveEngineRowLabel(info: info)
-                    }
-                    .accessibilityIdentifier("voice.live.engine.\(info.engine.rawValue)")
-                }
-            case .botModeDisconnected:
-                Label {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Connect Bot Mode to manage live engines")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Theme.primaryText)
-                        Text("Live voice calls run through Bot Mode. Talk uses Hermes Voice without it.")
-                            .font(.caption)
-                            .foregroundStyle(Theme.secondaryText)
-                    }
-                } icon: {
-                    Image(systemName: "person.2")
+    // MARK: What answers
+
+    @ViewBuilder
+    private func summary(_ call: CallVoice) -> some View {
+        // At the accessibility sizes the words take the full width, with the button under them.
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        layout {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(call.name)
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                if let line = call.line {
+                    Text(line)
+                        .font(.subheadline)
                         .foregroundStyle(Theme.secondaryText)
                 }
-                .accessibilityIdentifier("voice.live.prereq.botMode")
-            case .routeMissing:
-                Label {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Update Hermes for live voice engines")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Theme.primaryText)
-                        Text("This gateway didn’t answer live voice status. Update Hermes Agent and restart it.")
-                            .font(.caption)
-                            .foregroundStyle(Theme.secondaryText)
-                    }
-                } icon: {
-                    Image(systemName: "arrow.up.circle")
-                        .foregroundStyle(Theme.secondaryText)
+                if let reason = call.reason {
+                    Text(reason)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.primaryText)
                 }
-                .accessibilityIdentifier("voice.live.prereq.update")
-            case .failed(let message):
-                VStack(alignment: .leading, spacing: 8) {
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Couldn’t check live voice engines")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(Theme.primaryText)
-                            Text(message)
-                                .font(.caption)
-                                .foregroundStyle(Theme.secondaryText)
-                        }
-                    } icon: {
-                        Image(systemName: "exclamationmark.triangle")
-                            .foregroundStyle(Theme.warning)
-                    }
-                    Button("Check Again") {
-                        Task { await setup.recheck(profile: profile) }
-                    }
+                if let talk = setup.status("talk", profile: profile) {
+                    SetupStateLabel(state: talk.state)
+                        .padding(.top, 2)
                 }
-                .accessibilityIdentifier("voice.live.prereq.failed")
-            case .loading:
-                HStack(spacing: 10) {
-                    Spinner()
-                    Text("Checking live voice engines…")
-                        .foregroundStyle(Theme.secondaryText)
-                }
-                .accessibilityIdentifier("voice.live.prereq.loading")
             }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("voice.call.summary")
+            if let voiceModel, canPreview(call) {
+                VoicePreviewButton(name: call.name, state: voiceModel.previewState(call.voiceID, engine: call.engine), isProminent: true) {
+                    voiceModel.preview(call.voiceID, engine: call.engine)
+                }
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .accessibilityIdentifier("voice.call.preview")
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func canPreview(_ call: CallVoice) -> Bool {
+        switch call.plan.answers {
+        case .live, .hermesVoice: true
+        case .checking, .unknown: false
         }
     }
 
+    // MARK: Switching
+
+    private func pick(_ choice: VoiceCallPlan.Choice) {
+        if let engine = choice.engine, choice.needsSetup {
+            onOpenEngine(engine)
+        } else if !choice.isSelected {
+            voiceModel?.stopPreview()
+            Task { await setup.setVoiceChatMode(choice.mode, profile: profile) }
+        }
+    }
+
+    /// Saves through the previews' model, so a sample never speaks in the last voice.
+    private func save(_ voice: String, for engine: VoiceLiveEngine?) async -> Bool {
+        guard let voiceModel else { return false }
+        guard let engine else { return await voiceModel.setVoice(voice, for: voiceModel.providerID) }
+        return await voiceModel.setLiveVoice(voice, for: engine, in: setup)
+    }
+
+    #if os(macOS)
+    @ViewBuilder
+    private func menus(_ call: CallVoice) -> some View {
+        Picker("Mode", selection: Binding(
+            get: { call.plan.mode },
+            set: { mode in
+                if let choice = call.plan.choices.first(where: { $0.mode == mode }) { pick(choice) }
+            }
+        )) {
+            ForEach(call.plan.choices) { choice in
+                Text(choice.needsSetup ? String(localized: "\(choice.title) (needs setup)") : choice.title).tag(choice.mode)
+            }
+        }
+        .accessibilityIdentifier("voice.live.mode")
+        if let engine = call.engine, !call.voices.isEmpty {
+            Picker("Voice", selection: Binding(
+                get: { call.voices.first { $0.id.caseInsensitiveCompare(call.voiceID) == .orderedSame }?.id ?? call.voiceID },
+                set: { voice in Task { _ = await save(voice, for: engine) } }
+            )) {
+                ForEach(call.voices) { Text($0.name).tag($0.id) }
+            }
+            .disabled(voiceModel == nil)
+            .accessibilityIdentifier("voice.live.voice")
+        }
+    }
+    #endif
+
+    // MARK: Where the voice goes
+
     private var privacyFooter: String {
-        let transcribeClause = VoiceSetupRules.hermesVoiceTranscriptionClause(
+        let saved = String(localized: "Saved on the gateway for \(owner).")
+        let clause = VoiceSetupRules.hermesVoiceTranscriptionClause(
             wantsGatewayTranscription: transcribeOn == .gateway,
             gatewayTranscribes: setup.gatewayTranscribes(profile: profile),
             device: VoiceSetup.device
         )
-        if useHermesVoiceOnThisDevice {
-            return String(localized: "This \(VoiceSetup.device) uses Hermes Voice instead of the gateway’s live voice setting: it \(transcribeClause) and answers in Hermes’s voice.")
-        }
-        guard let live, live.isLive, let engine = live.engine else {
-            if live?.selected == "chained" || (live?.listsEngines == false && live?.mode == "chained") {
-                return String(localized: "Talk uses Hermes Voice: it \(transcribeClause) and answers in Hermes’s voice. Saved per profile on the gateway.")
+        switch call.plan.answers {
+        case .hermesVoice(.thisDevice):
+            return String(localized: "This \(VoiceSetup.device) uses Hermes Voice instead of the gateway’s live voice setting: it \(clause) and answers in the replies voice.")
+        case .hermesVoice(.chosen):
+            return String(localized: "Hermes Voice \(clause) and answers in the replies voice. \(saved)")
+        case .hermesVoice(.engineNotReady(let engine)):
+            return String(localized: "\(engine.title) isn’t ready, so Talk uses Hermes Voice: it \(clause) and answers in the replies voice. \(saved)")
+        case .hermesVoice(.noneReady):
+            return String(localized: "No live engine is ready, so Talk uses Hermes Voice: it \(clause) and answers in the replies voice. \(saved)")
+        case .hermesVoice(.noLiveVoice):
+            return String(localized: "Talk uses Hermes Voice when no live engine is ready: it \(clause) and answers in the replies voice.")
+        case .checking, .unknown:
+            return saved
+        case .live(let engine):
+            let info = setup.liveInfo(for: engine, profile: profile)
+            if info.runsOnNous {
+                return String(localized: "Live calls send your voice to \(engine.vendor) on your Nous credits (billed per second). \(saved)")
             }
-            return String(localized: "Talk uses Hermes Voice when no live engine is ready: it \(transcribeClause) and answers in Hermes’s voice.")
+            if let runsOn = info.runsOn {
+                return String(localized: "Live calls send your voice to \(engine.vendor) with your \(runsOn). \(saved)")
+            }
+            return String(localized: "Live calls send your voice to \(engine.vendor). \(saved)")
         }
-        if !live.listsEngines {
-            return String(localized: "Live calls send your voice to \(engine.vendor) with your \(engine.vendor) API key. Saved per profile on the gateway.")
+    }
+}
+
+#if os(iOS)
+/// The modes in one sideways row (`engineChip`), with the chosen one kept in view.
+private struct VoiceEngineChips: View {
+    let choices: [VoiceCallPlan.Choice]
+    let onPick: (VoiceCallPlan.Choice) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var selected: String? { choices.first(where: \.isSelected)?.id }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(choices) { choice in
+                        VoiceEngineChip(choice: choice) { onPick(choice) }
+                            .id(choice.id)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+            .scrollIndicators(.hidden)
+            .onAppear { if let selected { proxy.scrollTo(selected, anchor: .center) } }
+            .onChange(of: selected) {
+                guard let selected else { return }
+                withAnimation(reduceMotion ? nil : Theme.snappy) { proxy.scrollTo(selected, anchor: .center) }
+            }
         }
-        let row = live.engines[engine]
-        if row?.runsOnNous == true {
-            return String(localized: "Live calls send your voice to \(engine.vendor) on your Nous credits (billed per second). Saved per profile on the gateway.")
+        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Mode")
+        .accessibilityIdentifier("voice.live.mode")
+    }
+}
+
+/// One mode. An engine that isn't set up has a dashed ring and opens its page.
+private struct VoiceEngineChip: View {
+    let choice: VoiceCallPlan.Choice
+    let action: () -> Void
+
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        Button(action: action) {
+            Text(choice.title)
+                .font(.footnote.weight(.semibold))
+                .lineLimit(1)
+                .foregroundStyle(choice.isSelected ? Theme.inkForeground : choice.needsSetup ? Theme.secondaryText : Theme.primaryText)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(choice.isSelected ? Theme.ink : Color.clear, in: Capsule())
+                .overlay {
+                    if choice.needsSetup {
+                        // Inset on the chosen chip, where the ring would vanish into the fill's edge.
+                        Capsule()
+                            .inset(by: choice.isSelected ? 3 : 0.5)
+                            .strokeBorder(
+                                choice.isSelected ? Theme.inkForeground : Theme.tertiaryText,
+                                style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    } else if !choice.isSelected {
+                        Capsule().strokeBorder(contrast == .increased ? Theme.secondaryText : Theme.separator, lineWidth: 1)
+                    }
+                }
+                // The chip is 34 pt high and takes taps over 44.
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
-        if let source = row?.source, !source.isEmpty {
-            return String(localized: "Live calls send your voice to \(engine.vendor) with your \(source). Saved per profile on the gateway.")
+        .buttonStyle(PressableStyle())
+        .accessibilityValue(choice.needsSetup ? Text("Needs setup") : Text(verbatim: ""))
+        .accessibilityHint(choice.needsSetup ? Text("Opens its setup") : Text(verbatim: ""))
+        .accessibilityAddTraits(choice.isSelected ? .isSelected : [])
+        .accessibilityIdentifier("voice.live.mode.\(choice.mode)")
+    }
+}
+#endif
+
+/// What live voice needs before its engines can be listed, or a newer Hermes for more of them.
+private struct LiveVoicePrerequisite: View {
+    let title: String
+    let detail: String
+    let symbol: String
+    var tint = Theme.secondaryText
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.primaryText)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: symbol)
+                .foregroundStyle(tint)
         }
-        if row?.hasSubscription == true, let plan = engine.plan {
-            return String(localized: "Live calls send your voice to \(engine.vendor) with your \(plan) sign-in. Saved per profile on the gateway.")
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Every live engine with its state and page (`voiceLiveEngines`, `docs/voice.md` §6.2). Reading
+/// or setting one up here never changes which one answers.
+private struct LiveEnginesView: View {
+    let setup: VoiceSetup
+    let profile: String?
+    let owner: String
+    let voiceModel: BotVoiceModel?
+
+    var body: some View {
+        Form {
+            Section {
+                switch setup.liveEnginesState(for: profile) {
+                case .ready:
+                    ForEach(setup.liveEngineInfos(for: profile)) { info in
+                        NavigationLink {
+                            LiveVoiceEngineView(setup: setup, profile: profile, engine: info.engine, voiceModel: voiceModel)
+                                .settingsPage(back: String(localized: "Engines"))
+                        } label: {
+                            LiveEngineRowLabel(info: info)
+                        }
+                        .accessibilityIdentifier("voice.live.engine.\(info.engine.rawValue)")
+                    }
+                case .botModeDisconnected:
+                    LiveVoicePrerequisite(
+                        title: String(localized: "Connect Bot Mode to manage live engines"),
+                        detail: String(localized: "Live voice calls run through Bot Mode. Talk uses Hermes Voice without it."),
+                        symbol: "person.2"
+                    )
+                    .accessibilityIdentifier("voice.live.prereq.botMode")
+                case .routeMissing:
+                    LiveVoicePrerequisite(
+                        title: String(localized: "Update Hermes for live voice engines"),
+                        detail: String(localized: "This gateway didn’t answer live voice status. Update Hermes Agent and restart it."),
+                        symbol: "arrow.up.circle"
+                    )
+                    .accessibilityIdentifier("voice.live.prereq.update")
+                    SetupCheckButton(check: { await setup.recheck(profile: profile) })
+                case .failed(let message):
+                    LiveVoicePrerequisite(
+                        title: String(localized: "Couldn’t check live voice engines"),
+                        detail: message, symbol: "exclamationmark.triangle", tint: Theme.warning
+                    )
+                    .accessibilityIdentifier("voice.live.prereq.failed")
+                    SetupCheckButton(check: { await setup.recheck(profile: profile) })
+                case .loading:
+                    HStack(spacing: 10) {
+                        Spinner()
+                        Text("Checking live voice engines…")
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                    .accessibilityIdentifier("voice.live.prereq.loading")
+                }
+            } header: {
+                VoiceCardHeader(scope: .gateway(owner))
+            } footer: {
+                Text("Each engine keeps its own voice. Setting one up here doesn’t change which one answers calls.")
+            }
         }
-        return String(localized: "Live calls send your voice to \(engine.vendor) with your \(engine.vendor) API key. Saved per profile on the gateway.")
+        .formStyle(.grouped)
+        .navigationTitle("Engines")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+}
+
+/// Voice Calls' gateway rows: the engines, and the answering engine's first voices with their
+/// previews, then All Voices (`voicePickRow`, `docs/voice.md` §6).
+private struct VoiceCallRows: View {
+    let setup: VoiceSetup
+    let profile: String?
+    let owner: String
+    let voiceModel: BotVoiceModel?
+    let usesHermesVoiceHere: Bool
+    let backTitle: String
+    @Binding var keyEntry: VoiceKeyEntry?
+
+    var body: some View {
+        let call = CallVoice(setup: setup, profile: profile, model: voiceModel, usesHermesVoiceHere: usesHermesVoiceHere)
+        Section {
+            NavigationLink {
+                LiveEnginesView(setup: setup, profile: profile, owner: owner, voiceModel: voiceModel)
+                    .settingsPage(back: backTitle)
+            } label: {
+                LabeledContent("Engines", value: call.plan.enginesSummary ?? "")
+            }
+            .accessibilityIdentifier("voice.live.engines")
+            if let engine = call.engine {
+                #if os(iOS)
+                // The Mac picks the voice from the card's own menu.
+                let shown = VoiceShortlist.ids(call.voices.map(\.id), selected: call.voiceID)
+                ForEach(call.voices.filter { shown.contains($0.id) }) { voice in
+                    LiveVoiceChoice(
+                        setup: setup, profile: profile, engine: engine, voice: voice,
+                        isSelected: voice.id.caseInsensitiveCompare(call.voiceID) == .orderedSame,
+                        voiceModel: voiceModel, keyEntry: $keyEntry)
+                }
+                #endif
+                NavigationLink {
+                    LiveVoicePickerView(setup: setup, profile: profile, engine: engine, voiceModel: voiceModel)
+                        .settingsPage(back: backTitle)
+                } label: {
+                    LabeledContent("All Voices", value: engine.title)
+                }
+                .accessibilityIdentifier("voice.live.allVoices")
+            }
+        } header: {
+            VoiceCardHeader(title: String(localized: "Voice Calls"), scope: .gateway(owner))
+        }
+    }
+}
+
+/// One of a live engine's voices, with its preview, on the page and in the engine's full list.
+private struct LiveVoiceChoice: View {
+    let setup: VoiceSetup
+    let profile: String?
+    let engine: VoiceLiveEngine
+    let voice: BotVoiceModel.Voice
+    let isSelected: Bool
+    let voiceModel: BotVoiceModel?
+    @Binding var keyEntry: VoiceKeyEntry?
+
+    var body: some View {
+        VoiceChoiceRow(
+            voice: voice,
+            kind: engine.title,
+            isSelected: isSelected,
+            preview: voiceModel?.previewState(voice.id, engine: engine),
+            onSelect: { Task { await choose() } },
+            onPreview: { voiceModel?.preview(voice.id, engine: engine) }
+        ) {
+            if let kind = voiceModel?.previewNote(voice.id, engine: engine) {
+                VoicePreviewNote(kind: kind, voiceName: voice.name, provider: engine.title) {
+                    voiceModel?.previewAfterSaving(voice.id, engine: engine) { await choose() }
+                } access: {
+                    LiveVoiceAccessButtons(
+                        setup: setup, profile: profile, info: setup.liveInfo(for: engine, profile: profile), keyEntry: $keyEntry)
+                }
+            }
+        }
+    }
+
+    /// Saves the voice through the previews' model, so a sample never speaks in the last one.
+    @discardableResult
+    private func choose() async -> Bool {
+        if let voiceModel { return await voiceModel.setLiveVoice(voice.id, for: engine, in: setup) }
+        return await setup.setEngineVoice(engine, voice: voice.id, profile: profile)
     }
 }
 
@@ -730,9 +1133,12 @@ private struct LiveVoicePickerView: View {
     }
 
     private var voices: [BotVoiceModel.Voice] {
-        if let voiceModel {
-            return voiceModel.liveVoices(for: engine, usesChatGPT: usesChatGPT)
-        }
+        Self.voices(for: engine, usesChatGPT: usesChatGPT, model: voiceModel)
+    }
+
+    /// The engine's voices, bundled while the page's model is still loading.
+    static func voices(for engine: VoiceLiveEngine, usesChatGPT: Bool, model: BotVoiceModel?) -> [BotVoiceModel.Voice] {
+        if let model { return model.liveVoices(for: engine, usesChatGPT: usesChatGPT) }
         if engine == .gptLive {
             return usesChatGPT ? BotVoiceModel.chatGPTVoices : BotVoiceModel.realtimeVoices
         }
@@ -757,22 +1163,10 @@ private struct LiveVoicePickerView: View {
             }
             Section {
                 ForEach(voices) { voice in
-                    VoiceChoiceRow(
-                        voice: voice,
-                        kind: engine.title,
+                    LiveVoiceChoice(
+                        setup: setup, profile: profile, engine: engine, voice: voice,
                         isSelected: selectedVoice.caseInsensitiveCompare(voice.id) == .orderedSame,
-                        preview: voiceModel?.previewState(voice.id, engine: engine),
-                        onSelect: { Task { await choose(voice.id) } },
-                        onPreview: { voiceModel?.preview(voice.id, engine: engine) }
-                    ) {
-                        if let kind = voiceModel?.previewNote(voice.id, engine: engine) {
-                            VoicePreviewNote(kind: kind, voiceName: voice.name, provider: engine.title) {
-                                voiceModel?.previewAfterSaving(voice.id, engine: engine) { await choose(voice.id) }
-                            } access: {
-                                LiveVoiceAccessButtons(setup: setup, profile: profile, info: info, keyEntry: $keyEntry)
-                            }
-                        }
-                    }
+                        voiceModel: voiceModel, keyEntry: $keyEntry)
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
@@ -794,13 +1188,6 @@ private struct LiveVoicePickerView: View {
         // Set up now: the row that asked for it can play.
         .onChange(of: needsSetup) { if !needsSetup { voiceModel?.stopPreview() } }
         .stopsVoicePreviews(voiceModel)
-    }
-
-    /// Saves the voice through the previews' model, so a sample never speaks in the last one.
-    @discardableResult
-    private func choose(_ voice: String) async -> Bool {
-        if let voiceModel { return await voiceModel.setLiveVoice(voice, for: engine, in: setup) }
-        return await setup.setEngineVoice(engine, voice: voice, profile: profile)
     }
 }
 
@@ -861,6 +1248,56 @@ private extension VoiceSetup {
     }
 }
 
+/// The gateway's replies voice with its preview, opening the provider and voice pickers
+/// (`voicePickRow`, `docs/voice.md` §6).
+private struct RepliesVoiceRow: View {
+    let model: BotVoiceModel
+    let onOpen: () -> Void
+
+    private var voice: String { model.voice ?? "" }
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: onOpen) {
+                HStack(spacing: 8) {
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                        : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
+                        Text("Replies voice")
+                            .foregroundStyle(Theme.primaryText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if !model.isLoading {
+                            Text("\(model.provider.title) · \(model.voiceTitle)")
+                                .foregroundStyle(Theme.secondaryText)
+                        }
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.tertiaryText)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Opens the provider and voice")
+            .accessibilityIdentifier("voice.replies")
+            VoicePreviewButton(name: model.voiceTitle, state: model.previewState(voice, engine: nil)) {
+                model.preview(voice, engine: nil)
+            }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .disabled(model.isLoading)
+        }
+        if let kind = model.previewNote(voice, engine: nil) {
+            VoicePreviewNote(kind: kind, voiceName: model.voiceTitle, provider: model.provider.title) {
+                model.previewAfterSaving(voice, engine: nil) { await model.setVoice(voice, for: model.providerID) }
+            } access: {}
+        }
+    }
+}
+
 /// Settings → Voice & Audio, from Settings.
 struct VoiceSettingsRow: View {
     let workspace: BotWorkspace?
@@ -874,8 +1311,9 @@ struct VoiceSettingsRow: View {
     }
 }
 
-/// A Bot's voice (`botVoicePicker`): its Realtime voice for Talk, and its provider, voice and
-/// speed for replies and voice messages. Saved to the Bot's profile on the gateway.
+/// A Bot's voice (`botVoice`, `botVoicePicker`): the voice it answers a call in, its voice on each
+/// live engine, and its provider, voice and speed for replies and voice messages. Saved to the Bot's
+/// profile on the gateway.
 struct BotVoiceView: View {
     let model: BotVoiceModel
     /// This Bot's (or the gateway's) Talk, Listen and voice messages, when known.
@@ -883,6 +1321,11 @@ struct BotVoiceView: View {
     /// True in Edit Bot → Voice (exposes server-backed live voice controls for `model.profile`);
     /// false when opened as a subpage from Voice & Audio, which already shows Live Voice.
     var showsLiveVoice: Bool = true
+    /// Opens this device's own settings from a Bot's page.
+    var workspace: BotWorkspace?
+    @AppStorage(TalkPreferences.Key.useHermesVoiceOnThisDevice) private var useHermesVoiceOnThisDevice = false
+    @State private var openedEngine: VoiceLiveEngine?
+    @State private var isFrontmost = true
     @State private var typedVoice = ""
     /// The provider `typedVoice` was typed for, so it's never saved as another's.
     @State private var typedFor = ""
@@ -891,9 +1334,12 @@ struct BotVoiceView: View {
 
     var body: some View {
         Form {
-            if let setup {
-                // A Bot's own: the gateway's own statuses show on Voice & Audio.
-                VoiceSetupSections(setup: setup, profile: model.profile, keyEntry: $keyEntry)
+            if let setup, showsLiveVoice {
+                CallVoiceCard(
+                    setup: setup, profile: model.profile, voiceModel: model, owner: model.title,
+                    usesHermesVoiceHere: useHermesVoiceOnThisDevice, keyEntry: $keyEntry,
+                    onOpenEngine: { openedEngine = $0 })
+                VoiceHealthStrip(setup: setup, profile: model.profile, keyEntry: $keyEntry)
             }
             if let failure = model.failure {
                 Section {
@@ -902,14 +1348,10 @@ struct BotVoiceView: View {
                 }
             }
             if let setup, showsLiveVoice {
-                LiveVoiceSettingsSection(
-                    setup: setup,
-                    profile: model.profile,
-                    voiceModel: model,
-                    useHermesVoiceOnThisDevice: .constant(false),
-                    showsDeviceOverride: false,
-                    backTitle: String(localized: "\(model.title)’s Voice")
-                )
+                VoiceCallRows(
+                    setup: setup, profile: model.profile, owner: model.title, voiceModel: model,
+                    usesHermesVoiceHere: useHermesVoiceOnThisDevice, backTitle: String(localized: "\(model.title)’s Voice"),
+                    keyEntry: $keyEntry)
             } else if setup == nil {
                 Section {
                     ForEach(BotVoiceModel.realtimeVoices) { voice in
@@ -1001,16 +1443,46 @@ struct BotVoiceView: View {
                     }
                 }
             } header: {
-                Text("Replies and Voice Messages")
+                VoiceCardHeader(title: String(localized: "Replies & Voice Messages"), scope: .gateway(model.title))
             } footer: {
-                Text("Saved to \(model.title)’s profile on the gateway (tts.provider, tts.\(model.providerID).\(model.provider.voiceKey ?? "voice")).")
-                if model.direct == nil {
-                    Text("Previews come from the gateway, which speaks only in the voice you chose.")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Saved to \(model.title)’s profile on the gateway (tts.provider, tts.\(model.providerID).\(model.provider.voiceKey ?? "voice")).")
+                    if model.direct == nil {
+                        Text("Previews come from the gateway, which speaks only in the voice you chose.")
+                    }
+                    #if os(macOS)
+                    if showsLiveVoice {
+                        Text("Playback speed, transcription and sounds on this Mac are in Settings → Voice & Audio.")
+                    }
+                    #endif
                 }
             }
+            #if os(iOS)
+            if showsLiveVoice, let workspace {
+                Section {
+                    NavigationLink {
+                        VoiceSettingsView(workspace: workspace)
+                            .settingsPage(back: String(localized: "\(model.title)’s Voice"))
+                    } label: {
+                        Text("Voice & Audio Settings")
+                    }
+                    .accessibilityIdentifier("voice.bot.settings")
+                } footer: {
+                    Text("Playback speed, transcription and sounds on this \(VoiceSetup.device).")
+                }
+            }
+            #endif
         }
         .formStyle(.grouped)
-        .voiceSetup(setup, profile: model.profile, keyEntry: $keyEntry)
+        // An engine's page and its voices show the sign-in sheet themselves while they're open.
+        .voiceSetup(setup, profile: model.profile, keyEntry: $keyEntry, showsSignIn: isFrontmost)
+        .onAppear { isFrontmost = true }
+        .navigationDestination(item: $openedEngine) { engine in
+            if let setup {
+                LiveVoiceEngineView(setup: setup, profile: model.profile, engine: engine, voiceModel: model)
+                    .settingsPage(back: String(localized: "\(model.title)’s Voice"))
+            }
+        }
         // A key saved here or on Voice & Audio can change what previews and lists the gateway gives.
         .task(id: model.setup?.keysSaved) { await model.refreshAccessIfKeysSaved() }
         // Another provider's voice replaces the typed one.
@@ -1020,7 +1492,10 @@ struct BotVoiceView: View {
             if model.isLoading { Spinner(size: .regular) }
         }
         .stopsVoicePreviews(model)
-        .onDisappear { saveTypedVoice() }
+        .onDisappear {
+            isFrontmost = false
+            saveTypedVoice()
+        }
     }
 
     /// The typed voice's name, or the saved one's while the field is empty.
@@ -1201,6 +1676,8 @@ private struct VoicePreviewNote<Access: View>: View {
 private struct VoicePreviewButton: View {
     let name: String
     let state: BotVoiceModel.PreviewState
+    /// The call voice card's: larger, and filled while it waits to be pressed.
+    var isProminent = false
     let action: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1225,10 +1702,10 @@ private struct VoicePreviewButton: View {
             }
             Button(action: action) {
                 Image(systemName: isOn ? "stop.fill" : "play.fill")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(isOn ? Theme.inkForeground : Theme.primaryText)
-                    .frame(width: size, height: size)
-                    .background(isOn ? Theme.ink : Theme.controlFill, in: Circle())
+                    .font((isProminent ? Font.body : .caption2).weight(.bold))
+                    .foregroundStyle(isOn || isProminent ? Theme.inkForeground : Theme.primaryText)
+                    .frame(width: isProminent ? size * 1.3 : size, height: isProminent ? size * 1.3 : size)
+                    .background(isOn || isProminent ? Theme.ink : Theme.controlFill, in: Circle())
             }
             .buttonStyle(PressableStyle())
             .accessibilityLabel(isOn ? "Stop preview" : "Preview \(name)")
@@ -1261,14 +1738,25 @@ struct BotVoiceRow: View {
     let profile: String
     let title: String
     var workspace: BotWorkspace?
+    @AppStorage(TalkPreferences.Key.useHermesVoiceOnThisDevice) private var useHermesVoiceOnThisDevice = false
     @State private var model: BotVoiceModel?
+
+    /// The voice that answers the Bot's calls, or its GPT-Live voice until the gateway says.
+    private func callVoiceTitle(_ model: BotVoiceModel) -> String {
+        guard let setup = workspace.map(VoiceSetup.of) else { return model.realtimeTitle }
+        let call = CallVoice(setup: setup, profile: profile, model: model, usesHermesVoiceHere: useHermesVoiceOnThisDevice)
+        switch call.plan.answers {
+        case .live, .hermesVoice: return call.name
+        case .checking, .unknown: return model.realtimeTitle
+        }
+    }
 
     var body: some View {
         if let model {
             NavigationLink {
-                BotVoiceView(model: model, setup: workspace.map(VoiceSetup.of))
+                BotVoiceView(model: model, setup: workspace.map(VoiceSetup.of), workspace: workspace)
             } label: {
-                LabeledContent("Voice", value: model.isLoading ? "" : model.realtimeTitle)
+                LabeledContent("Voice", value: model.isLoading ? "" : callVoiceTitle(model))
             }
         } else {
             LabeledContent("Voice", value: "")
@@ -1322,10 +1810,11 @@ struct VoiceSetupNote: View {
     }
 }
 
-/// Talk, Listen and voice messages on this gateway or Bot (`docs/voice.md` §6.1): each one's
-/// state, what it falls back to, the fix the app can make (a key, a voice) and how to set it up
-/// elsewhere, with Check Again.
-struct VoiceSetupSections: View {
+/// Talk, Listen and voice messages on this gateway or Bot, folded into one line while they're all
+/// ready (`voiceHealthStrip`, Mac `macVoiceHealthRow`; `docs/voice.md` §6 and §6.1). When one falls
+/// back it opens on its own: its state, what it falls back to, the fix the app can make (a sign-in,
+/// a key, a voice), how to set it up elsewhere, and Check Again.
+private struct VoiceHealthStrip: View {
     let setup: VoiceSetup
     var profile: String?
     /// The key the person is adding: its sheet hangs off the page (`voiceSetup(_:profile:keyEntry:)`).
@@ -1333,10 +1822,100 @@ struct VoiceSetupSections: View {
     /// Choose a Voice…: the page with the provider and voice pickers; `nil` when they're on this one.
     var onChooseVoice: (() -> Void)?
 
+    /// Open or folded by the person; `nil` follows the statuses.
+    @State private var opened: Bool?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        ForEach(setup.statuses(for: profile)) { status in
-            SetupSection(status, check: { await setup.recheck(profile: profile) }, fix: fix(for: status))
+        let health = VoiceSetupHealth(setup.statuses(for: profile))
+        let isOpen = opened ?? !health.attention.isEmpty
+        Section {
+            summary(health, isOpen: isOpen)
+            if isOpen {
+                ForEach(health.attention + health.pending) { status in
+                    rows(for: status)
+                }
+                if health.isAllReady {
+                    ForEach(health.ready) { VoiceStatusText(status: $0) }
+                } else {
+                    SetupCheckButton(check: { await setup.recheck(profile: profile) })
+                        .accessibilityIdentifier("voice.health.check")
+                    if let line = health.readyLine {
+                        Label(line, systemImage: "checkmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+                }
+            }
         }
+        // Once everything works again the strip folds by itself.
+        .onChange(of: health.isAllReady) { opened = nil }
+    }
+
+    private func summary(_ health: VoiceSetupHealth, isOpen: Bool) -> some View {
+        Button {
+            withAnimation(reduceMotion ? nil : Theme.snappy) { opened = !isOpen }
+        } label: {
+            HStack(spacing: 10) {
+                if let symbol = health.state.symbol {
+                    Image(systemName: health.isAllReady ? "checkmark.circle.fill" : symbol)
+                        .foregroundStyle(health.isAllReady ? Theme.success : health.state.needsAttention ? Theme.warning : Theme.secondaryText)
+                        .accessibilityHidden(true)
+                }
+                Text(health.headline)
+                    .font(health.isAllReady ? .subheadline : .subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.down")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.tertiaryText)
+                    .rotationEffect(.degrees(isOpen ? 180 : 0))
+                    // An animation reaches this label even when the tap sets none, so Reduce Motion
+                    // has to stop it here too.
+                    .animation(reduceMotion ? nil : Theme.snappy, value: isOpen)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Setup, \(health.headline)")
+        .accessibilityValue(isOpen ? Text("Expanded") : Text("Collapsed"))
+        .accessibilityIdentifier("voice.health")
+    }
+
+    @ViewBuilder
+    private func rows(for status: SetupStatus) -> some View {
+        VoiceStatusText(status: status)
+        if status.state != .checking {
+            if let info = signInInfo(for: status) {
+                LiveVoiceAccessButtons(setup: setup, profile: profile, info: info, keyEntry: $keyEntry)
+            } else if let setupFix = status.fix, let fix = fix(for: status) {
+                Button(setupFix.title, action: fix)
+            }
+        }
+        if status.showsSteps {
+            SetupSteps(steps: status.steps)
+                .padding(.vertical, 4)
+        }
+        if status.showsDocs, let docs = status.docs {
+            SetupDocsLink(url: docs)
+        }
+    }
+
+    private static func feature(of status: SetupStatus) -> String {
+        status.id.split(separator: "@").first.map(String.init) ?? status.id
+    }
+
+    /// Talk's missing access is the engine's: its sign-in as well as its key.
+    private func signInInfo(for status: SetupStatus) -> LiveEngineInfo? {
+        guard let fix = status.fix, fix != .openSettings, fix != .linkBotMode,
+              ["voice.talk", "voice.call"].contains(Self.feature(of: status)),
+              setup.liveStatus(for: profile)?.listsEngines == true else { return nil }
+        let engine = VoiceLiveEngine(rawValue: setup.liveConfig(for: profile).voiceChatMode)
+            ?? setup.liveStatus(for: profile)?.engine ?? .gptLive
+        return setup.liveInfo(for: engine, profile: profile)
     }
 
     /// The action for a status's fix: microphone settings, a key the gateway is missing, or the voice pickers.
@@ -1349,8 +1928,7 @@ struct VoiceSetupSections: View {
             return nil
         }
         let facts = profile.flatMap { setup.botFacts[$0] } ?? setup.facts
-        let feature = status.id.split(separator: "@").first.map(String.init) ?? status.id
-        switch feature {
+        switch Self.feature(of: status) {
         case "voice.talk", "voice.call":
             let engine = facts?.live?.engine ?? .gptLive
             let key = facts?.liveKeyRejected?.key ?? engine.primaryEnvKey
@@ -1380,6 +1958,41 @@ struct VoiceSetupSections: View {
     }
 }
 
+/// One voice feature's state, what it does now and what it falls back to, in the strip.
+private struct VoiceStatusText: View {
+    let status: SetupStatus
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        VStack(alignment: .leading, spacing: 4) {
+            layout {
+                Text(status.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                SetupStateLabel(state: status.state)
+            }
+            if let detail = status.detail {
+                Text(detail)
+                    .font(.subheadline)
+                    .foregroundStyle(status.state == .ready ? Theme.secondaryText : Theme.primaryText)
+            }
+            if let fallback = status.fallback {
+                Text(fallback)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.secondaryText)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// A provider key the person is adding for a pinned destination, profile and optional live engine.
 struct VoiceKeyEntry: Identifiable {
     let name: String
@@ -1390,7 +2003,7 @@ struct VoiceKeyEntry: Identifiable {
 }
 
 extension View {
-    /// The key sheet, optional device-code OAuth sheet and setup check for a page with `VoiceSetupSections`.
+    /// The key sheet, optional device-code OAuth sheet and setup check for a page with `VoiceHealthStrip`.
     func voiceSetup(_ setup: VoiceSetup?, profile: String?, keyEntry: Binding<VoiceKeyEntry?>, showsSignIn: Bool = false) -> some View {
         sheet(item: keyEntry) { entry in
             if let setup {

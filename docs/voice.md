@@ -997,46 +997,88 @@ Group chats have it too.
 
 ## 6. Voices and settings
 
-**Settings → Voice & Audio** (`voiceSettings`, `VoiceSettingsView`; a pane on the Mac), pushed
-from Settings with a back button. What the gateway has comes first (§6.1): Talk, Listen, Voice
-messages, Transcribe on the gateway (only while it's chosen) and Hey Hermes, each a status word
-with its symbol and a detail line, and a row that isn't Ready carries its fix, its steps, Check
-Again and Learn More. The design draws them as one Setup section; the app keeps one section per
-feature, each headed with its name. Then the settings. Talk voice, During a call, Hey Hermes,
-Transcription and Sounds and haptics have a footer that says what the choice does; Voice
-Messages and Listen have none.
-Pickers are menus.
+**Settings → Voice & Audio** (`VoiceSettingsView`; a pane on the Mac), pushed from Settings with
+a back button. The page leads with the voice a call speaks in, folds setup to one line, and
+groups the rest into three pillars, so each choice sits beside the ones it affects:
 
-| Section | Row | Stored | Values |
+1. **Call voice card** (`callVoiceCard`; Mac `macCallVoiceCard`). "Call voice", the voice's name,
+   the engine and what it runs on ("GPT-Live · OpenAI API key"), Talk's status pill (Ready,
+   Partly set up) and Play Preview. Under it the engine chips (`engineChip`) switch the mode in
+   one tap: Auto (with the engine it picks, "Auto · GPT-Live"), GPT-Live, Grok Voice, Gemini Live,
+   ElevenLabs and Hermes Voice. A chip for an engine that needs setup has a dashed ring and opens
+   that engine's page with its fix instead of switching. That includes an engine whose key was
+   refused and a Gemini key that reaches no live model: the gateway calls both available, but their
+   calls fail, so they don't count as ready here or in Settings → Setup. The row scrolls sideways
+   and keeps the chosen chip in view. On the Mac, Mode and Voice are pop-up menus in the card. The
+   card works out what answers with `VoiceCallPlan` (HermesKit), and says why when Hermes Voice
+   answers although a live voice was chosen. Talk's status uses the same rules, so when Auto walks
+   past a refused key the strip and Settings → Setup name the engine that answers instead.
+2. **Setup health** (`voiceHealthStrip`; Mac `macVoiceHealthRow`), the §6.1 statuses folded into
+   one line. While Talk, Listen and voice messages are all Ready it reads "Talk, Listen and voice
+   messages are ready" with a green check, and a tap opens the three statuses with their detail
+   lines (`voiceHealthStripOpen`). When one falls back it opens on its own
+   (`voiceHealthStripNeedsSetup`): what falls back first, then its one-tap fixes, Check Again and
+   Learn More, and what is ready as one line at the end. Transcribe on the gateway joins it while
+   it's chosen.
+3. **Voice Calls** (`voicePillarHeader`): who answers a call, in which voice, and how it behaves.
+4. **Read Aloud & Voice Messages**: the voice replies are read in, and how they play.
+5. **Transcription & Audio**: what hears you, and the sounds and haptics.
+
+Every card carries a scope tag (`voiceScopeTag`; Mac `macVoiceScopeLabel`) that says where its
+choices are kept: "On the gateway · Hermes" (the profile, shared by every device) or "On this
+iPhone only". The call voice card says "Saved on the gateway for Hermes". Pickers are menus.
+
+| Pillar | Row | Stored | Values |
 |---|---|---|---|
-| Live Voice | Mode | gateway profile | Auto / GPT-Live / Grok Voice / Gemini Live / ElevenLabs / Hermes Voice (`voice.voice_chat_mode`, §6.2) |
-| Live Voice | Use Hermes Voice on this device | device | off; on overrides the gateway's live voice mode on this device only |
-| Engines | GPT-Live, Grok Voice, Gemini Live, ElevenLabs | read | Ready / Partly set up / Not set up; each opens its engine page (§6.2) |
-| Talk voice | Hermes’s voice | gateway profile | the Bot voice picker for the gateway's own profile |
-| Talk voice | Answer after a pause of | device | Short / Normal / Long |
-| During a call | Working sound | device | on (`talk.workingSound`; off with Sounds and haptics, §4.2) |
-| During a call | End call by voice | device | on (`talk.endByVoice`, §4.7) |
-| Hey Hermes | Hey Hermes | device | Mac; iPhone and iPad while charging with Hermes open (§4.6) |
-| Voice Messages | Voice replies | device | When I Speak / Always / Never |
-| Voice Messages | Raise to Listen | device | on (iPhone) |
-| Voice Messages | AirPods studio-quality mic | device | on (voice messages only) |
-| Listen | Speed | device | 1× / 1.25× / 1.5× / 1.75× / 2×, the speed button's (§2, §3) |
-| Listen | Code and tables | device | Describe them / Skip |
-| Transcription | Transcribe on | device | This iPhone / The Gateway (calls, §4.2) |
-| Transcription | Language | device | Device Language, or an installed on-device model |
-| Sounds and haptics | Sounds and haptics | device | on |
+| Call voice card | Mode (engine chips) | gateway profile | Auto / GPT-Live / Grok Voice / Gemini Live / ElevenLabs / Hermes Voice (`voice.voice_chat_mode`, §6.2) |
+| Voice Calls | Engines | read | "2 of 4 ready"; opens the engine list, each engine's page (§6.2) |
+| Voice Calls | The engine's voices | gateway profile | the answering engine's voice and the first of its others, with their previews, then All Voices (`voicePickRow`, §6.2); the Mac has only All Voices, because the card's Voice menu lists them. Not shown when Hermes Voice answers, in the replies voice |
+| Voice Calls | Use Hermes Voice on this device | device | off; on overrides the gateway's live voice mode on this device only |
+| Voice Calls | Answer after a pause of | device | Short / Normal / Long; shown only when calls use Hermes Voice (the live engines hear the pause themselves) |
+| Voice Calls | Working sound | device | on (`talk.workingSound`; off with Sounds and haptics, §4.2) |
+| Voice Calls | End call by voice | device | on (`talk.endByVoice`, §4.7) |
+| Voice Calls | Hey Hermes | device | Mac; iPhone and iPad while charging with Hermes open (§4.6) |
+| Read Aloud & Voice Messages | Replies voice | gateway profile | the provider and voice (`voicePickRow`, opens `botVoicePicker`) with a preview button |
+| Read Aloud & Voice Messages | Speed | device | 1× / 1.25× / 1.5× / 1.75× / 2×, the speed button's (§2, §3) |
+| Read Aloud & Voice Messages | Code and tables | device | Describe them / Skip |
+| Read Aloud & Voice Messages | Voice replies | device | When I Speak / Always / Never |
+| Read Aloud & Voice Messages | Raise to Listen | device | on (iPhone) |
+| Read Aloud & Voice Messages | AirPods studio-quality mic | device | on (voice messages only) |
+| Transcription & Audio | Transcribe calls on | device | This iPhone / The Gateway (calls, §4.2), with what each costs |
+| Transcription & Audio | Language | device | Device Language, or an installed on-device model |
+| Transcription & Audio | Sounds and haptics | device | on |
 
-The settings section is "Talk voice" so it doesn't repeat the "Talk" status above it. The states
-are drawn in `screens/iphone/voice-settings-states.elyx`:
+Transcribe calls on is a segmented choice with a note under it on privacy and cost. On this
+device it reads "Private and free: nothing you say leaves this iPhone until you send it. Speech
+models download once per language and work offline." The Mac pane has the same pillars without the
+two rows it has no use for: Raise to Listen and AirPods studio-quality mic.
 
-- **No live voice** (`voiceRealtimeUnavailable`): Talk is Partly set up on Hermes Voice, Mode reads
-  "Auto · none ready", and the Engines section shows each engine's fix (§6.2).
-- **Gateway transcription** (`voiceGatewayTranscription`): Transcribe on is The Gateway and
-  "Transcribe on the gateway" joins the statuses ("OpenAI, as you speak"). With live
-  transcription off on the gateway (`voiceGatewayTranscriptionOff`) it is Partly set up, "On this
-  iPhone instead", with Turn On and `hermes config set stt.streaming true`.
-- **Largest text** (`voiceSettingsAX5`): status words go under their titles, pickers put their
-  value under the title, footers wrap.
+The frames are in `screens/iphone/voice-audio.elyx`:
+
+- **Ready** (`voiceAudio`, scrolled `voiceAudioScrolled` and `voiceAudioScrolledEnd`): the card,
+  the folded strip and the three pillars.
+- **No live voice** (`voiceAudioNeedsSetup`): the card reads "Auto · none ready" and "Call voice ·
+  Hermes Voice" in the replies voice, which still previews, and says why; the strip opens on Talk,
+  Partly set up, with Sign In with ChatGPT… and Add OpenAI Key… (§6.1).
+- **Hermes Voice** (`voiceAudioHermesVoice`): the card reads "Hermes Voice is on for this iPhone
+  only", and Answer after a pause appears under Use Hermes Voice.
+- **A voice with no preview** (`callVoiceCardCallOnly`) no longer happens: a ChatGPT sign-in voice
+  such as Sol plays a sample too (Previews, below), so the card always has Play Preview.
+- **Dark, Increase Contrast and largest text** (`screens/iphone/voice-audio-states.elyx`):
+  `voiceAudioDark`, `voiceAudioNeedsSetupDark`, `botVoiceDark`, `voiceAudioContrast` and
+  `voiceAudioAX5`, where the card stacks its icon, words and state, the engine chips grow and
+  keep scrolling sideways, scope tags wrap, and pickers put their choice under their title.
+- **iPad** (`screens/ipad/voice-audio.elyx`): the same page in the Settings detail column
+  (`ipadVoiceAudio`, `ipadVoiceAudioNeedsSetup`, `ipadVoiceAudioPortrait` and their dark frames)
+  and Edit Bot → Voice in a form sheet (`ipadBotVoice`).
+- **Mac** (`screens/mac/voice-audio.elyx`): the Voice pane (`macVoiceAudio`,
+  `macVoiceAudioNeedsSetup` with the Talk setup section, `macVoiceAudioHermesVoice`) and the Bot's
+  voice sheet (`macBotVoice`), each with a dark frame.
+
+The older layout, with the setup statuses stacked at the top, is still drawn in
+`screens/iphone/voice-settings.elyx` and `voice-settings-states.elyx` (`voiceSettings`,
+`voiceRealtimeUnavailable`, `voiceGatewayTranscription`, `voiceSettingsAX5`). The app no longer
+uses it; its engine pages, full voice lists and setup rows carry over unchanged.
 
 A voice row (`botVoicePicker`, `VoiceChoiceRow`) is a radio, the voice's name and its description
 with its kind, and a preview button. The radio, the play and stop glyphs and the button grow with
@@ -1046,9 +1088,17 @@ VoiceOver reads the row as
 "Marin, Warm and unhurried, realtime", selected or not, and the button as "Preview Marin", or
 "Stop preview" while it loads or plays.
 
-**A Bot's voice** (`botVoicePicker`, `BotVoiceView`, `BotVoiceModel`; Edit Bot → Voice): read with
-`GET /api/config?profile=` and saved with `PUT /api/config?profile=` (Hermes deep-merges the
-partial config sent):
+**A Bot's voice** (`botVoicePicker`, `BotVoiceView`, `BotVoiceModel`; Edit Bot → Voice): the
+same call voice card and setup health for the Bot (`botVoice`; iPad `ipadBotVoice`, Mac
+`macBotVoice`), then Voice Calls, the voice the Bot answers a call in, and Replies & Voice
+Messages, its provider, voice and speed. Voice Calls starts with Engines ("2 of 4 ready"): the
+engine list with the Bot's own voice on GPT-Live, Grok Voice, Gemini Live and ElevenLabs, each
+engine's state and its page, so the voice Auto falls back to is set without changing the Bot's
+mode. Everything on the page is saved to the Bot's profile on the gateway, and the page says so
+("On the gateway · Research Buddy"). This device's playback speed, transcription and sounds are
+in Settings → Voice & Audio, which the iPhone and iPad link to and the Mac names in its footer.
+Read with `GET /api/config?profile=` and saved with `PUT /api/config?profile=` (Hermes
+deep-merges the partial config sent):
 
 - Realtime: `voice.gpt_live.voice`, from Hermes's own list (marin, cedar, quartz, … bundled).
   `GET /api/audio/voice-live/status` names the saved voice, and Talk reads it fresh each call.
@@ -1141,20 +1191,21 @@ appears at once; a key saved from a setup row reloads the direct previews.
 
 Voice never hides because the gateway lacks something: it falls back, and says why
 (`VoiceSetup`, the shared setup pattern in `docs/setup.md` §4.16). Settings → Voice & Audio and
-Edit Bot → Voice show, per gateway and per Bot (Settings → Setup lists the gateway's three under
-Voice & Audio, and counts them):
+Edit Bot → Voice show them in the setup health strip (§6), per gateway and per Bot (Settings →
+Setup lists the gateway's three under Voice & Audio, and counts them):
 
 | Status | Ready | Partly set up (falls back) | How to fix |
 |---|---|---|---|
-| Talk (`voice.talk`) | A live voice engine is ready ("Auto · GPT-Live, 2 of 4 engines"), or mode is Hermes Voice | Hermes Voice answers in the gateway's or device's voice when no live engine is ready, a key was rejected, Gemini models failed, or calls run on Nous credits | Sign In with ChatGPT… / Sign In with xAI…, Add or Replace Key… (`PUT /api/env` or `PUT /api/config`), Mode picker, or `hermes config set <KEY> <your key>` |
+| Talk (`voice.talk`) | A live voice engine is ready ("Auto · GPT-Live, 2 of 4 engines"), or mode is Hermes Voice. The count leaves out an engine whose key was refused and a Gemini key with no live model | Hermes Voice answers in the gateway's or device's voice when no live engine is ready, a key was rejected or a Gemini key has no live model; on Auto the next ready engine answers instead, by name. Also when Gemini's models can't be read (calls still use Gemini Live) or calls run on Nous credits | Sign In with ChatGPT… / Sign In with xAI…, Add or Replace Key… (`PUT /api/env` or `PUT /api/config`), Mode picker, or `hermes config set <KEY> <your key>` |
 | Listen (`voice.listen`) | The provider and voice (`tts.provider`, `tts.<provider>.<voice key>`) | This device's voice: the provider has no key or sign-in, or it failed last time | Choose a provider and voice; add the provider's key; `hermes config set tts.provider edge` |
 | Voice messages (`voice.messages`) | Transcribed on this device | When the device hears nothing the gateway transcribes (`stt.provider`); its key (or sign-in) may be missing | Add the key, or `hermes config set stt.provider local` |
 | Transcribe on the gateway (`voice.transcription`, only while it's chosen) | The provider, "OpenAI, as you speak" (voice-config `stt.streaming`) | This device hears the call: the provider can't stream (only OpenAI, xAI and ElevenLabs can), its key is missing (a sign-in never streams), `stt.streaming` is off, or a call just failed | Add the key; Turn On (`PUT /api/config {stt: {streaming: true}}`); `hermes config set stt.provider openai`, `… stt.streaming true` |
 
 Code: `VoiceSetup` (one per gateway, `VoiceSetup.of(workspace)`), `VoiceSetupRules` and
-`VoiceFacts` in HermesKit, `VoiceSetupSections` and `VoiceKeySheet` (its sheet hangs off the
-page's Form through `voiceSetup(_:profile:keyEntry:showsSignIn:)`: on the sections it would repeat
-per row); the notes are `VoiceSetupNote` on the Talk screen (when the gateway can't speak) and over
+`VoiceFacts` in HermesKit, `VoiceHealthStrip` (its line and what opens it: `VoiceSetupHealth` in
+HermesKit) and `VoiceKeySheet` (its sheet hangs off the page's Form through
+`voiceSetup(_:profile:keyEntry:showsSignIn:)`: on the sections it would repeat per row, and only
+the page in front shows the sign-in's); the notes are `VoiceSetupNote` on the Talk screen (when the gateway can't speak) and over
 Listen's mini player.
 
 What's read: `GET /api/config?profile=` (providers, voices and `voice.*`), `GET /api/env?profile=`
@@ -1166,7 +1217,7 @@ credentials, whatever their source; its keys aren't read), `GET /api/providers/o
 `resolve_xai_http_credentials` falls back to it, but never live transcription, which is API key
 only in `transcription_streaming`), and failures seen while speaking or starting a live call
 (`LiveKeyRejectionStore` records 502 `api_key_rejected` per `(profile, engine)` across automatic
-refreshes and clears on explicit Check Again or key/sign-in repair). A provider with a key, a
+refreshes and clears on explicit Check Again, key/sign-in repair or a call that connects). A provider with a key, a
 direct verdict or a sign-in that covers it is never asked for a key: an xAI gateway signed in to
 xAI Grok speaks through `speak-stream`/`POST /api/audio/speak` and transcribes voice messages
 through `POST /api/audio/transcribe`. Keys typed in the app go straight to `PUT /api/env` (or
@@ -1182,7 +1233,10 @@ every ten minutes), on Check Again, and again whenever Talk or Listen falls back
 
 ### 6.2 Live Voice settings (official engines)
 
-Built in `LiveVoiceSettingsSection` (`App/Views/Settings/VoiceSettingsView.swift`), designed in
+Built in `CallVoiceCard`, `VoiceCallRows` and `LiveEnginesView`
+(`App/Views/Settings/VoiceSettingsView.swift`). The page's
+layout is designed in `screens/iphone/voice-audio.elyx`, `screens/ipad/voice-audio.elyx` and
+`screens/mac/voice-audio.elyx` (§6); the engine pages and voice lists in
 `screens/iphone/voice-settings.elyx`, `screens/iphone/voice-settings-states.elyx`,
 `screens/ipad/voice-live.elyx`, `screens/mac/settings-panes.elyx` (`macSettingsVoice`) and
 `screens/mac/voice-live.elyx`, with the rows in `blocks/live-voice.elyx`. It replaces the old
@@ -1190,8 +1244,8 @@ device-only Talk engine row. What a call does with the choice is §4.1a.
 
 | Section | Row | Stored | Values |
 |---|---|---|---|
-| Live Voice | Mode (`liveModeRow`) | gateway profile | Auto / GPT-Live / Grok Voice / Gemini Live / ElevenLabs / Hermes Voice (`voice.voice_chat_mode`: `auto`, the engine, `chained`); Auto shows the engine it picks ("Auto · GPT-Live") |
-| Live Voice | Use Hermes Voice on this device | device | off; on overrides `voice.voice_chat_mode` on this device only |
+| Call voice card | Mode (`engineChip`; on the Mac a pop-up in `macCallVoiceCard`) | gateway profile | Auto / GPT-Live / Grok Voice / Gemini Live / ElevenLabs / Hermes Voice (`voice.voice_chat_mode`: `auto`, the engine, `chained`); Auto shows the engine it picks ("Auto · GPT-Live") |
+| Voice Calls | Use Hermes Voice on this device | device | off; on overrides `voice.voice_chat_mode` on this device only |
 | Engines | GPT-Live, Grok Voice, Gemini Live, ElevenLabs (`liveEngineRow`) | read | Ready with "Runs on …", or Not set up and Partly set up with "Needs: …" / "Replace …"; each opens its page |
 
 - **Prerequisite states (`VoiceLiveEnginesState`):** when Bot Mode is disconnected, the route
@@ -1215,7 +1269,8 @@ device-only Talk engine row. What a call does with the choice is §4.1a.
 - **ElevenLabs** (`voiceLiveElevenLabs`): Voice (Brian), Model Mini or Max; the footer says Auto
   never picks it, and calls end after 10 minutes, billed per minute.
 - **Key rejected** (`voiceLiveKeyRejected`): Partly set up, naming the vendor and key (such as
-  "OpenAI rejected OPENAI_API_KEY"), with Replace `<KEY>`….
+  "OpenAI rejected OPENAI_API_KEY"), with Replace `<KEY>`…. It lasts until the key is saved, Check
+  Again is used or a call with that engine connects.
 - **Nothing ready** (`voiceRealtimeUnavailable`): Mode reads "Auto · none ready", Talk is Partly
   set up on Hermes Voice, and each engine row shows what it needs.
 - **Dark and largest text**: the `…Dark` frames, `voiceSettingsAX5` and `voiceLiveEngineAX5`; iPad

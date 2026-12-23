@@ -143,7 +143,13 @@ final class BotVoiceModel {
 
     // MARK: Loading
 
+    /// The read outlives the view that asked for it: Edit Bot's row starts it and is replaced by
+    /// its link at once, which would cancel it and show "Stopped" with the default voices.
     func load() async {
+        await Task { await readFromGateway() }.value
+    }
+
+    private func readFromGateway() async {
         isLoading = true
         defer { isLoading = false }
         do {

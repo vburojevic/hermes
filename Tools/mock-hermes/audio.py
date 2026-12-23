@@ -83,9 +83,10 @@ Live voice calls (hermes_cli/web_routers/audio.py, tools/voice_live*.py in v1.0.
   - Switches: POST /api/mock/voice-live {legacy, mode, engines: {<engine>: {available, auth,
     reason}}, greeting, protocol, auth_fallback: {reason, from, to}, release_id: true | str,
     release_outcome, session_error: {<engine>: missing | rejected | failed}, status_fail,
-    gemini_models: "fail", heard: str | [str], heard_pace, session_delay, vendor_close, close_after}; GET shows them with the releases,
-    the vendor calls and the voice asides. A switch overrides a saved setting. backend.py's
-    --voice-live <mode> and --voice-live-legacy set what a reset goes back to.
+    gemini_models: "fail" | "empty", heard: str | [str], heard_pace, session_delay, vendor_close,
+    close_after}; GET shows them with the releases, the vendor calls and the voice asides. A
+    switch overrides a saved setting. backend.py's --voice-live <mode> and --voice-live-legacy set
+    what a reset goes back to.
 
 Listen to the brief: POST /api/mock/audio/brief delivers Research Buddy's "Morning brief" routine
 into its Bot Chat now, its output a stack (the stack-1 example) as the widgets plugin writes it
@@ -1019,7 +1020,12 @@ FAILED = {
     "gemini-live": "Gemini did not return an ephemeral session token.",
     "elevenlabs-live": "ElevenLabs refused the realtime session (429): too many concurrent sessions",
 }
-GEMINI_MODELS = ["gemini-3.8-live", "gemini-2.5-flash-native-audio-latest"]
+GEMINI_MODELS = [
+    {"id": "gemini-3.8-live", "label": "Gemini 3.8 Live",
+     "description": "Fast spoken conversation", "conversational": True},
+    {"id": "gemini-2.5-flash-native-audio-latest", "label": "Gemini 2.5 Flash Native Audio",
+     "description": "Natural speech with longer thinking", "conversational": True},
+]
 OUTCOMES = ("confirmed", "handed_off", "unconfirmed", "unknown")
 CLOSES = ("closed", "drop", "session_limit", "go_away")
 TOKEN_TTL = {"grok-live": 300, "elevenlabs-live": 300, "gemini-live": 1800}
@@ -1343,12 +1349,12 @@ def gemini_models(query, body):
     default = ENGINE_DEFAULTS["gemini-live"]["model"]
     with LOCK:
         ready = engine_ready("gemini-live", profile_name(query))
-        failing = CALL["gemini_models"] == "fail"
+        listing = CALL["gemini_models"]
     if not ready:
         return 200, {"ok": True, "available": False, "models": [], "default": default}
-    if failing:
+    if listing == "fail":
         return 502, {"detail": "Gemini model list failed (503): the service is unavailable"}
-    return 200, {"ok": True, "available": True, "models": list(GEMINI_MODELS), "default": default}
+    return 200, {"ok": True, "available": True, "models": [] if listing == "empty" else [dict(row) for row in GEMINI_MODELS], "default": default}
 
 
 def call_state():
@@ -1412,7 +1418,7 @@ def call_switch(query, body):
             if key in body:
                 CALL[key] = bool(body[key])
         if "gemini_models" in body:
-            CALL["gemini_models"] = "fail" if body["gemini_models"] == "fail" else "ok"
+            CALL["gemini_models"] = body["gemini_models"] if body["gemini_models"] in ("fail", "empty") else "ok"
         if "heard" in body:
             words = body["heard"] or HEARD
             CALL["heard"] = [str(line) for line in words] if isinstance(words, list) else str(words)

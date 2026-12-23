@@ -1731,7 +1731,7 @@ Grok ready, and a `GEMINI_API_KEY` or `ELEVENLABS_API_KEY` (`PUT /api/env`) the 
 `protocol: "frameless_bidi"`, `release_id` (`true` mints one) and `release_outcome` (confirmed,
 handed_off, unconfirmed, unknown), `auth_fallback` (`{"reason": "quota", "from": "subscription",
 "to": "api_key"}` or `"refused"` / `"nous"`), `session_error` per engine (`missing`, `rejected` or
-`failed`), `status_fail`, `gemini_models: "fail"`, `heard` (what the vendor hears after 1.5 s of
+`failed`), `status_fail`, `gemini_models` (`"fail"` or `"empty"`), `heard` (what the vendor hears after 1.5 s of
 audio, or a list heard 5 s of audio apart), `heard_pace` (seconds between its words, default 0),
 `session_delay` (seconds a session takes to open) and `vendor_close` with `close_after` (`closed`,
 `drop`, `session_limit` or `go_away` after that many seconds); `{"legacy": true}` answers as v1.0.2, GPT-Live only. A Grok, ElevenLabs or

@@ -652,7 +652,7 @@ and its row says so.
 
 | Feature | Ready | Partly set up (and the fallback) |
 |---|---|---|
-| Talk | A live voice engine can take the call ("Auto · GPT-Live, 2 of 4 engines"), or mode is Hermes Voice | Hermes Voice answers, in the gateway's voice or the device's; Hermes's reason for no live voice, a rejected key, Gemini model read failure, or Nous-credit calls |
+| Talk | A live voice engine can take the call ("Auto · GPT-Live, 2 of 4 engines"), or mode is Hermes Voice. The count leaves out an engine whose key was refused and a Gemini key with no live model | Hermes Voice answers, in the gateway's voice or the device's: Hermes's reason for no live voice, a rejected key or a Gemini key with no live model. On Auto the next ready engine answers instead, by name. Also a Gemini model list that can't be read (calls still use Gemini Live) and Nous-credit calls |
 | Listen | The speech provider has its key or a sign-in that covers it ("ElevenLabs · Adam", "xAI") | Replies are read in the device's voice; also after a read fails on the gateway, in a sentence |
 | Voice messages | The transcription provider has its key or a sign-in that covers it, or needs none | The device transcribes; only "heard no words" needs the gateway |
 | Transcribe on the gateway (only while chosen) | "OpenAI, as you speak" (voice-config `stt.streaming`) | Calls transcribe on the device: the provider can't stream, its key is missing (Add Key…; with the xAI Grok sign-in: "the xAI sign-in doesn't cover transcribing as you speak, which needs XAI_API_KEY on the gateway"), `stt.streaming` is off (Turn On), or a call just failed |
