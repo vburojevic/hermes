@@ -61,6 +61,8 @@ final class RealtimeTalk: NSObject, LiveVoiceTransport {
     var onPersonTurn: ((UInt64?, String, Bool) -> Bool)?
     /// Each piece of the person's transcript as it arrives.
     var onPersonWords: ((String) -> Void)?
+    /// Every spoken word, for the captions and the call's transcript (`docs/voice.md` §4.1b).
+    var onTranscript: ((LiveVoiceCallTranscript.Event, Bool) -> Void)?
     /// Observed whether the gateway supports `POST /api/audio/voice-live/release`.
     var onReleaseSupportObserved: ((Bool) -> Void)?
     /// The person's last turn started while GPT-Live had been speaking for a while: a barge-in
@@ -505,6 +507,9 @@ final class RealtimeTalk: NSObject, LiveVoiceTransport {
         guard let raw = JSONValue.parse(Data(text.utf8)) else { return }
         let event = VoiceLiveWire.decode(raw)
         guard let type = event["type"]?.stringValue else { return }
+        // Before the approval gate reads it, which drops words that no longer belong to an
+        // answer: the transcript keeps them.
+        if let words = LiveVoiceCallTranscript.Event(voiceLive: raw) { onTranscript?(words, isOverBot) }
         switch type {
         case "session.started":
             markLive()

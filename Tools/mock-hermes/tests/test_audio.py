@@ -1121,8 +1121,12 @@ class LiveVoice(Backend):
         types = [m["type"] for m in seen]
         self.assertEqual(types[:3], ["input_audio_buffer.speech_started", "input_audio_buffer.speech_stopped",
                                      "input_audio_buffer.committed"])
-        heard = "".join(m["delta"] for m in seen if m["type"] == "conversation.item.input_audio_transcription.delta")
-        self.assertEqual(heard, "What's on my calendar today?")
+        # Grok's guesses each hold the whole utterance so far.
+        guesses = [m["transcript"] for m in seen if m["type"] == "conversation.item.input_audio_transcription.updated"]
+        self.assertEqual(guesses, ["What's", "What's on", "What's on my", "What's on my calendar",
+                                   "What's on my calendar today?"])
+        heard = next(m["transcript"] for m in seen if m["type"] == "conversation.item.input_audio_transcription.completed")
+        self.assertEqual(heard, guesses[-1])
         call = seen[-1]
         self.assertEqual((call["name"], json.loads(call["arguments"])), ("ask_hermes", {"request": heard}))
         self.assertEqual(ws.recv()["type"], "response.done")
@@ -1145,6 +1149,21 @@ class LiveVoice(Backend):
         kinds = [event["type"] for event in record["events"]]
         for kind in ("session.update", "tool_call", "function_call_output", "response.create", "force_message"):
             self.assertIn(kind, kinds)
+
+    def test_a_list_of_utterances_is_heard_one_after_another(self):
+        self.live(engines={"elevenlabs-live": {"available": True}}, heard=["Good morning.", "How are you?"])
+        answer = self.session("elevenlabs-live")
+        ws = self.vendor("elevenlabs-live", answer["token"])
+        ws.recv()
+        second = base64.b64encode(bytes(48000)).decode()  # 1 s at 24 kHz
+        completed = "conversation.item.input_audio_transcription.completed"
+        for count, words in ((2, "Good morning."), (5, "How are you?")):
+            for _ in range(count):
+                ws.send({"type": "input_audio_buffer.append", "audio": second})
+            seen = self.until(ws, lambda m: m["type"] == completed)
+            self.assertEqual(seen[-1]["transcript"], words)
+            self.assertEqual("".join(m["delta"] for m in seen
+                                     if m["type"] == "conversation.item.input_audio_transcription.delta"), words)
 
     def test_elevenlabs_says_hermes_words_and_stops_when_cut_off(self):
         self.live(engines={"elevenlabs-live": {"available": True}})

@@ -201,6 +201,8 @@ public enum RealtimeSocketWire {
         case speechStopped
         case inputAudioCommitted
         case inputTranscriptDelta(itemID: String?, delta: String)
+        /// Grok's guess at the whole utterance so far. Each one replaces the last.
+        case inputTranscriptUpdated(itemID: String?, transcript: String)
         case inputTranscriptCompleted(itemID: String?, transcript: String)
         case outputItemAdded(itemID: String?, itemType: String?)
         case outputAudioDelta(itemID: String?, pcm16: Data)
@@ -375,6 +377,11 @@ public enum RealtimeSocketWire {
             return .inputTranscriptDelta(
                 itemID: nonEmpty(json["item_id"]?.stringValue),
                 delta: json["delta"]?.stringValue ?? ""
+            )
+        case "conversation.item.input_audio_transcription.updated":
+            return .inputTranscriptUpdated(
+                itemID: nonEmpty(json["item_id"]?.stringValue),
+                transcript: json["transcript"]?.stringValue ?? json["delta"]?.stringValue ?? ""
             )
         case "conversation.item.input_audio_transcription.completed":
             return .inputTranscriptCompleted(

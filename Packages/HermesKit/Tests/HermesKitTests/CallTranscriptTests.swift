@@ -124,6 +124,63 @@ struct CallTranscriptTests {
         #expect(CallTranscript.length(120) == "2 min")
     }
 
+    /// A user row of the chat, `seconds` into a call that started at 1,000.
+    private func said(_ id: String, _ text: String, at seconds: TimeInterval) -> UserEntry {
+        UserEntry(id: id, text: text, timestamp: Date(timeIntervalSince1970: 1_000 + seconds))
+    }
+
+    private func answered(_ id: String, _ text: String, at seconds: TimeInterval) -> TranscriptItem {
+        .assistant(AssistantTurn(id: id, answer: text, startedAt: Date(timeIntervalSince1970: 1_000 + seconds)))
+    }
+
+    private func callLines(_ rows: [TranscriptItem]) -> [CallLine] {
+        let start = Date(timeIntervalSince1970: 1_000)
+        return CallTranscript.lines(of: rows, since: start.addingTimeInterval(-2), callStart: start) { $0.answer }
+    }
+
+    @Test func aCallsLinesAreTheChatsRowsSinceItBegan() {
+        let lines = callLines([
+            .user(said("u0", "Before the call", at: -60)), answered("a0", "An old reply", at: -58),
+            .user(said("u1", "How full is the NAS?", at: 4)), answered("a1", "It's at 61%.", at: 6),
+        ])
+        #expect(lines.map(\.id) == ["u1", "a1"])
+        #expect(lines.map(\.isUser) == [true, false])
+        #expect(lines.map(\.offset) == [4, 6])
+    }
+
+    @Test(arguments: [DeliverySource.routine("Daily digest"), .webhook("deploys"), .automation])
+    func whatSomethingElseDeliversDuringACallIsNotALineOfIt(source: DeliverySource) {
+        var digest = said("d1", "Digest #15: two new papers", at: 10)
+        digest.delivery = source
+        let lines = callLines([
+            .user(said("u1", "How full is the NAS?", at: 4)), answered("a1", "It's at 61%.", at: 6),
+            .user(digest), answered("a2", "Noted, two papers.", at: 12),
+            .user(said("u2", "Thanks", at: 20)), answered("a3", "Any time.", at: 21),
+        ])
+        #expect(lines.map(\.id) == ["u1", "a1", "u2", "a3"])
+    }
+
+    @Test func anotherBotsMessageDuringACallIsNotYours() {
+        var message = said("b1", "The build is green", at: 10)
+        message.sender = AgentSender(name: "Engineer", handle: "engineer")
+        // The person spoke before the Bot answered: that turn is theirs.
+        let lines = callLines([.user(message), .user(said("u1", "What was that?", at: 11)), answered("a1", "Engineer wrote.", at: 12)])
+        #expect(lines.map(\.id) == ["u1", "a1"])
+        #expect(callLines([.user(message), answered("a1", "Good.", at: 12)]).isEmpty)
+    }
+
+    @Test func aRoutinesMessageAndTheTurnRightAfterItAreOutsiders() {
+        var digest = said("d1", "Digest #15: two new papers", at: 10)
+        digest.delivery = .routine("Daily digest")
+        let rows: [TranscriptItem] = [
+            .user(said("u1", "How full is the NAS?", at: 4)), answered("a1", "It's at 61%.", at: 6),
+            .user(digest), answered("a2", "Noted, two papers.", at: 12), answered("a3", "One more thing.", at: 14),
+        ]
+        #expect(CallTranscript.outsiders(in: rows) == ["d1", "a2"])
+        #expect(CallTranscript.outsiders(in: Array(rows.suffix(2)), after: .user(digest)) == ["a2"])
+        #expect(CallTranscript.outsiders(in: Array(rows.prefix(2))).isEmpty)
+    }
+
     @Test func offsetsCountFromTheCallsStart() {
         let start = Date(timeIntervalSince1970: 1_000)
         #expect(CallTranscript.offset(of: start.addingTimeInterval(62), in: start) == 62)

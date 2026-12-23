@@ -32,6 +32,7 @@ final class GeminiLiveTalk: LiveVoiceTransport {
     var onUserSpeechStarted: ((UInt64) -> Void)?
     var onPersonTurn: ((UInt64?, String, Bool) -> Bool)?
     var onPersonWords: ((String) -> Void)?
+    var onTranscript: ((LiveVoiceCallTranscript.Event, Bool) -> Void)?
     var onReleaseSupportObserved: ((Bool) -> Void)?
     var onEnded: ((VoiceLiveCall.EndReason) -> Void)?
 
@@ -490,6 +491,8 @@ final class GeminiLiveTalk: LiveVoiceTransport {
 
     private func handle(_ json: JSONValue, attemptID: UInt64) {
         for event in GeminiLiveWire.decode(json) {
+            // The captions and the call's transcript read every word (`docs/voice.md` §4.1b).
+            if let words = LiveVoiceCallTranscript.Event(gemini: event) { onTranscript?(words, isOverBot) }
             switch event {
             case .setupComplete:
                 if setupGate.complete(attemptID: attemptID) {

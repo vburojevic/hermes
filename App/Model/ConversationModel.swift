@@ -30,7 +30,12 @@ final class ConversationModel: Identifiable {
     /// moves the composer's cursor).
     var isReadingBack = false
     /// The live session id used for API calls; compression can change it.
-    private(set) var sessionID: String?
+    private(set) var sessionID: String? {
+        didSet {
+            // A call made here before the first message belongs to the chat that message created.
+            if oldValue == nil, let sessionID { TalkCenter.shared.fileCalls(of: self, in: sessionID) }
+        }
+    }
 
     private(set) var items: [TranscriptItem] = [] {
         didSet {

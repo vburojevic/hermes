@@ -64,7 +64,70 @@ struct CallFoldingTests {
         let items = [user("before", at: -60), reply("r0", at: -55), user("u1", at: 1), reply("r1", at: 3), user("u2", at: 20), reply("r2", at: 25), user("after", at: 400)]
         let folds = CallFolding.folds(items, spans: [.init(id: call, start: start, end: start.addingTimeInterval(120))])
         #expect(Set(folds.rows.keys) == ["u1", "r1", "u2", "r2"])
-        #expect(folds.cardAfter == ["r2": call])
+        #expect(folds.cardsAfter == ["r2": [call]])
+    }
+
+    /// A call that was all talk, or that the service ended, has no rows to stand after.
+    @Test func aCallWithoutRowsHasItsCardWhereItHappened() {
+        let call = UUID()
+        let span = CallFolding.Span(id: call, start: start, end: start.addingTimeInterval(60), standsAlone: true)
+        let before = [user("u0", at: -100), reply("r0", at: -90)], after = [user("u1", at: 100), reply("r1", at: 110)]
+
+        #expect(CallFolding.folds(before + after, spans: [span]).cardsAfter == ["r0": [call]])
+        #expect(CallFolding.folds(before, spans: [span]).cardsAfter == ["r0": [call]])
+        #expect(CallFolding.folds(after, spans: [span]).cardsFirst == [call])
+        #expect(CallFolding.folds([], spans: [span]).cardsFirst == [call])
+        // Nothing marks a call that neither said nor sent anything.
+        var silent = span
+        silent.standsAlone = false
+        #expect(CallFolding.folds(before + after, spans: [silent]) == CallFolding.Folds())
+    }
+
+    @Test func aCallOutsideTheRowsShownHasNoCard() {
+        let span = CallFolding.Span(id: UUID(), start: start, end: start.addingTimeInterval(60), standsAlone: true)
+        #expect(CallFolding.folds([user("u1", at: 100)], spans: [span], reachesStart: false) == CallFolding.Folds())
+        #expect(CallFolding.folds([user("u0", at: -100)], spans: [span], reachesEnd: false) == CallFolding.Folds())
+    }
+
+    @Test func callsInARowKeepTheirOrder() {
+        let first = UUID(), second = UUID()
+        let spans = [
+            CallFolding.Span(id: second, start: start.addingTimeInterval(200), end: start.addingTimeInterval(260), standsAlone: true),
+            CallFolding.Span(id: first, start: start, end: start.addingTimeInterval(60)),
+        ]
+        let folds = CallFolding.folds([user("u1", at: 1), reply("r1", at: 3)], spans: spans)
+        #expect(folds.cardsAfter == ["r1": [first, second]])
+    }
+
+    /// The card's transcript leaves these out, so folding them would hide them everywhere.
+    @Test func whatARoutineDeliversDuringACallStaysInTheChat() {
+        let call = UUID()
+        var digest = UserEntry(id: "digest", text: "Digest #1", timestamp: start.addingTimeInterval(30))
+        digest.delivery = .routine("Daily digest")
+        let span = CallFolding.Span(id: call, start: start, end: start.addingTimeInterval(60), standsAlone: true)
+
+        let folds = CallFolding.folds([user("u1", at: 1), reply("r1", at: 3), .user(digest), reply("noted", at: 32)], spans: [span])
+        #expect(Set(folds.rows.keys) == ["u1", "r1"])
+        #expect(folds.cardsAfter == ["r1": [call]])
+
+        // The person goes on talking after it: those rows are the call's again.
+        let goesOn = CallFolding.folds([.user(digest), reply("noted", at: 32), user("u2", at: 40), reply("r2", at: 42)], spans: [span])
+        #expect(Set(goesOn.rows.keys) == ["u2", "r2"])
+        #expect(goesOn.cardsAfter == ["r2": [call]])
+
+        // A window on the chat that opens on the reply still knows whom it answers.
+        let window = CallFolding.folds([reply("noted", at: 32), user("u2", at: 40)], after: .user(digest), spans: [span], reachesStart: false)
+        #expect(Set(window.rows.keys) == ["u2"])
+    }
+
+    @Test func aCallThatWasAllTalkKeepsItsCardWhenARoutineWritesMeanwhile() {
+        let call = UUID()
+        var digest = UserEntry(id: "digest", text: "Digest #1", timestamp: start.addingTimeInterval(30))
+        digest.delivery = .routine("Daily digest")
+        let span = CallFolding.Span(id: call, start: start, end: start.addingTimeInterval(60), standsAlone: true)
+        let folds = CallFolding.folds([.user(digest), reply("noted", at: 32)], spans: [span])
+        #expect(folds.rows.isEmpty)
+        #expect(folds.cardsAfter == ["noted": [call]])
     }
 
     @Test func noCallsNoFolds() {
