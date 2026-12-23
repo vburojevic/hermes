@@ -11,6 +11,8 @@ public enum VoiceLiveCall {
         /// The service closed the call normally (close code 1000).
         case closed
         case connectionLost = "connection_lost"
+        /// The microphone went away during the call and didn't come back.
+        case microphoneLost = "microphone_lost"
 
         /// Desktop's `closeReason`: a close within 5 seconds of the engine's limit is the limit;
         /// a normal close (1000) is the service's; anything else lost the connection.
@@ -29,6 +31,7 @@ public enum VoiceLiveCall {
             case .sessionLimit: String(localized: "The live voice call reached the service's 10-minute limit.")
             case .closed: String(localized: "The live voice session was closed by the service.")
             case .connectionLost: String(localized: "The live voice session lost its connection.")
+            case .microphoneLost: String(localized: "The microphone isn't available anymore.")
             }
         }
     }

@@ -35,6 +35,33 @@ struct ProblemVoiceTests {
         #expect(Problem.audio(URLError(.timedOut)) == nil)
     }
 
+    @Test func aMissingMicrophoneSaysWhichOneAndWhatItReports() throws {
+        let error = AudioGraphError.inputUnavailable(InputDiagnostics(
+            device: "AirPods Pro", output: (0, 0), hardware: (48_000, 1), voiceProcessing: true))
+        let problem = try #require(Problem.audio(error))
+        #expect(problem.id == "voice.audioGraph")
+        #expect(problem.headline == "The microphone isn't available")
+        #expect(problem.cause == "“AirPods Pro” reports 0 Hz, 0 channels (hardware: 48000 Hz, 1 channel).")
+        #expect(problem.fix == ["Try again in a moment."])
+        // Copy Details leaves the device's name out: people name their devices after themselves.
+        #expect(problem.detail?.domain == "AudioGraphError")
+        #expect(problem.detail?.code == 3)
+        #expect(problem.detail?.token == "output 0 Hz 0 ch, hardware 48000 Hz 1 ch, voice processing on")
+        #expect(Problem.voiceCause(error)
+                == "The microphone isn't available. “AirPods Pro” reports 0 Hz, 0 channels (hardware: 48000 Hz, 1 channel).")
+        let unnamed = AudioGraphError.inputUnavailable(InputDiagnostics(
+            output: (48_000, 0), hardware: (0, 0), voiceProcessing: false))
+        #expect(Problem.audio(unnamed)?.cause == "It reports 48000 Hz, 0 channels (hardware: 0 Hz, 0 channels).")
+    }
+
+    /// Logs and reports carry the number, so a case with a payload may not renumber the others.
+    @Test func theAudioGraphsCodesStayTheSame() {
+        let missing = InputDiagnostics(output: (0, 0), hardware: (0, 0), voiceProcessing: false)
+        let errors: [AudioGraphError] = [.noInput, .inputChanging, .playerGone, .inputUnavailable(missing)]
+        #expect(errors.map { ($0 as NSError).code } == [0, 1, 2, 3])
+        #expect(Set(errors.map { ($0 as NSError).domain }) == ["HermesKit.AudioGraphError"])
+    }
+
     @Test func theSystemsWordingNeverReachesTheCause() {
         let system = NSError(domain: "com.apple.coreaudio.avfaudio", code: -10868)
         #expect(Problem.voiceCause(system, device: .mac) == "The audio on this Mac stopped.")
@@ -81,6 +108,29 @@ struct ProblemVoiceTests {
         #expect(problem.message == "Talk stopped.")
         #expect(problem.cause == "The microphone isn't available.")
         #expect(problem.actions == [.tryAgain])
+    }
+
+    @Test func copyDetailsCarriesWhatTheMicrophoneReportedButNotItsName() throws {
+        let missing = AudioGraphError.inputUnavailable(
+            InputDiagnostics(device: "Ada's AirPods", output: (0, 0), hardware: (48_000, 1), voiceProcessing: true))
+        let detail = Problem.detail(of: missing)
+        let problems = [
+            Problem.audio(missing), Problem.dictationFailed(missing),
+            Problem.talkStopped(cause: Problem.voiceCause(missing), detail: detail),
+            Problem.dictationFailed(cause: Problem.voiceCause(missing), detail: detail),
+        ]
+        for problem in problems {
+            let text = try #require(problem?.detail?.text)
+            #expect(text.hasPrefix("AudioGraphError 3"))
+            #expect(text.contains("48000"), "\(text)")
+            #expect(!text.contains("AirPods"))
+        }
+    }
+
+    @Test func aLiveCallThatLostItsMicrophoneSaysSo() {
+        let problem = Problem.liveCallEnded(.microphoneLost)
+        #expect(problem.tone == .error)
+        #expect(problem.cause == "The microphone isn't available anymore.")
     }
 
     // MARK: Dictation and voice messages

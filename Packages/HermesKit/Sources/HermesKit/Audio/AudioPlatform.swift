@@ -1,4 +1,7 @@
 @preconcurrency import AVFAudio
+#if os(macOS)
+import CoreAudio
+#endif
 import Foundation
 
 /// What the coordinator asks of the system: set the session up for a role, let it go, and say
@@ -229,6 +232,97 @@ public final class LiveAudioPlatform: AudioPlatform {
         return result
     }
     #endif
+}
+
+/// What `AudioGraph` asks of the engine's input. The live one is the real microphone; tests script
+/// an input that comes and goes without touching any hardware.
+protocol AudioInputUnit: Sendable {
+    func formats(of engine: AVAudioEngine) -> AudioInputFormats
+    /// Puts the tap on in `format`, or throws `AudioGraphError.inputChanging` when it can't be made.
+    func installTap(_ format: TapFormat, formats: AudioInputFormats, on engine: AVAudioEngine, deliver: @escaping AVAudioNodeTapBlock) throws
+    func removeTap(from engine: AVAudioEngine)
+    /// Turns voice processing on or off on a stopped engine, and connects the mixer again.
+    func setVoiceProcessing(_ enabled: Bool, on engine: AVAudioEngine) throws
+    func start(_ engine: AVAudioEngine) throws
+    /// The current input device's name.
+    func deviceName() -> String?
+}
+
+/// The input's formats, read together so a decision and its diagnostics agree.
+struct AudioInputFormats {
+    var output: (sampleRate: Double, channels: UInt32)
+    var hardware: (sampleRate: Double, channels: UInt32)
+    /// The input node's own output format (none in tests).
+    var node: AVAudioFormat?
+}
+
+struct LiveAudioInput: AudioInputUnit {
+    func formats(of engine: AVAudioEngine) -> AudioInputFormats {
+        let output = engine.inputNode.outputFormat(forBus: 0)
+        let hardware = engine.inputNode.inputFormat(forBus: 0)
+        return AudioInputFormats(output: (output.sampleRate, output.channelCount),
+                                 hardware: (hardware.sampleRate, hardware.channelCount), node: output)
+    }
+
+    func installTap(_ format: TapFormat, formats: AudioInputFormats, on engine: AVAudioEngine, deliver: @escaping AVAudioNodeTapBlock) throws {
+        let tap: AVAudioFormat
+        switch format {
+        case .output:
+            guard let node = formats.node else { throw AudioGraphError.inputChanging }
+            tap = node
+        case .hardware(let sampleRate, let channels):
+            // Only mono and stereo have a format without a channel layout.
+            guard let node = formats.node,
+                  let hardwareRate = AVAudioFormat(commonFormat: node.commonFormat, sampleRate: sampleRate,
+                                                   channels: channels, interleaved: node.isInterleaved) else {
+                throw AudioGraphError.inputChanging
+            }
+            tap = hardwareRate
+        case .noInput:
+            throw AudioGraphError.noInput
+        }
+        engine.inputNode.installTap(onBus: 0, bufferSize: AVAudioFrameCount(tap.sampleRate / 20), format: tap, block: deliver)
+    }
+
+    func removeTap(from engine: AVAudioEngine) {
+        engine.inputNode.removeTap(onBus: 0)
+    }
+
+    func setVoiceProcessing(_ enabled: Bool, on engine: AVAudioEngine) throws {
+        // macOS 26: enabling voice processing on an engine whose mixer was never made resets
+        // the input format to 0 Hz / 0 ch, so Talk reports "The microphone isn't available."
+        _ = engine.mainMixerNode
+        try engine.inputNode.setVoiceProcessingEnabled(enabled)
+        if enabled {
+            // Other apps' audio is lowered, not silenced, while you talk.
+            engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: true, duckingLevel: .mid)
+        }
+        // The I/O formats changed: connect the mixer to the new output format.
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
+    }
+
+    func start(_ engine: AVAudioEngine) throws {
+        engine.prepare()
+        try engine.start()
+    }
+
+    func deviceName() -> String? {
+        #if os(macOS)
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var device = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr,
+              device != kAudioObjectUnknown else { return nil }
+        address.mSelector = kAudioObjectPropertyName
+        var name: Unmanaged<CFString>?
+        size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &name) == noErr else { return nil }
+        return name?.takeRetainedValue() as String?
+        #else
+        return AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName
+        #endif
+    }
 }
 
 /// Notification observers removed together when the event stream ends.

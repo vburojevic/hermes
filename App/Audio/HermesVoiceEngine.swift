@@ -26,7 +26,7 @@ final class HermesVoiceEngine {
         case running
         /// The microphone is off for Hermes.
         case denied
-        case failed(String)
+        case failed(String, Problem.Detail? = nil)
     }
 
     private(set) var state: State = .idle
@@ -88,6 +88,8 @@ final class HermesVoiceEngine {
 
     @ObservationIgnored private var lease: AudioLease?
     @ObservationIgnored private var input: (any TalkTranscriber)?
+    /// The transcriber still starting, perhaps waiting for the microphone: `stop()` ends its wait.
+    @ObservationIgnored private var starting: (any TalkTranscriber)?
     /// The gateway transcriber holding a lost turn's audio, kept past a fall back to the device.
     @ObservationIgnored private var lostTurnHolder: GatewayTranscriber?
     @ObservationIgnored private var contextualStrings: [String] = []
@@ -257,7 +259,7 @@ final class HermesVoiceEngine {
         } catch {
             guard attempt == generation else { return false }
             await stop()
-            state = .failed(Problem.voiceCause(error, device: VoiceSetup.deviceKind))
+            state = .failed(Problem.voiceCause(error, device: VoiceSetup.deviceKind), Problem.detail(of: error))
             return false
         }
     }
@@ -285,7 +287,7 @@ final class HermesVoiceEngine {
             } catch {
                 guard attempt == generation else { return }
                 await stop()
-                state = .failed(Problem.voiceCause(error, device: VoiceSetup.deviceKind))
+                state = .failed(Problem.voiceCause(error, device: VoiceSetup.deviceKind), Problem.detail(of: error))
                 return
             }
         }
@@ -313,7 +315,9 @@ final class HermesVoiceEngine {
             }
             self.player = player
             if let transcription {
-                let input = GatewayTranscriber(backend: transcription.backend, profile: transcription.profile)
+                let input = GatewayTranscriber(backend: transcription.backend, profile: transcription.profile,
+                                               device: VoiceSetup.deviceKind)
+                starting = input
                 let events = try await input.start(on: lease.graph)
                 guard attempt == generation else {
                     await input.cancel()
@@ -322,6 +326,7 @@ final class HermesVoiceEngine {
                 attach(input, events: events)
             } else if let prepared {
                 let input = SpeechInput(deviceConfiguration)
+                starting = input
                 let events = try await input.start(on: lease.graph, prepared: prepared)
                 guard attempt == generation else {
                     await input.cancel()
@@ -334,7 +339,7 @@ final class HermesVoiceEngine {
             guard attempt == generation else { return }
             downloadProgress = nil
             await stop()
-            state = .failed(Problem.voiceCause(error, device: VoiceSetup.deviceKind))
+            state = .failed(Problem.voiceCause(error, device: VoiceSetup.deviceKind), Problem.detail(of: error))
         }
     }
 
@@ -353,6 +358,7 @@ final class HermesVoiceEngine {
     }
 
     private func attach(_ input: any TalkTranscriber, events: AsyncStream<SpeechInput.Event>) {
+        starting = nil
         self.input = input
         tasks.append(Task { [weak self] in
             for await event in events { self?.handle(event) }
@@ -371,6 +377,7 @@ final class HermesVoiceEngine {
             let prepared = try await prepareDevice()
             guard attempt == generation else { return }
             let input = SpeechInput(deviceConfiguration)
+            starting = input
             let events = try await input.start(on: lease.graph, prepared: prepared)
             guard attempt == generation else {
                 await input.cancel()
@@ -378,10 +385,18 @@ final class HermesVoiceEngine {
             }
             attach(input, events: events)
         } catch {
-            guard attempt == generation else { return }
-            downloadProgress = nil
-            state = .failed(Problem.voiceCause(error, device: VoiceSetup.deviceKind))
+            await fail(Problem.voiceCause(error, device: VoiceSetup.deviceKind), detail: Problem.detail(of: error), attempt: attempt)
         }
+    }
+
+    /// Gives the audio back, then says why: Try Again starts from nothing, as a first start does.
+    private func fail(_ message: String, detail: Problem.Detail?, attempt: Int) async {
+        guard attempt == generation else { return }
+        downloadProgress = nil
+        await stop()
+        // Stopped or started again meanwhile: that one's state stands.
+        guard generation == attempt + 1 else { return }
+        state = .failed(message, detail)
     }
 
     func stop() async {
@@ -398,12 +413,15 @@ final class HermesVoiceEngine {
         overBot = OverBotTurn()
         if isMuted { setMuted(false) }
         let input = input
+        let starting = starting
         let player = player
         let lease = lease
         self.input = nil
+        self.starting = nil
         self.player = nil
         self.lease = nil
         lease?.graph.setMutedSpeechListener(nil)
+        await starting?.cancel()
         await input?.cancel()
         await player?.stop()
         player?.tearDown()
@@ -480,8 +498,9 @@ final class HermesVoiceEngine {
 
     private func handle(_ event: SpeechInput.Event) {
         switch event {
-        case .failed(let message):
-            state = .failed(message)
+        case .failed(let message, let detail):
+            let attempt = generation
+            Task { await fail(message, detail: detail, attempt: attempt) }
             return
         case .unavailable(let why):
             Task { await fallBackToDevice(why) }

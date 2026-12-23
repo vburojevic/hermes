@@ -44,11 +44,15 @@ extension Problem {
                     actions: [.tryAgain], detail: Detail(domain: "AudioCoordinatorError", code: 1))
             }
         case let error as AudioGraphError:
+            let cause: String? = switch error {
+            case .inputChanging: String(localized: "It's switching to another device.")
+            case .inputUnavailable(let diagnostics): diagnostics.sentence
+            case .noInput, .playerGone: nil
+            }
             return Problem(
                 "voice.audioGraph", .voice, "§9.1", headline: String(localized: "The microphone isn't available"),
-                cause: error == .inputChanging ? String(localized: "It's switching to another device.") : nil,
-                fix: [String(localized: "Try again in a moment.")], actions: [.tryAgain],
-                detail: Detail(domain: "AudioGraphError", code: error == .noInput ? 0 : 1))
+                cause: cause, fix: [String(localized: "Try again in a moment.")], actions: [.tryAgain],
+                detail: self.detail(of: error))
         default:
             return nil
         }
@@ -73,10 +77,12 @@ extension Problem {
             detail: cause.detail, fallback: draft, status: cause.status)
     }
 
-    /// `voice.failed`: speech input or the voice engine stopped, with the cause in its own words.
-    public static func talkStopped(cause: String) -> Problem {
+    /// `voice.failed`: speech input or the voice engine stopped, with the cause in its own words
+    /// and what Copy Details adds (`detail(of:)`).
+    public static func talkStopped(cause: String, detail: Detail? = nil) -> Problem {
         Problem(
-            "voice.failed", .voice, "§9.1", headline: String(localized: "Talk stopped"), cause: cause, actions: [.tryAgain])
+            "voice.failed", .voice, "§9.1", headline: String(localized: "Talk stopped"), cause: cause, actions: [.tryAgain],
+            detail: detail)
     }
 
     /// A live voice call Hermes wouldn't open, in Hermes's own words: a refused key names the key
@@ -119,7 +125,7 @@ extension Problem {
     /// `voice.liveEnded`: the vendor ended a live call the person didn't hang up.
     public static func liveCallEnded(_ reason: VoiceLiveCall.EndReason) -> Problem {
         Problem(
-            "voice.liveEnded", .voice, "§9.1", tone: reason == .connectionLost ? .error : .warning,
+            "voice.liveEnded", .voice, "§9.1", tone: [.connectionLost, .microphoneLost].contains(reason) ? .error : .warning,
             headline: String(localized: "The call ended"), cause: reason.message, actions: [.tryAgain])
     }
 
@@ -313,8 +319,14 @@ extension Problem {
         problem.cause ?? problem.message
     }
 
-    /// The domain and code of any error, for the details row.
-    static func detail(of error: any Error) -> Detail {
+    /// The domain and code of any error, for the details row. A microphone that didn't come adds
+    /// the formats it reported, never its name.
+    public static func detail(of error: any Error) -> Detail {
+        if let error = error as? AudioGraphError {
+            var reported: String?
+            if case .inputUnavailable(let diagnostics) = error { reported = diagnostics.technical }
+            return Detail(domain: "AudioGraphError", code: error.errorCode, token: reported)
+        }
         let failure = error as NSError
         return Detail(domain: failure.domain, code: failure.code)
     }

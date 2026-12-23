@@ -56,8 +56,9 @@ actor GatewayTranscriber: TalkTranscriber {
 
     private let backend: BackendClient
     private let profile: String?
-    private var graph: AudioGraph?
-    private var consumer: UUID?
+    /// The device a failure names.
+    private let device: ClientApp.Device
+    private var microphone: MicrophoneHold?
     private var events: AsyncStream<SpeechInput.Event>.Continuation?
     private var tasks: [Task<Void, Never>] = []
     private var turn = Turn.idle
@@ -80,13 +81,17 @@ actor GatewayTranscriber: TalkTranscriber {
     /// The last turn the gateway couldn't turn into words, kept so Try Again can send it again.
     private var lostTurn = LostTalkTurn()
 
-    init(backend: BackendClient, profile: String?) {
+    init(backend: BackendClient, profile: String?, device: ClientApp.Device) {
         self.backend = backend
         self.profile = profile
+        self.device = device
     }
 
-    /// Starts listening on `graph`'s microphone: levels from the device, words from the gateway.
+    /// Starts listening on `graph`'s microphone, waiting for one that isn't ready: levels from the
+    /// device, words from the gateway. `cancel()` ends the wait.
     func start(on graph: AudioGraph) async throws -> AsyncStream<SpeechInput.Event> {
+        let microphone = MicrophoneHold(on: graph)
+        self.microphone = microphone
         let (activity, activityContinuation) = AsyncStream<SpeechInput.Event>.makeStream(bufferingPolicy: .bufferingNewest(64))
         let (events, eventContinuation) = AsyncStream<SpeechInput.Event>.makeStream(bufferingPolicy: .bufferingNewest(64))
         let (_, analyzer) = AsyncStream<AnalyzerInput>.makeStream()
@@ -97,13 +102,7 @@ actor GatewayTranscriber: TalkTranscriber {
         let converter = PCM16Converter(gated: true)
         let gateThreshold = self.gateThreshold
         self.events = eventContinuation
-        self.graph = graph
-        consumer = try graph.addInputConsumer { buffer, time in
-            feed.process(buffer, time: time)
-            if let pcm = converter.convert(buffer, gateThreshold: gateThreshold.withLock { $0 }) {
-                audioContinuation.yield(pcm)
-            }
-        }
+        // Reading before the microphone is on, so that `cancel()` at any moment ends these too.
         tasks = [
             Task { [weak self] in
                 for await event in activity { await self?.handle(event) }
@@ -112,6 +111,20 @@ actor GatewayTranscriber: TalkTranscriber {
                 for await pcm in audio { await self?.take(pcm) }
             },
         ]
+        let device = device
+        do {
+            try await microphone.start { error in
+                eventContinuation.yield(.failed(Problem.voiceCause(error, device: device), Problem.detail(of: error)))
+            } consumer: { buffer, time in
+                feed.process(buffer, time: time)
+                if let pcm = converter.convert(buffer, gateThreshold: gateThreshold.withLock { $0 }) {
+                    audioContinuation.yield(pcm)
+                }
+            }
+        } catch {
+            await cancel()
+            throw error
+        }
         return events
     }
 
@@ -147,8 +160,8 @@ actor GatewayTranscriber: TalkTranscriber {
     }
 
     func cancel() async {
-        if let consumer { graph?.removeInputConsumer(consumer) }
-        consumer = nil
+        microphone?.stop()
+        microphone = nil
         tasks.forEach { $0.cancel() }
         tasks = []
         closeTurn()

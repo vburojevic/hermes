@@ -130,7 +130,7 @@ final class TalkSession: Identifiable, TalkDisplay {
         case onHold
         case offline
         case noMicrophone
-        case failed(String)
+        case failed(String, Problem.Detail? = nil)
     }
 
     let id = UUID()
@@ -610,7 +610,7 @@ final class TalkSession: Identifiable, TalkDisplay {
         switch phase {
         case .offline: Problem.talkOffline(cause: offlineCause, bot: workspace.bot.name)
         case .noMicrophone: Problem.talkNoMicrophone(speaker: speakerName, path: DeviceSetup.settingsPath(for: .microphone))
-        case .failed(let cause): Problem.talkStopped(cause: cause)
+        case .failed(let cause, let detail): Problem.talkStopped(cause: cause, detail: detail)
         default: lostWords.map { Problem.transcribeLost(reason: $0) }
         }
     }
@@ -1202,7 +1202,8 @@ final class TalkSession: Identifiable, TalkDisplay {
                         profile: conversation.botName
                     )
                 }
-                if !isAuto { break }
+                // Another service wouldn't find a microphone either.
+                if !isAuto || error is AudioGraphError { break }
             }
         }
         guard startGuard.isCurrent(token), !Task.isCancelled else { return true }
@@ -1414,7 +1415,7 @@ final class TalkSession: Identifiable, TalkDisplay {
         updatePhase()
     }
 
-    /// The live service ended the call (lost connection, closed, or session limit): end the call
+    /// The live call ended (lost connection, closed, session limit or lost microphone): end the call
     /// cleanly so `CallSummaryCard` (`callSummaryEnded`) lands in the chat with the reason and
     /// Call Again (`docs/voice.md` §4.1a).
     private func liveEnded(_ reason: VoiceLiveCall.EndReason) {
@@ -2310,7 +2311,7 @@ final class TalkSession: Identifiable, TalkDisplay {
         var next: Phase
         switch voice.state {
         case .denied: next = .noMicrophone
-        case .failed(let message): next = .failed(message)
+        case .failed(let message, let detail): next = .failed(message, detail)
         case .idle, .starting: next = .connecting
         case .running:
             if liveTransport?.state == .connecting {
@@ -2416,8 +2417,8 @@ struct CallRecord: Codable, Identifiable, Hashable {
     var summaryByDevice = false
     /// Live engine name ("GPT-Live", "Grok Voice", …), shown on the summary meta line.
     var engineTitle: String? = nil
-    /// Why the service ended the call (`connection_lost`, `closed`, `session_limit`), nil when
-    /// the person ended it.
+    /// Why the service ended the call (`connection_lost`, `closed`, `session_limit`,
+    /// `microphone_lost`), nil when the person ended it.
     var endReasonRaw: String? = nil
     /// What each side said and when, kept on the device that made the call (`docs/voice.md`
     /// §4.3d); nil for calls from before lines were kept, and on other devices.
