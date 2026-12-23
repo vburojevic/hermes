@@ -387,7 +387,7 @@ final class NewChatComposerUITests: XCTestCase {
             "-HERMES_BOOTSTRAP_URL", setting("HermesMockGateway", "http://127.0.0.1:18642"),
             "-HERMES_BOOTSTRAP_KEY", "dev-key-0123456789abcdef",
             "-HERMES_BOOTSTRAP_BACKEND", setting("HermesMockBackend", "http://127.0.0.1:19119"),
-            "-HERMES_TIPS", "hide", "-HERMES_WHATS_NEW", "NO", "-HERMES_PASTEBOARD", "none",
+            "-HERMES_RESET_INBOX", "YES", "-HERMES_TIPS", "hide", "-HERMES_WHATS_NEW", "NO", "-HERMES_PASTEBOARD", "none",
             "-push.primeDeclines", "2", "-welcome.checklist.hidden", checklist ? "NO" : "YES",
         ] + arguments
         app.launch()

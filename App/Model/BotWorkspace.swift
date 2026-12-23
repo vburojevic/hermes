@@ -137,11 +137,26 @@ final class BotWorkspace: Identifiable {
     /// delivery has been seen on the current version. Kept per gateway on the device.
     private(set) var deliveryProtection: DeliveryProtection?
     /// The chat list's filter (`docs/inbox.md` §5): which chats it holds (Show), then which of
-    /// those (Only).
-    var inboxShow = InboxShow.atLaunch
-    var inboxFilter = InboxFilter.all
+    /// those (Only). Kept per gateway on the device (`InboxFilterPreferences`).
+    var inboxShow: InboxShow {
+        didSet {
+            guard inboxShow != oldValue else { return }
+            InboxFilterPreferences.save(show: inboxShow, gatewayID: id)
+        }
+    }
+    var inboxFilter: InboxFilter {
+        didSet {
+            guard inboxFilter != oldValue else { return }
+            InboxFilterPreferences.save(filter: inboxFilter, gatewayID: id)
+        }
+    }
     /// The Bots list's own filter (`docs/inbox.md` §5a): Bots and group chats, never Show.
-    var botInboxFilter = InboxFilter.botsAtLaunch
+    var botInboxFilter: InboxFilter {
+        didSet {
+            guard botInboxFilter != oldValue else { return }
+            InboxFilterPreferences.save(botFilter: botInboxFilter, gatewayID: id)
+        }
+    }
     /// Needs You answers sent from the list, by row (`docs/inbox.md` §5a). A row stays under
     /// Needs You while its answer sends and briefly after, so its result can show.
     var inlineAnswers: [String: InlineAnswer] = [:]
@@ -719,6 +734,18 @@ final class BotWorkspace: Identifiable {
             .flatMap { try? JSONDecoder().decode(DeliveryProtection.self, from: $0) }
         let savedMode = UserDefaults.standard.string(forKey: "sidebarMode.\(bot.id.uuidString)").flatMap(SidebarMode.init(rawValue:))
         sidebarMode = bot.backend == nil ? .chats : (savedMode ?? .bots)
+        #if DEBUG
+        // `-HERMES_RESET_INBOX YES` starts the lists unfiltered too, so a filter one UI test leaves on
+        // doesn't hide the next one's rows.
+        if UserDefaults.standard.bool(forKey: "HERMES_RESET_INBOX") {
+            InboxFilterPreferences.remove(gatewayID: bot.id)
+        }
+        #endif
+        let filters = InboxFilterPreferences.load(gatewayID: bot.id, showOverride: InboxShow.launchOverride,
+                                                  botFilterOverride: InboxFilter.botsLaunchOverride)
+        inboxShow = filters.show
+        inboxFilter = filters.filter
+        botInboxFilter = filters.botFilter
         if let link = bot.backend {
             roster = BotRoster(botID: bot.id, link: link, credential: backendCredential, store: store)
         }

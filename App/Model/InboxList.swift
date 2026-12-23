@@ -42,25 +42,25 @@ extension InboxShow {
         }
     }
 
-    /// Each launch starts with this app's chats. `-HERMES_INBOX_SHOW all|otherPlatforms|scheduled`
-    /// starts with another choice, for screenshots.
-    static var atLaunch: InboxShow {
+    /// `-HERMES_INBOX_SHOW all|otherPlatforms|scheduled` starts the list with that choice instead
+    /// of the saved one, for screenshots.
+    static var launchOverride: InboxShow? {
         #if DEBUG
-        UserDefaults.standard.string(forKey: "HERMES_INBOX_SHOW").flatMap(InboxShow.init(rawValue:)) ?? .thisApp
+        UserDefaults.standard.string(forKey: "HERMES_INBOX_SHOW").flatMap(InboxShow.init(rawValue:))
         #else
-        .thisApp
+        nil
         #endif
     }
 }
 
 extension InboxFilter {
-    /// The Bots list starts unfiltered. `-HERMES_BOTS_FILTER unread|needsYou|running` starts it
-    /// filtered, for screenshots.
-    static var botsAtLaunch: InboxFilter {
+    /// `-HERMES_BOTS_FILTER unread|needsYou|running` starts the Bots list with that filter instead
+    /// of the saved one, for screenshots.
+    static var botsLaunchOverride: InboxFilter? {
         #if DEBUG
-        UserDefaults.standard.string(forKey: "HERMES_BOTS_FILTER").flatMap(InboxFilter.init(rawValue:)) ?? .all
+        UserDefaults.standard.string(forKey: "HERMES_BOTS_FILTER").flatMap(InboxFilter.init(rawValue:))
         #else
-        .all
+        nil
         #endif
     }
 }

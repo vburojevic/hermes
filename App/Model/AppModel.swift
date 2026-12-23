@@ -577,6 +577,7 @@ final class AppModel {
         releaseCertificate(certificate)
         UserDefaults.standard.removeObject(forKey: "model.\(botID.uuidString)")
         UserDefaults.standard.removeObject(forKey: "effort.\(botID.uuidString)")
+        InboxFilterPreferences.remove(gatewayID: botID)
         PairingArrivalStore.shared.forget(gatewayID: botID)
         // Windows on it go to the first gateway left.
         keptConnected.remove(botID)
