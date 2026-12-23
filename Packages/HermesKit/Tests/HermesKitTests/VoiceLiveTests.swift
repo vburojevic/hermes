@@ -756,7 +756,9 @@ struct VoiceLiveCallTests {
         #expect(VoiceLiveCall.EndReason.sessionLimit.message == "The live voice call reached the service's 10-minute limit.")
         #expect(VoiceLiveCall.EndReason.closed.message == "The live voice session was closed by the service.")
         #expect(VoiceLiveCall.EndReason.connectionLost.message == "The live voice session lost its connection.")
+        #expect(VoiceLiveCall.EndReason.microphoneLost.message == "The microphone isn't available anymore.")
         #expect(VoiceLiveCall.EndReason.sessionLimit.rawValue == "session_limit")
+        #expect(VoiceLiveCall.EndReason.microphoneLost.rawValue == "microphone_lost")
     }
 
     @Test func systemTextCantCloseItsWrapper() {

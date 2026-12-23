@@ -329,7 +329,7 @@ remains the brain for delegated work:
 | Key rejected | A 502 `api_key_rejected` at start: Hermes's sentence plus "Using Hermes Voice for this call.", with Replace Key (the key named in `detail.key`) | `talkLiveKeyRejected`, `liveNoticeKeyRejected` |
 | Needs your OK, spoken | A plain approval whose whole command shows (`VisibleText`, unobstructed, non-overflowing) is read out and takes a spoken yes or no, or a tap: "Say yes or no" under the question | `talkLiveApproval`, `liveAnswerHint` |
 | Needs your OK, flagged | A `smart_denied` command is never answered by voice: the flagged card and "Flagged: answer on the card" | `talkLiveApprovalFlagged`, `liveAnswerHintFlagged` |
-| Ended by the call | Lost connection, closed by the service, or ElevenLabs' 10-minute limit (`VoiceLiveCall.EndReason`): the summary card says why ("The live voice session lost its connection."), with the length and engine ("3 min 08 s · GPT-Live"), and Call Again. Talk Again stays for calls the person ended | `talkEndedReason`, `callSummaryEnded` |
+| Ended by the call | Lost connection, closed by the service, ElevenLabs' 10-minute limit, or a microphone that went away and didn't come back (`VoiceLiveCall.EndReason`): the summary card says why ("The live voice session lost its connection."), with the length and engine ("3 min 08 s · GPT-Live"), and Call Again. Talk Again stays for calls the person ended | `talkEndedReason`, `callSummaryEnded` |
 | Reconnecting | Gemini Live resuming its session (up to 4 attempts): the face without rings, the spinner (after 0.5 s) and "Reconnecting to Gemini Live · 4:31", "The call picks up where it left off." | `talkReconnecting` |
 
 - Notices are solid `surface` cards, never glass, under the header on iPhone and under the name in
@@ -508,7 +508,9 @@ Grok's guesses are for reading only. An approval waits for the final words, as b
   `AudioGraphError.playerGone`) is skipped, so the queue never waits on it, and reading goes on
   with the next. When the engine restarts (a route or
   configuration change) it restarts with any player, source or tap still attached and logs what
-  failed; the sentence being read starts again, ahead of anything queued meanwhile. Sentences
+  failed; the sentence being read starts again, ahead of anything queued meanwhile. A microphone
+  that isn't ready then is waited for (§7); if it doesn't come back, Talk stops and says which
+  microphone it was, and Try Again starts the engine from nothing. Sentences
   that arrive from the moment a barge-in stops the Bot until its fade is done wait and are read
   after it (`SpokenHold`).
 - **Sounds** (`HermesVoiceEngine.cue`): a soft rise on start and after a phone call, a tick when
@@ -779,9 +781,9 @@ words a tap away and its delegated work beside them (`callTranscriptCard` when o
   keeps the live engine it started on (`CallRecord.startedEngineTitle`) beside the one it ended
   on. The head's `chevron.down` turns to `chevron.up` while the transcript is open.
 - **Ended by the call** (`callSummaryEnded`, §4.1a): when a live call was ended by its service
-  (`VoiceLiveCall.EndReason`), the meta reads its length ("3 min 08 s") without the times, beside
-  the engine tag that names the engine, and a reason line follows the head ("The live voice session
-  lost its connection.", footnote, `text-secondary`).
+  or by a lost microphone (`VoiceLiveCall.EndReason`), the meta reads its length ("3 min 08 s")
+  without the times, beside the engine tag that names the engine, and a reason line follows the head
+  ("The live voice session lost its connection.", footnote, `text-secondary`).
 - **Body:** the summary (§4.3) and the facts as chips ("9 turns", "1 approval", "2 steps").
 - **Transcript, open in place:** under a `hairline`, the call's lines as in the live Transcript
   (§4.3b) at subheadline, each with its time, and each delegated turn as a `transcriptStepRow` on
@@ -1318,6 +1320,20 @@ stop.
   the new input format and the holder reschedules what was playing. The node can still report the
   old tap's rate, so the tap goes on at the hardware's rate (`TapFormat`); everyone listening
   converts each buffer by its own format, so a voice message carries on across the change.
+- A microphone that isn't ready (it reports 0 Hz or no channels, or is between two devices): Talk
+  and dictation wait for it, when they start and after a configuration change (`InputRetry` in
+  HermesKit). An engine that doesn't start again after the change counts as one too. They try again
+  after 0.1, 0.25, 0.5, 1 and 1.5 s. The second and fourth of these tries set the input up afresh
+  first, as an input node that once read 0 Hz can keep saying so: a new engine when nothing plays,
+  otherwise voice processing off and on. Stopping, or releasing the audio, ends the wait. When the
+  tries are used up, the error names the microphone and what it reported
+  (`AudioGraphError.inputUnavailable`). The log carries the formats and whether voice processing was
+  on, with the device's name private, and Copy Details carries the same without the name. A live
+  call that captures through the engine (every live voice but GPT-Live) waits the same way; when the
+  microphone doesn't come back during the call, the call ends and its card says so
+  (`VoiceLiveCall.EndReason.microphoneLost`, §4.1a). A voice message, the wake word and GPT-Live on
+  iPhone and iPad fail at once when they start, and get the microphone back after a configuration
+  change as the others do.
 - `mediaServicesWereReset`: a new engine, the session set up again, and the holder makes its
   players again (`AudioGraph.contains`); whoever listens to the microphone carries on, as the tap
   goes back on the new engine.
@@ -1328,7 +1344,9 @@ stop.
 **The engine** (`AudioGraph`): one microphone tap shared by everyone listening (a voice message
 feeds its encoder, waveform and transcriber from the same buffers), player nodes through a
 time-pitch unit (speed with the pitch kept) into the mixer, and voice processing switched only
-when the role changes. On 27 the analyzer's input is converted by `AnalyzerInputConverter`.
+when the role changes or a missing microphone is set up afresh. Listeners that can wait hold the
+microphone through `MicrophoneHold`, which can be stopped before, during or after the wait. On 27
+the analyzer's input is converted by `AnalyzerInputConverter`.
 
 ## 8. Privacy and permissions
 

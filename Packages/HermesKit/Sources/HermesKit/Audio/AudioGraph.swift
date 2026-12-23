@@ -16,15 +16,35 @@ import os
 public final class AudioGraph: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private static let logger = Logger(subsystem: "co.caffeinatedcode.hermes", category: "audio")
+    private let input: any AudioInputUnit
+    private let retry: InputRetry
     private var engine = AVAudioEngine()
+    /// What the engine has; `wantsVoiceProcessing` is what the role asked for. They differ only when
+    /// setting the input up afresh failed halfway, and then nobody listens until it's back: without
+    /// the echo canceller, Talk would hear itself.
     private var voiceProcessing = false
+    private var wantsVoiceProcessing = false
     private var usesInput = false
     private var tapInstalled = false
     private let consumers = OSAllocatedUnfairLock<[UUID: @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void]>(initialState: [:])
+    /// Told when their microphone went away for good, by consumer.
+    private var lostHandlers: [UUID: @Sendable (any Error) -> Void] = [:]
+    private var mutedSpeechListener: (@Sendable (Bool) -> Void)?
     private var players: [UUID: AudioPlayerChain] = [:]
     private var sources: [AVAudioSourceNode] = []
+    /// Counts releases of the audio: whoever still waits for the microphone then stops waiting.
+    private var releases = 0
+    /// Told when the input was set up afresh under players that have to schedule again.
+    private var onInputReset: (@Sendable () -> Void)?
 
-    public init() {}
+    public convenience init() {
+        self.init(input: LiveAudioInput(), retry: .standard)
+    }
+
+    init(input: any AudioInputUnit, retry: InputRetry) {
+        self.input = input
+        self.retry = retry
+    }
 
     #if DEBUG
     /// `-HERMES_VOICE_INPUT clip.caf@1.5,stop.caf@9`: spoken clips heard as if by the microphone,
@@ -51,6 +71,8 @@ public final class AudioGraph: @unchecked Sendable {
         try lock.withLock {
             let hadInput = self.usesInput
             self.usesInput = usesInput
+            wantsVoiceProcessing = voiceProcessing
+            if !voiceProcessing { mutedSpeechListener = nil }
             if hadInput, !usesInput, players.isEmpty, consumers.withLock(\.isEmpty) {
                 // From the microphone back to playback only: a fresh engine has no input unit.
                 engine.stop()
@@ -70,18 +92,15 @@ public final class AudioGraph: @unchecked Sendable {
             let wasRunning = engine.isRunning
             engine.stop()
             removeTap()
-            // macOS 26: enabling voice processing on an engine whose mixer was never made resets
-            // the input format to 0 Hz / 0 ch, so Talk reports "The microphone isn't available."
-            _ = engine.mainMixerNode
-            try engine.inputNode.setVoiceProcessingEnabled(voiceProcessing)
-            self.voiceProcessing = voiceProcessing
-            if voiceProcessing {
-                // Other apps' audio is lowered, not silenced, while you talk.
-                engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: true, duckingLevel: .mid)
+            try setVoiceProcessing(voiceProcessing)
+            if !consumers.withLock(\.isEmpty) {
+                do {
+                    try installTap()
+                } catch {
+                    // The role still starts; the coordinator waits for the microphone.
+                    Self.log("the microphone isn't ready for the new role", error)
+                }
             }
-            // The I/O formats changed: connect the mixer to the new output format.
-            engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
-            if !consumers.withLock(\.isEmpty) { try installTap() }
             if wasRunning || !players.isEmpty { try startLocked() }
         }
     }
@@ -89,12 +108,18 @@ public final class AudioGraph: @unchecked Sendable {
     /// Stops everything (the session is being released).
     func stop() {
         lock.withLock {
+            releases += 1
             engine.stop()
         }
     }
 
+    func setInputResetHandler(_ handler: @escaping @Sendable () -> Void) {
+        lock.withLock { onInputReset = handler }
+    }
+
     /// The engine stopped for a hardware change (AirPods connected, a new sample rate): start it
-    /// again, with the tap on the new input format.
+    /// again, with the tap on the new input format. A microphone that isn't ready yet stays missing
+    /// (`isMissingInput`), and the coordinator waits for it.
     func restartAfterConfigurationChange() {
         lock.withLock {
             removeTap()
@@ -107,7 +132,9 @@ public final class AudioGraph: @unchecked Sendable {
             do {
                 try startLocked()
             } catch {
-                // Players find out when they next play (`startPlayer` throws) and move on.
+                // Players find out when they next play (`startPlayer` throws) and move on. A tap on
+                // an engine that isn't running hears nothing, so the microphone counts as missing.
+                removeTap()
                 Self.log("the engine didn't start again after a configuration change", error)
             }
         }
@@ -199,8 +226,144 @@ public final class AudioGraph: @unchecked Sendable {
     }
 
     /// Feeds every microphone buffer to `consumer` (on an audio thread) until the token is
-    /// removed. Starts the engine.
+    /// removed. Starts the engine. Fails at once when the microphone isn't ready; `MicrophoneHold`
+    /// waits for it.
     public func addInputConsumer(_ consumer: @escaping @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void) throws -> UUID {
+        do {
+            return try attachConsumer(consumer)
+        } catch AudioGraphError.inputUnavailable(var diagnostics) {
+            diagnostics.device = input.deviceName()
+            throw AudioGraphError.inputUnavailable(diagnostics)
+        }
+    }
+
+    /// `addInputConsumer`, waiting for a microphone that isn't ready (`InputRetry`). `onLost` is
+    /// called if it later goes away and doesn't come back. Canceling the task, or releasing the
+    /// audio, ends the wait and leaves nothing behind.
+    func addInputConsumerWhenReady(
+        onLost: @escaping @Sendable (any Error) -> Void,
+        consumer: @escaping @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void
+    ) async throws -> UUID {
+        let release = lock.withLock { releases }
+        do {
+            return try await retry.run { resetsInput in
+                try self.lock.withLock {
+                    guard self.releases == release else { throw CancellationError() }
+                    // Someone else's tap works: leave the input alone.
+                    if resetsInput, !self.tapInstalled { try self.resetInput() }
+                    let id = try self.attachConsumer(consumer)
+                    self.lostHandlers[id] = onLost
+                    return id
+                }
+            }
+        } catch {
+            throw exhausted(error)
+        }
+    }
+
+    /// Someone listens but there's no tap: the microphone went away under them.
+    var isMissingInput: Bool {
+        lock.withLock { isMissingInputLocked }
+    }
+
+    private var isMissingInputLocked: Bool {
+        usesInput && !tapInstalled && !Self.isSimulated && !consumers.withLock(\.isEmpty)
+    }
+
+    /// Waits for a missing microphone and puts the tap back. Returns whether it's back; `false`
+    /// when nobody listens any more. Throws once the tries are used up.
+    func recoverInput() async throws -> Bool {
+        let release = lock.withLock { releases }
+        do {
+            return try await retry.run { resetsInput in
+                try self.lock.withLock {
+                    guard self.releases == release else { throw CancellationError() }
+                    guard self.isMissingInputLocked else { return self.tapInstalled }
+                    if resetsInput { try self.resetInput() }
+                    try self.installTap()
+                    do {
+                        try self.startLocked()
+                    } catch {
+                        self.removeTap()
+                        throw error
+                    }
+                    return true
+                }
+            }
+        } catch {
+            throw exhausted(error)
+        }
+    }
+
+    /// The microphone didn't come back: those who asked to know are told and stop listening. The
+    /// others stay, and hear it again if a later configuration change brings it back.
+    func inputLost(_ error: any Error) {
+        let handlers = lock.withLock {
+            let handlers = lostHandlers
+            lostHandlers = [:]
+            consumers.withLock { consumers in handlers.keys.forEach { consumers[$0] = nil } }
+            return handlers.values
+        }
+        for handler in handlers { handler(error) }
+    }
+
+    /// The last error of a wait, with what the microphone reported. Reads the device's name, so
+    /// it's never called with the lock held.
+    private func exhausted(_ error: any Error) -> any Error {
+        guard let failure = error as? AudioGraphError, failure.mayPass else { return error }
+        var diagnostics = if case .inputUnavailable(let read) = failure { read } else { lock.withLock { diagnostics(input.formats(of: engine)) } }
+        diagnostics.device = input.deviceName()
+        Self.logger.error("the microphone didn't come back: \(diagnostics.technical, privacy: .public), device \(diagnostics.device ?? "-", privacy: .private)")
+        return AudioGraphError.inputUnavailable(diagnostics)
+    }
+
+    private func diagnostics(_ formats: AudioInputFormats) -> InputDiagnostics {
+        InputDiagnostics(output: formats.output, hardware: formats.hardware, voiceProcessing: voiceProcessing)
+    }
+
+    /// Sets the input up afresh. An input node that once read 0 Hz can keep saying so in the same
+    /// engine, whatever the device does: a new engine reads the device again, and one that has
+    /// players gets its voice processing turned off and on instead.
+    private func resetInput() throws {
+        Self.logger.notice("setting the microphone up afresh")
+        removeTap()
+        engine.stop()
+        let isPlaying = !players.isEmpty || !sources.isEmpty
+        do {
+            if !isPlaying {
+                engine = AVAudioEngine()
+                voiceProcessing = false
+            } else if voiceProcessing {
+                try setVoiceProcessing(false)
+            }
+            if wantsVoiceProcessing { try setVoiceProcessing(true) }
+        } catch {
+            restartPlayers()
+            Self.log("voice processing didn't start again", error)
+            throw AudioGraphError.inputUnavailable(diagnostics(input.formats(of: engine)))
+        }
+        restartPlayers()
+    }
+
+    /// Whatever plays goes on after the engine was stopped for the input; its owner is told, as
+    /// what it had scheduled is gone.
+    private func restartPlayers() {
+        guard !players.isEmpty || !sources.isEmpty else { return }
+        do {
+            try startLocked()
+        } catch {
+            Self.log("the engine didn't start again after the microphone was set up afresh", error)
+        }
+        onInputReset?()
+    }
+
+    private func setVoiceProcessing(_ enabled: Bool) throws {
+        try input.setVoiceProcessing(enabled, on: engine)
+        voiceProcessing = enabled
+        if enabled, let mutedSpeechListener { Self.setMutedSpeechListener(mutedSpeechListener, on: engine) }
+    }
+
+    private func attachConsumer(_ consumer: @escaping @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void) throws -> UUID {
         try lock.withLock {
             guard usesInput else { throw AudioGraphError.noInput }
             let id = UUID()
@@ -225,13 +388,19 @@ public final class AudioGraph: @unchecked Sendable {
                     throw error
                 }
             }
-            try startLocked()
+            do {
+                try startLocked()
+            } catch {
+                removeInputConsumer(id)
+                throw error
+            }
             return id
         }
     }
 
     public func removeInputConsumer(_ id: UUID) {
         lock.withLock {
+            lostHandlers[id] = nil
             let empty = consumers.withLock {
                 $0[id] = nil
                 return $0.isEmpty
@@ -256,61 +425,53 @@ public final class AudioGraph: @unchecked Sendable {
     public func setMutedSpeechListener(_ listener: (@Sendable (Bool) -> Void)?) {
         lock.withLock {
             guard voiceProcessing, !Self.isSimulated else { return }
-            if let listener {
-                _ = engine.inputNode.setMutedSpeechActivityEventListener { event in
-                    listener(event == .started)
-                }
-            } else {
-                _ = engine.inputNode.setMutedSpeechActivityEventListener(nil)
+            mutedSpeechListener = listener
+            Self.setMutedSpeechListener(listener, on: engine)
+        }
+    }
+
+    private static func setMutedSpeechListener(_ listener: (@Sendable (Bool) -> Void)?, on engine: AVAudioEngine) {
+        if let listener {
+            _ = engine.inputNode.setMutedSpeechActivityEventListener { event in
+                listener(event == .started)
             }
+        } else {
+            _ = engine.inputNode.setMutedSpeechActivityEventListener(nil)
         }
     }
 
     /// Puts the one microphone tap on, in a format the engine accepts: its refusal is an exception
     /// Swift can't catch, so the format is chosen first (`TapFormat`).
     private func installTap() throws {
-        let node = engine.inputNode
         // Clear the bus whatever the flag says: a second tap on it raises.
-        node.removeTap(onBus: 0)
+        input.removeTap(from: engine)
         tapInstalled = false
-        let output = node.outputFormat(forBus: 0)
-        let hardware = node.inputFormat(forBus: 0)
-        let format: AVAudioFormat
-        switch TapFormat.decide(output: (output.sampleRate, output.channelCount),
-                                hardware: (hardware.sampleRate, hardware.channelCount),
-                                voiceProcessing: voiceProcessing) {
+        if voiceProcessing != wantsVoiceProcessing { try resetInput() }
+        let formats = input.formats(of: engine)
+        let format = TapFormat.decide(output: formats.output, hardware: formats.hardware, voiceProcessing: voiceProcessing)
+        switch format {
         case .output:
-            format = output
-        case .hardware(let sampleRate, let channels):
-            Logger(subsystem: "co.caffeinatedcode.hermes", category: "audio")
-                .info("microphone tap follows the hardware: \(output.sampleRate, privacy: .public) Hz given, \(sampleRate, privacy: .public) Hz heard")
-            // Only mono and stereo have a format without a channel layout; the next configuration
-            // change tries again.
-            guard let hardwareRate = AVAudioFormat(commonFormat: output.commonFormat, sampleRate: sampleRate,
-                                                   channels: channels, interleaved: output.isInterleaved) else {
-                throw AudioGraphError.inputChanging
-            }
-            format = hardwareRate
+            break
+        case .hardware(let sampleRate, _):
+            Self.logger.info("microphone tap follows the hardware: \(formats.output.sampleRate, privacy: .public) Hz given, \(sampleRate, privacy: .public) Hz heard")
         case .noInput:
-            throw AudioGraphError.noInput
+            throw AudioGraphError.inputUnavailable(diagnostics(formats))
         }
-        Self.installTap(on: node, format: format, consumers: consumers)
+        try input.installTap(format, formats: formats, on: engine, deliver: Self.deliver(to: consumers))
         tapInstalled = true
     }
 
     private func removeTap() {
         guard tapInstalled else { return }
-        engine.inputNode.removeTap(onBus: 0)
+        input.removeTap(from: engine)
         tapInstalled = false
     }
 
     /// Formed outside any actor: the tap block runs on an audio thread.
-    private static func installTap(
-        on node: AVAudioInputNode,
-        format: AVAudioFormat,
-        consumers: OSAllocatedUnfairLock<[UUID: @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void]>
-    ) {
-        node.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate / 20), format: format) { buffer, time in
+    private static func deliver(
+        to consumers: OSAllocatedUnfairLock<[UUID: @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void]>
+    ) -> AVAudioNodeTapBlock {
+        { buffer, time in
             let current = consumers.withLock { Array($0.values) }
             for consumer in current { consumer(buffer, time) }
         }
@@ -399,25 +560,108 @@ public final class AudioGraph: @unchecked Sendable {
             Thread.sleep(forTimeInterval: delay)
         }
         #endif
-        engine.prepare()
-        try engine.start()
+        try input.start(engine)
     }
 }
 
-public enum AudioGraphError: LocalizedError, Equatable {
-    /// There's no microphone input (no permission, or the role doesn't record).
+/// One listener's hold on the microphone, which can be given up at any time: while it still waits
+/// for a microphone that isn't ready, or while it listens.
+public final class MicrophoneHold: Sendable {
+    private enum State {
+        case idle
+        case starting(Task<UUID, any Error>)
+        case listening(UUID)
+        case stopped
+    }
+
+    private let graph: AudioGraph
+    private let state = OSAllocatedUnfairLock(initialState: State.idle)
+
+    public init(on graph: AudioGraph) {
+        self.graph = graph
+    }
+
+    /// Feeds every microphone buffer to `consumer` (on an audio thread) until `stop()`. Throws
+    /// `CancellationError` when stopped while it waited. `onLost` is called, off any actor, if the
+    /// microphone later goes away and doesn't come back.
+    public func start(
+        onLost: @escaping @Sendable (any Error) -> Void,
+        consumer: @escaping @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void
+    ) async throws {
+        let graph = graph
+        let task = state.withLock { state -> Task<UUID, any Error>? in
+            guard case .idle = state else { return nil }
+            let task = Task { try await graph.addInputConsumerWhenReady(onLost: onLost, consumer: consumer) }
+            state = .starting(task)
+            return task
+        }
+        guard let task else { throw CancellationError() }
+        let id = try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        let isKept = state.withLock { state in
+            guard case .starting = state else { return false }
+            state = .listening(id)
+            return true
+        }
+        guard isKept else {
+            graph.removeInputConsumer(id)
+            throw CancellationError()
+        }
+    }
+
+    /// Stops listening, or waiting to. A stopped hold doesn't start again.
+    public func stop() {
+        let previous = state.withLock { state in
+            defer { state = .stopped }
+            return state
+        }
+        switch previous {
+        case .starting(let task): task.cancel()
+        case .listening(let id): graph.removeInputConsumer(id)
+        case .idle, .stopped: break
+        }
+    }
+}
+
+public enum AudioGraphError: LocalizedError, CustomNSError, Equatable {
+    /// The role that holds the audio doesn't record.
     case noInput
-    /// The microphone is between two routes or sample rates (AirPods connecting, a call): the
-    /// engine's next configuration change puts the tap back.
+    /// The microphone is between two routes or sample rates (AirPods connecting, a call).
     case inputChanging
     /// The player was dropped with the engine (a media services reset); its owner makes a new one.
     case playerGone
+    /// The microphone reports no sample rate or no channels, with what it reported.
+    case inputUnavailable(InputDiagnostics)
+
+    /// A microphone that isn't ready can be a moment later.
+    var mayPass: Bool {
+        switch self {
+        case .inputChanging, .inputUnavailable: true
+        case .noInput, .playerGone: false
+        }
+    }
+
+    public static var errorDomain: String { "HermesKit.AudioGraphError" }
+
+    /// Spelled out, as logs and reports carry it: a case with a payload would renumber the others.
+    public var errorCode: Int {
+        switch self {
+        case .noInput: 0
+        case .inputChanging: 1
+        case .playerGone: 2
+        case .inputUnavailable: 3
+        }
+    }
 
     public var errorDescription: String? {
         switch self {
         case .noInput: String(localized: "The microphone isn't available.")
         case .inputChanging: String(localized: "The microphone is switching to another device. Try again in a moment.")
         case .playerGone: String(localized: "The audio stopped. Try again.")
+        case .inputUnavailable(let diagnostics): String(localized: "The microphone isn't available. \(diagnostics.sentence)")
         }
     }
 }

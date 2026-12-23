@@ -88,14 +88,18 @@ final class DictationController {
                 return
             }
             let input = SpeechInput(configuration)
-            let stream = try await input.start(on: lease.graph, prepared: prepared)
-            guard !superseded() else {
-                await input.cancel()
-                await AudioCoordinator.shared.release(lease)
-                return
-            }
+            // Kept before the microphone is waited for: finishing or canceling then ends the wait
+            // and gives the audio back.
             self.lease = lease
             self.input = input
+            let stream: AsyncStream<SpeechInput.Event>
+            do {
+                stream = try await input.start(on: lease.graph, prepared: prepared)
+                guard !superseded() else { throw CancellationError() }
+            } catch where superseded() {
+                await abandon(input, lease)
+                return
+            }
             startedAt = .now
             state = .listening
             #if DEBUG
@@ -125,6 +129,8 @@ final class DictationController {
     @discardableResult
     func finish() async -> String {
         guard state == .listening, let input else {
+            generation += 1
+            downloadProgress = nil
             await tearDown()
             if case .failed = state {} else { state = .idle }
             return transcript
@@ -165,8 +171,8 @@ final class DictationController {
             levels.append(level)
         case .frames, .unavailable:
             break
-        case .failed(let cause):
-            state = .failed(Problem.dictationFailed(cause: cause))
+        case .failed(let cause, let detail):
+            state = .failed(Problem.dictationFailed(cause: cause, detail: detail))
             Task { await tearDown() }
         }
     }
@@ -180,6 +186,14 @@ final class DictationController {
         default:
             break
         }
+    }
+
+    /// Ends a start that was overtaken while it waited; a newer start's own input and lease stay.
+    private func abandon(_ input: SpeechInput, _ lease: AudioLease) async {
+        if self.input === input { self.input = nil }
+        if self.lease === lease { self.lease = nil }
+        await input.cancel()
+        await AudioCoordinator.shared.release(lease)
     }
 
     private func tearDown() async {

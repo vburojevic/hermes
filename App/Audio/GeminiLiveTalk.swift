@@ -156,15 +156,25 @@ final class GeminiLiveTalk: LiveVoiceTransport {
         }
         self.audioIO = io
         do {
-            let pcmStream = try io.startCapture()
+            let pcmStream = try await io.startCapture { [weak self, weak io] in
+                guard let self, let io, self.audioIO === io else { return }
+                self.finish(.microphoneLost, userInitiated: self.closeRequested)
+            }
+            // The call can end while the microphone is waited for.
+            guard startGeneration == generation, !closeRequested, self.audioIO === io else {
+                throw CancellationError()
+            }
             startAudioSendLoop(pcmStream, generation: generation)
         } catch {
-            finish(.connectionLost, userInitiated: true)
+            if startGeneration == generation { finish(.connectionLost, userInitiated: true) }
             throw error
         }
 
-        reconnectPolicy.noteConnected(isResume: false)
-        state = .live
+        // A reconnect that began during that wait sets the state itself.
+        if state == .connecting {
+            reconnectPolicy.noteConnected(isResume: false)
+            state = .live
+        }
         if let greeting = pendingGreeting {
             pendingGreeting = nil
             _ = speakVerbatim(greeting, delegationID: nil)

@@ -430,7 +430,7 @@ final class VoiceRecorder {
         case .words(let final, let volatile, _):
             finalized = final
             self.volatile = volatile
-        case .failed(let message):
+        case .failed(let message, _):
             Self.logger.error("voice message transcriber stopped: \(message, privacy: .public)")
         case .level, .frames, .unavailable:
             break

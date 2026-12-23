@@ -23,6 +23,10 @@ public actor AudioCoordinator {
     private var interrupted = false
     private var route = AudioRoute.unknown
     private var listening: Task<Void, Never>?
+    /// The wait for a microphone that went away under whoever listens, numbered so that a canceled
+    /// one never speaks for the next.
+    private var recovery: (number: Int, task: Task<Void, Never>)?
+    private var recoveries = 0
     private(set) var entries: [AudioLogEntry] = []
 
     // One role change at a time: applying a profile awaits the system, and a second request
@@ -88,7 +92,10 @@ public actor AudioCoordinator {
     /// released so other apps' audio comes back up.
     public func release(_ lease: AudioLease) async {
         await lock()
-        defer { unlock() }
+        defer {
+            followInput()
+            unlock()
+        }
         if active === lease {
             active = nil
             lease.finish()
@@ -132,6 +139,9 @@ public actor AudioCoordinator {
 
     private func startListening() {
         guard listening == nil else { return }
+        graph.setInputResetHandler { [weak self] in
+            Task { await self?.inputWasReset() }
+        }
         let events = platform.events()
         listening = Task { [weak self] in
             for await event in events {
@@ -142,7 +152,10 @@ public actor AudioCoordinator {
 
     func handle(_ event: AudioPlatformEvent) async {
         await lock()
-        defer { unlock() }
+        defer {
+            followInput()
+            unlock()
+        }
         switch event {
         case .interruptionBegan:
             interrupted = true
@@ -206,6 +219,56 @@ public actor AudioCoordinator {
         try await platform.apply(profile, graph: graph)
         applied = profile
         record(.session(profile), owner: active?.owner ?? "-")
+        followInput()
+    }
+
+    /// Waits for the microphone when someone listens and it isn't there, and stops waiting when
+    /// it's back or nobody listens. A wait already running carries on: a device that keeps changing
+    /// doesn't start the count again. Nothing is waited for while a phone call has the audio.
+    private func followInput() {
+        guard graph.isMissingInput, !interrupted else {
+            recovery?.task.cancel()
+            recovery = nil
+            return
+        }
+        guard recovery == nil else { return }
+        recoveries += 1
+        let number = recoveries
+        recovery = (number, Task { [weak self, graph] in
+            do {
+                let isBack = try await graph.recoverInput()
+                await self?.inputRecovered(isBack, number: number)
+            } catch {
+                await self?.inputFailed(error, number: number)
+            }
+        })
+    }
+
+    private func inputRecovered(_ isBack: Bool, number: Int) {
+        guard recovery?.number == number else { return }
+        recovery = nil
+        if isBack { record(.inputRecovered, owner: active?.owner ?? "-") }
+        // A change that came while this wait was ending wasn't followed: a wait was still running.
+        followInput()
+    }
+
+    private func inputFailed(_ error: any Error, number: Int) {
+        guard recovery?.number == number else { return }
+        recovery = nil
+        if error is CancellationError {
+            // The audio was released and taken again while it waited: the new role waits afresh.
+            followInput()
+            return
+        }
+        guard graph.isMissingInput else { return }
+        record(.inputLost(Self.describe(error)), owner: active?.owner ?? "-")
+        graph.inputLost(error)
+    }
+
+    /// The input was set up afresh under players: what was scheduled in them is gone.
+    private func inputWasReset() {
+        record(.engineRestarted, owner: active?.owner ?? "-")
+        active?.send(.engineRestarted)
     }
 
     private func resumeSuspended() async {
@@ -387,6 +450,8 @@ public struct AudioLogEntry: Sendable, Equatable, CustomStringConvertible {
         case route(AudioRouteChangeReason, AudioRoute)
         case engineRestarted
         case mediaServicesReset
+        case inputRecovered
+        case inputLost(String)
     }
 
     public var date: Date
@@ -409,6 +474,8 @@ public struct AudioLogEntry: Sendable, Equatable, CustomStringConvertible {
         case .route(let reason, let route): "route \(reason): \(route)"
         case .engineRestarted: "engine restarted"
         case .mediaServicesReset: "media services reset"
+        case .inputRecovered: "microphone came back"
+        case .inputLost(let error): "microphone didn't come back: \(error)"
         }
     }
 }

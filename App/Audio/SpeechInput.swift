@@ -43,7 +43,7 @@ actor SpeechInput {
         /// The microphone's level, 0…1.
         case level(Float)
         /// The analyzer stopped with an error (shown, with Try Again).
-        case failed(String)
+        case failed(String, Problem.Detail? = nil)
         /// The gateway can't transcribe live (`GatewayTranscriber`): carry on with the device's.
         case unavailable(String)
     }
@@ -84,8 +84,7 @@ actor SpeechInput {
     private var modules: [any SpeechModule] = []
     private var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
     private var eventContinuation: AsyncStream<Event>.Continuation?
-    private var consumer: UUID?
-    private weak var graph: AudioGraph?
+    private var microphone: MicrophoneHold?
     private var feed: InputFeed?
     private var reader: Task<Void, Never>?
     private var finalized = ""
@@ -223,11 +222,14 @@ actor SpeechInput {
 
     // MARK: Running
 
-    /// Starts listening on `graph`'s microphone. Events arrive until `stop()` or `cancel()`.
+    /// Starts listening on `graph`'s microphone, waiting for one that isn't ready. Events arrive
+    /// until `stop()` or `cancel()`, which also end the wait.
     func start(on graph: AudioGraph, prepared: Prepared) async throws -> AsyncStream<Event> {
         #if DEBUG
         if prepared.scripted { return try await startScripted(on: graph, format: prepared.format) }
         #endif
+        let microphone = MicrophoneHold(on: graph)
+        self.microphone = microphone
         // New modules for this analyzer: ones from an earlier recording would trap here.
         let modules = prepared.makeModules()
         let format = prepared.format
@@ -250,14 +252,18 @@ actor SpeechInput {
         self.inputContinuation = inputContinuation
         self.eventContinuation = eventContinuation
         self.feed = feed
-        self.graph = graph
         finalized = ""
         volatile = ""
         finalRuns = []
         volatileRuns = []
         reader = Task { [weak self] in await self?.read(modules) }
         do {
-            consumer = try graph.addInputConsumer { buffer, time in feed.process(buffer, time: time) }
+            let device = configuration.device
+            try await microphone.start { error in
+                eventContinuation.yield(.failed(Problem.voiceCause(error, device: device), Problem.detail(of: error)))
+            } consumer: { buffer, time in
+                feed.process(buffer, time: time)
+            }
         } catch {
             await cancel()
             throw error
@@ -335,10 +341,11 @@ actor SpeechInput {
         let feed = try await InputFeed.make(target: format, modules: [], analyzer: inputContinuation, events: eventContinuation)
         self.eventContinuation = eventContinuation
         self.feed = feed
-        self.graph = graph
         finalized = ""
         volatile = ""
-        consumer = try graph.addInputConsumer { buffer, time in feed.process(buffer, time: time) }
+        let microphone = MicrophoneHold(on: graph)
+        self.microphone = microphone
+        try await microphone.start { _ in } consumer: { buffer, time in feed.process(buffer, time: time) }
         let clips = AudioGraph.simulatedInput
         reader = Task { [weak self] in
             for clip in clips.sorted(by: { $0.at < $1.at }) {
@@ -399,8 +406,8 @@ actor SpeechInput {
     // MARK: Internals
 
     private func detach() {
-        if let consumer { graph?.removeInputConsumer(consumer) }
-        consumer = nil
+        microphone?.stop()
+        microphone = nil
     }
 
     private func finish() {
@@ -424,7 +431,7 @@ actor SpeechInput {
         } catch {
             let code = (error as NSError).code
             Self.logger.error("speech analysis failed: \((error as NSError).domain, privacy: .public) \(code)")
-            eventContinuation?.yield(.failed(Problem.voiceCause(error, device: configuration.device)))
+            eventContinuation?.yield(.failed(Problem.voiceCause(error, device: configuration.device), Problem.detail(of: error)))
         }
     }
 

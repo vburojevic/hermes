@@ -20,7 +20,7 @@ final class LiveSocketAudioIO {
     private let inputSampleRate: Int
     private(set) var outputSampleRate: Int
     private var outputFormat: AVAudioFormat
-    private var consumerID: UUID?
+    private var microphone: MicrophoneHold?
     private var chain: AudioPlayerChain?
     private var assembler = PCMAssembler()
     private var meteringTask: Task<Void, Never>?
@@ -163,15 +163,25 @@ final class LiveSocketAudioIO {
     }
 
     /// Starts microphone capture on `graph` and returns generation-tagged ~100 ms Int16 mono PCM chunks.
-    func startCapture() throws -> AsyncStream<LivePCMChunkGate.Chunk> {
+    /// Waits for a microphone that isn't ready yet; `stop()` ends the wait with `CancellationError`.
+    /// `onLost` is called when the microphone later goes away and doesn't come back.
+    func startCapture(onLost: @escaping @MainActor () -> Void) async throws -> AsyncStream<LivePCMChunkGate.Chunk> {
         stopCapture()
         let (stream, continuation) = AsyncStream<LivePCMChunkGate.Chunk>.makeStream(bufferingPolicy: .bufferingNewest(64))
         captureContinuation = continuation
         capture.configure(sampleRate: inputSampleRate, continuation: continuation)
         let bridge = capture
-        consumerID = try graph.addInputConsumer { buffer, _ in
+        let hold = MicrophoneHold(on: graph)
+        microphone = hold
+        try await hold.start(onLost: { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.microphone === hold else { return }
+                onLost()
+            }
+        }, consumer: { buffer, _ in
             bridge.process(buffer)
-        }
+        })
+        guard microphone === hold else { throw CancellationError() }
         #if DEBUG
         graph.simulatedListeningStarted()
         #endif
@@ -297,10 +307,8 @@ final class LiveSocketAudioIO {
     }
 
     private func stopCapture() {
-        if let consumerID {
-            graph.removeInputConsumer(consumerID)
-            self.consumerID = nil
-        }
+        microphone?.stop()
+        microphone = nil
         capture.stop()
         captureContinuation = nil
     }
@@ -521,10 +529,17 @@ final class RealtimeSocketTalk: LiveVoiceTransport {
         }
         self.audioIO = io
         do {
-            let pcmStream = try io.startCapture()
+            let pcmStream = try await io.startCapture { [weak self, weak io] in
+                guard let self, let io, self.audioIO === io else { return }
+                self.finish(.microphoneLost, userInitiated: self.closeRequested)
+            }
+            // The call can end while the microphone is waited for.
+            guard startGeneration == generation, !closeRequested, self.audioIO === io, self.socket === ws else {
+                throw CancellationError()
+            }
             startAudioSendLoop(pcmStream, generation: generation)
         } catch {
-            finish(.connectionLost, userInitiated: true)
+            if startGeneration == generation { finish(.connectionLost, userInitiated: true) }
             throw error
         }
 
