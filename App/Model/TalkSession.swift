@@ -1621,6 +1621,13 @@ final class TalkSession: Identifiable, TalkDisplay {
             }
         }
 
+        func spokenReply(for answer: String) -> String {
+            MainActor.assumeIsolated {
+                MarkdownDocument(parsing: answer)
+                    .spokenScript(detail: TalkPreferences.codeAndTables, descriptions: .app).text
+            }
+        }
+
         func speakVerbatim(_ text: String, delegationID: String?) -> Bool {
             MainActor.assumeIsolated {
                 guard transport.speakVerbatim(text, delegationID: delegationID) else { return false }
@@ -1632,32 +1639,7 @@ final class TalkSession: Identifiable, TalkDisplay {
     }
 
     private func delegationSnapshot() -> LiveDelegationBridge.ConversationSnapshot {
-        var settled: [LiveDelegationBridge.SettledTurn] = []
-        var lastUserText = ""
-        for item in conversation.rows {
-            switch item {
-            case .user(let entry):
-                lastUserText = entry.text
-            case .assistant(let turn):
-                // `conversation.rows` includes the currently streaming `liveTurn`; only settled
-                // turns belong in `settledTurns` so an active provisional row never prematurely
-                // cleans up pending cancellation tracking before its receipt arrives.
-                let interrupted: Bool
-                switch turn.state {
-                case .complete, .failed:
-                    interrupted = false
-                case .stopped:
-                    interrupted = true
-                case .streaming, .waitingForApproval:
-                    continue
-                }
-                let spoken = MarkdownDocument(parsing: turn.answer)
-                    .spokenScript(detail: TalkPreferences.codeAndTables, descriptions: .app).text
-                settled.append(.init(id: turn.id, userText: lastUserText, spokenReply: spoken, wasInterrupted: interrupted))
-            default:
-                break
-            }
-        }
+        let (settled, lastUserText) = LiveDelegationBridge.settledTurns(in: conversation.rows)
         let liveTurn = conversation.liveTurn
         let liveUserText: String? = liveTurn != nil ? lastUserText : nil
         let promotedQueuedID: UUID? = (liveTurn?.id != nil && conversation.lastPromotedTurnID == liveTurn?.id)
