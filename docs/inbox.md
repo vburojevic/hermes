@@ -446,11 +446,15 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
   ([sessions-and-models.md](sessions-and-models.md) §1; `SessionOrigin`, `InboxShow`):
   - **This App**, the default: chats started here, in Hermes Desktop or another API client (no
     source, `api_server`, `desktop`, `hermes_app`, `gui`), plus any chat the person pinned,
-    wherever it came from. Each launch starts here.
+    wherever it came from. A new gateway starts here.
   - **All Chats**: every chat, scheduled runs left out (below).
   - **Other Platforms**: the terminal, messaging platforms, editors and the Board's workers
     (`cli`, `tui`, `telegram`, `discord`, `acp`, `kanban`…).
   - **Scheduled Tasks**: the runs of scheduled tasks (`cron`) that have something in them.
+
+  The device keeps the chosen Show and Only for each gateway, Chats and Bots apart, so a launch
+  starts where the person left them (`InboxFilterPreferences`). A gateway with nothing saved
+  starts with This App and no Only. Removing a gateway forgets its choices.
 
   **Scheduled runs aren't chats** (`ScheduledRuns`). Hermes's scheduler runs each task in a
   session of its own (`source` `cron`, an id like `cron_<job>_<YYYYmmdd_HHMMSS>`, often no
@@ -531,10 +535,11 @@ The design also gives ⌥⌘↓ to "next mention"; in group chats the mention pi
 
 - **Bots filters** (`BotWorkspace.botInboxFilter`, `InboxFilter`): Only Unread, Only Needs You and
   Only Running over the Bots list, kept apart from the Chats filter, so switching tabs keeps each
-  one. They cover the visible Bots and the group chats on this gateway; hidden Bots show only
-  with no filter, and "Your Bots" and "Hidden · N" go while one is on. The menu's counts and Mark
-  All as Read cover the same rows. A Bot is Running while its chat runs a turn or one of its
-  background workers beat in the last 150 s (`BotRoster.isBusy`, [bots-groups-skills.md](bots-groups-skills.md)
+  one, and so does the next launch (§5). They cover the visible Bots and the group chats on this
+  gateway; hidden Bots show only with no filter, and "Your Bots" and "Hidden · N" go while one is
+  on. The menu's counts and Mark All as Read cover the same rows. A Bot is Running while its chat
+  runs a turn or one of its background workers beat in the last 150 s (`BotRoster.isBusy`,
+  [bots-groups-skills.md](bots-groups-skills.md)
   §1.2); a group chat while a member works. A request waiting for the person puts the row under
   Needs You, not Running. Search narrows the filtered rows further. A filter with no rows shows
   its own empty state with Clear Filter: "You’re all caught up" / "Nothing unread from your Bots.",
