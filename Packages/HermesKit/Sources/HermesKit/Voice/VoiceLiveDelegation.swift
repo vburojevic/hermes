@@ -237,14 +237,14 @@ public struct VoiceLiveDelegation: Sendable {
     /// A turn finished. True when it was the task's turn and is used up here: the app must not
     /// speak or post it. An interrupted turn of a live task is a steer's predecessor, so its
     /// partial output is never the result and the task stays tracked. `response` is the reply as
-    /// it should be said (Markdown already turned into speech).
-    public mutating func turnCompleted(message: String, response: String, interrupted: Bool = false,
+    /// it should be said (Markdown already turned into speech), worked out only when it is said.
+    public mutating func turnCompleted(message: String, response: @autoclosure () -> String, interrupted: Bool = false,
                                        host: some VoiceLiveDelegationHost) -> Bool {
         guard let finished = task, ownsTurn(message), !interrupted || finished.cancelled else { return false }
         task = nil
         if finished.cancelled { return true }
         guard host.isAlive else { return false }
-        let spoken = Self.spokenReply(response).nonEmpty ?? "That's done."
+        let spoken = Self.spokenReply(response()).nonEmpty ?? "That's done."
         guard host.speakVerbatim(spoken) else { return false }
         host.systemNote("Status (do not read out): the task is finished and its result was just said to the user: "
                         + String(spoken.prefix(600)))

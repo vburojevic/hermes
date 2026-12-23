@@ -12,15 +12,48 @@ public struct LiveDelegationBridge: Sendable {
     public struct SettledTurn: Sendable, Equatable {
         public var id: String
         public var userText: String
-        public var spokenReply: String
+        /// The reply as Hermes wrote it, Markdown included. A snapshot is taken on every change of
+        /// the chat, so only the reply about to be said becomes speech (`Actions.spokenReply`).
+        public var answer: String
         public var wasInterrupted: Bool
 
-        public init(id: String, userText: String, spokenReply: String, wasInterrupted: Bool = false) {
+        public init(id: String, userText: String, answer: String, wasInterrupted: Bool = false) {
             self.id = id
             self.userText = userText
-            self.spokenReply = spokenReply
+            self.answer = answer
             self.wasInterrupted = wasInterrupted
         }
+    }
+
+    /// The chat's settled turns, each with the message it answers, and the last message overall
+    /// (the running turn's, while there is one). Runs on every streamed word of a call, so it only
+    /// copies what the rows already hold.
+    public static func settledTurns(in rows: [TranscriptItem]) -> (turns: [SettledTurn], lastUserText: String) {
+        var turns: [SettledTurn] = []
+        var lastUserText = ""
+        for row in rows {
+            switch row {
+            case .user(let entry):
+                lastUserText = entry.text
+            case .assistant(let turn):
+                // The rows include the running reply; only settled turns belong here, so an active
+                // provisional row never prematurely cleans up pending cancellation tracking before
+                // its receipt arrives.
+                let interrupted: Bool
+                switch turn.state {
+                case .complete, .failed:
+                    interrupted = false
+                case .stopped:
+                    interrupted = true
+                case .streaming, .waitingForApproval:
+                    continue
+                }
+                turns.append(SettledTurn(id: turn.id, userText: lastUserText, answer: turn.answer, wasInterrupted: interrupted))
+            case .notice, .command:
+                break
+            }
+        }
+        return (turns, lastUserText)
     }
 
     /// Async resolution of an owned voice `session.redirect` call in `ConversationModel`, keyed by
@@ -189,6 +222,9 @@ public struct LiveDelegationBridge: Sendable {
 
         func sendToolOutput(callID: String, output: JSONValue, respond: Bool)
         func systemNote(_ text: String, delegationID: String?)
+        /// `answer` (Markdown) as the voice says it. Parses the whole reply, so the bridge asks
+        /// once, for the finished reply it is about to say.
+        func spokenReply(for answer: String) -> String
         func speakVerbatim(_ text: String, delegationID: String?) -> Bool
     }
 
@@ -672,7 +708,8 @@ public struct LiveDelegationBridge: Sendable {
                 swallowedCancelledTurn = true
                 if !delegation.consultActive {
                     let proxy = HostProxy(tracking: tracking, candidateCallID: tracking.activeDelegationID ?? "", actions: actions)
-                    _ = delegation.turnCompleted(message: settled.userText, response: settled.spokenReply,
+                    // Only uses up the cancelled task: its reply is never said.
+                    _ = delegation.turnCompleted(message: settled.userText, response: "",
                                                  interrupted: true, host: proxy)
                     tracking = proxy.tracking
                 }
@@ -803,7 +840,7 @@ public struct LiveDelegationBridge: Sendable {
         let proxy = HostProxy(tracking: tracking, candidateCallID: finishingDelegationID ?? "", actions: actions)
         let handled = delegation.turnCompleted(
             message: settled.userText,
-            response: settled.spokenReply,
+            response: actions.spokenReply(for: settled.answer),
             interrupted: settled.wasInterrupted,
             host: proxy
         )
