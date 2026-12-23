@@ -462,15 +462,20 @@ with Cancel and Start Fresh (the default button, Return on the Mac).
    Chat". An older Hermes keeps the name, and the lookup by title would open the archived chat
    again: the app unarchives it, so nothing changed, and says Hermes needs an update. A title that
    can't be read leaves the archive standing.
-4. Lets the old chat go on this device: its socket session, queued messages and cached transcript.
-   What the person was writing moves to the new chat.
+4. Lets the old chat go on this device: its socket session and cached transcript.
 5. Reads the roster again and opens the Bot's chat, which is new and created on the first message
-   (§1, Open a Bot's chat).
+   (§1, Open a Bot's chat). What the person was writing moves there, attachments, skills and quotes
+   included, and so does Up Next, in its order (`FreshStart`, `ConversationModel.pickUp`). A queue
+   Stop paused stays paused until Resume or a Send ([follow-ups.md](follow-ups.md) §4c); otherwise
+   its first message goes as the new chat's first.
 
 While it archives, a glass capsule under the toolbar says "Starting fresh…" beside a spinner
 (VoiceOver announces "Starting fresh"), and the chat's menu item and row button wait for it. So
-does Send, and Up Next with it (`ComposerSend`): sent now, a message would land in the chat being
-archived. The field stays open, and what's typed moves to the new chat.
+does everything that sends (`FreshStart.holdsSends`): Send, an answer to a waiting question, an
+edited message sent again, a command, and Up Next, whether by Resume, Send Now or a turn that ends
+meanwhile. Sent now, it would land in the chat being archived. The field stays open, and what's
+typed moves to the new chat; what Talk, a widget or a voice message sends waits in Up Next and
+moves with it. The Bot's other chats go on as usual.
 
 **The fresh chat.** Above its first exchange a divider reads "Started fresh · earlier chat
 archived · 14:06", with the archivebox glyph; VoiceOver reads "Started fresh at 14:06. The earlier
@@ -479,7 +484,7 @@ chat is archived on Hermes." It isn't a button. The time is kept per gateway on 
 show the new chat without it. An empty fresh chat shows the Bot's hello screen, without the divider.
 
 **Refusals.** Nothing changes, and an alert "Couldn't archive the chat with <Bot>" gives the reason
-with OK and Try Again (the default):
+with OK and Try Again (the default). OK lets Up Next go on in the chat, unless Stop paused it:
 
 | Hermes answers | The alert says |
 |---|---|
@@ -709,6 +714,8 @@ Not built yet: hub search, browse, inspect and install (`skills.manage {action: 
   creates a new "Bot Chat", whose top shows the "Started fresh" divider. Cancel changes nothing.
   The menu item is dimmed while a reply runs. With `--keeps-bot-chat-title`, or the archive
   refused with `/api/mock/fail`, the error alert shows and the old chat is still the Bot's chat.
+  With Up Next paused after Stop, the same messages show in the new chat, still paused, and Resume
+  sends the first there.
   On iPhone, iPad and Mac, in light and dark.
 - Use on a skill puts it in the tray of the last chat, or of a new chat.
 - Opening Skills a second time asks the gateway for nothing and shows the list at once; the first

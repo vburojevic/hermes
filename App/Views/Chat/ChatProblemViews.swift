@@ -407,7 +407,10 @@ struct StartFreshAlerts: ViewModifier {
                 isPresented: binding { if case .failed = $0 { true } else { false } },
                 presenting: failure
             ) { _ in
-                Button(String(localized: "OK"), role: .cancel) {}
+                // The chat stays: what waited in Up Next goes on, unless Try Again archives it.
+                Button(String(localized: "OK"), role: .cancel) {
+                    if let roster, let botName { roster.conversation(for: botName).freshStartEnded() }
+                }
                 Button(String(localized: "Try Again"), action: start)
                     .keyboardShortcut(.defaultAction)
             } message: { message in

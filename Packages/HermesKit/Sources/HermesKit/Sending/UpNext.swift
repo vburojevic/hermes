@@ -6,9 +6,11 @@ public enum UpNext {
     /// Whether a message sent as a turn of its own (Send, Send Again, Talk, Try Again, Send as
     /// Message) goes now. It waits behind a running turn, a chat Hermes refused because something
     /// else holds it, and messages already waiting their turn, so it never jumps the line. A queue
-    /// Stop paused waits for the person's Send, so a new message doesn't wait behind it.
-    public static func goesNow(turnRunning: Bool, waitsForChat: Bool, othersWaiting: Bool, queuePaused: Bool) -> Bool {
-        if turnRunning || waitsForChat { return false }
+    /// Stop paused waits for the person's Send, so a new message doesn't wait behind it. While the
+    /// chat is archived for a fresh start, everything waits for the new one (`FreshStart`).
+    public static func goesNow(turnRunning: Bool, waitsForChat: Bool, othersWaiting: Bool, queuePaused: Bool,
+                               isStartingFresh: Bool = false) -> Bool {
+        if turnRunning || waitsForChat || isStartingFresh { return false }
         return !othersWaiting || queuePaused
     }
 
@@ -31,9 +33,12 @@ public enum UpNext {
         /// the background (one kept from before a relaunch) sends nothing by itself: nothing goes
         /// out from a chat the person hasn't looked at. A turn's end here counts as looked at.
         public var opened: Bool
+        /// The chat is being archived for a fresh start: the queue goes to the new one (`FreshStart`).
+        public var isStartingFresh: Bool
 
         public init(turnHoldsChat: Bool, reachable: Bool, paused: Bool = false, waitsForChat: Bool = false,
-                    expectsGatewayTurn: Bool = false, sendsOnLoad: Bool = false, opened: Bool = true) {
+                    expectsGatewayTurn: Bool = false, sendsOnLoad: Bool = false, opened: Bool = true,
+                    isStartingFresh: Bool = false) {
             self.turnHoldsChat = turnHoldsChat
             self.reachable = reachable
             self.paused = paused
@@ -41,11 +46,13 @@ public enum UpNext {
             self.expectsGatewayTurn = expectsGatewayTurn
             self.sendsOnLoad = sendsOnLoad
             self.opened = opened
+            self.isStartingFresh = isStartingFresh
         }
 
         /// Nothing holds the chat: what waits in Up Next may go.
         public var isFree: Bool {
             opened && !turnHoldsChat && reachable && !paused && !waitsForChat && !expectsGatewayTurn && !sendsOnLoad
+                && !isStartingFresh
         }
     }
 
@@ -90,11 +97,12 @@ public enum UpNext {
     /// What Resume on a paused Up Next does (§4c). It is the person's Send with an empty field,
     /// by the same rule whether or not the stopped turn has ended: the first message goes, even
     /// one that waits for a Send (Not sent, Maybe sent, cleared by Stop), skipping only the one
-    /// being edited, and only once nothing holds the chat and the gateway is there.
+    /// being edited, and only once nothing holds the chat and the gateway is there. While the chat
+    /// is archived for a fresh start only the pause lifts: the queue goes in the new chat.
     public static func resume<Item>(_ queue: [Item], turnHoldsChat: Bool, reachable: Bool, waitsForChat: Bool,
-                                    isEditing: (Item) -> Bool) -> UpNextResume<Item> {
+                                    isStartingFresh: Bool = false, isEditing: (Item) -> Bool) -> UpNextResume<Item> {
         if turnHoldsChat { return .whenTurnEnds }
-        guard reachable, !waitsForChat, let first = queue.first(where: { !isEditing($0) }) else { return .lift }
+        guard reachable, !waitsForChat, !isStartingFresh, let first = queue.first(where: { !isEditing($0) }) else { return .lift }
         return .send(first)
     }
 }
@@ -105,8 +113,8 @@ public enum UpNextResume<Item> {
     case send(Item)
     /// The stopped turn still holds the chat: the same rule runs again once it ends.
     case whenTurnEnds
-    /// Nothing can go now (the gateway is away, another process holds the chat, or only the
-    /// edited message waits): the pause lifts and the queue waits the way it would without it.
+    /// Nothing can go now (the gateway is away, another process holds the chat, the chat is being
+    /// archived, or only the edited message waits): the pause lifts and the queue waits the way it would without it.
     case lift
 }
 

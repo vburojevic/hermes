@@ -271,8 +271,9 @@ rule (`UpNext.resume`) whether or not the stopped turn has ended: once nothing h
 the gateway is reachable, it sends the first message, also one marked Not sent, Maybe sent or
 cleared by Stop, and skips the one being edited. Tapped while the turn still stops, it does so
 when the turn ends. When nothing can go then, it only lifts the pause and Up Next drains as
-usual. The next turn that starts also resumes it. Hermes Agent has no paused queue of its own (no
-`queue_held`), so this is the app's own queue only.
+usual. The next turn that starts also resumes it. Archive and Start Fresh takes a paused queue to
+the Bot's new chat, still paused ([bots-groups-skills.md](bots-groups-skills.md) §1.5). Hermes
+Agent has no paused queue of its own (no `queue_held`), so this is the app's own queue only.
 
 ## 4d. One row while the keyboard is up
 

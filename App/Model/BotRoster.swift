@@ -3163,17 +3163,18 @@ final class BotRoster {
             startFresh[name] = .failed(failure.localizedDescription)
             return
         }
-        // What the person was writing goes to the new chat with them.
-        let draft = old?.draft ?? ""
         await old?.letGoForFreshStart()
         conversations[name] = nil
         // The archived chat leaves the roster before the new one looks for the Bot's chat.
         await refresh()
         freshStarts[name] = .now
         let fresh = conversation(for: name)
-        fresh.draft = draft
+        // What the person was writing and Up Next go to the new chat with them. Taken only now, so
+        // what they typed or changed while the chat was archived comes along.
+        if let old, old !== fresh { fresh.pickUp(from: old) }
         startFresh[name] = nil
         fresh.loadIfNeeded()
+        fresh.freshStartEnded()
     }
 
     // MARK: - Editing Bots

@@ -159,6 +159,10 @@ struct SendModelTests {
         #expect(!UpNext.goesNow(turnRunning: false, waitsForChat: false, othersWaiting: true, queuePaused: false))
         // A queue Stop paused waits for the person's Send, not the new message.
         #expect(UpNext.goesNow(turnRunning: false, waitsForChat: false, othersWaiting: true, queuePaused: true))
+        // A chat being archived for a fresh start takes nothing, paused queue or not.
+        for paused in [false, true] {
+            #expect(!UpNext.goesNow(turnRunning: false, waitsForChat: false, othersWaiting: false, queuePaused: paused, isStartingFresh: true))
+        }
     }
 
     // MARK: The gateway's own queue
