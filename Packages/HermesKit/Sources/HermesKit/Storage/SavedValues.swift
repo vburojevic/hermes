@@ -6,6 +6,9 @@ public struct SavedValues<Value: Equatable> {
     public enum Restored: Equatable, Sendable {
         /// The values are as they were.
         case unchanged
+        /// The values are as they were, but the saved copy holds some this run changed or forgot,
+        /// so it's out of date: only a save is due.
+        case needsSave
         /// Saved values joined. `needsSave` when this run had changes of its own, so the saved
         /// copy is out of date.
         case changed(needsSave: Bool)
@@ -42,7 +45,11 @@ public struct SavedValues<Value: Equatable> {
         let earlier = values
         let restored = saved.filter { !forgottenEarly.contains($0.key) }.merging(earlier) { _, current in current }
         forgottenEarly = []
-        guard restored != earlier else { return .unchanged }
+        guard restored != earlier else {
+            // Forgetting something not read yet saves nothing itself, so it's saved from here.
+            let outdated = saved.contains { restored[$0.key] != $0.value }
+            return outdated ? .needsSave : .unchanged
+        }
         values = restored
         return .changed(needsSave: !earlier.isEmpty || restored.count != saved.count)
     }

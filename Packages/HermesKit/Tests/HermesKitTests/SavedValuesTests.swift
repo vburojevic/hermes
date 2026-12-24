@@ -47,6 +47,56 @@ struct SavedValuesTests {
         #expect(views.values == ["a": 10, "b": 2])
     }
 
+    @Test func everythingForgottenEarlyIsSavedAsForgotten() {
+        var views = SavedValues<Int>()
+        // Nothing had a value yet, so the forgetting itself saves nothing.
+        #expect(views.forget(["a", "b"]).isEmpty)
+        #expect(views.restore(["a": 1, "b": 2]) == .needsSave)
+        #expect(views.values.isEmpty)
+    }
+
+    @Test func everythingSavedForgottenEarlyLeavesAnEditAlone() {
+        var views = SavedValues<Int>()
+        #expect(views.update("new", to: 3) == true)
+        #expect(views.forget(["a"]).isEmpty)
+        #expect(views.restore(["a": 1]) == .needsSave)
+        #expect(views.values == ["new": 3])
+    }
+
+    @Test func anEarlyEditOfTheOnlySavedOneOutdatesTheSavedCopy() {
+        var views = SavedValues<Int>()
+        #expect(views.update("a", to: 10) == true)
+        #expect(views.restore(["a": 1]) == .needsSave)
+        #expect(views.values == ["a": 10])
+    }
+
+    @Test func anEarlyEditToWhatWasSavedNeedsNoSave() {
+        var views = SavedValues<Int>()
+        #expect(views.update("a", to: 1) == true)
+        #expect(views.restore(["a": 1]) == .unchanged)
+        #expect(views.values == ["a": 1])
+    }
+
+    @Test func anEarlyEditToWhatWasSavedStillSavesTheRest() {
+        var views = SavedValues<Int>()
+        // The edit's own save may have written "a" alone over the saved copy by now.
+        #expect(views.update("a", to: 1) == true)
+        #expect(views.restore(["a": 1, "b": 2]) == .changed(needsSave: true))
+        #expect(views.values == ["a": 1, "b": 2])
+    }
+
+    @Test func forgettingSomethingNeverSavedNeedsNoSave() {
+        var views = SavedValues<Int>()
+        #expect(views.forget(["missing"]).isEmpty)
+        #expect(views.restore(["a": 1]) == .changed(needsSave: false))
+        #expect(views.values == ["a": 1])
+
+        var empty = SavedValues<Int>()
+        #expect(empty.forget(["missing"]).isEmpty)
+        #expect(empty.restore([:]) == .unchanged)
+        #expect(empty.values.isEmpty)
+    }
+
     @Test func anEmptySavedCopyLeavesTheEditsAlone() {
         var views = SavedValues<Int>()
         #expect(views.update("a", to: 10) == true)
