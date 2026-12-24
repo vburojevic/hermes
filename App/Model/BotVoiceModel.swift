@@ -99,8 +99,9 @@ final class BotVoiceModel {
     /// Voice, provider and speed changes on their way to the gateway, which speaks what is saved.
     @ObservationIgnored private var changes = VoicePreview.VoiceChanges()
     @ObservationIgnored private var previewTask: Task<Void, Never>?
-    /// Saves a voice before it plays.
-    @ObservationIgnored private var choosing: Task<Void, Never>?
+    /// Moves on with every Play and when the page closes, so a voice still being saved to play next
+    /// stays quiet once the person asked for something else.
+    @ObservationIgnored private var playGeneration = 0
     /// Stops a preview the moment a call starts.
     @ObservationIgnored private var callWatch: Task<Void, Never>?
     /// The clip the current preview plays, its own each time, so stopping an old preview never
@@ -348,6 +349,7 @@ final class BotVoiceModel {
 
     /// Plays one sentence in the voice, or stops it when it's already on (`docs/voice.md` §6).
     func preview(_ voiceID: String, engine: VoiceLiveEngine?) {
+        playGeneration += 1
         let row = PreviewRow(engine: engine, voice: voiceID)
         let wasOn = preview?.row == row
         stopPreview()
@@ -375,19 +377,21 @@ final class BotVoiceModel {
         previewTask = Task { await play(source, row: row, clipID: clipID) }
     }
 
-    /// Saves the voice the person chose under a row, then plays it, unless they left meanwhile.
+    /// Saves the voice the person chose under a row, then plays it, unless they left or tapped another
+    /// Play meanwhile. Only the playing is dropped then: cancelling the task would cancel the save too,
+    /// and undo the choice.
     func previewAfterSaving(_ voiceID: String, engine: VoiceLiveEngine?, save: @escaping () async -> Bool) {
-        choosing?.cancel()
-        choosing = Task { [weak self] in
-            guard await save(), !Task.isCancelled else { return }
-            self?.preview(voiceID, engine: engine)
+        playGeneration += 1
+        let generation = playGeneration
+        Task { [weak self] in
+            guard await save(), let self, playGeneration == generation else { return }
+            preview(voiceID, engine: engine)
         }
     }
 
     /// The page with the voices closed: nothing plays on, and nothing starts later.
     func leavePreviews() {
-        choosing?.cancel()
-        choosing = nil
+        playGeneration += 1
         stopPreview()
     }
 

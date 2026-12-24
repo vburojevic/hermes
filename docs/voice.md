@@ -1175,7 +1175,8 @@ When a row can't play, it says so under its name:
 
 - **Only the chosen voice plays** (GPT-Live samples, and Replies through the gateway): "GPT-Live
   plays only the voice you chose." with "Choose Quartz and Play", which saves the voice, then plays
-  it. Play alone never changes the saved voice.
+  it. Another Play tapped, or the page left, while it saves keeps the choice and drops only the
+  playing. Play alone never changes the saved voice.
 - **The engine isn't set up**: "Set up Grok Voice to hear this voice." with its sign-in and Add Key
   buttons, the ones the list shows on top while the engine needs them.
 - **It failed**: the provider's own words when it refused, or the short cause. A rejected key also
