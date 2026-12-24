@@ -369,6 +369,20 @@ public struct SessionMessage: Codable, Sendable, Hashable {
         typedAsk = metadata?[Self.typedAskKey]?.stringValue
     }
 
+    /// Whether both are the same message. A compaction stores the messages it keeps again, under
+    /// new ids and with their own time, so the ids alone don't say. Told the way Hermes tells it
+    /// (hermes-agent `_display_dedupe_key`): a step's calls count by their ids, because Hermes may
+    /// shorten their arguments. Without a time only the id counts.
+    public func isSameMessage(as other: SessionMessage) -> Bool {
+        if let id, id == other.id { return true }
+        guard let timestamp, timestamp == other.timestamp, role == other.role,
+              toolCallID == other.toolCallID, toolName == other.toolName else { return false }
+        if role == "assistant", !toolCalls.isEmpty, toolCalls.allSatisfy({ $0.id?.isEmpty == false }) {
+            return toolCalls.map(\.id) == other.toolCalls.map(\.id)
+        }
+        return content == other.content && toolCalls == other.toolCalls
+    }
+
     static let queuedMarker = "_queued_prompt"
     static let typedAskKey = "typed_ask"
 
@@ -543,10 +557,81 @@ public struct SessionTranscript: Sendable {
     public static let catchUpPage = 24
 
     /// This page put after earlier rows already held: rows both have are kept once (pages
-    /// counted from the newest overlap when new rows arrive in between).
+    /// counted from the newest overlap when new rows arrive in between). They join where the
+    /// page's first row sits in the rows held, never by comparing ids: a compaction stores the
+    /// messages it keeps again, so theirs are higher than the ids of rows shown after them, and
+    /// the rows held may still have the old ones (``SessionMessage/isSameMessage(as:)``).
+    /// A page whose first row isn't held doesn't meet them, and stands alone.
     public func appending(toEarlier earlier: [SessionMessage]) -> [SessionMessage] {
-        guard let firstID = messages.first?.id else { return messages }
-        return earlier.filter { ($0.id ?? .max) < firstID } + messages
+        guard let start = start(in: earlier) else { return messages }
+        return Self.merge(earlier: Array(earlier[..<start]), before: messages)
+    }
+
+    /// Where this page's first row sits in `rows`.
+    private func start(in rows: [SessionMessage]) -> Int? {
+        messages.first.flatMap { Self.index(of: $0, in: rows) }
+    }
+
+    /// Where a message sits in `rows`: by its id, else by the copy a compaction made of it.
+    private static func index(of message: SessionMessage, in rows: [SessionMessage]) -> Int? {
+        if let id = message.id, let index = rows.firstIndex(where: { $0.id == id }) { return index }
+        return rows.firstIndex { $0.isSameMessage(as: message) }
+    }
+
+    /// Whether this page can take its place among the rows held: it starts at one of them, or
+    /// reaches further back than all of them (or to the start of the chat) and replaces them.
+    /// Sharing a later row isn't enough: the rows between that one and the page's first aren't held.
+    public func reaches(_ held: [SessionMessage]) -> Bool {
+        guard hasEarlier, let first = messages.first?.id, let oldest = held.compactMap(\.id).min() else { return true }
+        return first < oldest || start(in: held) != nil || held.first.flatMap { Self.index(of: $0, in: messages) } != nil
+    }
+
+    /// The transcript once this page, the newest, has come in under the rows held. `heldHasEarlier`
+    /// says whether the chat has more above those.
+    public func caughtUp(with held: [SessionMessage], hasEarlier heldHasEarlier: Bool) -> SessionTranscript {
+        guard hasEarlier, start(in: held) != nil else { return self }
+        return SessionTranscript(sessionID: sessionID, messages: appending(toEarlier: held), hasEarlier: heldHasEarlier)
+    }
+
+    /// The rows right above the first one held (scrolling up), and whether the chat has more above
+    /// those. `fetch` reads a page that ends `offset` rows before the chat's newest row. Rows that
+    /// arrived unseen push that page down: one that hasn't got past the first row held yet is
+    /// followed by the pages before it until it does. A chat read to its start without meeting that
+    /// row has nothing to put above it.
+    public static func above(
+        _ held: [SessionMessage],
+        isolation: isolated (any Actor)? = #isolation,
+        fetch: (_ offset: Int) async throws -> SessionTranscript
+    ) async rethrows -> SessionTranscript {
+        var page = try await fetch(held.count)
+        var rows = page.rows(above: held)
+        while page.hasEarlier, rows?.isEmpty != false {
+            let more = try await fetch(held.count + page.messages.count)
+            let messages = merge(earlier: more.messages, before: page.messages)
+            guard messages.count > page.messages.count else {
+                page.hasEarlier = false
+                break
+            }
+            page.messages = messages
+            page.hasEarlier = more.hasEarlier
+            rows = page.rows(above: held)
+        }
+        return SessionTranscript(sessionID: page.sessionID, messages: rows ?? [], hasEarlier: page.hasEarlier)
+    }
+
+    /// This page's rows above the first one held; `nil` when all of the page is below it: it
+    /// doesn't have that row, but has others that are held, or newer than all of them.
+    private func rows(above held: [SessionMessage]) -> [SessionMessage]? {
+        guard let first = held.first else { return messages }
+        if let index = Self.index(of: first, in: messages) { return Array(messages[..<index]) }
+        let known = HeldMessages(held), newest = Self.newestID(held) ?? .max
+        return messages.contains { known.contains($0) || ($0.id ?? 0) > newest } ? nil : messages
+    }
+
+    /// The highest id in `rows`, which everything stored later goes above. After a compaction it
+    /// isn't the last row's: that is the summary, stored before the messages kept.
+    public static func newestID(_ rows: [SessionMessage]) -> Int? {
+        rows.compactMap(\.id).max()
     }
 
     /// Whether the reply a notification announced (sent at `sentAt`) is in these rows: the newest
@@ -559,10 +644,29 @@ public struct SessionTranscript: Sendable {
         return heldNewest != nil && newest.id != heldNewest
     }
 
-    /// An earlier page put before the rows held now.
+    /// An earlier page put before the rows held now: up to where their first row sits in it, and
+    /// without any row they have (see `appending(toEarlier:)`).
     public static func merge(earlier: [SessionMessage], before rows: [SessionMessage]) -> [SessionMessage] {
-        guard let firstID = rows.first?.id else { return earlier + rows }
-        return earlier.filter { ($0.id ?? .min) < firstID } + rows
+        let held = HeldMessages(rows)
+        let end = rows.first.flatMap { index(of: $0, in: earlier) } ?? earlier.endIndex
+        return earlier[..<end].filter { !held.contains($0) } + rows
+    }
+}
+
+/// Rows to look messages up in. By time first: tool output makes rows too big to hash them all.
+private struct HeldMessages {
+    private let ids: Set<Int>
+    private let byTime: [Date: [SessionMessage]]
+
+    init(_ rows: [SessionMessage]) {
+        ids = Set(rows.compactMap(\.id))
+        byTime = Dictionary(grouping: rows.filter { $0.timestamp != nil }) { $0.timestamp ?? .distantPast }
+    }
+
+    func contains(_ message: SessionMessage) -> Bool {
+        if let id = message.id, ids.contains(id) { return true }
+        guard let time = message.timestamp else { return false }
+        return byTime[time]?.contains { $0.isSameMessage(as: message) } == true
     }
 }
 

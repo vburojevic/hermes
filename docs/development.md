@@ -806,8 +806,10 @@ exactly `session_id`, `request_id`, `expected_revision`, `operation` and `payloa
 `rewind` (`target_message_id`, a user row) drops that row and everything after it and moves the
 generation on, `workspace` (`cwd`) moves the chat, and `compress` (`focus`, `preview`, `partial`,
 `keep_last`, all optional) stores the summary in place, moves the generation on and answers Hermes's
-`summary`. A chat too short to shrink answers `status: "noop"` and a preview its `lines`, without a
-new revision. `session.compress` answers -32601 there, as on Hermes 1.0, and still compacts without
+`summary`. As in Hermes, the first 3 messages and the last 20 are stored again: they keep their
+places and get new ids, higher than the summary's for the last 20 (`compact_rows` in `backend.py`).
+A chat too short to shrink answers `status: "noop"` and a preview its `lines`, without a new
+revision. `session.compress` answers -32601 there, as on Hermes 1.0, and still compacts without
 the authority. A stale fence answers `revision_conflict` or `stale_generation` with the fresh
 `revision` and `execution_generation` in `data`, a running turn `session_busy`, and the same
 `request_id` again answers the first result. `mock.mutate.conflict {count}` makes the next mutations
