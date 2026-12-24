@@ -212,7 +212,7 @@ public enum SentenceSplitter {
 /// A reply that's still arriving, read as it comes (`docs/voice.md` §4.2): each call takes the
 /// whole answer so far and hands back the sentences that are now complete and haven't been
 /// handed out. The last sentence of a block still streaming waits (it may not be finished), and
-/// a code block or table is described once it's complete.
+/// a code block or table is described once it's complete, with nothing after it read before it.
 ///
 /// Talk calls this on every streamed delta, so it rides `MarkdownDocument.Stream`: the part of
 /// the answer already parsed for good isn't parsed again, and only blocks from the one last
@@ -251,6 +251,10 @@ public struct SpokenStream: Sendable {
         lastBlock = min(lastBlock, last)
         for index in lastBlock...last {
             let block = blocks[index]
+            if case .table = block, index < last, !isFinished, mayGainRows(tableAt: index, in: answer) {
+                lastBlock = index
+                return ready
+            }
             var sentences = block.spokenSentences(index: index, detail: detail, descriptions: descriptions)
             if index == last, !isFinished {
                 switch block {
@@ -270,6 +274,19 @@ public struct SpokenStream: Sendable {
         // Blocks before the last are settled; start from the last one next time.
         lastBlock = last
         return ready
+    }
+
+    /// Whether what follows the table at `index` is only a line still being written under it. The
+    /// first characters of a row can read as a block of their own ("|" as a paragraph, the "-" of
+    /// "-5" as a list), so the table isn't closed by them. A plain word in that line's place tells:
+    /// an open table takes it as a row, and one that a blank line or another block closed doesn't.
+    /// A code block needs no such check: the fence that closes it is a whole line.
+    private func mayGainRows(tableAt index: Int, in answer: String) -> Bool {
+        let lineStart = answer.utf8.lastIndex { $0 == UInt8(ascii: "\n") || $0 == UInt8(ascii: "\r") }
+            .map { answer.utf8.index(after: $0) } ?? answer.startIndex
+        // A copy, so the stream keeps its place in the answer itself.
+        var probe = markdown
+        return probe.blocks(for: answer[..<lineStart] + "x").count == index + 1
     }
 
     /// Whether `text` starts with `earlier`, compared as bytes: a `hasPrefix` that walks
