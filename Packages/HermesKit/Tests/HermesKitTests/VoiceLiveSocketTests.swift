@@ -195,12 +195,33 @@ struct RealtimeSocketWireTests {
             "type": .string("error"),
             "error": .object(["code": .string("session_expired")]),
         ])
-        #expect(RealtimeSocketWire.decode(sessionExpired) == .error(code: "session_expired", isSessionLimit: true))
+        #expect(RealtimeSocketWire.decode(sessionExpired) == .error(code: "session_expired", message: nil, isSessionLimit: true))
 
         #expect(RealtimeSocketWire.classifyEndReason(closeCode: 1000, sawSessionLimitError: true, elapsed: 5, limit: 600) == .sessionLimit)
         #expect(RealtimeSocketWire.classifyEndReason(closeCode: 1000, sawSessionLimitError: false, elapsed: 596, limit: 600) == .sessionLimit)
         #expect(RealtimeSocketWire.classifyEndReason(closeCode: 1000, sawSessionLimitError: false, elapsed: 120, limit: 600) == .closed)
         #expect(RealtimeSocketWire.classifyEndReason(closeCode: 1006, sawSessionLimitError: false, elapsed: 120, limit: 600) == .connectionLost)
+    }
+
+    @Test(arguments: [
+        (#"{"type":"error","error":{"code":"invalid_voice","message":"Voice 'eve' isn't available."}}"#, "invalid_voice", "Voice 'eve' isn't available."),
+        (#"{"type":"error","detail":{"status":"quota_exceeded","message":"Quota exceeded"}}"#, nil, "Quota exceeded"),
+        (#"{"type":"error","detail":"Unauthorized"}"#, nil, "Unauthorized"),
+        (#"{"type":"error","message":"Agent not found"}"#, nil, "Agent not found"),
+        (#"{"type":"error","error":{"code":"x","message":" \n  First line \r\nSecond line"}}"#, "x", "First line"),
+        (#"{"type":"error","error":{"code":"x","message":" \n "}}"#, "x", nil),
+        (#"{"type":"error","error":{"code":"x"}}"#, "x", nil),
+        (#"{"type":"error"}"#, nil, nil),
+    ] as [(String, String?, String?)])
+    func errorsCarryTheProvidersOwnWords(frame: String, code: String?, message: String?) throws {
+        let event = RealtimeSocketWire.decode(try JSONValue.decode(Data(frame.utf8)))
+        #expect(event == .error(code: code, message: message, isSessionLimit: false))
+    }
+
+    @Test func aSessionLimitKeepsItsMessage() throws {
+        let frame = #"{"type":"error","error":{"code":"session_expired","message":"Your session hit the maximum duration."}}"#
+        #expect(RealtimeSocketWire.decode(try JSONValue.decode(Data(frame.utf8)))
+            == .error(code: "session_expired", message: "Your session hit the maximum duration.", isSessionLimit: true))
     }
 }
 
@@ -1258,13 +1279,33 @@ struct VoiceLiveSocketMockIntegrationTests {
         while let event = await iterator.next() {
             switch event {
             case .message(let json):
-                if case .error(_, let isLimit) = RealtimeSocketWire.decode(json), isLimit { sawLimitError = true }
+                if case .error(_, _, let isLimit) = RealtimeSocketWire.decode(json), isLimit { sawLimitError = true }
             case .closed(let code, _):
                 finalCode = code
             }
         }
         #expect(sawLimitError)
         #expect(RealtimeSocketWire.classifyEndReason(closeCode: finalCode, sawSessionLimitError: sawLimitError, elapsed: 2, limit: nil) == .sessionLimit)
+    }
+
+    /// The vendor ends the session with an error while the sample is being said.
+    @Test(.timeLimit(.minutes(1)), arguments: [VoiceLiveEngine.grokLive, .elevenLabsLive])
+    func aRefusedPreviewShowsTheProvidersOwnWords(_ engine: VoiceLiveEngine) async throws {
+        let (baseURL, client, token) = try await makeClient()
+        try await enableAllMockEngines(baseURL: baseURL, token: token)
+        try await VoiceLiveMockBoundary.postControl(backendURL: baseURL, path: "api/mock/voice-live", token: token, body: [
+            "vendor_close": "session_limit",
+            "close_after": 0.3,
+        ])
+        let preview = LiveVoicePreviewEngine(
+            openSession: { try await client.voiceLiveSession($0, profile: nil, allowLocalHosts: true) },
+            release: { _ in },
+            openSocket: { try openMockVendorSocket($0, backendURL: baseURL) })
+        // Long enough that the mock is still speaking when it refuses.
+        let text = Array(repeating: "word", count: 30).joined(separator: " ")
+        await #expect(throws: VoicePreview.Failure.refused(message: "Your session hit the maximum duration of 10 minutes.")) {
+            try await preview.sample(engine: engine, voice: "eve", text: text)
+        }
     }
 
     @Test(.timeLimit(.minutes(1))) func elevenLabsHandlesSteerCancelSystemSpeechAndTruncate() async throws {

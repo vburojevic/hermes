@@ -212,7 +212,9 @@ public enum RealtimeSocketWire {
         case functionCallDone(name: String, callID: String, arguments: JSONValue?)
         case responseDone(status: String?)
         case truncated(itemID: String?, audioEndMS: Int?)
-        case error(code: String?, isSessionLimit: Bool)
+        /// `message` is the provider's own text, for the person only: it never goes in a log
+        /// (`RealtimeSocketStartupGate.safeErrorCategory`).
+        case error(code: String?, message: String?, isSessionLimit: Bool)
         case ignored
     }
 
@@ -428,7 +430,7 @@ public enum RealtimeSocketWire {
             let code = json["error"]?["code"]?.stringValue
             let lowered = code?.lowercased() ?? ""
             let isLimit = lowered == "session_expired" || lowered == "session_limit"
-            return .error(code: code, isSessionLimit: isLimit)
+            return .error(code: code, message: VoicePreview.providerMessage(in: json), isSessionLimit: isLimit)
         default:
             return .ignored
         }

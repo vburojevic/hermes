@@ -291,20 +291,28 @@ public enum VoicePreview {
     public enum Failure: Error, Sendable, Equatable {
         /// The provider answered with an error status, and its message when it sent one.
         case provider(status: Int, message: String?)
+        /// The provider refused over a live socket, in its own words. A socket has no status.
+        case refused(message: String)
         /// The provider answered with no audio.
         case noAudio
         /// The gateway's settings changed and hand out no key now.
         case noKey
     }
 
-    /// The provider's own message in an error body: OpenAI's `{"error": {"message"}}`,
-    /// ElevenLabs' `{"detail": {"message"}}` or `{"detail": "…"}`.
+    /// The provider's own message in an error body.
     public static func providerMessage(in data: Data) -> String? {
-        guard let json = try? JSONValue.decode(data) else { return nil }
+        (try? JSONValue.decode(data)).flatMap { providerMessage(in: $0) }
+    }
+
+    /// The first line with words in a provider's error, from an answer's body or a live socket's
+    /// frame: OpenAI's and Grok's `{"error": {"message"}}`, ElevenLabs' `{"detail": {"message"}}`
+    /// or `{"detail": "…"}`, or a bare `{"message"}`.
+    public static func providerMessage(in json: JSONValue) -> String? {
         let message = json["error"]?["message"]?.stringValue ?? json["detail"]?["message"]?.stringValue
             ?? json["detail"]?.stringValue ?? json["message"]?.stringValue
-        let line = message?.split(whereSeparator: \.isNewline).first.map(String.init)?.trimmingCharacters(in: .whitespaces)
-        return line?.isEmpty == false ? line : nil
+        return message?.split(whereSeparator: \.isNewline).lazy
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty }
     }
 
     /// Checks a provider's answer and says what kind of audio it is.
@@ -338,6 +346,8 @@ public enum VoicePreview {
             } else {
                 reason = String(localized: "\(provider) answered \(HTTPURLResponse.localizedString(forStatusCode: status)) (\(String(status))).")
             }
+        case .refused(let message)?:
+            reason = String(localized: "\(provider) said: \(message)")
         case .noAudio?:
             reason = String(localized: "\(provider) sent no audio.")
         case .noKey?:
@@ -682,8 +692,8 @@ public struct LiveVoicePreviewEngine: Sendable {
                 case .finished:
                     // A turn can end before the sentence was said: wait for the one with sound.
                     if !pcm.isEmpty { return try VoicePreview.Clip(pcm16: pcm, sampleRate: sampleRate) }
-                case .refused:
-                    throw VoicePreview.Failure.noAudio
+                case .refused(let message):
+                    throw message.map { VoicePreview.Failure.refused(message: $0) } ?? .noAudio
                 }
             }
             if pcm.count >= sampleRate * 2 * longest { return try VoicePreview.Clip(pcm16: pcm, sampleRate: sampleRate) }
@@ -692,7 +702,7 @@ public struct LiveVoicePreviewEngine: Sendable {
         throw VoiceLiveError.noAnswer(answer.engine)
     }
 
-    private enum Step { case ready, sound(Data, rate: Int?), finished, refused }
+    private enum Step { case ready, sound(Data, rate: Int?), finished, refused(String?) }
 
     private static func steps(_ json: JSONValue, engine: VoiceLiveEngine) -> [Step] {
         if engine == .geminiLive {
@@ -709,7 +719,7 @@ public struct LiveVoicePreviewEngine: Sendable {
         case .sessionUpdated: [.ready]
         case .outputAudioDelta(_, let pcm): [.sound(pcm, rate: nil)]
         case .outputAudioDone, .responseDone: [.finished]
-        case .error: [.refused]
+        case .error(_, let message, _): [.refused(message)]
         default: []
         }
     }

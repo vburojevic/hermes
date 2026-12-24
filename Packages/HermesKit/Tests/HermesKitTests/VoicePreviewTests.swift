@@ -92,6 +92,7 @@ struct VoicePreviewTests {
         #expect(VoicePreview.providerMessage(in: Data(#"{"detail":"Unauthorized"}"#.utf8)) == "Unauthorized")
         #expect(VoicePreview.providerMessage(in: Data("<html>".utf8)) == nil)
         #expect(VoicePreview.providerMessage(in: Data(#"{"error":{"message":"  "}}"#.utf8)) == nil)
+        #expect(VoicePreview.providerMessage(in: Data(#"{"error":{"message":"  \n Bad voice"}}"#.utf8)) == "Bad voice")
     }
 
     @Test func answersAreCheckedBeforeTheyPlay() throws {
@@ -122,6 +123,8 @@ struct VoicePreviewTests {
             == "Couldn't play the preview. OpenAI didn't accept the gateway's key.")
         #expect(VoicePreview.failureText(VoicePreview.Failure.provider(status: 503, message: nil), provider: "OpenAI", cause: cause)
             .hasSuffix("(503)."))
+        #expect(VoicePreview.failureText(VoicePreview.Failure.refused(message: "Voice not found"), provider: "ElevenLabs", cause: cause)
+            == "Couldn't play the preview. ElevenLabs said: Voice not found")
         #expect(VoicePreview.failureText(VoicePreview.Failure.noAudio, provider: "ElevenLabs", cause: cause)
             == "Couldn't play the preview. ElevenLabs sent no audio.")
         #expect(VoicePreview.failureText(URLError(.timedOut), provider: "OpenAI", cause: cause)
@@ -528,6 +531,17 @@ struct LiveVoicePreviewEngineTests {
         #expect(String(describing: sent[0]).contains("Puck"))
         #expect(String(describing: sent[1]).contains("Hello there"))
         #expect(await socket.hangUps == 1)
+    }
+
+    @Test(arguments: [VoiceLiveEngine.grokLive, .elevenLabsLive])
+    func aRefusalKeepsTheProvidersOwnWords(_ engine: VoiceLiveEngine) async {
+        let refused = ScriptedSocket { _ in
+            [.message(.object(["type": "error", "error": .object(["code": "bad_voice", "message": "Voice not found\nMore"])]))]
+        }
+        await #expect(throws: VoicePreview.Failure.refused(message: "Voice not found")) {
+            try await self.engine(refused, answer(engine)).sample(engine: engine, voice: "eve", text: "Hi")
+        }
+        #expect(await refused.hangUps == 1)
     }
 
     @Test func aRefusalASilentVendorAndAClosedSocketAllHangUp() async {
