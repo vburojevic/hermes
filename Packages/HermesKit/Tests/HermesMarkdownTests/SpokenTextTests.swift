@@ -54,8 +54,114 @@ struct SpokenTextTests {
     }
 }
 
-/// `SpokenStream` hands out the same sentences, tick by tick, as the stream it replaced, which
-/// parsed the whole answer on every update.
+/// A table or code block is described once, whole, however the reply is cut into deltas: a row
+/// that has only begun ("|", or the "-" of "-5") reads as a block after the table until it's more
+/// than that, and Talk said "a table with 0 rows".
+@Suite("Spoken stream descriptions")
+struct SpokenStreamDescriptionTests {
+    /// The mock's essay (`RICH_ANSWER` in `Tools/mock-hermes/server.py`), from its code to its end.
+    static let essay = """
+        ## Highlights
+
+        - Region-based isolation removes most false `Sendable` errors
+
+        ```swift
+        @MainActor
+        final class FeedModel {
+            private(set) var items: [Item] = []
+
+            func refresh() async throws {
+                items = try await api.items()
+            }
+        }
+        ```
+
+        | Setting | Before | After |
+        |:--|:--:|--:|
+        | Strict concurrency | minimal | complete |
+        | Default isolation | none | MainActor |
+
+        > Tip: enable the upcoming features one at a time and fix warnings as you go.
+
+        1. Turn on complete checking
+        2. Keep packages `nonisolated`
+        """
+
+    /// Each reply with the rows of its tables, in order.
+    static let tables: [(reply: String, rows: [Int])] = [
+        (essay, [2]),
+        ("Here it is:\n\n| Day | GB |\n|---|---|\n| Mon | 3 |\n| Tue | 4 |\n| Wed | 5 |\n| Thu | 6 |\n| Fri | 7 |\n\nDone. All good.", [5]),
+        // The table ends the reply, with and without a line break.
+        ("Here it is:\n\n| Day | GB |\n|---|---|\n| Mon | 3 |\n| Tue | 4 |", [2]),
+        ("| Day | GB |\n|---|---|\n| Mon | 3 |\n", [1]),
+        // A table that really has no rows.
+        ("| Day | GB |\n|---|---|\n\nNothing yet.", [0]),
+        // Right under its lead line, and two in one reply.
+        ("**By day**\n| Day | GB |\n| --- | --- |\n| Mon | 3 |\n| Tue | 4 |\n\n| Disk | Free |\n|---|---|\n| tank | 40% |\n\nDone.", [2, 1]),
+        // Rows without outer pipes, whose first characters open a list, a heading or a quote.
+        ("Change | Day\n--- | ---\n-5 | Mon\n+3 | Tue\n1.5 | Wed\n#4 | Thu\n**7** | Fri\n\nDone.", [5]),
+        // Something else right under the table, without a blank line.
+        ("| Day | GB |\n|---|---|\n| Mon | 3 |\n| Tue | 4 |\n- One item. It goes on.\n- Another\n\nDone.", [2]),
+        ("| Day | GB |\n|---|---|\n| Mon | 3 |\n| Tue | 4 |\n## Next steps\n\nDone.", [2]),
+        ("| Day | GB |\n|---|---|\n| Mon | 3 |\n| Tue | 4 |\n```sh\nls\n```\n\nDone.", [2]),
+        ("| Day | GB |\n|---|---|\n| Mon | 3 |\n| Tue | 4 |\n$$\nx = 1\n$$\n\nDone.", [2]),
+        // Windows line endings, and a blank line with spaces in it.
+        ("Here it is:\r\n\r\n| Day | GB |\r\n|---|---|\r\n| Mon | 3 |\r\n| Tue | 4 |\r\n\r\nDone.", [2]),
+        ("| Day | GB |\n|---|---|\n| Mon | 3 |\n| Tue | 4 |\n  \nDone.", [2]),
+    ]
+
+    static let codeBlocks: [String] = [
+        "Here:\n\n```swift\nlet x = 1\n\nlet y = 2\n```\nThen this. And that.",
+        "````md\n```sh\nls\n```\n\nText\n````\n\nDone.",
+        "~~~py\nprint(1)\n~~~~\n- One\n- Two",
+        "Before.\n\n    indented code\n\n    more code\n\nBack. And forth.",
+        "```sh\nls\n```\n```swift\nlet x = 1\n```\n\nDone.",
+        "$$\nx = 1\n$$\nWhere x is one. Done.",
+        "```sh\nnever closed\n\n| Day | GB |\n|---|---|\n| Mon | 3 |",
+    ]
+
+    /// Every sentence a reply gives while it streams in deltas of `size` characters.
+    private func streamed(_ reply: String, size: Int) -> [SpokenSentence] {
+        var stream = SpokenStream()
+        let ticks = SpokenStreamParityTests.ticks(reply, size: size)
+        return ticks.flatMap { stream.update($0, isFinished: false) } + stream.update(reply, isFinished: true)
+    }
+
+    @Test(arguments: [1, 2, 3, 5, 7, 16, 61, 1000])
+    func aStreamedTableIsDescribedOnceWithAllItsRows(size: Int) {
+        for (reply, rows) in Self.tables {
+            let sentences = streamed(reply, size: size)
+            let counts = sentences.compactMap { sentence -> Int? in
+                if case .table(let rows) = sentence.kind { rows } else { nil }
+            }
+            #expect(counts == rows, "\(reply)")
+            #expect(sentences == MarkdownDocument(parsing: reply).spokenScript().sentences, "\(reply)")
+        }
+    }
+
+    @Test(arguments: [1, 2, 3, 5, 7, 16, 61, 1000])
+    func aStreamedCodeBlockIsDescribedOnceItsClosed(size: Int) {
+        for reply in Self.codeBlocks {
+            #expect(streamed(reply, size: size) == MarkdownDocument(parsing: reply).spokenScript().sentences, "\(reply)")
+        }
+    }
+
+    /// Waiting for a table's rows never waits for the end of the reply.
+    @Test func aTableIsDescribedAsSoonAsItsClosed() {
+        let table = "| Day | GB |\n|---|---|\n| Mon | 3 |\n| Tue | 4 |\n"
+        let described = ["I put a table with 2 rows in the chat."]
+        for (open, closed) in [("\n", "\nD"), ("- One", "- One\n"), ("## Next", "## Next\n")] {
+            var stream = SpokenStream()
+            #expect(stream.update(table + "|", isFinished: false).isEmpty)
+            stream = SpokenStream()
+            #expect(stream.update(table + open, isFinished: false).isEmpty)
+            #expect(stream.update(table + closed, isFinished: false).map(\.text) == described)
+        }
+    }
+}
+
+/// `SpokenStream` hands out the same sentences, tick by tick, as a stream that parses the whole
+/// answer on every update.
 @Suite("Spoken stream parity")
 struct SpokenStreamParityTests {
     static let replies: [String] = [
@@ -124,7 +230,7 @@ struct SpokenStreamParityTests {
     }
 }
 
-/// The stream before it rode `MarkdownDocument.Stream`: every update parses the whole answer.
+/// `SpokenStream` without `MarkdownDocument.Stream`: every update parses the whole answer.
 struct WholeParseSpokenStream {
     var detail: SpokenDetail
     private var given: [Int: Int] = [:]
@@ -148,6 +254,14 @@ struct WholeParseSpokenStream {
         lastBlock = min(lastBlock, last)
         for index in lastBlock...last {
             let block = document.blocks[index]
+            if case .table = block, index < last, !isFinished {
+                // Still open when a word in place of the line being written would be its next row.
+                let lines = answer.prefix(upTo: answer.lastIndex(where: \.isNewline).map(answer.index(after:)) ?? answer.startIndex)
+                if MarkdownDocument(parsing: lines + "x").blocks.count == index + 1 {
+                    lastBlock = index
+                    return ready
+                }
+            }
             var sentences = block.spokenSentences(index: index, detail: detail, descriptions: .english)
             if index == last, !isFinished {
                 switch block {
