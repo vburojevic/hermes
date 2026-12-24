@@ -68,12 +68,7 @@ enum PushResponder {
         #endif
         guard let notice = response.notice else { return }
         let action = response.action
-        switch action {
-        case UNNotificationDismissActionIdentifier:
-            return
-        case NotificationCatalog.Action.allowOnce, NotificationCatalog.Action.deny,
-             NotificationCatalog.Action.memorySave, NotificationCatalog.Action.memoryDontSave:
-            let allows = action == NotificationCatalog.Action.allowOnce || action == NotificationCatalog.Action.memorySave
+        if let allows = NotificationCatalog.Action.allows(action) {
             // Allow goes only to what the notification showed: never a command Hermes's safety check
             // flagged or a card fill, never one shown as the bare fallback (the extension didn't
             // run). Those open the chat, where the card shows it whole (and asks for Face ID).
@@ -85,6 +80,11 @@ enum PushResponder {
             await answer(notice, center: center, identifier: response.identifier) {
                 try await approve(notice, choice: allows ? .once : .deny, center: center)
             }
+            return
+        }
+        switch action {
+        case UNNotificationDismissActionIdentifier:
+            return
         case NotificationCatalog.Action.reply:
             let text = response.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !text.isEmpty else { return }

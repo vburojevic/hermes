@@ -136,19 +136,19 @@ final class MacNotifier {
         guard let notice = response.notice else { return }
         let entry = posted[notice.id]
         let conversation = entry?.conversation
+        if NotificationCatalog.Action.allows(response.action) != nil {
+            // Answers the approval this notification was posted for. One that's answered only on
+            // its card opens the chat (the banner never offers it; this also covers a notification
+            // posted before that rule).
+            guard let approval = entry?.approval, let conversation,
+                  let choice = NotificationAnswer.choice(for: response.action, on: approval)
+            else { return open(notice) }
+            conversation.respond(to: approval, with: choice)
+            return
+        }
         switch response.action {
         case UNNotificationDismissActionIdentifier:
             return
-        case NotificationCatalog.Action.allowOnce, NotificationCatalog.Action.deny:
-            // A flagged command or a card fill is allowed only from its card (the banner never
-            // offers it; this also covers a notification posted before that rule).
-            if response.action == NotificationCatalog.Action.allowOnce, entry?.approval?.smartDenied == true || entry?.approval?.isPaymentFill == true {
-                open(notice)
-            } else if let approval = entry?.approval, let conversation {
-                conversation.respond(to: approval, with: response.action == NotificationCatalog.Action.allowOnce ? .once : .deny)
-            } else {
-                open(notice)
-            }
         case NotificationCatalog.Action.reply:
             let text = response.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !text.isEmpty, let conversation else { return open(notice) }

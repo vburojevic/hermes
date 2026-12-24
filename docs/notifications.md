@@ -569,7 +569,10 @@ Rules:
   never one tap from the Lock Screen.
 - **Save / Don't Save** answer a "Save to memory?" request like Allow Once and Deny, offered only
   when the body shows the whole entry (240 characters, 80 on the Mac; `PushNotice.savesInBanner`).
-  A longer entry opens the chat's card.
+  A longer entry opens the chat's card. `NotificationCatalog.Action.allows` says for iPhone, iPad
+  and Mac which buttons allow and which refuse. On the Mac, Save answers only a request Hermes
+  asked as a memory save (`NotificationAnswer.choice`); a tool's request whose description starts
+  with the same words opens the chat's card instead.
 - **Question choices** answer `clarify` with that choice; **Reply…**
   (`UNTextInputNotificationAction`) answers it with the typed text. The app finds the question in
   the session's `session.resume` snapshot, matched by its first question (the notice's request id

@@ -54,6 +54,17 @@ public enum NotificationCatalog {
         public static let memorySave = "memory.save"
         public static let memoryDontSave = "memory.dontsave"
 
+        /// Whether an action allows the approval its notification is about (Allow Once, Save) or
+        /// refuses it (Deny, Don't Save); nil for one that answers no approval. Every platform's
+        /// answer reads this, so a new approval button can't work on one and only open the app on another.
+        public static func allows(_ identifier: String) -> Bool? {
+            switch identifier {
+            case allowOnce, memorySave: true
+            case deny, memoryDontSave: false
+            default: nil
+            }
+        }
+
         public static func choice(_ index: Int) -> String { "\(choicePrefix)\(index)" }
 
         public static func choiceIndex(_ identifier: String) -> Int? {

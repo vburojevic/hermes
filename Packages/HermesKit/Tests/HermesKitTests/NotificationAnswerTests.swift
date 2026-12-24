@@ -1,5 +1,7 @@
 import Foundation
+import HermesPush
 import Testing
+import UserNotifications
 @testable import HermesKit
 
 /// Answers from a notification (`docs/notifications.md` §3): Allow Once and Deny, Save and Don't
@@ -114,6 +116,58 @@ struct NotificationAnswerTests {
             == .request(method: "approval.respond", params: [
                 "session_id": .string(Self.stored), "choice": .string("deny"), "request_id": .string("apr_1"),
             ]))
+    }
+
+    // MARK: - The Mac's own notifications
+
+    private static func memorySave(title: String? = "Save to memory?") -> ApprovalRequest {
+        var approval = ApprovalRequest(requestID: "apr_mem", command: "Vegetarian.", description: "Save to memory: add to user profile", choices: [.once, .session, .deny])
+        approval.title = title
+        return approval
+    }
+
+    /// Save and Don't Save answer the memory save once or not at all, never for the whole chat. A
+    /// gateway that sends no title is known by its description.
+    @Test(arguments: ["Save to memory?", nil])
+    func saveAndDontSaveAnswerAMemorySaveOnTheMac(title: String?) {
+        let approval = Self.memorySave(title: title)
+        #expect(NotificationAnswer.choice(for: NotificationCatalog.Action.memorySave, on: approval) == .once)
+        #expect(NotificationAnswer.choice(for: NotificationCatalog.Action.memoryDontSave, on: approval) == .deny)
+    }
+
+    @Test func allowOnceAndDenyAnswerACommandOnTheMac() {
+        let approval = ApprovalRequest(requestID: "apr_1", command: "git push", description: "push", choices: [.once, .deny])
+        #expect(NotificationAnswer.choice(for: NotificationCatalog.Action.allowOnce, on: approval) == .once)
+        #expect(NotificationAnswer.choice(for: NotificationCatalog.Action.deny, on: approval) == .deny)
+    }
+
+    /// A tap, Open, More Options… and a question's buttons answer no approval: they open the chat.
+    @Test(arguments: [UNNotificationDefaultActionIdentifier, NotificationCatalog.Action.open, NotificationCatalog.Action.moreOptions,
+                      NotificationCatalog.Action.reply, NotificationCatalog.Action.choice(0)])
+    func otherButtonsAnswerNoApprovalOnTheMac(action: String) {
+        #expect(NotificationAnswer.choice(for: action, on: Self.memorySave()) == nil)
+    }
+
+    /// A flagged command and a card fill are allowed only on their card; refusing them is always fine.
+    @Test func aFlaggedCommandOrCardFillIsNeverAllowedFromTheMacsBanner() {
+        var flagged = Self.memorySave()
+        flagged.smartDenied = true
+        let fill = ApprovalRequest(requestID: "apr_fill", command: "Fill payment card 'Visa 4242' on shop.example", description: nil, choices: [.once, .deny])
+        for approval in [flagged, fill] {
+            for action in [NotificationCatalog.Action.allowOnce, NotificationCatalog.Action.memorySave] {
+                #expect(NotificationAnswer.choice(for: action, on: approval) == nil)
+            }
+            for action in [NotificationCatalog.Action.deny, NotificationCatalog.Action.memoryDontSave] {
+                #expect(NotificationAnswer.choice(for: action, on: approval) == .deny)
+            }
+        }
+    }
+
+    /// A tool whose description starts like a memory save's brings its own title: Save doesn't allow it.
+    @Test func saveNeverAllowsARequestThatOnlyLooksLikeAMemorySave() {
+        let approval = Self.memorySave(title: "files is asking")
+        #expect(NotificationAnswer.choice(for: NotificationCatalog.Action.memorySave, on: approval) == nil)
+        #expect(NotificationAnswer.choice(for: NotificationCatalog.Action.memoryDontSave, on: approval) == .deny)
     }
 
     // MARK: - Questions
