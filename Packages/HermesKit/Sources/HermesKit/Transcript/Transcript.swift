@@ -922,11 +922,11 @@ public enum TranscriptBuilder {
     /// may be stored from its message on already (Hermes without turn isolation stores as it goes):
     /// its rows then start before that message, not after the newest one held.
     public static func newestBeforeTurn(_ messages: [SessionMessage], ask: String?, sentAt: Date?) -> Int? {
-        if let ask { return history(messages, before: ask, sentAt: sentAt).last?.id }
+        if let ask { return SessionTranscript.newestID(history(messages, before: ask, sentAt: sentAt)) }
         guard let start = messages.lastIndex(where: { $0.role == "user" && $0.displayKind != "steer" }),
               !holdsTurn(Array(messages[start...]), after: nil)
-        else { return messages.last?.id }
-        return start > 0 ? messages[start - 1].id : nil
+        else { return SessionTranscript.newestID(messages) }
+        return SessionTranscript.newestID(Array(messages[..<start]))
     }
 
     /// How long a turn whose stored rows stop mid-work still counts as working.

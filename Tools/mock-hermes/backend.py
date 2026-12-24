@@ -447,6 +447,28 @@ HELD_SAVES = {}
 HELD_SAVE_SECONDS = 10
 
 
+def next_row_id():
+    """The id of the next stored row: above every id there is (server.py's `next_row_id` says why)."""
+    return max((row["id"] for session in STORED.values() for row in session["messages"]), default=0) + 1
+
+
+def compact_rows(rows, add_summary):
+    """A compaction's rows as a client reads them with `include_compacted=true`. Hermes stores the first 3
+    messages, the summary and the last 20 again, in that order, under new ids (`_archive_and_compact_on_conn`),
+    and shows each message once: under its newest id, in the place of its first one
+    (`_dedupe_display_generations`). So the rows keep their order, their ids no longer ascend, and the summary
+    comes last with an id below the kept rows' above it. `add_summary` stores it, under the next free id.
+    The caller holds the rows' lock."""
+    # An earlier compaction's summary stays where it was; the new one replaces it for the model.
+    kept = [row for row in rows if row["content"] != COMPACTION_SUMMARY]
+    first, last = kept[:3], kept[3:][-20:]
+    summary = add_summary()
+    if summary is None:
+        return  # a database too busy to store it yet (`HELD_SAVES`)
+    for row_id, row in enumerate([*first, summary, *last], start=summary["id"]):
+        row["id"] = row_id
+
+
 def add_message(sid, role, content, ts=None, touch=True, **extra):
     with LOCK:
         session = STORED[sid]
@@ -454,7 +476,7 @@ def add_message(sid, role, content, ts=None, touch=True, **extra):
         if sid in HELD_SAVES:
             HELD_SAVES[sid].append((role, content, ts, touch, extra))
             return None
-        row = {"id": sum(len(s["messages"]) for s in STORED.values()) + 1, "session_id": sid, "role": role,
+        row = {"id": next_row_id(), "session_id": sid, "role": role,
                "content": content, "tool_call_id": None, "tool_calls": None, "tool_name": None, "timestamp": ts,
                "token_count": None, "finish_reason": None, "reasoning": None, "reasoning_content": None,
                "display_kind": None}
@@ -3682,7 +3704,9 @@ def method_session_compress(params):
     after = max(2, count // 3)
     if runtime["stored"] in STORED:
         # As Hermes: the handoff summary is stored now, and the compaction moves the heartbeat.
-        add_message(runtime["stored"], "user", COMPACTION_SUMMARY)
+        with LOCK:
+            compact_rows(STORED[runtime["stored"]]["messages"],
+                         lambda: add_message(runtime["stored"], "user", COMPACTION_SUMMARY))
     emit(sid, "status.update", {"kind": "ready", "text": ""})
     return {"status": "compressed", "removed": count - after, "before_messages": count, "after_messages": after,
             "before_tokens": 18240, "after_tokens": 4410,

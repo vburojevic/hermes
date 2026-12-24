@@ -19,7 +19,8 @@ every chat runs on it). There the old one-call methods are gone
 - a running turn refuses with `session_busy`;
 - the same `request_id` answers the first result again, so a retry is applied at most once;
 - `compress` takes `focus`, `preview`, `partial` and `keep_last` (an int, only with `partial`, at least 1),
-  stores the handoff summary and moves the generation on, in place: `target_session_id` is the chat itself
+  stores the handoff summary and the messages it keeps (under new ids, so a chat's ids no longer ascend:
+  backend.py `compact_rows`) and moves the generation on, in place: `target_session_id` is the chat itself
   (gateway/session_mutation_compress.py, persistence/sqlite/authority/_mutation_publish.py). A chat too
   short to shrink answers `status: "noop"` and `preview` answers its report; neither is a change.
 
@@ -258,9 +259,11 @@ def compress(sid, stored, payload, revision, generation):
     time.sleep(1.2)
     # As the legacy call: the handoff summary is stored now, and the compaction moves the heartbeat.
     if stored in B["STORED"]:
-        B["add_message"](stored, "user", B["COMPACTION_SUMMARY"])
+        with B["LOCK"]:
+            B["compact_rows"](rows_of(stored), lambda: B["add_message"](stored, "user", B["COMPACTION_SUMMARY"]))
     elif stored in G.MESSAGES:
-        G.add_message(stored, "user", B["COMPACTION_SUMMARY"])
+        with G.LOCK:
+            B["compact_rows"](rows_of(stored), lambda: G.add_message(stored, "user", B["COMPACTION_SUMMARY"]))
     if sid:
         B["emit"](sid, "status.update", {"kind": "ready", "text": ""})
     return {"session_id": stored, "revision": revision + 1, "execution_generation": generation + 1,

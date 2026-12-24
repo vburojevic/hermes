@@ -1850,15 +1850,10 @@ final class ConversationModel: Identifiable {
         if transcript.sessionID != sessionID {
             sessionID = transcript.sessionID
         }
-        var merged = transcript.messages
-        var earlier = transcript.hasEarlier
-        if transcript.hasEarlier, let first = transcript.messages.first?.id, let newest = rawMessages.last?.id, first <= newest {
-            merged = transcript.appending(toEarlier: rawMessages)
-            earlier = hasEarlierMessages
-        }
-        if earlier != hasEarlierMessages { hasEarlierMessages = earlier }
-        if merged == rawMessages, !items.isEmpty, turnReceipts.isEmpty { return nil }
-        return merged
+        let merged = transcript.caughtUp(with: rawMessages, hasEarlier: hasEarlierMessages)
+        if merged.hasEarlier != hasEarlierMessages { hasEarlierMessages = merged.hasEarlier }
+        if merged.messages == rawMessages, !items.isEmpty, turnReceipts.isEmpty { return nil }
+        return merged.messages
     }
 
     /// `apply` for a transcript being opened: the rows are folded into turns and the newest
@@ -2290,7 +2285,7 @@ final class ConversationModel: Identifiable {
         let size = held.isEmpty ? SessionTranscript.firstPage : SessionTranscript.catchUpPage
         var page = try await fetchPage(id, limit: size, offset: 0)
         var rounds = 0
-        while page.hasEarlier, let newest = (rawMessages.last ?? held.last)?.id, let first = page.messages.first?.id, first > newest, rounds < 10 {
+        while !page.reaches(rawMessages.isEmpty ? held : rawMessages), rounds < 10 {
             let more = try await fetchPage(id, limit: 200, offset: page.messages.count)
             page = SessionTranscript(
                 sessionID: page.sessionID,
@@ -2336,15 +2331,17 @@ final class ConversationModel: Identifiable {
         guard hasEarlierMessages, !isLoadingEarlier, let sessionID else { return }
         isLoadingEarlier = true
         defer { isLoadingEarlier = false }
-        guard let page = try? await fetchPage(sessionID, limit: 200, offset: rawMessages.count),
-              self.sessionID == sessionID, !isFinishing else { return }
+        let held = rawMessages
+        guard let page = try? await SessionTranscript.above(held, fetch: { offset in
+            try await fetchPage(sessionID, limit: 200, offset: offset)
+        }), self.sessionID == sessionID, !isFinishing, startsWhere(held) else { return }
         // Folded off the main thread, with the replies that go in just above what's on screen
         // parsed ahead (scrolling up shows them next).
         let base = rawMessages
         let merged = SessionTranscript.merge(earlier: page.messages, before: base)
         let built = await Self.prepare(merged, hasEarlier: page.hasEarlier, hidesSilence: botName != nil, warming: items.count)
         await preloadImages(for: built)
-        guard self.sessionID == sessionID else { return }
+        guard self.sessionID == sessionID, startsWhere(held) else { return }
         // Said with the rows, in the same update: said as the page arrived, the chat showed its
         // start (no loading row) while the page was still being folded.
         hasEarlierMessages = page.hasEarlier
@@ -2355,6 +2352,13 @@ final class ConversationModel: Identifiable {
             rebuild(from: SessionTranscript.merge(earlier: page.messages, before: rawMessages))
         }
         saveCache()
+    }
+
+    /// Whether the transcript still starts at the message `rows` start at, so a page read to go
+    /// above them still fits. A turn that ended meanwhile can bring a page that replaced them all.
+    private func startsWhere(_ rows: [SessionMessage]) -> Bool {
+        guard let first = rows.first, let current = rawMessages.first else { return rows.isEmpty && rawMessages.isEmpty }
+        return current.isSameMessage(as: first)
     }
 
     /// Everything from the start (branching counts the rows before its point).
@@ -5877,7 +5881,7 @@ final class ConversationModel: Identifiable {
         deliveryWatch?.cancel()
         delivery = .sending
         outgoingIsKept = false
-        outgoing = OutboxItem(message: message, sentAt: .now, knownNewestID: rawMessages.last?.id)
+        outgoing = OutboxItem(message: message, sentAt: .now, knownNewestID: SessionTranscript.newestID(rawMessages))
         if sessionID == nil, !isBotChat, waitingChat == nil {
             waitingChat = WaitingChat(title: message.line, model: model, effort: reasoningEffort,
                                       projectID: placement?.projectID, requestedID: newSessionID)
@@ -6933,7 +6937,7 @@ extension ConversationModel {
                 await prepareInAppBrowser(.socket(sessionID: runtime))
                 submittedPrompt = prompt
                 turnGate.send()
-                submitted = SentPrompt(at: .now, knownNewestID: rawMessages.last?.id, prompt: prompt)
+                submitted = SentPrompt(at: .now, knownNewestID: SessionTranscript.newestID(rawMessages), prompt: prompt)
                 waitingChatLeft()
                 // A new message never becomes a steer or a redirect of a turn this device hasn't
                 // seen yet (a process's notice, a held message Hermes sends as a turn ends, another
@@ -6945,7 +6949,7 @@ extension ConversationModel {
                 // dies fails it at once. One that goes quiet never answers, so the stored chat is read
                 // meanwhile (`submitWatched`), counted from here.
                 heardAt = .now
-                heldAtSend = rawMessages.compactMap(\.id).max()
+                heldAtSend = SessionTranscript.newestID(rawMessages)
                 watchQuietTurn()
                 // The backend forgot this runtime id (a restart): resume and send it again, once.
                 let answer = try await PromptSubmitContract.submittingOnce(submit) { submit in
@@ -7505,8 +7509,9 @@ extension ConversationModel {
         let compaction = SessionMutation.Compaction(result: result)
         let headline = compaction.text ?? String(localized: "Compacted the conversation.")
         live = nil
-        // A compaction that removed nothing leaves the stored rows as they were.
-        if compaction.changed, let botName, let stored = sessionID, let transcript = try? await roster.transcript(storedSessionID: stored, profile: botName) {
+        // A compaction that removed nothing leaves the stored rows as they were. Read like any
+        // catch-up, so messages scrolled to stay.
+        if compaction.changed, botName != nil, let stored = sessionID, let transcript = try? await fetchLatest(stored) {
             apply(transcript)
         }
         let note = wasReset
@@ -8998,7 +9003,7 @@ extension ConversationModel {
         // Over the API server alone there's no gateway to ask; its reads end by their timeouts.
         guard stuckTurnWatch == nil, gatewayRoster != nil else { return }
         let heldSince = Date.now
-        let newestBefore = rawMessages.last?.id
+        let newestBefore = SessionTranscript.newestID(rawMessages)
         stuckTurnWatch = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: StuckTurn.grace)
