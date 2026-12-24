@@ -844,7 +844,7 @@ final class RealtimeSocketTalk: LiveVoiceTransport {
         case .responseDone:
             break
 
-        case .error(_, let isSessionLimit):
+        case .error(_, _, let isSessionLimit):
             if isSessionLimit { sawSessionLimitError = true }
             let duringStartup = startupGate.state == .waiting
             let category = RealtimeSocketStartupGate.safeErrorCategory(
