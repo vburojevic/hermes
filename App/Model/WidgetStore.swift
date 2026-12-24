@@ -109,12 +109,18 @@ final class WidgetStore {
 
     /// What this run changed before the saved view state was read wins over it.
     private func restoreViews(_ saved: [String: WidgetViewState]) {
-        guard case .changed(let needsSave) = views.restore(saved) else { return }
-        for (id, slot) in slots {
-            let state = views[id] ?? WidgetViewState()
-            if slot.state != state { slot.state = state }
+        switch views.restore(saved) {
+        case .unchanged:
+            break
+        case .needsSave:
+            saveViewsSoon()
+        case .changed(let needsSave):
+            for (id, slot) in slots {
+                let state = views[id] ?? WidgetViewState()
+                if slot.state != state { slot.state = state }
+            }
+            if needsSave { saveViewsSoon() }
         }
-        if needsSave { saveViewsSoon() }
     }
 
     // MARK: - Payloads
