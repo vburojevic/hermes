@@ -946,7 +946,7 @@ final class TalkSession: Identifiable, TalkDisplay {
             id: id, session: conversation.sessionID, botName: conversation.botName, title: speakerName,
             startedAt: startedAt, endedAt: endedAt, turns: spokenTurns, approvals: approvalsAnswered, steps: stepsRun,
             engineTitle: endedEngineTitle, endReasonRaw: reason?.rawValue, lines: lines,
-            startedEngineTitle: firstLiveEngineTitle
+            startedEngineTitle: firstLiveEngineTitle, chat: conversation.waitingChat?.key ?? conversation.stableKey
         )
     }
 
@@ -2402,7 +2402,7 @@ private struct EngineSnapshot: Equatable {
 
 /// A call that ended, folded into one card in its chat (`callSummary`, `callSummaryEnded`;
 /// `docs/voice.md` §4.1a, §4.3).
-struct CallRecord: Codable, Identifiable, Hashable {
+struct CallRecord: StoredCall, Hashable {
     var id: UUID
     var session: String?
     var botName: String?
@@ -2421,11 +2421,15 @@ struct CallRecord: Codable, Identifiable, Hashable {
     /// `microphone_lost`), nil when the person ended it.
     var endReasonRaw: String? = nil
     /// What each side said and when, kept on the device that made the call (`docs/voice.md`
-    /// §4.3d); nil for calls from before lines were kept, and on other devices.
+    /// §4.3d), in a file of its own (`CallLinesStore`); nil for calls from before lines were kept.
     var lines: [CallLine]? = nil
     /// The first live engine the call ran on, when it differs from where it ended (a fallback or
     /// a switch in Audio & Voice); nil otherwise and for older calls.
     var startedEngineTitle: String? = nil
+    /// The chat's `stableKey`, or its key on the device while its first message waited
+    /// (`WaitingChat.key`): compression and a relaunch change `session`, and the call still goes
+    /// when its chat is deleted. Nil for older calls.
+    var chat: String? = nil
 
     /// The call was a conversation, even when none of it was passed on to Hermes.
     var hasWords: Bool { lines?.contains { !$0.text.isEmpty } ?? false }

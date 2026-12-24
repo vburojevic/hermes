@@ -34,8 +34,9 @@ final class TalkCenter {
     /// hidden, collapsed, full-screen, or in its own Mac window). `ChatScreen` checks whether the
     /// docked approval command box intersects these bounds so spoken Allow fails closed if covered.
     var panelFrameInGlobal: CGRect? = nil
-    /// Calls that ended, by chat: each folds its turns into a `callSummary` card.
-    private(set) var records: [CallRecord] = []
+    /// Calls that ended, by chat: each folds its turns into a `callSummary` card. Their lines are
+    /// read when a chat asks for them (`records(for:)`).
+    private var kept: CallRecordStore<CallRecord>
 
     /// Type: the call's composer takes the cursor (`ChatScreen` follows this).
     var typeRequests = 0
@@ -68,8 +69,6 @@ final class TalkCenter {
     @ObservationIgnored private var retries: Task<Void, Never>?
     @ObservationIgnored private var retriesFor: UUID?
 
-    @ObservationIgnored private let defaults = UserDefaults.standard
-    @ObservationIgnored private static let recordsKey = "talk.calls"
     static let logger = Logger(subsystem: "co.caffeinatedcode.hermes", category: "talk")
     /// The Mac's call window.
     static let windowID = "talk"
@@ -103,16 +102,12 @@ final class TalkCenter {
         let record: UUID
     }
     private var unfiledCalls: [UnfiledCall] = []
+    /// The chat was deleted while its call still runs: the call leaves nothing when it ends.
+    @ObservationIgnored private var callChatIsDeleted = false
 
     private init() {
-        if let data = defaults.data(forKey: Self.recordsKey), let saved = try? JSONDecoder().decode([CallRecord].self, from: data) {
-            // Settled again on load, for a call saved while a step still ran.
-            records = saved.map { record in
-                var record = record
-                record.lines = record.lines.map { CallTranscript.settled($0, at: record.endedAt) }
-                return record
-            }
-        }
+        kept = CallRecordStore(key: "talk.calls", defaults: .standard, files: CallLinesStore(
+            folder: HermesStorage.supportRoot.appending(path: "CallTranscripts", directoryHint: .isDirectory)))
         // No call has started in this process yet: any call's Live Activity is a leftover.
         TalkActivity.shared.endLeftovers()
     }
@@ -272,6 +267,7 @@ final class TalkCenter {
         }
         let session = TalkSession(conversation: conversation, workspace: workspace)
         self.session = session
+        callChatIsDeleted = false
         isExpanded = true
         #if os(iOS)
         UIApplication.shared.isIdleTimerDisabled = true
@@ -300,12 +296,12 @@ final class TalkCenter {
         TalkActivity.shared.end()
         guard let record = session.end(reason: reason) else { return }
         Self.logger.info("call ended after \(Int(record.duration)) s, \(record.turns) turns")
-        guard record.turns > 0 || record.endReason != nil || record.hasWords else { return }
+        guard !callChatIsDeleted, record.turns > 0 || record.endReason != nil || record.hasWords else { return }
         if record.session == nil {
             unfiledCalls.removeAll { $0.conversation == nil }
             unfiledCalls.append(UnfiledCall(conversation: session.conversation, record: record.id))
         }
-        save(record)
+        kept.save(record)
         if record.turns > 0 || record.hasWords {
             Task { await summarise(record, conversation: session.conversation) }
         }
@@ -314,20 +310,51 @@ final class TalkCenter {
     /// The last call from a chat that has no messages, until another one starts there.
     func emptyChatRecord(for conversation: ConversationModel) -> CallRecord? {
         guard session?.conversation !== conversation else { return nil }
-        if let filed = records(for: conversation.sessionID).last { return filed }
+        if let chat = conversation.sessionID, let filed = kept.calls.last(where: { $0.session == chat }) {
+            return kept.withLines(filed)
+        }
         guard let id = unfiledCalls.last(where: { $0.conversation === conversation })?.record else { return nil }
-        return records.first { $0.id == id }
+        return kept.calls.first { $0.id == id }.map(kept.withLines)
     }
 
     /// The chat exists now: the calls made before its first message are kept with it.
     func fileCalls(of conversation: ConversationModel, in chat: String) {
-        let calls = unfiledCalls.filter { $0.conversation === conversation }.map(\.record)
-        guard !calls.isEmpty else { return }
+        kept.file(calls: unfiled(in: conversation), under: conversation.waitingChat?.key, in: chat)
         unfiledCalls.removeAll { $0.conversation === conversation }
-        for var record in records where calls.contains(record.id) {
-            record.session = chat
-            save(record)
+    }
+
+    /// The chat's first message waits for the gateway: its calls are known by the chat's key on the
+    /// device, so they still belong to it after a relaunch.
+    func keepCalls(of conversation: ConversationModel, under key: String) {
+        kept.keep(calls: unfiled(in: conversation), under: key)
+    }
+
+    private func unfiled(in conversation: ConversationModel) -> Set<UUID> {
+        Set(unfiledCalls.filter { $0.conversation === conversation }.map(\.record))
+    }
+
+    // MARK: A deleted chat
+
+    /// The chat was deleted: its calls go with it, and so does what was said in them. `ids` are the
+    /// ids and keys it was known by; compression changes a chat's session id.
+    func removeRecords(forSessionIDs ids: Set<String>) {
+        if let chat = session?.conversation, [chat.sessionID, chat.stableKey].contains(where: { $0.map(ids.contains) ?? false }) {
+            callChatIsDeleted = true
         }
+        kept.remove(chats: ids)
+        let left = Set(kept.calls.map(\.id))
+        unfiledCalls.removeAll { !left.contains($0.record) }
+    }
+
+    func removeRecords(for sessionID: String) {
+        removeRecords(forSessionIDs: [sessionID])
+    }
+
+    /// The same for a chat deleted before Hermes made it, which has no id to go by.
+    func removeUnfiledCalls(for conversation: ConversationModel) {
+        if session?.conversation === conversation { callChatIsDeleted = true }
+        kept.remove(calls: unfiled(in: conversation))
+        unfiledCalls.removeAll { $0.conversation === conversation }
     }
 
     func toggleMute() {
@@ -342,7 +369,7 @@ final class TalkCenter {
 
     func records(for chat: String?) -> [CallRecord] {
         guard let chat else { return [] }
-        return records.filter { $0.session == chat }
+        return kept.calls.filter { $0.session == chat }.map(kept.withLines)
     }
 
     // MARK: Summary
@@ -384,25 +411,16 @@ final class TalkCenter {
                 summary = (response.content.trimmingCharacters(in: .whitespacesAndNewlines), true)
             }
         }
-        // The call may have been filed with its chat meanwhile.
-        guard let summary, var updated = records.first(where: { $0.id == record.id }) else { return }
+        // The call may have been filed with its chat meanwhile, or deleted with it.
+        guard let summary, var updated = kept.calls.first(where: { $0.id == record.id }) else { return }
         updated.summary = summary.text
         updated.summaryByDevice = summary.isByDevice
-        save(updated)
+        kept.save(updated)
     }
 
     /// A short last reply sums the call up well enough.
     static func isSummary(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return !trimmed.isEmpty && trimmed.count <= 360
-    }
-
-    private func save(_ record: CallRecord) {
-        records.removeAll { $0.id == record.id }
-        records.append(record)
-        // A month of calls is plenty.
-        let cutoff = Date.now.addingTimeInterval(-30 * 86_400)
-        records = Array(records.filter { $0.endedAt > cutoff }.suffix(200))
-        if let data = try? JSONEncoder().encode(records) { defaults.set(data, forKey: Self.recordsKey) }
     }
 }

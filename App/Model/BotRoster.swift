@@ -2785,6 +2785,8 @@ final class BotRoster {
         // A pending attach that settled idle during letGoOfSession may have queued an eviction release.
         await waitForEvictionRelease(for: key)
         _ = try await request("session.delete", ["session_id": .string(id), "profile": .string(name)])
+        // Its calls go with it (`docs/voice.md` §4.3d); an archived chat keeps them.
+        TalkCenter.shared.removeRecords(forSessionIDs: Set([id, key, chatConversations[key]?.sessionID].compactMap(\.self)))
         dropChat(name, id: id)
     }
 

@@ -794,9 +794,20 @@ words a tap away and its delegated work beside them (`callTranscriptCard` when o
   "Call Again" when the call was ended by its service.
 - **Where the lines come from:** the call's `CallRecord` on this device (text only, no audio): the
   chat's messages from the call and everything only spoken (§4.1b). The spoken lines aren't
-  messages, so Hermes doesn't get them as part of the chat. This device keeps the last 200 calls,
-  for 30 days. On another device, or after it's gone, the card shows the turns that are in the chat,
-  which carry their Spoken mark, with "The full transcript is on the device that made the call."
+  messages, so Hermes doesn't get them as part of the chat. On another device, or after it's gone,
+  the card shows the turns that are in the chat, which carry their Spoken mark, with "The full
+  transcript is on the device that made the call."
+- **How long they're kept:** this device keeps the last 200 calls, for 30 days, checked when the
+  calls are first read after launch and each time one is saved (`CallRecordStore`). The lines are in
+  a file per call, `CallTranscripts/<call id>.json` in the app's support folder (`CallLinesStore`),
+  which is left out of backups and read only when the call's chat is shown. A call that's dropped
+  takes its file with it, and a file no call goes with is deleted. Lines that older versions kept in
+  the app's settings move to files on the first read.
+- **Deleting the chat** in the app deletes its calls and their lines from this device, also when it
+  was still waiting to be sent, before or after a relaunch (its calls are kept under
+  `WaitingChat.key` until Hermes makes it). A call still running in it leaves nothing when it ends.
+  Archiving keeps them. A chat deleted on another device leaves its calls here until their 30 days
+  are up.
 - **What the card folds away:** the call's own messages and replies. What a routine, another Bot or
   automation wrote meanwhile stays in the chat with its reply (§4.1b).
 - **Where the card goes:** after the call's last message. A call with no message in the chat has
@@ -1360,7 +1371,8 @@ the analyzer's input is converted by `AnalyzerInputConverter`.
 - Replies spoken in the Bot's voice send the reply text to the gateway's speech provider.
 - Calls keep text only, on the device that made them: `CallRecord` holds every line said on both
   sides with its time, the steps Hermes ran, the counts, the engine titles, the end reason and a
-  summary. No audio is kept. The lines stay on that device; the gateway has only the turns.
+  summary. No audio is kept. The lines stay on that device, out of its backups; the gateway has only
+  the turns. They're deleted with their chat, or after 30 days (§4.3d).
 - A voice preview (§6) sends the sample sentence, and nothing of yours, to the provider that speaks
   it. Its sound is kept only in memory.
 - The client-direct keys from `voice-config` and short-lived vendor tokens (`VoiceLiveToken`) live
