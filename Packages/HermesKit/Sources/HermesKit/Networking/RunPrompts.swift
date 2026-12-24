@@ -486,6 +486,18 @@ public enum NotificationAnswer: Sendable, Hashable {
         case gone
     }
 
+    /// What a button on the Mac's own notification answers `approval` with, or nil when its card
+    /// in the app has to: a flagged command or a card fill is never allowed from a notification,
+    /// and Save goes only to a request Hermes itself asked as a memory save, since a tool's
+    /// description can start with the same words (`ApprovalRequest.isMemorySave`).
+    public static func choice(for action: String, on approval: ApprovalRequest) -> ApprovalChoice? {
+        guard let allows = NotificationCatalog.Action.allows(action) else { return nil }
+        guard allows else { return .deny }
+        if approval.smartDenied || approval.isPaymentFill { return nil }
+        if action == NotificationCatalog.Action.memorySave, !approval.isMemorySave { return nil }
+        return .once
+    }
+
     /// Allow Once, Deny, Save or Don't Save on the approval `requestID`: an approval's prompt id is
     /// the request id its notice carries. With no snapshot (an older gateway that couldn't resume
     /// the session), or one without `prompts`, the older call goes as it always has.

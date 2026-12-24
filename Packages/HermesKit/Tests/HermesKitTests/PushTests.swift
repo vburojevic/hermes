@@ -1,6 +1,7 @@
 import Foundation
 @testable import HermesPush
 import Testing
+import UserNotifications
 @testable import HermesKit
 
 @Suite struct PushTests {
@@ -265,6 +266,24 @@ import Testing
         #expect(longShown.title == "Hermes wants to remember something" && longShown.categoryIdentifier == "MEMORY_APP.1")
         #expect(long.answeredInApp == .entryNotWhole && notice.answeredInApp == nil)
         #expect(NoticePresentation(long, gatewayName: "Studio Mac", slot: nil, showDetails: .never).body == "Wants to remember something on Studio Mac")
+    }
+
+    /// Allow Once and Save allow, Deny and Don't Save refuse, and nothing else answers an approval.
+    @Test(arguments: [
+        (NotificationCatalog.Action.allowOnce, true as Bool?), (NotificationCatalog.Action.memorySave, true),
+        (NotificationCatalog.Action.deny, false), (NotificationCatalog.Action.memoryDontSave, false),
+        (NotificationCatalog.Action.moreOptions, nil), (NotificationCatalog.Action.open, nil),
+        (NotificationCatalog.Action.reply, nil), (NotificationCatalog.Action.choice(0), nil),
+        (UNNotificationDefaultActionIdentifier, nil), (UNNotificationDismissActionIdentifier, nil), ("", nil),
+    ])
+    func approvalButtonsAllowOrRefuse(action: String, allows: Bool?) {
+        #expect(NotificationCatalog.Action.allows(action) == allows)
+    }
+
+    /// Every button a memory save's or a command's notification offers answers it, but More Options….
+    @Test func everyApprovalButtonHasAnAnswer() {
+        #expect(NotificationCatalog.actions(for: .memory).map { NotificationCatalog.Action.allows($0.identifier) } == [true, false])
+        #expect(NotificationCatalog.actions(for: .approval).map { NotificationCatalog.Action.allows($0.identifier) } == [true, false, nil])
     }
 
     /// A memory save answered only in Hermes says what it is on a locked phone, not "Needs your OK",
