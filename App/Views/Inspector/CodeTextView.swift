@@ -1,4 +1,3 @@
-import HermesKit
 import HermesMarkdown
 import OSLog
 import SwiftUI
