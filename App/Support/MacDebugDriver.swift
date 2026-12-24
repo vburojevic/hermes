@@ -44,16 +44,17 @@ import OSLog
 /// socket. The File tab's editor: `edittype <text>` types at its caret and `editcaret <offset>`
 /// moves the caret. `shares` publishes the Share menu's destinations and stages the shares waiting
 /// for Hermes. `look light|dark|system` sets the app's appearance for the run, without touching the
-/// Appearance setting; `light+contrast` and `dark+contrast` add Increase Contrast. `result
-/// <command>` runs a result command (`openResult`, `returnToSource`, `detachResultTab`,
-/// `copyGatewayPath`, `closeTab`, `escape`) in the first chat window; `result state` logs the
-/// windows and detached tabs, `result focuschat` makes the first chat window the one in front,
-/// `result closechat` closes the chat window (a detached tab's stale source), `result
-/// detachedfront` brings the detached tab's window in front and `result detachedframe <width>
-/// <height>` sizes that window. The Version History window: `history frame <width> <height>`
-/// resizes it, `history scroll <points>` scrolls its page that far down, and `history` logs how
-/// far down the page is. `snapshot <file>` draws the chats window into a PNG from inside the app,
-/// which needs no screen recording permission and works on another Space or a locked screen.
+/// Appearance setting; `light+contrast` and `dark+contrast` add the palette's Increase Contrast
+/// colors (`MacDebugLook`). `result <command>` runs a result command (`openResult`,
+/// `returnToSource`, `detachResultTab`, `copyGatewayPath`, `closeTab`, `escape`) in the first chat
+/// window; `result state` logs the windows and detached tabs, `result focuschat` makes the first
+/// chat window the one in front, `result closechat` closes the chat window (a detached tab's stale
+/// source), `result detachedfront` brings the detached tab's window in front and `result
+/// detachedframe <width> <height>` sizes that window. The Version History window: `history frame
+/// <width> <height>` resizes it, `history scroll <points>` scrolls its page that far down, and
+/// `history` logs how far down the page is. `snapshot <file>` draws the chats window into a PNG
+/// from inside the app, which needs no screen recording permission and works on another Space or a
+/// locked screen.
 /// Each step logs `HERMES_MAC_DRIVE` with its result and the Settings window's title, which is the
 /// page it shows, to `-HERMES_MAC_DRIVE_LOG <file>` too when it's given.
 ///
@@ -237,7 +238,7 @@ enum MacDebugDriver {
                 ShareInbox.shared.syncCatalog(from: app)
                 ShareInbox.shared.drainPending(in: app)
             case "look":
-                result = look(argument)
+                result = await look(argument)
             case "snapshot":
                 result = snapshot(argument)
             case "result":
@@ -257,15 +258,14 @@ enum MacDebugDriver {
     }
 
     /// `look light|dark|light+contrast|dark+contrast|system`: the app's appearance for this run
-    /// only, as the system's would set it (`+contrast` as Increase Contrast does), so one run can
-    /// show a page every way. It writes nothing to the Appearance setting.
-    private static func look(_ name: String) -> String {
+    /// only, so one run can show a page every way. It writes nothing to the Appearance setting.
+    private static func look(_ name: String) async -> String {
         switch name {
-        case "light": NSApp.appearance = NSAppearance(named: .aqua)
-        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
-        case "light+contrast": NSApp.appearance = NSAppearance(named: .accessibilityHighContrastAqua)
-        case "dark+contrast": NSApp.appearance = NSAppearance(named: .accessibilityHighContrastDarkAqua)
-        case "system": NSApp.appearance = nil
+        case "light": await MacDebugLook.apply(.aqua, increasesContrast: false)
+        case "dark": await MacDebugLook.apply(.darkAqua, increasesContrast: false)
+        case "light+contrast": await MacDebugLook.apply(.aqua, increasesContrast: true)
+        case "dark+contrast": await MacDebugLook.apply(.darkAqua, increasesContrast: true)
+        case "system": await MacDebugLook.apply(nil, increasesContrast: false)
         default: return "look needs light, dark, light+contrast, dark+contrast or system"
         }
         return "now \(name)"
@@ -1585,6 +1585,46 @@ enum MacDebugDriver {
         } else {
             FileManager.default.createFile(atPath: path, contents: data)
         }
+    }
+}
+
+/// The app's look for a check: an appearance (nil follows the Mac), with or without the palette's
+/// Increase Contrast colors (`DebugIncreaseContrast`). Views that read `colorSchemeContrast`, and
+/// the system's own controls, still follow the Mac's setting: that key is read-only.
+@MainActor
+enum MacDebugLook {
+    /// Returns once the windows show the look. A window keeps the colors it resolved until its
+    /// appearance changes, and light to light+contrast changes none, so when the contrast changes
+    /// the app shows the opposite appearance for a moment first. It has to arrive before the next
+    /// one is set: AppKit hands windows the app's appearance about 0.25 s later, and a change there
+    /// and back within that time is no change. Changing each window's own appearance instead is
+    /// quicker, but leaves some of its views in the opposite one.
+    static func apply(_ name: NSAppearance.Name?, increasesContrast: Bool) async {
+        if DebugIncreaseContrast.isOn != increasesContrast {
+            DebugIncreaseContrast.isOn = increasesContrast
+            NSApp.appearance = NSAppearance(named: isDark(NSApp.effectiveAppearance) ? .aqua : .darkAqua)
+            await windowsFollow()
+        }
+        NSApp.appearance = name.flatMap(NSAppearance.init(named:))
+        await windowsFollow()
+    }
+
+    /// Waits, for a second at most, until the windows have the app's appearance, then for them to
+    /// draw in it. A window with an appearance of its own never takes the app's.
+    private static func windowsFollow() async {
+        let app = isDark(NSApp.effectiveAppearance)
+        for _ in 0..<50 {
+            let waiting = NSApp.windows.contains {
+                $0.isVisible && $0.appearance == nil && isDark($0.effectiveAppearance) != app
+            }
+            guard waiting else { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+
+    private static func isDark(_ appearance: NSAppearance) -> Bool {
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     }
 }
 #endif

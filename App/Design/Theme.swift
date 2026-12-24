@@ -1,4 +1,7 @@
 import SwiftUI
+#if DEBUG && os(macOS)
+import os
+#endif
 
 /// Hermes' visual language: a monochrome canvas where content, not chrome, carries the colour.
 nonisolated enum Theme {
@@ -217,7 +220,12 @@ nonisolated extension Color {
                 .aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua,
             ])
             let isDark = match == .darkAqua || match == .accessibilityHighContrastDarkAqua
-            let isHigh = match == .accessibilityHighContrastAqua || match == .accessibilityHighContrastDarkAqua
+            let isHighAppearance = match == .accessibilityHighContrastAqua || match == .accessibilityHighContrastDarkAqua
+            #if DEBUG
+            let isHigh = isHighAppearance || DebugIncreaseContrast.isOn
+            #else
+            let isHigh = isHighAppearance
+            #endif
             let color = isHigh ? (isDark ? increasedContrastDark ?? dark : increasedContrastLight ?? light) : (isDark ? dark : light)
             return NSColor(color)
         })
@@ -232,6 +240,23 @@ nonisolated extension Color {
         #endif
     }
 }
+
+#if DEBUG && os(macOS)
+/// The Increase Contrast colours for a check's run, whatever the Mac's own setting says. AppKit's
+/// high-contrast appearance names only work in `bestMatch`: `NSAppearance(named:)` answers them
+/// with plain Aqua, so no appearance can ask for these colours. `MacDebugLook` sets it, and a
+/// gallery's look (`-HERMES_GALLERY_LOOK light+contrast`) starts with it on, before any colour
+/// resolves. It's behind a lock because colours resolve on the render thread too.
+nonisolated enum DebugIncreaseContrast {
+    private static let state = OSAllocatedUnfairLock(
+        initialState: UserDefaults.standard.string(forKey: "HERMES_GALLERY_LOOK")?.contains("contrast") == true)
+
+    static var isOn: Bool {
+        get { state.withLock { $0 } }
+        set { state.withLock { $0 = newValue } }
+    }
+}
+#endif
 
 // MARK: - Bot accents
 
