@@ -85,6 +85,7 @@ struct WidgetGallery: View {
 
 /// `-HERMES_GALLERY_LOOK light|dark|light+contrast|dark+contrast`: the window's appearance and
 /// Increase Contrast, so the snapshot test (`WidgetGalleryUITests`) can draw every look in one run.
+/// On the Mac, `+contrast` is the palette's Increase Contrast colors only (`MacDebugLook`).
 enum WidgetGalleryLook {
     static func apply() {
         guard let look = UserDefaults.standard.string(forKey: "HERMES_GALLERY_LOOK") else { return }
@@ -98,13 +99,7 @@ enum WidgetGalleryLook {
             }
         }
         #else
-        let name: NSAppearance.Name = switch (dark, contrast) {
-        case (false, false): .aqua
-        case (true, false): .darkAqua
-        case (false, true): .accessibilityHighContrastAqua
-        case (true, true): .accessibilityHighContrastDarkAqua
-        }
-        NSApp.appearance = NSAppearance(named: name)
+        Task { await MacDebugLook.apply(dark ? .darkAqua : .aqua, increasesContrast: contrast) }
         #endif
     }
 }
