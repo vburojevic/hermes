@@ -1336,6 +1336,7 @@ final class BotWorkspace: Identifiable {
             waitingChats[index] = chat
         } else {
             waitingChats.append(chat)
+            TalkCenter.shared.keepCalls(of: conversation, under: chat.key)
         }
         WaitingChatStore.save(waitingChats, gateway: id)
         if conversations[chat.rowKey] !== conversation { conversations[chat.rowKey] = conversation }
@@ -1416,6 +1417,7 @@ final class BotWorkspace: Identifiable {
     /// Deletes a chat that waits: nothing more of it goes. One whose message may have reached Hermes
     /// is deleted there too, if Hermes made it.
     private func discardWaiting(_ chat: WaitingChat) async {
+        forgetCalls(of: conversations[chat.rowKey], ids: [chat.key, chat.sessionID])
         conversations[chat.rowKey]?.discardWaiting()
         conversations[chat.rowKey] = nil
         forgetWaiting(chat)
@@ -1901,6 +1903,7 @@ final class BotWorkspace: Identifiable {
         if let shown = conversations[session.stableID]?.widgetFacts.shown { widgets.forgetViews(shown) }
         // So do its pins (`docs/widgets.md` §4.1).
         widgets.purgePins(profileID: conversations[session.stableID]?.gatewayProfileForCheckpoints ?? bot.profileName, chatID: session.id)
+        forgetCalls(of: conversations[session.stableID], ids: [session.id, session.stableID])
         conversations[session.stableID]?.cancelAll()
         conversations[session.stableID] = nil
         TranscriptCache.remove("\(bot.id.uuidString)-\(session.stableID)")
@@ -1911,6 +1914,13 @@ final class BotWorkspace: Identifiable {
         if selection == .session(session.stableID) {
             closeSelection()
         }
+    }
+
+    /// A deleted chat's calls go with it (`docs/voice.md` §4.3d), also those made before it had an
+    /// id. Compression may have moved it to a newer id than its row's.
+    private func forgetCalls(of conversation: ConversationModel?, ids: [String?]) {
+        TalkCenter.shared.removeRecords(forSessionIDs: Set((ids + [conversation?.sessionID]).compactMap(\.self)))
+        if let conversation { TalkCenter.shared.removeUnfiledCalls(for: conversation) }
     }
 
     /// Opens a branch the gateway made (`session.branch`); `text` is sent in it once it loads
