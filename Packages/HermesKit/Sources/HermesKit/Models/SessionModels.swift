@@ -297,6 +297,7 @@ struct DashboardSessionPage: Decodable {
 /// One row of `GET /api/sessions/{id}/messages`.
 public struct SessionMessage: Codable, Sendable, Hashable {
     public var id: Int?
+    public var messageUID: String?
     public var role: String
     public var content: MessageContent
     public var toolCalls: [ToolCall]
@@ -322,6 +323,7 @@ public struct SessionMessage: Codable, Sendable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case id, role, content, timestamp, reasoning
+        case messageUID = "message_uid"
         case toolCalls = "tool_calls"
         case toolCallID = "tool_call_id"
         case toolName = "tool_name"
@@ -350,6 +352,7 @@ public struct SessionMessage: Codable, Sendable, Hashable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try? c.decodeIfPresent(Int.self, forKey: .id)
+        messageUID = try? c.decodeIfPresent(String.self, forKey: .messageUID)
         role = try c.decode(String.self, forKey: .role)
         content = (try? c.decodeIfPresent(MessageContent.self, forKey: .content)) ?? .none
         toolCalls = (try? c.decodeIfPresent([LossyElement<ToolCall>].self, forKey: .toolCalls))?.compactMap(\.value) ?? []
@@ -390,6 +393,7 @@ public struct SessionMessage: Codable, Sendable, Hashable {
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(id, forKey: .id)
+        try c.encodeIfPresent(messageUID, forKey: .messageUID)
         try c.encode(role, forKey: .role)
         try c.encode(content, forKey: .content)
         if !toolCalls.isEmpty { try c.encode(toolCalls, forKey: .toolCalls) }

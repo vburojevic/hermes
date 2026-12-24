@@ -262,6 +262,140 @@ struct ClarifyAnswerTranscriptTests {
         #expect(byAsk["Check it"] == [])
     }
 
+    @Test(arguments: [false, true])
+    func cardsKeepTheirReplyAfterCompaction(long: Bool) throws {
+        let text = Array(repeating: "Please check this made-up outcome carefully before proceeding.\n", count: 42).joined()
+        let request = HermesRequest(id: "compaction", method: "clarify", kind: .clarify(long ? [
+            .init(id: "one", question: text, choices: ["Approve", "Change it"]),
+            .init(id: "two", question: "When it passes my check?", choices: ["Now", "Later", "Never"]),
+            .init(id: "three", question: "Which route?", choices: ["A", "B"]),
+        ] : [.init(id: "one", question: "Proceed?", choices: ["Approve", "Change it"])]))
+        let answer = try #require(SettledQuestion.local(request: request, result: .object([
+            "answers": .object(["one": .string("Approve"), "two": .string("Now"), "three": .string("A")])
+        ])))
+        var original = Self.plain(firstID: 1, ask: "Ask", reply: "Answer")
+        original[0].messageUID = "stable"
+        var compacted = Self.plain(firstID: 11, ask: "Ask", reply: "Answer")
+        compacted[0].messageUID = "stable"
+        let later = Self.plain(firstID: 20, ask: "Next", reply: "Later")
+        let follow = QuestionPlacement.follow("m1", uid: nil, from: original, to: compacted)
+        #expect(follow.after == "m11")
+        let placed = QuestionPlacement.place([(follow.after, receipt(answer))], in: TranscriptBuilder.build(compacted + later))
+        let replies = placed.compactMap { item -> [String]? in
+            if case .assistant(let turn) = item { turn.questions.map(\.id) } else { nil }
+        }
+        #expect(replies == [[answer.id], []])
+        let hidden = QuestionPlacement.place([(follow.after, receipt(answer))], in: TranscriptBuilder.build(later))
+        #expect(hidden == TranscriptBuilder.build(later))
+        var third = Self.plain(firstID: 31, ask: "Ask", reply: "Answer")
+        third[0].messageUID = "stable"
+        let recovered = QuestionPlacement.follow(follow.after, uid: follow.uid, from: [], to: third)
+        let returned = QuestionPlacement.place([(recovered.after, receipt(answer))], in: TranscriptBuilder.build(third + later))
+        let returnedReplies = returned.compactMap { item -> [String]? in
+            if case .assistant(let turn) = item { turn.questions.map(\.id) } else { nil }
+        }
+        #expect(returnedReplies == [[answer.id], []])
+    }
+
+    @Test func cardFollowsMessageWithoutUIDAfterCompaction() throws {
+        let original = Self.plain(firstID: 1, ask: "Ask", reply: "Answer")
+        var compacted = Self.plain(firstID: 11, ask: "Ask", reply: "Answer")
+        compacted[0].timestamp = original[0].timestamp
+        let later = Self.plain(firstID: 20, ask: "Next", reply: "Later")
+        let answer = try #require(local("Staging"))
+        let followed = QuestionPlacement.follow("m1", uid: nil, from: original, to: compacted)
+        #expect(followed.after == "m11")
+        let placed = QuestionPlacement.place([(followed.after, receipt(answer))], in: TranscriptBuilder.build(compacted + later))
+        let replies = placed.compactMap { item -> [String]? in
+            if case .assistant(let turn) = item { turn.questions.map(\.id) } else { nil }
+        }
+        #expect(replies == [[answer.id], []])
+        let missing = QuestionPlacement.follow(followed.after, uid: followed.uid, held: followed.held,
+                                               from: compacted, to: later)
+        #expect(!missing.visible)
+        var returned = compacted
+        returned[0].id = 31
+        let recovered = QuestionPlacement.follow(missing.after, uid: missing.uid, held: missing.held,
+                                                 from: later, to: returned + later)
+        #expect(recovered.visible)
+        #expect(recovered.after == "m31")
+    }
+
+    @Test func stableMessageFollowsChangedIDsAndReturns() {
+        var old = Self.plain(firstID: 1, ask: "Ask", reply: "Answer")
+        old[0].messageUID = "stable"
+        var new = Self.plain(firstID: 11, ask: "Ask", reply: "Answer")
+        new[0].messageUID = "stable"
+        for prefix in ["m", "tm"] {
+            let first = QuestionPlacement.follow("\(prefix)1", uid: nil, from: old, to: new)
+            #expect(first.after == "\(prefix)11")
+            #expect(first.uid == "stable")
+            let absent = QuestionPlacement.follow(first.after, uid: first.uid, from: new, to: [])
+            #expect(absent.after == "\(prefix)11")
+            var again = new
+            again[0].id = 31
+            let restored = QuestionPlacement.follow(absent.after, uid: absent.uid, from: [], to: again)
+            #expect(restored.after == "\(prefix)31")
+        }
+        for id in ["live-1", "t-reply-1", "note-1", "m1-p"] {
+            #expect(QuestionPlacement.follow(id, uid: nil, from: old, to: new).after == id)
+        }
+    }
+
+    @Test func messageUIDRoundTripsAndOlderRowsDecode() throws {
+        let decoder = JSONDecoder()
+        let row = try decoder.decode(SessionMessage.self, from: Data(#"{"id":1,"role":"user","content":"Hi","message_uid":"stable"}"#.utf8))
+        #expect(row.messageUID == "stable")
+        #expect(try decoder.decode(SessionMessage.self, from: JSONEncoder().encode(row)).messageUID == "stable")
+        #expect(try decoder.decode(SessionMessage.self, from: Data(#"{"id":1,"role":"user","content":"Hi"}"#.utf8)).messageUID == nil)
+    }
+
+    @Test func missingOrUndoneMessageHidesItsCardUntilOlderPageReturns() {
+        let older = Self.plain(firstID: 1, ask: "Ask", reply: "Answer")
+        let later = Self.plain(firstID: 10, ask: "Next", reply: "Later")
+        let visible = TranscriptBuilder.build(later)
+        let card = receipt(local("Staging"))
+        #expect(QuestionPlacement.place([("m1", card)], in: visible) == visible)
+        let restored = TranscriptBuilder.build(older + later)
+        let placed = QuestionPlacement.place([("m1", card)], in: restored)
+        let replies = placed.compactMap { item -> [String]? in
+            if case .assistant(let turn) = item { turn.questions.map(\.id) } else { nil }
+        }
+        #expect(replies == [["q:srq-9"], []])
+    }
+
+    @Test func anotherDeviceStoredAnswerShowsOnlyInItsReply() {
+        let rows = Self.turn(arguments: Self.environment, result: Self.answered(#""Staging""#))
+            + Self.plain(firstID: 10, ask: "Next", reply: "Later")
+        let items = TranscriptBuilder.build(rows)
+        let placed = QuestionPlacement.place([("m1", receipt(local("Staging")))], in: items)
+        let replies = placed.compactMap { item -> [String]? in
+            if case .assistant(let turn) = item { turn.questions.map(\.id) } else { nil }
+        }
+        #expect(replies == [["q:c:call_1"], []])
+    }
+
+    @Test func olderHermesWithoutUIDDoesNotMoveCard() {
+        let old = Self.plain(firstID: 1, ask: "Ask", reply: "Answer")
+        let new = Self.plain(firstID: 11, ask: "Ask", reply: "Answer")
+            + Self.plain(firstID: 20, ask: "Next", reply: "Later")
+        let followed = QuestionPlacement.follow("m1", uid: nil, from: old, to: new)
+        #expect(followed.after == "m1")
+        let items = TranscriptBuilder.build(new)
+        #expect(QuestionPlacement.place([(followed.after, receipt(local("Staging")))], in: items) == items)
+    }
+
+    @Test func anchorSkipsTemporaryAndNoticeIDs() {
+        let items: [TranscriptItem] = [
+            .user(UserEntry(id: "m1", text: "Stored")),
+            .user(UserEntry(id: "live-2", text: "Live")),
+            .user(UserEntry(id: "t-reply-3", text: "Reply")),
+            .notice(Notice(id: "m99", kind: "note", text: "Note")),
+        ]
+        #expect(QuestionPlacement.anchor(in: items) == "m1")
+        #expect(QuestionPlacement.anchor(in: Array(items.dropFirst())) == nil)
+    }
+
     // MARK: - Words
 
     @Test func voiceOverReadsTheQuestionAndTheAnswer() throws {
