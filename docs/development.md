@@ -1320,6 +1320,21 @@ the old setting until reattached); `mock.checkpoints {"enabled", "now", "busy", 
 switches states and `mock.checkpoints.reset` puts everything back. Debug flags: `-HERMES_OPEN
 chat:prj_undo` with `-HERMES_CHECKPOINTS review|undo|timeline|detail[:n]|restore-all[:n]|off`.
 
+And the way from a turn to its Board card and checkpoint and back ([checkpoints.md](checkpoints.md)
+§2.1): `backend.py --deep-return` seeds chats, cards and a checkpoint with fixed ids.
+`dr_linked_turn` has a fourth turn that made a card and a checkpoint, and `dr_no_link_turn` a second
+turn with neither, beside a card of the same title. `POST /api/mock/deep-return/scenario
+{"scenario": …}` switches to `ready`, `deleted_card`, `profile_mismatch`, `backend_unavailable`,
+`checkpoint_busy` or `checkpoint_restore`, `POST /api/mock/deep-return/reset` goes back to `linked`,
+and `GET /api/mock/deep-return/fixtures` lists the ids. Debug flags: `-HERMES_OPEN
+chat:dr_linked_turn` with `-HERMES_DEEP_RETURN changes|board|back|mismatch|restore`, which opens the
+latest changed turn's links, its Board card, Back to Turn N from that card, the same after a Bot's
+chat was shown in between, or the Restore Files sheet.
+`UITests/DeepReturnUITests.swift` runs these; its Reduce Motion test is skipped unless the simulator
+has it on (`axe settings set --reduce-motion on --udid <UDID>`). Like Hermes, the mock keeps the
+last 20 checkpoints of a folder and gives the rest new hashes when it drops one. Mac text doesn't
+follow Dynamic Type, so on the Mac check the card and the sheet at the window's narrowest width.
+
 And memory (`Tools/mock-hermes/memory.py`), shaped like the gateway's `/api/learning/*`,
 `/api/memory*` and `/memory` command: six things about you, fourteen notes (94% full) and two saves
 waiting for review; Research Buddy has its own. Edits over a store's cap and stale ids are refused
@@ -1581,11 +1596,11 @@ A Mac window that isn't on screen (the screen locked, another Space, behind othe
 out differently: AppKit solves its split view's constraints from each column's minimum size, and a
 column that reports a minimum taller than the window sends it round until it throws
 (`-[NSWindow _postWindowNeedsUpdateConstraints]`). So a column never takes its minimum from what
-it shows (`RootView.splitView`, the sidebar's as much as the detail's, and the chat before the
-Inspector makes it a column). A column that does lays out the whole window taller than itself even
-on screen: its top slides under the title bar and its bottom (the composer, the sidebar's
-footer) is cut off; the backend's `--setup throttled-here` puts the priority notice in the
-sidebar's footer to check it. To check a change to what fills a column, start a Debug build from
+it shows (`RootView.splitView`, the sidebar's as much as the detail's, the chat before the Inspector
+makes it a column, and the Inspector's Changes tab). A column that does lays out the whole window
+taller than itself even on screen: its top slides under the title bar and its bottom (the composer,
+the sidebar's footer) is cut off; the backend's `--setup throttled-here` puts the priority notice in
+the sidebar's footer to check it. To check a change to what fills a column, start a Debug build from
 a shell (it opens behind the window in front) on a chat with a question card:
 `Scripts/run-mac-dev.sh -HERMES_OPEN bot:researcher -HERMES_SEND_HERE "clarify pair"
 -HERMES_SEND_HERE_AFTER 4` with the `-HERMES_BOOTSTRAP_*` flags. It should still be running a minute

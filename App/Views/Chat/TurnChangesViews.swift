@@ -145,6 +145,8 @@ struct TurnChangesSheet: View {
     let target: TurnChangesTarget
     /// The turn's changes now, by its key: a running turn's follow its edits.
     let changes: (String) -> TurnChanges?
+    /// The chat, for what the turn links to (`docs/checkpoints.md` §2.1); nil shows the files alone.
+    var conversation: ConversationModel?
     /// Open in the chat's Inspector (read through the gateway); nil where there's none.
     let onOpenFile: ((String) -> Void)?
 
@@ -154,7 +156,7 @@ struct TurnChangesSheet: View {
     var body: some View {
         let changes = changes(target.turnKey) ?? TurnChanges(files: [])
         NavigationStack(path: $path) {
-            TurnChangesList(changes: changes, selected: nil) { path.append($0) }
+            TurnChangesList(changes: changes, selected: nil, linksTurn: target.turnKey, conversation: conversation) { path.append($0) }
                 .navigationTitle("Changes")
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -184,10 +186,22 @@ struct TurnChangesSheet: View {
 struct TurnChangesList: View {
     let changes: TurnChanges
     let selected: String?
+    /// The turn whose Board card and checkpoint show above its files, and its chat.
+    var linksTurn: String?
+    var conversation: ConversationModel?
     let onSelect: (String) -> Void
 
     var body: some View {
         List {
+            if let linksTurn, let conversation {
+                Section {
+                    DeepReturnTurnCard(turnKey: linksTurn, conversation: conversation)
+                        // The list rounds a row more than the card, which would cut the card's border.
+                        .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+            }
             Section {
                 ForEach(changes.files) { file in
                     Button { onSelect(file.path) } label: {

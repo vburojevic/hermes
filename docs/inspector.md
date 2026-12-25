@@ -363,6 +363,8 @@ edits did, not what's uncommitted.
   scrolls), then the selected file: its name, Wrap Lines and Open, its notes (failed edits, sent
   in part, written whole, edits shown one by one) and its diff, numbered and highlighted.
 - A running turn's files and counts follow its edits as they land.
+- Between the summary and the files, the turn's links: its Board card and checkpoint, checked by id
+  ([checkpoints.md](checkpoints.md) §2.1). At accessibility sizes they scroll with the files.
 - **Mac:** ↑ and ↓ move between files once the list has focus (a click on a file gives it), Esc
   gives the composer keyboard focus (in its own window, docks the tab back, §2.10), and the tab
   is in Inspector Tabs (⌥⌘1–9) like any other.

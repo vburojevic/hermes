@@ -67,8 +67,9 @@ The off state and the timeline footer show them.
   checkpoint to a turn, and a turn can have several (one per loop step).
 - A whole restore is a full overwrite (`git checkout <hash> -- .`): files changed since go back,
   but **files created after the checkpoint stay**. The safe-mode lists aren't sent.
-- Every restore first saves a "pre-rollback snapshot", so a restore can itself be undone from the
-  timeline (the files only; the dropped turns don't come back).
+- Every restore, of one file too, first saves a "pre-rollback snapshot", so a restore can itself be
+  undone from the timeline (the files only; the dropped turns don't come back). Pruning to the last
+  20 comes after the files are back.
 - Hashes change when Hermes prunes past 20. The app keys checkpoints by time and message, lists
   again before every diff or restore, and sends the full 40-character hash (a short hash made only
   of digits reads as a list position).
@@ -125,6 +126,60 @@ so their split is approximate; a stat path shortened to `.../tail` can't be rest
   - There is no redo for the chat. The files can be put back from the timeline's pre-rollback
     snapshot.
 
+### 2.1 From a turn to its card and checkpoint, and back
+
+A turn's changes say what else that turn made: the Board card it added and the checkpoint Hermes
+saved during it. Each opens from there, and Back to Turn N returns to the exact place in the chat.
+The links and checks are `DeepReturnLink` and `DeepReturnRevalidator` in HermesKit;
+`DeepReturnModel` runs them, and `DeepReturnViews.swift` draws them.
+
+- **By id only.** The card is the one the turn's own `kanban_create` returned, and the checkpoint
+  the one the gateway saved during the turn (§1.2). Nothing is matched by title or by words in the
+  reply, so a turn that only names a card has no link to it.
+- **Where it shows:** above the files in the Changes sheet and the Changed Files tab
+  ([inspector.md](inspector.md) §2.7), and under the turn after coming back to it. The gateway is
+  asked again each time it shows; the last answer stays up meanwhile.
+- **The turn's links** (`deepReturnChainCard`): the turn, its gateway, Bot and time, then a row each
+  for its files, its Board card and its checkpoint. The card's row names the card by its short id or
+  pull request and its title, with its state as it is now, and opens it. The checkpoint's says when
+  it was saved ("Saved before Turn 4 · 14:31 · Requires confirmation"), with Restore….
+- **No links** (`deepReturnNoLinkCard`): the turn's files and Open Diff, and a note that it named no
+  card or checkpoint.
+- **Edge states** (`deepReturnEdgeCards`), each keeping the turn's files and diffs open:
+  - The card was deleted: a neutral row, and Return to Turn N.
+  - Bot Mode can't be reached: an amber row with Retry. The chat stays readable.
+  - The turn belongs to another Bot than the chat shown last: Back to Turn N stays put and says so
+    with a raised hand. **Stay Here** keeps the card open; **Switch to @bot** goes. Hermes never
+    switches Bots by itself here.
+- **Opening the card** on iPhone and iPad goes one screen at a time: the Changes sheet closes, the
+  project's home comes, then its Board, then the card. Going anywhere else meanwhile stops there.
+- **Back to Turn N** (`deepReturnRevalidationBar`): a bar at the top of the card, in the iPhone's,
+  iPad's and Mac's Board card alike, naming the gateway and Bot it goes back to. ⌘[ does the same
+  with a keyboard. It shows only on the card opened from the turn.
+  - The chat comes back with the turn where it was. The place counts from the turn's own top, so
+    messages loaded above it since don't move it. Focus returns to the control the card was opened
+    from, and VoiceOver says "Returned to Turn 4" once.
+  - The chat is placed before it's drawn, so nothing scrolls past. On iPhone and iPad a picture of
+    the card covers the chat until it is placed, for at most two seconds in all. With Reduce Motion
+    or Low Power Mode the bar and refusal don't animate either.
+  - When the turn is no longer in the chat, the bar says so and offers **Open Chat**, which opens
+    the chat where it was left. Going to another chat clears a refusal.
+  - The bar and links stay around the turn until Esc, a message sent, or another chat.
+- **Restore Files** (`checkpointRestoreConfirmSheet`): Restore… always asks first, naming the
+  gateway, the checkpoint's time and the files that go back. It warns that later edits to them are
+  replaced and that files created since stay on disk. Cancel / **Restore Files** (destructive). It
+  restores file by file, so unlike Restore All (§3) the chat keeps its turns. The turn's changes
+  close before it asks, and Cancel or a finished restore ends on the chat.
+  - It is off, with the reason under the files, while Hermes works, while the gateway is offline,
+    when the checkpoint is gone, and when every file is already as it was.
+  - A file whose path Hermes shortened in the diff can't be restored on its own. The sheet names
+    each one and leaves it alone.
+  - Each file's restore saves a snapshot first, and Hermes keeps the last 20 (§1.1). The sheet says
+    how many of the oldest may go. When the checkpoint itself would go before its last file is back,
+    Restore Files is off, and the timeline's Restore All is the way.
+  - The list is read again before each file, since pruning changes the hashes. A failure partway
+    says how many files went back.
+
 ## 3. Timeline and detail
 
 - **Checkpoints** (`checkpointsTimeline`, iPhone): "Folder ~/Code/hermes-app on Studio Mac", then
@@ -173,6 +228,9 @@ so their split is approximate; a stat path shortened to `.../tail` can't be rest
 - The confirmation puts VoiceOver focus on Cancel first; Undo Turn is destructive. Escape cancels.
 - A file row reads its path and "new file", "deleted" or "41 lines added, 12 removed".
 - Diffs use the chat's `DiffCard`: Dynamic Type, and each line announced as "Added" or "Removed".
+- Back to Turn N reads its turn, then "Verified" with the gateway and Bot. Coming back says
+  "Returned to Turn 4" once and puts focus on the control the card was opened from. At accessibility
+  sizes the links' rows stack and their buttons take the full width.
 
 ## 6. Acceptance checks
 
@@ -185,6 +243,15 @@ so their split is approximate; a stat path shortened to `.../tail` can't be rest
 - After pruning changes the hashes, Review and Undo still act on the right checkpoint.
 - The off state turns checkpoints on, and the next file-editing turn shows the bar without reopening
   the chat.
+- A turn's Board card opens from its changes, and Back to Turn N returns to the same place in the
+  chat with one announcement, at once with Reduce Motion or Low Power Mode.
+- With another Bot's chat shown in between, Back to Turn N asks and stays until Switch to @bot.
+- A deleted card, Bot Mode out of reach and a turn with no links each keep the turn's diffs open.
+- Restore… never changes a file before Restore Files is chosen, and the chat keeps its turns
+  after it.
+- Restore Files names the files it can't put back, and is off when its own snapshots would push the
+  checkpoint out of the 20 Hermes keeps.
+- When the turn is gone from the chat, Back to Turn N says so and Open Chat still leads there.
 - Light, dark and Increase Contrast render correctly.
 
 ## 7. Setup

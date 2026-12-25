@@ -265,9 +265,17 @@ struct HermesCommands: Commands {
         Button(ResultCommand.openResult.title) { windows.perform(.openResult) }
             .keyboardShortcut(ResultCommand.openResult.combo.shortcut)
             .disabled(!windows.isAvailable(.openResult, inspectorFocused: panelFocused))
-        Button(ResultCommand.returnToSource.title) { windows.perform(.returnToSource) }
-            .keyboardShortcut(ResultCommand.returnToSource.combo.shortcut)
-            .disabled(!windows.isAvailable(.returnToSource, inspectorFocused: panelFocused))
+        // On a Board card a turn opened, back is that turn (`docs/checkpoints.md` §2.1).
+        let returnsToTurn = workspace?.deepReturn.canReturn == true
+        Button(ResultCommand.returnToSource.title) {
+            if returnsToTurn {
+                workspace?.deepReturn.returnToTurn(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+            } else {
+                windows.perform(.returnToSource)
+            }
+        }
+        .keyboardShortcut(ResultCommand.returnToSource.combo.shortcut)
+        .disabled(!returnsToTurn && !windows.isAvailable(.returnToSource, inspectorFocused: panelFocused))
         Button(ResultCommand.detachResultTab.title) { windows.perform(.detachResultTab) }
             .keyboardShortcut(ResultCommand.detachResultTab.combo.shortcut)
             .disabled(!windows.isAvailable(.detachResultTab, inspectorFocused: panelFocused))

@@ -1495,7 +1495,7 @@ private struct ChatInspectorHooks: ViewModifier {
         content
             // A turn's Changes row where the Inspector isn't beside the chat (`docs/chat.md` §1).
             .sheet(item: changesSheet) { target in
-                TurnChangesSheet(target: target, changes: { conversation.changes(forTurn: $0) }) { path in
+                TurnChangesSheet(target: target, changes: { conversation.changes(forTurn: $0) }, conversation: conversation) { path in
                     // The sheet goes first: the Inspector's own sheet rises once it's down.
                     Task {
                         try? await Task.sleep(for: .milliseconds(450))
