@@ -154,7 +154,8 @@ public struct RoomAttempt: Hashable, Sendable {
 
     /// Why Hermes didn't retry, in words. Hermes 1.0 refuses `groups.retry` with the session
     /// authority's bare reason as the message (`tui_gateway/methods_groups.py`, error 5118); older
-    /// Hermes already says it in a sentence, which shows as it came.
+    /// Hermes already says it in a sentence, which shows as it came. A reason the app doesn't know
+    /// reads as a refusal in plain words, never as the code (`docs/errors.md` §2.1).
     public static func retryRefusal(_ message: String) -> String {
         switch message.trimmingCharacters(in: .whitespacesAndNewlines) {
         case "stale_generation", "no retryable room task matches task_id":
@@ -168,7 +169,7 @@ public struct RoomAttempt: Hashable, Sendable {
         case "permission_denied":
             String(localized: "that Bot is no longer in this group chat.")
         default:
-            message
+            Problem.refusalWords(message)
         }
     }
 
@@ -891,7 +892,7 @@ public struct RoomTurnTray: Hashable, Sendable {
     /// Why Hermes didn't discard, in words. A gateway that doesn't own the room says so in a
     /// sentence (4127); the owner's session authority answers with its bare reason, as for Retry.
     public static func refusal(_ error: GatewayRPCError) -> String {
-        error.code == 4127 ? error.message : RoomAttempt.retryRefusal(error.message)
+        error.code == 4127 ? Problem.refusalWords(error.message) : RoomAttempt.retryRefusal(error.message)
     }
 }
 

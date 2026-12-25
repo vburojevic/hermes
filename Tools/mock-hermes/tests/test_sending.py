@@ -245,6 +245,16 @@ class Sending(MockCase):
             time.sleep(0.3)
         self.fail("the message whose answer was lost never ran")
 
+    def test_a_refused_call_answers_with_the_bare_code_until_cleared(self):
+        ws, _, _ = self.open_chat()
+        self.call("POST", "/api/mock/refuse-call", {"method": "groups.create", "code": 5118, "message": "invalid_params"})
+        code, _, message = self.refusal(self.rpc(ws, "groups.create", {"name": "Launch", "profiles": ["ops"]}))
+        self.assertEqual((code, message), (5118, "invalid_params"))
+        self.assertIn("result", self.rpc(ws, "groups.list", {}))
+        self.call("POST", "/api/mock/refuse-call", {"method": "groups.create"})
+        answer = self.rpc(ws, "groups.create", {"name": "Launch", "profiles": ["ops"]})
+        self.assertNotEqual((answer.get("error") or {}).get("message"), "invalid_params")
+
     # ------------------------------------------------------------ steer and Stop
 
     def test_steer_is_refused_while_the_agent_is_built_then_accepted_then_rejected_when_idle(self):

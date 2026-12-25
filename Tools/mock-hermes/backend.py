@@ -98,6 +98,7 @@ GONE_PROFILES = {}  # name -> profile dict, taken off the list by /api/mock/prof
 # Hermes' `last_activity_at`: the turn heartbeat (any API call, tool, compaction), not the newest message.
 STORED = {}
 LOSE_ANSWER = {}   # method -> taken or "freeze": the next such request loses its answer (/api/mock/lose-answer)
+REFUSE_CALLS = {}  # method -> (code, message): every such request is refused so (/api/mock/refuse-call)
 REFUSE_ANSWER = []  # reasons: the next approval.respond or clarify.respond is refused so (/api/mock/refuse-answer)
 # /api/mock/stall {seconds}: the dashboard's event loop frozen, as Hermes logs it ("event loop
 # stalled N s (GIL pressure suspected)"). Requests, socket frames and pings wait, then all answer;
@@ -4625,6 +4626,16 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 LOSE_ANSWER[str(body.get("method") or "prompt.submit")] = "freeze" if freeze else bool(body.get("taken", True))
             return self.send_json(200, {"ok": True})
+        if url.path == "/api/mock/refuse-call":
+            # Mock-only: every request for `method` is refused with `code` and `message`, as Hermes
+            # answers with a bare reason ("invalid_params"), until the same call without a message.
+            method = str(body.get("method") or "")
+            with LOCK:
+                if body.get("message"):
+                    REFUSE_CALLS[method] = (int(body.get("code", 5118)), str(body["message"]))
+                else:
+                    REFUSE_CALLS.pop(method, None)
+            return self.send_json(200, {"ok": True})
         if url.path == "/api/mock/freeze-sockets":
             # Mock-only: every open socket goes silent but stays connected (half-open).
             with LOCK:
@@ -4862,6 +4873,10 @@ class Handler(BaseHTTPRequestHandler):
             return peer.cut()
         try:
             CURRENT.peer = peer  # each frame runs on its own thread (browser_control.py binds to the socket)
+            with LOCK:
+                refusal = REFUSE_CALLS.get(method)
+            if refusal:
+                raise RPCError(*refusal)
             result = handler(frame.get("params") or {})
             if lose == "freeze":
                 peer.frozen = True

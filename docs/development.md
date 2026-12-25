@@ -673,7 +673,9 @@ while any run is under way, as Hermes does while it writes a running reply's tok
 as a busy Mac ([connecting-and-voice.md](connecting-and-voice.md) §3). `POST /api/mock/lose-answer
 {method, taken, freeze}` loses the next answer to `method` (default `prompt.submit`) with the
 request run (`taken: true`) or not; with `freeze: true` the request runs and its socket goes
-half-open, so the turn is stored and the app hears nothing (`docs/chat.md` §4b), and `POST
+half-open, so the turn is stored and the app hears nothing (`docs/chat.md` §4b), `POST
+/api/mock/refuse-call {method, code, message}` refuses every call of `method` over Bot Mode's socket
+with those words ("invalid_params", say) until it is sent without a message, and `POST
 /api/mock/fail-reads {count, unread}` refuses the next `count` read marks with 503 on both servers,
 as a busy gateway does, for the read outbox (`docs/inbox.md` §4); with `unread: true` Mark as Unread
 is refused too, so the row puts its dot back and says why ([errors.md](errors.md) §14.6), and `POST
