@@ -260,7 +260,8 @@ enum BrowserCopy {
         if HermesVersionGap.isMissing(error) { return HermesVersionGap.message }
         if let error = error as? GatewayRPCError {
             if error.code == 5031 { return String(localized: "Hermes couldn't reach a browser window on \(gateway).") }
-            return String(localized: "Hermes didn't change it: \(error.message)")
+            let context = Problem.Context(place: .backend, name: gateway, device: .current)
+            return Problem.notDone(String(localized: "Hermes didn't change it"), because: Problem.changeCause(error, in: context))
         }
         return String(localized: "Couldn't reach \(gateway). Nothing changed.")
     }

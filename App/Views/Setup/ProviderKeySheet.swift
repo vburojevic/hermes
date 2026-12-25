@@ -161,7 +161,7 @@ struct ProviderKeySheet: View {
                 // Bot Mode down says so with its fix, not as system text (`docs/errors.md` §8.6 model.keyOffline).
                 self.error = [problem.message, problem.explanation].compactMap { $0 }.joined(separator: " ")
             } catch {
-                self.error = (error as? GatewayRPCError)?.message ?? error.localizedDescription
+                self.error = Problem.changeCause(error, in: Problem.Context(place: .backend, name: gatewayName, device: .current))
             }
         }
     }

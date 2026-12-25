@@ -575,7 +575,7 @@ final class GroupChatModel {
             await readDeliveries()
             error = nil
         } catch {
-            self.error = (error as? GatewayRPCError)?.message ?? error.localizedDescription
+            self.error = Problem.changeCause(error, in: roster.problemContext)
         }
     }
 
@@ -730,7 +730,7 @@ final class GroupChatModel {
                     let line = Problem.widgetNotSent(Problem.of(error, in: workspace.problemContext(for: error)), botMode: true, in: workspace.problemContext(for: error))
                     workspace.widgets.noteNotSent(answer, line: line)
                 }
-                self.error = (error as? GatewayRPCError)?.message ?? error.localizedDescription
+                self.error = Problem.changeCause(error, in: roster.problemContext)
                 isWorking = false
             }
         }
@@ -809,7 +809,7 @@ final class GroupChatModel {
                 return
             } catch let refusal as GatewayRPCError {
                 // Hermes said no (the room's gone, its Bots are unavailable): not lost, back in the field.
-                giveBack(post, saying: refusal.message)
+                giveBack(post, saying: Problem.changeCause(refusal, in: roster.problemContext))
                 return
             } catch is CancellationError {
                 return
@@ -871,12 +871,13 @@ final class GroupChatModel {
             do {
                 _ = try await roster.request("groups.retry", attempt.params(roomID: room.id))
             } catch {
-                refusal = (error as? GatewayRPCError).map { RoomAttempt.retryRefusal($0.message) } ?? error.localizedDescription
+                refusal = (error as? GatewayRPCError).map { RoomAttempt.retryRefusal($0.message) }
+                    ?? Problem.changeCause(error, in: roster.problemContext)
             }
             await poll()
             // Refused (it finished, or was retried on another device): said after the read, which
             // shows whether Retry still applies and would otherwise clear the note.
-            if let refusal { self.error = String(localized: "Hermes didn't retry that turn: \(refusal)") }
+            if let refusal { self.error = Problem.notDone(String(localized: "Hermes didn't retry that turn"), because: refusal) }
         }
     }
 
@@ -890,7 +891,8 @@ final class GroupChatModel {
             do {
                 _ = try await roster.request("groups.discard", attempt.params(roomID: room.id))
             } catch {
-                refusal = (error as? GatewayRPCError).map(RoomTurnTray.refusal) ?? error.localizedDescription
+                refusal = (error as? GatewayRPCError).map(RoomTurnTray.refusal)
+                    ?? Problem.changeCause(error, in: roster.problemContext)
                 Self.log.error("groups.discard refused: \((error as NSError).domain, privacy: .public) \((error as NSError).code)")
             }
             await poll()

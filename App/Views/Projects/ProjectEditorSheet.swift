@@ -502,9 +502,9 @@ struct ProjectEditorSheet: View {
                 // A folder that's already a project's primary, or a name the gateway refused.
                 error = rpc.message.contains("already belongs")
                     ? String(localized: "That folder is already a project's primary folder. Open that project, or pick another folder.")
-                    : rpc.message
+                    : Problem.changeCause(rpc, in: workspace.problemContext(for: rpc))
             } catch {
-                self.error = error.localizedDescription
+                self.error = Problem.changeCause(error, in: workspace.problemContext(for: error))
             }
         }
     }
@@ -538,7 +538,7 @@ struct ProjectEditorSheet: View {
                 onDone(nil)
             } catch is CancellationError {
             } catch {
-                actionFailure = error.localizedDescription
+                actionFailure = Problem.changeCause(error, in: workspace.problemContext(for: error))
             }
         }
     }
