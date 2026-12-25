@@ -89,8 +89,8 @@ final class WidgetStore {
         mine = WidgetCache.loadMine(gateway: gatewayID)
         pins = WidgetCache.loadPins(gateway: gatewayID)
         // Unsealing the saved view state reads the Keychain: off the main thread, after launch.
-        WidgetCache.loadViewsInBackground(gateway: gatewayID) { [weak self] saved in
-            Task { @MainActor in self?.restoreViews(saved) }
+        WidgetCache.loadViewsInBackground(gateway: gatewayID) { [weak self] saved, fromLegacy in
+            Task { @MainActor in self?.restoreViews(saved, fromLegacy: fromLegacy) }
         }
         // A save still waiting goes before the app leaves the screen or quits.
         #if os(iOS)
@@ -107,9 +107,10 @@ final class WidgetStore {
         }
     }
 
-    /// What this run changed before the saved view state was read wins over it.
-    private func restoreViews(_ saved: [String: WidgetViewState]) {
-        switch views.restore(saved) {
+    /// What this run changed before the saved view state was read wins over it. Views from an older
+    /// build's plain file are always saved, as nothing else has written them sealed yet.
+    private func restoreViews(_ saved: [String: WidgetViewState], fromLegacy: Bool) {
+        switch views.restore(saved, mustSave: fromLegacy) {
         case .unchanged:
             break
         case .needsSave:

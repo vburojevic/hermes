@@ -110,35 +110,50 @@ nonisolated enum WidgetCache {
 
     /// What the person has typed and picked in cards so far, sealed like private payloads: a form's
     /// draft answers are the private part of a private widget (security scan F35). Builds before
-    /// this kept them in the clear in `views.json`, read once and then removed.
-    static func loadViews(gateway: UUID) -> [String: WidgetViewState] {
-        guard let folder = folder(gateway) else { return [:] }
+    /// this kept them in the clear in `views.json`. `fromLegacy` says the views came from there:
+    /// that file is then their only copy, so it stays until `saveViews` has written the sealed one.
+    static func loadViews(gateway: UUID) -> (views: [String: WidgetViewState], fromLegacy: Bool) {
+        guard let folder = folder(gateway) else { return ([:], false) }
         let legacy = folder.appending(path: "views.json")
-        var data: Data?
         if let bytes = try? Data(contentsOf: folder.appending(path: "views.sealed")), let key = key(),
-           let box = try? ChaChaPoly.SealedBox(combined: bytes) {
-            data = try? ChaChaPoly.open(box, using: key)
+           let box = try? ChaChaPoly.SealedBox(combined: bytes), let data = try? ChaChaPoly.open(box, using: key),
+           let views = decodeViews(data) {
+            try? FileManager.default.removeItem(at: legacy)
+            return (views, false)
         }
-        if data == nil { data = try? Data(contentsOf: legacy) }
-        try? FileManager.default.removeItem(at: legacy)
-        return data.flatMap { try? JSONDecoder().decode([String: WidgetViewState].self, from: $0) } ?? [:]
+        // One that can't be read now (the device is still locked) is left for the next launch.
+        guard let data = try? Data(contentsOf: legacy) else { return ([:], false) }
+        guard let views = decodeViews(data), !views.isEmpty else {
+            // Empty or damaged: there is nothing in it to carry over.
+            try? FileManager.default.removeItem(at: legacy)
+            return ([:], false)
+        }
+        return (views, true)
+    }
+
+    private static func decodeViews(_ data: Data) -> [String: WidgetViewState]? {
+        try? JSONDecoder().decode([String: WidgetViewState].self, from: data)
     }
 
     /// `loadViews` off the main thread (it reads the sealing key from the Keychain), queued now on
     /// the queue that saves them: a save made before it lands waits behind it, so the read finds
     /// the views (and any `views.json`) as the last run left them, and only one key is ever made.
-    static func loadViewsInBackground(gateway: UUID, then done: @escaping @Sendable ([String: WidgetViewState]) -> Void) {
-        writes.async { done(loadViews(gateway: gateway)) }
+    static func loadViewsInBackground(gateway: UUID, then done: @escaping @Sendable (_ views: [String: WidgetViewState], _ fromLegacy: Bool) -> Void) {
+        writes.async {
+            let saved = loadViews(gateway: gateway)
+            done(saved.views, saved.fromLegacy)
+        }
     }
 
     /// Encoded, sealed and written on the queue that loads them, after anything queued before.
-    /// `wait` holds the caller until it's written, for an app about to quit.
+    /// An older build's `views.json` goes only once the sealed copy is on disk. `wait` holds the
+    /// caller until it's written, for an app about to quit.
     static func saveViews(_ views: [String: WidgetViewState], gateway: UUID, wait: Bool = false) {
         guard let folder = folder(gateway) else { return }
         let write: @Sendable () -> Void = {
             guard let data = try? JSONEncoder().encode(views), let key = key(), let box = try? ChaChaPoly.seal(data, using: key) else { return }
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try? box.combined.write(to: folder.appending(path: "views.sealed"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            guard (try? box.combined.write(to: folder.appending(path: "views.sealed"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil else { return }
             try? FileManager.default.removeItem(at: folder.appending(path: "views.json"))
         }
         if wait { writes.sync(execute: write) } else { writes.async(execute: write) }

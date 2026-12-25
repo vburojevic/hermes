@@ -7,10 +7,10 @@ public struct SavedValues<Value: Equatable> {
         /// The values are as they were.
         case unchanged
         /// The values are as they were, but the saved copy holds some this run changed or forgot,
-        /// so it's out of date: only a save is due.
+        /// so it's out of date, or it must be saved again anyway: only a save is due.
         case needsSave
         /// Saved values joined. `needsSave` when this run had changes of its own, so the saved
-        /// copy is out of date.
+        /// copy is out of date, or when it must be saved again anyway.
         case changed(needsSave: Bool)
     }
 
@@ -39,7 +39,9 @@ public struct SavedValues<Value: Equatable> {
     }
 
     /// Takes the saved copy in, once: whatever this run changed or forgot meanwhile stays so.
-    public mutating func restore(_ saved: [String: Value]) -> Restored {
+    /// `mustSave` when the copy was read from an older build's file, which goes only once the
+    /// values are saved in the new one: a save is due even if this run changed nothing.
+    public mutating func restore(_ saved: [String: Value], mustSave: Bool = false) -> Restored {
         guard awaitsSaved else { return .unchanged }
         awaitsSaved = false
         let earlier = values
@@ -48,10 +50,10 @@ public struct SavedValues<Value: Equatable> {
         guard restored != earlier else {
             // Forgetting something not read yet saves nothing itself, so it's saved from here.
             let outdated = saved.contains { restored[$0.key] != $0.value }
-            return outdated ? .needsSave : .unchanged
+            return mustSave || outdated ? .needsSave : .unchanged
         }
         values = restored
-        return .changed(needsSave: !earlier.isEmpty || restored.count != saved.count)
+        return .changed(needsSave: mustSave || !earlier.isEmpty || restored.count != saved.count)
     }
 
     /// The owner is going away: a saved copy that lands later is left out.

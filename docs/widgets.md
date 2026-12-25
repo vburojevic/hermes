@@ -164,7 +164,8 @@ One `WidgetStore` per gateway (`BotWorkspace.widgets`):
   waiting to go, and each widget's view state (sort, filter, a guide's step, a flipped card, Show
   all: `WidgetViewState`), dropped with the chat's cache. View state never syncs; answers do. It
   holds what the person typed into forms before sending, so it's sealed like private payloads
-  (`views.sealed`); the plain `views.json` of older builds is read once and removed.
+  (`views.sealed`); the plain `views.json` of older builds is read once, and removed only when
+  the sealed copy is written.
 
 ### 4.1 Pins in a chat
 
