@@ -508,7 +508,14 @@ public enum TranscriptBuilder {
 
         for (index, stored) in messages.enumerated() {
             if silentRows.contains(index) {
-                if stored.role == "assistant" { turn?.keptQuiet = true }
+                if stored.role == "assistant" {
+                    turn?.keptQuiet = true
+                } else {
+                    // A hidden delivery still ends the turn before it. Its silent turn may have run
+                    // tools: those steps would join the reply above, which then reads as narration,
+                    // with the routine's time in its header and no unread count.
+                    closeTurn()
+                }
                 continue
             }
             // A message waiting in Hermes's queue, or one Stop cleared from it, isn't a turn: the Up
@@ -1095,8 +1102,18 @@ public enum TranscriptBuilder {
         return finishedWorkKind(text)
     }
 
-    /// Assistant rows that are only a silence marker, plus an `internal_notification` user row whose
-    /// whole reply was silent (Hermes lets only that machinery kind vanish with its reply).
+    /// Whether a user row goes with its reply when the Bot answers with silence: only what Hermes
+    /// delivered (`internal_notification`), never something the person wrote. A compaction can store
+    /// the row again without its kind, so a routine's delivery or another Bot's message is also
+    /// known by its text, as its card is.
+    static func vanishesWithSilence(_ message: SessionMessage) -> Bool {
+        if let kind = message.displayKind { return kind == "internal_notification" }
+        let text = String(message.content.text.drop { $0.isWhitespace })
+        return BotMentions.parseAgentMessage(text) != nil || Delivery.parse(text, displayKind: nil) != nil
+    }
+
+    /// Assistant rows that are only a silence marker, plus a delivered user row whose whole reply
+    /// was silent (`vanishesWithSilence`).
     static func silentRowIndices(_ messages: [SessionMessage]) -> Set<Int> {
         var silent: Set<Int> = []
         var notification: Int?
@@ -1108,7 +1125,7 @@ public enum TranscriptBuilder {
             switch message.role {
             case "user":
                 settle()
-                notification = message.displayKind == "internal_notification" ? index : nil
+                notification = vanishesWithSilence(message) ? index : nil
                 replyIsSilent = false
             case "assistant":
                 let text = message.content.text
