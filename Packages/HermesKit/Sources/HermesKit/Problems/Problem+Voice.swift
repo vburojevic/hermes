@@ -122,6 +122,46 @@ extension Problem {
         }
     }
 
+    /// What Talk says when a live voice didn't start and the call goes on with Hermes Voice, and
+    /// what its button does.
+    public struct LiveFallback: Equatable, Sendable {
+        public enum Action: Equatable, Sendable {
+            case setUpLiveVoice
+            /// `key` names the refused key, when it's known.
+            case replaceKey(String?)
+        }
+
+        public let message: String
+        /// Nil when nothing in the live voice's setup would help.
+        public let action: Action?
+    }
+
+    /// `voice.realtimeFallback`: why `engine` didn't start. A missing microphone comes first, as it
+    /// says nothing about the service, which did connect, so there's nothing to set up.
+    public static func liveFallback(
+        _ error: any Error, engine: VoiceLiveEngine, device: ClientApp.Device = Context.thisDevice
+    ) -> LiveFallback {
+        if error is AudioGraphError {
+            let cause = voiceCause(error, device: device)
+            return LiveFallback(message: String(localized: "\(cause) Using Hermes Voice instead."), action: nil)
+        }
+        switch VoiceLiveError.classify(error) {
+        case .apiKeyRejected(let message, let key)?:
+            return LiveFallback(
+                message: String(localized: "\(message) Using Hermes Voice for this call."),
+                action: .replaceKey(key ?? VoiceProviders.live(engine).keys.first))
+        case .missingCredential(let message)?:
+            return LiveFallback(
+                message: String(localized: "Live voice isn’t available: \(message). Using Hermes Voice instead."),
+                action: .setUpLiveVoice)
+        case .refused(let message)?, .badRequest(let message)?:
+            return LiveFallback(message: String(localized: "\(message) Using Hermes Voice instead."), action: .setUpLiveVoice)
+        case .noAnswer?, .hostNotAllowed?, nil:
+            let cause = liveCall(error, engine: engine)?.cause ?? String(localized: "\(engine.title) couldn’t connect.")
+            return LiveFallback(message: String(localized: "\(cause) Using Hermes Voice instead."), action: .setUpLiveVoice)
+        }
+    }
+
     /// `voice.liveEnded`: the vendor ended a live call the person didn't hang up.
     public static func liveCallEnded(_ reason: VoiceLiveCall.EndReason) -> Problem {
         Problem(
