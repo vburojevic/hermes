@@ -473,6 +473,33 @@ struct BotChatTranscriptTests {
         #expect(TranscriptBuilder.build(rows).count == 6)
     }
 
+    /// A routine that ran a tool and then kept quiet leaves the reply before it alone: its steps
+    /// are its own turn's, never the earlier reply's.
+    @Test func aSilentTurnThatRanToolsKeepsTheReplyBeforeIt() throws {
+        let rows = try JSONDecoder().decode([SessionMessage].self, from: Data(#"""
+        [{"id":1,"role":"user","content":"When is the release?","timestamp":1760000000},
+         {"id":2,"role":"assistant","content":"Friday at noon.","timestamp":1760000001},
+         {"id":3,"role":"user","content":"[Cronjob \"Disk check\" output — scheduled job, not the user. Review it.]\n\nAll disks fine.","display_kind":"internal_notification","timestamp":1760000002},
+         {"id":4,"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"terminal","arguments":"{\"command\":\"df -h\"}"}}],"timestamp":1760000003},
+         {"id":5,"role":"tool","content":"ok","tool_call_id":"c1","tool_name":"terminal","timestamp":1760000004},
+         {"id":6,"role":"assistant","content":"[SILENT]","timestamp":1760000005}]
+        """#.utf8))
+        let items = TranscriptBuilder.build(rows, hidesSilence: true)
+        #expect(items.count == 3)
+        guard items.count == 3, case .assistant(let reply) = items[1], case .assistant(let quiet) = items[2] else {
+            Issue.record("unexpected items \(items)")
+            return
+        }
+        #expect(reply.answer == "Friday at noon.")
+        #expect(reply.reading(stepsOpen: false)?.text == "Friday at noon.")
+        #expect(reply.steps.isEmpty && !reply.keptQuiet)
+        #expect(reply.finishedAt == Date(timeIntervalSince1970: 1_760_000_001))
+        #expect(quiet.answer.isEmpty && quiet.keptQuiet)
+        #expect(quiet.steps.count == 1)
+        // The reply is still news; the silent turn never is.
+        #expect(items.filter(UnreadCounter.counts).count == 1)
+    }
+
     @Test func silentRepliesAreNotPreviews() throws {
         let bot = BotProfile(json: JSONValue.parse(#"{"name":"default","last_session":{"id":"s","preview":"[SILENT]"}}"#)!)
         #expect(bot.preview == nil)
