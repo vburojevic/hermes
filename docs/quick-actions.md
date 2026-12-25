@@ -116,6 +116,7 @@ the design's component names, used in code comments.
     reads too. The `clarify` step stays in the reply's steps.
   - The item made the moment the person answers is the app's own. It joins its turn's reply
     by the message it follows, never by position, so loading earlier messages doesn't move it.
+    It follows that message through compaction and is hidden while the message isn't loaded.
     It gives way to the stored item once the chat reads that back (the same call, or the same
     questions in order), so it shows once.
   - VoiceOver reads it as one element, from the design's captions: "Hermes asked: Which
@@ -418,7 +419,7 @@ yes such as "yes", "go ahead", "run it"), "allow in this chat", or "deny" (any n
   Hermes chat over the API server, "clarify", "clarify multi" and "clarify open". After the turn,
   a relaunch, and an answer from another device while Hermes is still saving the turn, it shows
   once, with the answer under "You answered" (`RequestCardUITests`); after loading earlier
-  messages too (`theAnswerKeepsItsTurnAfterOlderPagesLoad`). A second device that opens the chat
+  messages and compaction too (`theAnswerKeepsItsTurnAfterOlderPagesLoad`, `cardsKeepTheirReplyAfterCompaction`). A second device that opens the chat
   reads the same stored answer, as a relaunch does. Nothing from a secret, sudo or vault
   request shows.
 - Where the composer's words go (§1, `ComposerAnswerRoutingTests`), in a Bot Chat and in a Hermes
