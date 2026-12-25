@@ -1232,33 +1232,24 @@ final class TalkSession: Identifiable, TalkDisplay {
         return [engine]
     }
 
+    /// The notice for a live voice that didn't start; `Problem.liveFallback` has its words.
     private static func failureNotice(for error: any Error, engine: VoiceLiveEngine) -> LiveNotice {
-        switch VoiceLiveError.classify(error) {
-        case .apiKeyRejected(let message, let key)?:
-            return LiveNotice(
-                message: String(localized: "\(message) Using Hermes Voice for this call."),
+        let fallback = Problem.liveFallback(error, engine: engine)
+        return switch fallback.action {
+        case .replaceKey(let key)?:
+            LiveNotice(
+                message: fallback.message,
                 actionTitle: String(localized: "Replace Key"),
-                action: .replaceKey(engine: engine, key: key ?? VoiceProviders.live(engine).keys.first)
+                action: .replaceKey(engine: engine, key: key)
             )
-        case .missingCredential(let message)?:
-            return LiveNotice(
-                message: String(localized: "Live voice isn’t available: \(message). Using Hermes Voice instead."),
+        case .setUpLiveVoice?:
+            LiveNotice(
+                message: fallback.message,
                 actionTitle: String(localized: "Set Up Live Voice"),
                 action: .setUpLiveVoice
             )
-        case .refused(let message)?, .badRequest(let message)?:
-            return LiveNotice(
-                message: String(localized: "\(message) Using Hermes Voice instead."),
-                actionTitle: String(localized: "Set Up Live Voice"),
-                action: .setUpLiveVoice
-            )
-        case .noAnswer?, .hostNotAllowed?, nil:
-            let cause = Problem.liveCall(error, engine: engine)?.cause ?? String(localized: "\(engine.title) couldn’t connect.")
-            return LiveNotice(
-                message: String(localized: "\(cause) Using Hermes Voice instead."),
-                actionTitle: String(localized: "Set Up Live Voice"),
-                action: .setUpLiveVoice
-            )
+        case nil:
+            LiveNotice(message: fallback.message)
         }
     }
 
