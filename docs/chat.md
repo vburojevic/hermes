@@ -658,7 +658,9 @@ webhook, "an automated message", or "Replying to Engineer") over the turn right 
 reply is the Bot's; the delivery is the routine's, counted and shown in the list as its own
 ("Disk report: …", "Automation: …", never "You:").
 
-**A delivery answered with silence** isn't shown in a Bot Chat, nor is the silent reply. It still
+**A delivery answered with silence** isn't shown in a Bot Chat, nor is the silent reply. It's known
+by the kind Hermes stored, or by its text, since a compaction can store the row again without its
+kind (`TranscriptBuilder.vanishesWithSilence`). The person's own messages always stay. It still
 ends the turn before it: tools the Bot ran for it are a turn of their own ("Ran a command · no reply
 needed"), never steps of the reply above, which keeps its own time, its words and its unread count
 (`TranscriptBuilder.build`).
