@@ -552,6 +552,7 @@ private struct ShareNoticeView: View {
 private struct ShareDestinationsSection: View {
     let model: ShareSheetModel
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if model.nothingCanTakeIt {
@@ -569,26 +570,37 @@ private struct ShareDestinationsSection: View {
                         ShareMoreRow { openPicker() }
                     }
                 } else {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: 4) {
-                            ForEach(model.strip) { destination in
-                                ShareDestinationTile(
-                                    title: destination.title,
-                                    spokenLabel: "\(destination.title), \(destination.isBot ? "Bot" : "chat")",
-                                    isSelected: destination.id == model.selectedID
-                                ) {
-                                    ShareAvatar(destination: destination, face: model.face(for: destination))
-                                } action: {
-                                    model.choose(destination)
+                    HStack(alignment: .top, spacing: 4) {
+                        ScrollViewReader { proxy in
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(alignment: .top, spacing: 4) {
+                                    ForEach(model.strip) { destination in
+                                        ShareDestinationTile(
+                                            title: destination.title,
+                                            spokenLabel: ShareRowCopy.spokenLabel(destination, reason: nil),
+                                            isSelected: destination.id == model.selectedID
+                                        ) {
+                                            ShareAvatar(destination: destination, face: model.face(for: destination))
+                                        } action: {
+                                            model.choose(destination)
+                                        }
+                                        .id(destination.id)
+                                    }
                                 }
+                                .padding(.leading, 12)
+                                .padding(.vertical, 14)
                             }
-                            ShareDestinationTile(title: "More", spokenLabel: "More Bots and chats", isSelected: false) {
-                                ShareGlyphCircle(systemName: "ellipsis")
-                            } action: {
-                                openPicker()
+                            .onAppear { proxy.scrollTo(model.selectedID) }
+                            .onChange(of: model.selectedID) { _, id in
+                                withAnimation(reduceMotion ? nil : .smooth) { proxy.scrollTo(id) }
                             }
                         }
-                        .padding(.horizontal, 12)
+                        ShareDestinationTile(title: "More", spokenLabel: "More Bots and chats", isSelected: false) {
+                            ShareGlyphCircle(systemName: "ellipsis")
+                        } action: {
+                            openPicker()
+                        }
+                        .padding(.trailing, 12)
                         .padding(.vertical, 14)
                     }
                     .background(Palette.sheetCell, in: .rect(cornerRadius: 22))
