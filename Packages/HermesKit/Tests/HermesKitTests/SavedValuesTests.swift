@@ -120,6 +120,48 @@ struct SavedValuesTests {
         #expect(views.values == ["a": 10])
     }
 
+    @Test func anOlderBuildsCopyIsSavedEvenWhenNothingChanged() {
+        var views = SavedValues<Int>()
+        #expect(views.restore(["a": 1, "b": 2], mustSave: true) == .changed(needsSave: true))
+        #expect(views.values == ["a": 1, "b": 2])
+    }
+
+    @Test func anEarlyEditJoinsAnOlderBuildsCopy() {
+        var views = SavedValues<Int>()
+        #expect(views.update("a", to: 10) == true)
+        #expect(views.restore(["a": 1, "b": 2], mustSave: true) == .changed(needsSave: true))
+        #expect(views.values == ["a": 10, "b": 2])
+    }
+
+    @Test func anEarlyEditToWhatAnOlderBuildKeptIsStillSaved() {
+        var views = SavedValues<Int>()
+        #expect(views.update("a", to: 1) == true)
+        #expect(views.restore(["a": 1], mustSave: true) == .needsSave)
+        #expect(views.values == ["a": 1])
+    }
+
+    @Test func oneForgottenEarlyDoesntComeBackFromAnOlderBuildsCopy() {
+        var views = SavedValues<Int>()
+        #expect(views.forget(["a"]).isEmpty)
+        #expect(views.restore(["a": 1, "b": 2], mustSave: true) == .changed(needsSave: true))
+        #expect(views.values == ["b": 2])
+    }
+
+    @Test func forgettingAllOfAnOlderBuildsCopyIsSaved() {
+        var views = SavedValues<Int>()
+        #expect(views.forget(["a", "b"]).isEmpty)
+        #expect(views.restore(["a": 1, "b": 2], mustSave: true) == .needsSave)
+        #expect(views.values.isEmpty)
+    }
+
+    @Test func anOlderBuildsCopyThatLandsAfterTheOwnerLeftSavesNothing() {
+        var views = SavedValues<Int>()
+        views.stopAwaitingSaved()
+        // Its file stays, so the next launch takes it in.
+        #expect(views.restore(["a": 1], mustSave: true) == .unchanged)
+        #expect(views.values.isEmpty)
+    }
+
     @Test func onlyRealChangesAreReported() {
         var views = SavedValues<Int>()
         #expect(views.update("a", to: 1) == true)
