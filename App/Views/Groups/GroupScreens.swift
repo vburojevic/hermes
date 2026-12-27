@@ -1065,7 +1065,7 @@ struct NewGroupSheet: View {
                 let room = try await roster.groupRooms.create(name: name.trimmingCharacters(in: .whitespaces), bots: members)
                 onDone(room)
             } catch {
-                self.error = (error as? GatewayRPCError)?.message ?? error.localizedDescription
+                self.error = Problem.changeCause(error, in: roster.problemContext)
             }
         }
     }
@@ -1159,7 +1159,7 @@ private struct GroupSettingsSheet: View {
                             workspace.selection = nil
                             dismiss()
                         } catch {
-                            self.error = (error as? GatewayRPCError)?.message ?? error.localizedDescription
+                            self.error = Problem.changeCause(error, in: workspace.problemContext(for: error))
                         }
                     }
                 }
@@ -1196,7 +1196,7 @@ private struct GroupSettingsSheet: View {
                 try await rooms.rename(chat.room, to: trimmed)
                 dismiss()
             } catch {
-                self.error = (error as? GatewayRPCError)?.message ?? error.localizedDescription
+                self.error = Problem.changeCause(error, in: workspace.problemContext(for: error))
             }
         }
     }

@@ -205,6 +205,14 @@ extension Problem {
         areaCause(Problem.of(error, in: context), in: context)
     }
 
+    /// What didn't happen and why, on one line. The app's own reasons start in lower case and
+    /// follow a colon; a whole sentence, the app's or Hermes's, follows a full stop.
+    public static func notDone(_ what: String, because reason: String) -> String {
+        reason.first?.isUppercase == true
+            ? String(localized: "\(what). \(reason)")
+            : String(localized: "\(what): \(reason)")
+    }
+
     // MARK: A widget's answer that couldn't go (§13.3)
 
     /// `widget.cantSend`: why the answer stayed on this device. `problem` is what keeps Bot Mode
