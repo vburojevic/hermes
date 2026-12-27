@@ -322,6 +322,35 @@ public actor BackendClient {
         tokenReread = nil
     }
 
+    /// Whether the backend takes the sign-in now, for Check Again (`chk.botSignIn`): one signed-in
+    /// read that reaches the backend even while Bot Mode is stopped, since the person may have fixed
+    /// it there. A stop it doesn't clear holds as before, so nothing else goes out.
+    public func checkSignIn() async throws {
+        guard isRefused else { return try await askSignIn() }
+        let withheld = tokenWithheld
+        allowRequests()
+        let epoch = controlEpoch
+        do {
+            try await askSignIn()
+        } catch {
+            if epoch == controlEpoch, !isInvalidated {
+                refuse()
+                tokenWithheld = switch error as? Failure {
+                case .tokenNotFound?: true
+                case .signInRequired?: false
+                default: withheld
+                }
+            }
+            throw error
+        }
+    }
+
+    private func askSignIn() async throws {
+        // An Automatic link with nothing saved signs in by reading the token, as connecting does.
+        if credential == nil, rereadsSessionToken { _ = try await discoverSessionToken() }
+        _ = try await recentSessions(limit: 1, profile: nil)
+    }
+
     // MARK: - Discovery
 
     /// What this address is to Bot Mode (`docs/setup.md` §4.1): a backend and the sign-ins it
@@ -368,7 +397,8 @@ public actor BackendClient {
     /// A gateway's Webapp (Hermes 0.23 and later) and non-local Hermes 1.0+ backends never put it
     /// in the page: a page without a token, 404 while the page isn't built (or `serves_spa=False`),
     /// and 503 with Hermes's own reason all fall back to the local rendezvous token on loopback and
-    /// otherwise throw `tokenNotFound`. A proxy's 503 carries no reason.
+    /// otherwise throw `tokenNotFound`, once `/api/status` says Hermes is what answered. A proxy's
+    /// 503 carries no reason.
     public func discoverSessionToken() async throws -> String {
         let startedEpoch = controlEpoch
         guard !isInvalidated else { throw CancellationError() }
@@ -402,6 +432,12 @@ public actor BackendClient {
            !token.isEmpty {
             return token
         }
+        // Only Hermes can withhold its token. A Wi-Fi sign-in page has none either, and Bot Mode
+        // would stop for good over it: what `/api/status` fails with is thrown instead.
+        _ = try await status()
+        try Task.checkCancellation()
+        guard !isInvalidated else { throw CancellationError() }
+        guard !explicitRefusal, controlEpoch == startedEpoch else { throw Failure.signInRequired }
         throw Failure.tokenNotFound
     }
 
@@ -573,14 +609,18 @@ public actor BackendClient {
                 throw rereadError
             }
         }
+        let retriedAt = tokenRereads
         do {
             return try await attempt()
         } catch is Refusal {
             throw refusalFailure()
-        } catch let error as URLError where error.code == .badServerResponse {
-            try Task.checkCancellation()
+        } catch let error as URLError where error.code == .badServerResponse && !Task.isCancelled {
             if isRefused { throw refusalFailure() }
             try await probeAuthAfterUpgradeRejection(originalError: error)
+        } catch {
+            retryCutOff(sentAt: retriedAt)
+            try Task.checkCancellation()
+            throw error
         }
     }
 
@@ -605,13 +645,19 @@ public actor BackendClient {
         } catch is Refusal {
             throw refusalFailure()
         } catch is CancellationError {
+            retryCutOff(sentAt: sentAt)
             throw CancellationError()
         } catch {
-            // A non-auth probe failure (e.g. proxy 502) did not reject the token, so don't leave a
-            // speculative re-read blocking recovery on a later genuine 401.
-            if !isRefused, sentAt == tokenRereads { rereadAwaitsSuccess = false }
+            retryCutOff(sentAt: sentAt)
             throw originalError
         }
+    }
+
+    /// The try a re-read earned ended without the backend judging the token it found: the network
+    /// dropped it, a proxy answered, or its caller gave up. The next 401 may be one more restart's
+    /// new token, so it reads the token again instead of counting as a refusal.
+    private func retryCutOff(sentAt: Int) {
+        if !isRefused, sentAt == tokenRereads { rereadAwaitsSuccess = false }
     }
 
     /// A WebSocket URL on this backend with the credential attached: the session token, or a
@@ -624,8 +670,9 @@ public actor BackendClient {
             components.queryItems = query + [URLQueryItem(name: "token", value: token)]
         case .cookies:
             let (data, _) = try await send(path: "api/auth/ws-ticket", method: "POST", body: .object([:]))
+            // An answer without one (a Wi-Fi sign-in page) refuses nothing: Bot Mode tries again.
             guard let ticket = (JSONValue.parse(data))?["ticket"]?.stringValue else {
-                throw Failure.signInRequired
+                throw HermesError.invalidResponse("auth/ws-ticket")
             }
             components.queryItems = query + [URLQueryItem(name: "ticket", value: ticket)]
         case nil:
@@ -1076,10 +1123,14 @@ public actor BackendClient {
             case .transient(let rereadError): throw rereadError
             }
         }
+        let retriedAt = tokenRereads
         do {
             return try await attempt()
         } catch is Refusal {
             throw refusalFailure()
+        } catch {
+            retryCutOff(sentAt: retriedAt)
+            throw error
         }
     }
 
@@ -1229,7 +1280,9 @@ public actor BackendClient {
             throw HermesError.from(urlError: error, host: baseURL.host() ?? baseURL.absoluteString)
         }
         guard let http = response as? HTTPURLResponse else { throw Failure.notHermes }
-        absorbCookies(from: http, force: captureCookies)
+        // A refused session's 401 clears its cookies, which is for browsers. The app keeps them:
+        // the backend may take them again, and without them Retry has nothing to sign in with.
+        if captureCookies || http.statusCode != 401 { absorbCookies(from: http, force: captureCookies) }
         if !(200..<300).contains(http.statusCode), let refusal = AccessRefusal.classify(http, body: data, to: url) {
             throw HermesError.accessRefused(host: baseURL.host() ?? baseURL.absoluteString, refusal)
         }
@@ -1242,7 +1295,6 @@ public actor BackendClient {
         case 401:
             if path == "auth/password-login" { throw Failure.invalidCredentials }
             guard authenticated else { throw Failure.signInRequired }
-            // After `absorbCookies`, whose cleared cookies would otherwise lift the stop at once.
             throw recordRefusal(sentAt: sentAt)
         case 429:
             throw Failure.rateLimited

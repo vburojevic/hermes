@@ -32,13 +32,43 @@ struct ProblemHost<Content: View>: View {
     }
 }
 
+extension View {
+    /// The whole card over the one line that names its problem. Done (and Escape on the Mac, where
+    /// a sheet has no other way out) closes it, and so does a check that finds nothing wrong.
+    /// `onDismiss` runs once it's gone, for a fix that opens a sheet of its own.
+    func problemSheet(
+        isPresented: Binding<Bool>, presenter: ProblemPresenter, onDismiss: (() -> Void)? = nil
+    ) -> some View {
+        sheet(isPresented: isPresented, onDismiss: onDismiss) {
+            NavigationStack {
+                ScrollView {
+                    ProblemCard(presenter: presenter).padding(20)
+                }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { isPresented.wrappedValue = false }
+                            .keyboardShortcut(.cancelAction)
+                    }
+                }
+            }
+            #if os(macOS)
+            .frame(minWidth: 480, minHeight: 420)
+            #endif
+            .presentationDetents([.large])
+            .onChange(of: presenter.problem == nil) { _, fixed in
+                if fixed { isPresented.wrappedValue = false }
+            }
+        }
+    }
+}
+
 extension WindowRouter {
     /// Where a gateway's or Bot Mode's problem buttons go: every edit is Edit Gateway (Bot Mode's
     /// address and sign-in live there), and a retry connects again now. Check Again runs in the
     /// presenter; Copy and Open Settings never get here.
     func perform(_ action: Problem.Action, for workspace: BotWorkspace, botMode: Bool) {
         switch action {
-        case .editGateway, .editBackend, .editSignIn, .signIn, .access:
+        case .editGateway, .editBackend, .editSignIn, .signIn, .access, .importCertificate, .replaceCertificate:
             sheet = .editGateway(workspace.bot)
         case .scanCode:
             #if os(iOS)

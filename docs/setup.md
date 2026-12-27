@@ -260,6 +260,26 @@ for its token, so a 4401 or pre-accept rejection after a later restart re-reads 
 Before, an Automatic link whose sign-in was refused reconnected for as long as the app ran, and
 pre-accept WS 4401 looped `conn.badResponse` instead of recovering or stopping.
 
+**A sign-in the backend would take is never left refused.** Each of these once kept "Sign-in
+needed" up for good, Retry included:
+
+- A 401 to a password sign-in clears its cookies (`_session_expired_response`), as a browser needs.
+  The app keeps the saved ones: the backend may take them again (`hermes serve` came back with its
+  own signing secret), and without them Retry had nothing to send. Cookies on any other answer are
+  still saved.
+- The call that follows a token re-read may end without a verdict (a dropped connection, a proxy, a
+  cancelled connect). The next 401 then reads the token again, since `hermes serve` may have
+  restarted once more. Only a second refusal in a row counts.
+- A page without a token counts as withheld (`.tokenWithheld`) only once `/api/status` says Hermes
+  answered, and a socket ticket's answer without a ticket refuses nothing. A Wi-Fi sign-in page
+  gives both. With Bots already listed, Bot Mode keeps trying that address again by itself.
+- Retry waits for a stop that is still on its way to `BackendClient` (`BotRoster.stopTrying`), so
+  the stop can't land after Retry lifted it.
+- Check Again on a problem's card asks the backend once, though Bot Mode is stopped
+  (`BackendClient.checkSignIn`). Refused again, the stop holds; taken, Bot Mode connects. With no
+  sign-in to ask with, it reads the Keychain again and still says none is saved
+  (`bot.signInMissing`) when none is, never that one was refused.
+
 Where the stop shows, as drawn:
 
 - Settings → Setup: Bot Mode's row, Not set up with the stop's row from `docs/errors.md` §7.2
@@ -271,7 +291,8 @@ Where the stop shows, as drawn:
 - Features that need Bot Mode say "Needs Bot Mode: <the short cause>" with the cause's fix
   (`bot.featureRows`). Their pages (`BotModeSetupMessage`) take the card's headline and its fix.
 - The sidebar and the Bots page show the same card: the headline, why, the fix, its button and
-  "Chats still work.". Search and the connection line add nothing.
+  "Chats still work.". Search and the connection line add nothing. With Bots already listed, they
+  stay under one line with the stop's fix and Details, which open that card (`docs/errors.md` §7.2).
 
 When signing in by itself (Automatic) fails and `/api/status.auth_required` is true, Bot Mode
 stops (`.refused`), as above: Settings shows "Bot Mode can't sign in to this backend", whose

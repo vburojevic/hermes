@@ -24,7 +24,8 @@ struct ProblemActions: View {
                 }
             }
             #else
-            if typeSize.isAccessibilitySize || isNarrow {
+            // Three across leave each about 100 pt on an iPhone, too few for "Check Again".
+            if typeSize.isAccessibilitySize || isNarrow || buttons.secondary.count > 1 {
                 VStack(spacing: 10) { content(buttons) }
             } else {
                 HStack(spacing: 10) { content(buttons) }

@@ -911,6 +911,26 @@ extension Problem {
         String(localized: "Couldn't refresh your Bots · \(problem.status ?? problem.headline)")
     }
 
+    /// That line's one button: the fix when only the person can make it (a sign-in, an address, a
+    /// device setting), where reading the Bots again can't help. Retry for everything else, a page
+    /// that isn't Hermes's included (`bot.notHermes`): the address listed these Bots before, so a
+    /// proxy or a Wi-Fi sign-in page is likelier than a wrong one. With a fix, the line opens the
+    /// whole card too.
+    public var botRefreshAction: Action {
+        guard let fix = buttons.primary else { return .retry }
+        if case .openSettings = fix { return fix }
+        return emphasis == .needsYou ? fix : .retry
+    }
+
+    /// The row with Check Again beside its fix, for the card behind that line: the fix may have
+    /// been made on the computer running Hermes.
+    public func withCheckAgain() -> Problem {
+        guard !checksAgain else { return self }
+        return Problem(
+            id, family, section, tone: tone, headline: headline, cause: cause, fix: fix, actions: actions + [.checkAgain],
+            detail: detail, fallback: fallback, status: status)
+    }
+
     public static func of(_ failure: GatewaySocket.Failure, in context: Context) -> Problem {
         var context = context
         context.place = .backend

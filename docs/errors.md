@@ -589,14 +589,28 @@ Mode to message here." for a sign-in and "Gateway chats still work." for the res
 | `bot.close4513`, `bot.gatewayStarting` | §7.5 | | | | |
 | `bot.routeBlocked` | The §5 rows `conn.localNetwork`, `conn.mobileData`, `conn.wifi` | | | Open Settings | `chk.path`, `chk.localNetwork` |
 | `bot.access` | The §6 access rows; the grid offers Sign In… or Access too | | | Sign In…, Access… | `chk.access` |
-| `bot.refreshSilent` | After the roster loaded: a quiet line in the Bots list ("Couldn't refresh your Bots · \(short cause)") with Retry; the roster stays | | | Retry | The ladder |
-| `bot.loadedHidden` | The same line, above the cached Bots | | | Retry | |
+| `bot.refreshSilent` | After the roster loaded: a quiet line in the Bots list and on All Bots ("Couldn't refresh your Bots · \(short cause)"); the roster stays | The row for the cause, in the card its Details open | That row's fix | Retry for what Bot Mode tries again by itself; otherwise the row's own fix, and Details (below) | The ladder |
+| `bot.loadedHidden` | The same line, above the cached Bots | As `bot.refreshSilent` | As `bot.refreshSilent` | As `bot.refreshSilent` | The ladder |
 | `bot.statusMode` | `ConnectionStatus` reads Bot Mode in every sidebar mode: "Connected · Bots offline" | | | | |
 | `bot.composer` | §5.3 status words with the short cause. "\(gateway) is busy" only when the busy Mac is the reason: a sign-in that's needed, for Bot Mode or the access gateway, reads "Sign-in needed" (`Problem.waitsOnBusyMac`) | | | | |
 | `bot.setupUnreachable` | The row for the cause, its own fix (never `hermes serve` for a Keychain or route cause) | | | | The ladder |
 | `bot.featureRows` | "Needs Bot Mode: \(short cause)" with the cause's fix | | | | |
 | `bot.probe` | The row for the cause, with the backend's host. Automatic + `auth_required` names the sign-ins the backend offers | | | | `chk.botSignIn` |
 | `bot.noSession` | "\(host) signed in but didn't start a session" | | "Restart `hermes serve` on \(host), then try again." | Try Again, Copy Details | `chk.botSignIn` |
+
+**The line above Bots already listed** (`BotRefreshLine`) has one button,
+`Problem.botRefreshAction`. When only the person can fix the cause, it's that row's fix, since
+reading the Bots again can't help: Edit Sign-In… (`bot.refused`, `bot.close4401`), Sign In…
+(`bot.tokenWithheld`, `bot.signInMissing`, an access gateway's sign-in), Edit Backend…
+(`bot.wrongServer`), Access…, Import… or Replace… (the other access rows), Open Settings
+(`bot.routeBlocked`) and Check Again (`bot.close4403`). The words are then a button too, with
+Details under them: they open the whole card in a sheet (Done, or Escape on the Mac), with why, what
+Hermes checked, the steps, Copy Steps where the row has it, and Check Again
+(`Problem.withCheckAgain`). A check that finds nothing wrong connects Bot Mode and closes the sheet.
+Everything else keeps Retry and plain words; `bot.notHermes` too, since the address listed these
+Bots before and is tried again. At the accessibility text sizes the button sits under the words.
+Before, the button was Retry whatever the cause, so a sign-in only the person could give had no way
+in from the Bots list.
 
 ### 7.3 Bots and the Bot chat
 

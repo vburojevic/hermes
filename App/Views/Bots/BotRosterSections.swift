@@ -362,52 +362,110 @@ struct BotModeProblem: View {
             }
         }) { presenter in
             ProblemBanner(presenter: presenter) { opened = true }
-                .sheet(isPresented: $opened) {
-                    // Done (and Escape on Mac, where a sheet has no other way out) closes it.
-                    NavigationStack {
-                        ScrollView {
-                            ProblemCard(presenter: presenter).padding(20)
-                        }
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("Done") { opened = false }
-                                    .keyboardShortcut(.cancelAction)
-                            }
-                        }
-                    }
-                    #if os(macOS)
-                    .frame(minWidth: 480, minHeight: 420)
-                    #endif
-                    .presentationDetents([.large])
-                }
+                .problemSheet(isPresented: $opened, presenter: presenter)
         }
         .padding(.vertical, 4)
     }
 }
 
-/// The quiet line above Bots already listed when Bot Mode can't refresh them: the Bots stay, the
-/// line says why they may be old, and Retry reads them again (`docs/errors.md` §7.2
-/// `bot.refreshSilent`, `bot.loadedHidden`).
+/// The quiet line above Bots already listed when Bot Mode can't refresh them: the Bots stay and
+/// the line says why they may be old (`docs/errors.md` §7.2 `bot.refreshSilent`,
+/// `bot.loadedHidden`). Retry reads them again; when only the person can fix it, the button is that
+/// fix, and the line opens the card with why, the steps and Check Again.
 struct BotRefreshLine: View {
     let roster: BotRoster
     let problem: Problem
 
+    @Environment(WindowRouter.self) private var router: WindowRouter?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var opened = false
+    /// The card's fix, waiting for the card to close: one sheet can't open over another's.
+    @State private var picked: Problem.Action?
+
     var body: some View {
-        HStack(spacing: 8) {
-            Text(Problem.botRefreshLine(problem))
-                .font(.footnote)
-                .foregroundStyle(Theme.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button(Problem.Action.retry.title) {
-                Task { await roster.reconnectNow() }
+        let action = problem.botRefreshAction
+        Group {
+            if action == .retry {
+                line { words } button: { retry(action) }
+            } else {
+                ProblemHost(problem: problem, make: presenter) { presenter in
+                    line {
+                        details
+                    } button: {
+                        if action == .checkAgain {
+                            retry(action)
+                        } else {
+                            Button(action.title) { presenter.perform(action) }
+                        }
+                    }
+                    .problemSheet(isPresented: $opened, presenter: presenter) {
+                        if let picked { perform(picked) }
+                        picked = nil
+                    }
+                }
             }
-            .font(.footnote.weight(.semibold))
-            .cardButton()
-            .controlSize(.small)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+    }
+
+    private func line(@ViewBuilder words: () -> some View, @ViewBuilder button: () -> some View) -> some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            words()
+            button()
+                .font(.footnote.weight(.semibold))
+                .cardButton()
+                .controlSize(.small)
+        }
+    }
+
+    private var words: some View {
+        Text(Problem.botRefreshLine(problem))
+            .font(.footnote)
+            .foregroundStyle(Theme.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var details: some View {
+        Button { opened = true } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                words
+                Text("Details")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.primaryText)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(Problem.botRefreshLine(problem)))
+        .accessibilityHint(Text("Shows what Hermes checked and how to fix it"))
+        .accessibilityInputLabels([Text("Details")])
+    }
+
+    private func retry(_ action: Problem.Action) -> some View {
+        Button(action.title) {
+            Task { await roster.reconnectNow() }
+        }
+    }
+
+    private func presenter(for problem: Problem) -> ProblemPresenter {
+        roster.problemPresenter(for: problem.withCheckAgain(), checksSignIn: true, wording: { $0.withCheckAgain() }) { action in
+            if opened {
+                picked = action
+                opened = false
+            } else {
+                perform(action)
+            }
+        }
+    }
+
+    private func perform(_ action: Problem.Action) {
+        guard let workspace = roster.workspace else { return }
+        router?.perform(action, for: workspace, botMode: true)
     }
 }
 

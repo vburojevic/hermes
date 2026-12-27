@@ -420,6 +420,50 @@ struct ProblemTests {
         #expect(Problem.botRefreshLine(Problem.botSignInMissing(in: named)) == "Couldn't refresh your Bots · Sign-in needed")
     }
 
+    /// The quiet line's button fixes what only the person can, and stays Retry for what Bot Mode
+    /// tries again by itself (`bot.refreshSilent`, `bot.loadedHidden`).
+    @Test func theRefreshLineOffersTheFixRetryCant() {
+        func action(_ error: any Error) -> Problem.Action { Self.backendProblem(error).botRefreshAction }
+        func access(_ refusal: AccessRefusal) -> Problem.Action { action(HermesError.accessRefused(host: "mac-studio.local", refusal)) }
+        func away(_ reason: HermesError.Reason) -> Problem.Action { action(HermesError.unreachable(host: "mac-studio.local", reason: reason)) }
+
+        #expect(Problem.botRefused(in: Self.backend).botRefreshAction == .editSignIn)
+        #expect(action(GatewaySocket.Failure.closed("Refused.", kind: .signInRefused)) == .editSignIn)
+        #expect(action(BackendClient.Failure.tokenNotFound) == .signIn)
+        #expect(Problem.botSignInMissing(in: Self.backend).botRefreshAction == .signIn)
+        #expect(Problem.botWrongServer(address: "mac-studio.local:8642", in: Self.backend).botRefreshAction == .editBackend)
+        #expect(action(GatewaySocket.Failure.closed("Not allowed.", kind: .originRefused)) == .checkAgain)
+        #expect(access(.signInNeeded) == .signIn)
+        #expect(access(.signInExpired) == .signIn)
+        #expect(access(.tokenRejected) == .access)
+        #expect(access(.certificateNeeded) == .importCertificate)
+        #expect(away(.localNetworkDenied) == .openSettings(.localNetwork))
+
+        #expect(away(.cannotConnect) == .retry)
+        #expect(away(.timedOut) == .retry)
+        #expect(action(URLError(.cannotFindHost)) == .retry)
+        #expect(action(URLError(.networkConnectionLost)) == .retry)
+        #expect(action(URLError(.badServerResponse)) == .retry)
+        #expect(action(BackendClient.Failure.notHermes) == .retry)
+        #expect(action(BackendClient.Failure.http(502, nil)) == .retry)
+        #expect(action(BackendClient.Failure.http(500, "Something broke")) == .retry)
+        #expect(action(GatewaySocket.Failure.timedOut(method: "profiles.list")) == .retry)
+        #expect(action(GatewaySocket.Failure.closed("Lost.", kind: .lost)) == .retry)
+        #expect(action(HermesError.invalidResponse("auth/ws-ticket")) == .retry)
+        #expect(Problem.botBusyGiveUp(last: nil, in: Self.backend).botRefreshAction == .retry)
+    }
+
+    /// The card behind the line keeps the row whole and adds Check Again once.
+    @Test func theRefreshLinesCardChecksAgain() {
+        let withheld = Self.backendProblem(BackendClient.Failure.tokenNotFound)
+        let shown = withheld.withCheckAgain()
+        #expect(shown.actions == [.signIn, .copySteps, .checkAgain])
+        #expect(shown.buttons.primary == .signIn)
+        #expect(shown.id == withheld.id && shown.fix == withheld.fix && shown.cause == withheld.cause)
+        #expect(shown.statusLine == withheld.statusLine && shown.fallback == withheld.fallback && shown.detail == withheld.detail)
+        #expect(shown.withCheckAgain() == shown)
+    }
+
     @Test func backendFailuresHaveTheirRows() {
         let notHermes = Self.backendProblem(BackendClient.Failure.notHermes)
         #expect(notHermes.id == "bot.notHermes")

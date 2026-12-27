@@ -559,7 +559,7 @@ final class ConversationModel: Identifiable {
         let bot = workspace.bot
         if place == .backend {
             guard let link = bot.backend, let roster = workspace.roster else { return nil }
-            return (link.url, .backend(roster.backendClient, signsIn: workspace.app?.backendCredential(for: bot) != nil))
+            return (link.url, roster.checkEnvironment(signsIn: workspace.app?.backendCredential(for: bot) != nil))
         }
         return (bot.baseURL, .gateway(bot.baseURL, apiKey: workspace.app?.apiKey(for: bot)))
     }

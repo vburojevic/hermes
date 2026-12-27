@@ -94,6 +94,10 @@ xcodebuild -project Hermes.xcodeproj -scheme HermesUITests -jobs 5 -parallel-tes
 
 They cover opening at the New Messages line, the jump pill marking a chat read, and Mark as Read /
 Unread syncing with another client (`docs/inbox.md` §7). Each test resets the mock's read marks.
+`BotRefreshLineUITests` has the mock refuse Bot Mode's sign-in once the Bots are listed (`POST
+/api/mock/rotate-token {"refuse": true, "close": true}`), then checks that the line above them
+offers the fix, that its card's Check Again connects once the sign-in is taken, and that both fix
+buttons open Edit Gateway (`docs/errors.md` §7.2).
 The launch flags add the mock's gateway only to an app with no gateway saved, so run them on a
 simulator without Hermes Dev installed (or with it pointed at this mock): one kept from an earlier
 mock on other ports shows its gateway Offline and none of this mock's chats.
