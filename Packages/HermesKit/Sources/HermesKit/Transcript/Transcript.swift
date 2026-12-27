@@ -508,7 +508,14 @@ public enum TranscriptBuilder {
 
         for (index, stored) in messages.enumerated() {
             if silentRows.contains(index) {
-                if stored.role == "assistant" { turn?.keptQuiet = true }
+                if stored.role == "assistant" {
+                    turn?.keptQuiet = true
+                } else {
+                    // A hidden delivery still ends the turn before it. Its silent turn may have run
+                    // tools: those steps would join the reply above, which then reads as narration,
+                    // with the routine's time in its header and no unread count.
+                    closeTurn()
+                }
                 continue
             }
             // A message waiting in Hermes's queue, or one Stop cleared from it, isn't a turn: the Up
