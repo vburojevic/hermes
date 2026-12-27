@@ -401,11 +401,46 @@ public struct SettledQuestion: Identifiable, Hashable, Sendable {
 /// Where the person's answers made here go in the transcript (`docs/quick-actions.md` §1): into
 /// the reply of the turn the question was asked in, next to the questions Hermes stored.
 public enum QuestionPlacement {
+    private static func storedID(_ id: String?) -> (prefix: String, row: Int)? {
+        guard let id else { return nil }
+        let prefix = id.hasPrefix("tm") ? "tm" : "m"
+        guard id.hasPrefix(prefix) else { return nil }
+        let digits = id.dropFirst(prefix.count)
+        guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }),
+              let row = Int(digits) else { return nil }
+        return (prefix, row)
+    }
+
+    /// Follows a stored message through compaction, retaining it while its page is absent.
+    public static func follow(_ after: String?, uid: String?, held: SessionMessage? = nil,
+                              from old: [SessionMessage], to new: [SessionMessage])
+        -> (after: String?, uid: String?, held: SessionMessage?, visible: Bool) {
+        guard let stored = storedID(after) else { return (after, uid, held, true) }
+        let held = held ?? old.last { $0.id == stored.row }
+        let uid = uid ?? held?.messageUID
+        guard let message = new.last(where: { message in
+            if let uid, message.messageUID != nil { return message.messageUID == uid }
+            return held.map { message.isSameMessage(as: $0) } ?? false
+        }), let row = message.id else { return (after, uid, held, uid == nil && held == nil) }
+        return ("\(stored.prefix)\(row)", uid, message, true)
+    }
+
+    /// Anchors a local answer to its last stored message, not a transient row.
+    public static func anchor(in items: [TranscriptItem]) -> String? {
+        items.last {
+            switch $0 {
+            case .user, .assistant: storedID($0.id) != nil
+            default: false
+            }
+        }?.id
+    }
+
     /// Puts each receipt's question into its turn's reply: the reply nearest `after` (the person's
     /// message or the reply itself), up to the next message from the person. One the reply
     /// already has, by id or as a stored question it stands in for (`SettledQuestion.givesWay`),
     /// is left out, so it shows once. One with no reply to join stays a row of its own after its
-    /// anchor. Receipts without a question are left to the caller.
+    /// anchor. A named anchor not loaded hides its question. Receipts without a question are
+    /// left to the caller.
     public static func place(_ receipts: [(after: String?, notice: Notice)], in items: [TranscriptItem]) -> [TranscriptItem] {
         var items = items
         // Each stored question stands for one local one, in order.
@@ -413,6 +448,7 @@ public enum QuestionPlacement {
         for (after, notice) in receipts {
             guard let question = notice.question, !items.contains(where: { $0.id == notice.id }) else { continue }
             let anchor = after.flatMap { id in items.firstIndex { $0.id == id } }
+            if after != nil, anchor == nil { continue }
             let replies = replies(around: anchor, in: items)
             var shown = false
             for index in replies {

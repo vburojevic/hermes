@@ -232,10 +232,9 @@ final class ConversationModel: Identifiable {
         }
     }
     /// Command cards and notes made here: the server doesn't keep them, so they're put back
-    /// after the item they followed (by its id, which stays when older pages load) whenever the
-    /// transcript reloads. An answered question goes into its turn's reply instead
-    /// (`QuestionPlacement`), until the stored one takes its place.
-    @ObservationIgnored private var localItems: [(after: String?, item: TranscriptItem)] = []
+    /// after the item they followed whenever the transcript reloads. An answered question goes
+    /// into its turn's reply (`QuestionPlacement`), or is hidden while its anchor isn't loaded.
+    @ObservationIgnored private var localItems: [(after: String?, uid: String?, held: SessionMessage?, visible: Bool, item: TranscriptItem)] = []
     /// Receipts from the running turn: shown between its message and its reply.
     private var turnReceipts: [TranscriptItem] = [] { didSet { rowsVersion &+= 1 } }
     /// Receipts from a turn held on screen (`heldOver`) before Hermes stored its message: they
@@ -1913,6 +1912,15 @@ final class ConversationModel: Identifiable {
     private func rebuild(from messages: [SessionMessage], built prebuilt: [TranscriptItem]? = nil) {
         rowsGeneration += 1
         let existing = Set(items.map(\.id))
+        for index in localItems.indices {
+            guard case .notice(let notice) = localItems[index].item, notice.question != nil else { continue }
+            let anchor = QuestionPlacement.follow(localItems[index].after, uid: localItems[index].uid, held: localItems[index].held,
+                                                  from: rawMessages, to: messages)
+            localItems[index].after = anchor.after
+            localItems[index].uid = anchor.uid
+            localItems[index].held = anchor.held
+            localItems[index].visible = anchor.visible
+        }
         rawMessages = messages
         workspace?.widgets.ingest(messages: messages)
         var built = prebuilt ?? TranscriptBuilder.build(Self.fromTurnStart(messages, hasEarlier: hasEarlierMessages), hidesSilence: botName != nil)
@@ -1939,13 +1947,18 @@ final class ConversationModel: Identifiable {
         if !turnReceipts.isEmpty, live?.isFinished ?? true {
             // The turn is over: its receipts stay after its message, by the message's id, which
             // stays the same when older pages load.
-            localItems += turnReceipts.map { (lastUserID, $0) }
+            localItems += turnReceipts.map { item in
+                if case .notice(let notice) = item, notice.question != nil {
+                    return (lastUserID ?? QuestionPlacement.anchor(in: built), nil, nil, true, item)
+                }
+                return (lastUserID, nil, nil, true, item)
+            }
             turnReceipts = []
         }
         if let stored = heldOver, !heldReceipts.isEmpty,
            let anchor = TurnPlacement.answersAnchor(userRowID: stored.persisted?.userRowID, after: stored.after, in: messages)
             ?? (held == nil ? lastUserID : nil) {
-            localItems += heldReceipts.map { (anchor, $0) }
+            localItems += heldReceipts.map { (anchor, nil, nil, true, $0) }
             heldReceipts = []
         }
         var merged = mergeLocalItems(into: built)
@@ -2405,9 +2418,9 @@ final class ConversationModel: Identifiable {
         var merged = built
         let ids = Set(built.map(\.id))
         var questions: [(after: String?, notice: Notice)] = []
-        for (anchor, item) in localItems where !ids.contains(item.id) {
+        for (anchor, _, _, visible, item) in localItems where !ids.contains(item.id) {
             if case .notice(let notice) = item, notice.question != nil {
-                questions.append((anchor, notice))
+                if visible { questions.append((anchor, notice)) }
                 continue
             }
             if let index = anchor.flatMap({ id in merged.firstIndex { $0.id == id } }) {
@@ -2423,10 +2436,12 @@ final class ConversationModel: Identifiable {
     }
 
     private func appendLocal(_ item: TranscriptItem) {
-        localItems.append((items.last?.id, item))
         if case .notice(let notice) = item, notice.question != nil {
-            items = QuestionPlacement.place([(items.last?.id, notice)], in: items)
+            let anchor = QuestionPlacement.anchor(in: items)
+            localItems.append((anchor, nil, nil, true, item))
+            items = QuestionPlacement.place([(anchor, notice)], in: items)
         } else {
+            localItems.append((items.last?.id, nil, nil, true, item))
             items.append(item)
         }
     }
@@ -8681,6 +8696,9 @@ extension ConversationModel {
         // to that turn: the reload files it after the turn's message.
         if live.map({ !$0.isFinished }) ?? false || (notice.question != nil && live != nil) {
             turnReceipts.append(.notice(notice))
+        } else if notice.question != nil, heldOver != nil {
+            heldReceipts.append(.notice(notice))
+            items.append(.notice(notice))
         } else {
             appendLocal(.notice(notice))
         }
@@ -8716,13 +8734,13 @@ extension ConversationModel {
             if let item = markedItem(item) { turnReceipts[index] = item; found = true }
         }
         for (index, item) in heldReceipts.enumerated() {
-            if let item = markedItem(item) { heldReceipts[index] = item; found = true }
+            if let item = markedItem(item) { heldReceipts[index] = item }
         }
         for (index, local) in localItems.enumerated() {
-            if let item = markedItem(local.item) { localItems[index].item = item; found = true }
+            if let item = markedItem(local.item) { localItems[index].item = item }
         }
         for (index, item) in items.enumerated() {
-            if let item = markedItem(item) { items[index] = item }
+            if let item = markedItem(item) { items[index] = item; found = true }
         }
         return found
     }
