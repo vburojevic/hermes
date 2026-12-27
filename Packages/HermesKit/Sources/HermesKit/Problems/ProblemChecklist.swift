@@ -157,6 +157,7 @@ public enum ProblemChecklist {
         case "conn.badResponse", "conn.notHermes", "bot.notHermes": String(localized: "Not Hermes")
         case "conn.tooOld", "conn.versionGap": String(localized: "Too old")
         case "key.missing": String(localized: "No key")
+        case "bot.signInMissing": String(localized: "None saved")
         case "key.rejected", "bot.refused", "bot.close4401", "bot.tokenWithheld": String(localized: "Not accepted")
         case "bot.close4513": GatewayUnavailable.checkValue(problem.closeReason)
         default: String(localized: "Failed")

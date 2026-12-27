@@ -56,6 +56,9 @@ final class BotRoster {
     /// is the gateway's rather than the backend's (`docs/setup.md` §4.1). No retry, poll or network change sends
     /// anything until the person signs in, changes the address or asks again (`reconnectNow`).
     private(set) var stop: BotModeStop?
+    /// The stop on its way to the client. Trying again waits for it, or it could land after the
+    /// client was let through and hold everything back again.
+    @ObservationIgnored private var refusing: Task<Void, Never>?
 
     /// This gateway's backend and this device, for the words of Bot Mode's problems.
     var problemContext: Problem.Context {
@@ -67,13 +70,15 @@ final class BotRoster {
 
     /// Drives an error view for Bot Mode: Check Again walks the ladder against the backend, and a
     /// ladder that finds nothing wrong connects again (a stop included: the person asked).
-    /// `wording` puts what the ladder finds in the words of the place showing it.
+    /// `wording` puts what the ladder finds in the words of the place showing it. `checksSignIn`
+    /// has the ladder ask for an Automatic sign-in too.
     func problemPresenter(
-        for problem: Problem, wording: @escaping (Problem) -> Problem = { $0 }, onAction: @escaping (Problem.Action) -> Void
+        for problem: Problem, checksSignIn: Bool = false, wording: @escaping (Problem) -> Problem = { $0 },
+        onAction: @escaping (Problem.Action) -> Void
     ) -> ProblemPresenter {
         ProblemPresenter(
             problem: problem, url: link.url, context: problemContext,
-            environment: .backend(client, signsIn: link.signIn != .automatic), wording: wording, onAction: onAction,
+            environment: checkEnvironment(signsIn: checksSignIn || link.signIn != .automatic), wording: wording, onAction: onAction,
             onRecovered: { [weak self] in Task { await self?.reconnectNow() } })
     }
     private(set) var state: State = .idle {
@@ -516,6 +521,18 @@ final class BotRoster {
         }
     }
 
+    /// What Check Again probes this backend with (`docs/errors.md` §3.1).
+    func checkEnvironment(signsIn: Bool) -> ConnectionCheck.Environment {
+        .backend(client, signsIn: signsIn, saved: { [weak self] in try await self?.readableCredential() })
+    }
+
+    /// The saved sign-in, or nil when the Keychain answered that none is; throws when it refused.
+    private func readableCredential() throws -> BackendCredential? {
+        if let saved = savedCredential() { return saved }
+        guard let bot = workspace?.bot, !store.foundNone(.backendCredential, for: bot) else { return nil }
+        throw HermesError.keychainUnavailable(status: store.refusedStatus(.backendCredential, for: bot))
+    }
+
     /// The saved sign-in, read only for the addresses it was saved for (`AppModel.backendCredential`).
     private func savedCredential() -> BackendCredential? {
         guard let bot = workspace?.bot, bot.backend == link else { return nil }
@@ -768,6 +785,7 @@ final class BotRoster {
         turnBook = BotTurnBook()
         RosterCache.remove(botID)
         stop = nil // a new address or sign-in, with a new client
+        refreshProblem = nil
         if let stopped {
             stayStopped(stopped)
         } else {
@@ -898,6 +916,7 @@ final class BotRoster {
             connectedAt = .now
             droppedAt = nil
             state = .online(version: version)
+            refreshProblem = nil // the last socket's; this one's first read is on its way
             LaunchTrace.mark("Bot Mode socket open")
             // Even when `state` didn't change (a reconnect from online): what waits goes now.
             resumeConnectedWaiters()
@@ -1031,7 +1050,7 @@ final class BotRoster {
         reconnectTask?.cancel()
         reconnectTask = nil
         let client = client
-        Task { await client.refuse() }
+        refusing = Task { await client.refuse() }
         switch stop {
         case .refused:
             state = .signInRequired(Problem.botRefused(in: problemContext))
@@ -1100,6 +1119,9 @@ final class BotRoster {
                 }
             case .tokenNotFound, .notHermes:
                 state = .failed(Problem.of(failure, in: problemContext))
+                // This address listed Bots before, so a Wi-Fi sign-in page or a proxy is likelier
+                // than a wrong one: it's looked at again, as after any network error.
+                if hasLoaded { scheduleReconnect() }
                 return
             default:
                 break
@@ -1330,6 +1352,7 @@ final class BotRoster {
     /// Connect again now. Also lifts a `stop` and picks up any updated Keychain credential (from
     /// Edit Sign-In, Edit Gateway, or re-pairing): this is Check Again, Retry and a new sign-in.
     func reconnectNow(reloadCredential: Bool = false) async {
+        await refusing?.value
         let current = await client.credential
         let saved = savedCredential()
         let shouldReplace = reloadCredential || (saved != nil && saved != current)
@@ -2224,7 +2247,9 @@ final class BotRoster {
                 if isBusy, busySince == nil { busySince = .now }
             } else if !hasLoaded {
                 state = .failed(Problem.of(error, in: problemContext))
-            } else {
+            } else if (error as? GatewaySocket.Failure)?.closeKind != .signInRefused {
+                // A socket closed for its sign-in reconnects or stops (`socketClosed`), and that
+                // says whether a sign-in is needed: an Automatic link's token may only have changed.
                 refreshProblem = Problem.of(error, in: problemContext)
             }
         }

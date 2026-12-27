@@ -110,12 +110,12 @@ struct BackendRefreshRetryTests {
             _ = try await client.recentSessions(profile: nil)
         }
         #expect(await client.isRefused)
-        #expect(Self.paths(server) == ["/api/sessions", "/"])
+        #expect(Self.paths(server) == ["/api/sessions", "/", "/api/status"])
 
         await #expect(throws: BackendClient.Failure.tokenNotFound) {
             _ = try await client.recentSessions(profile: nil)
         }
-        #expect(Self.paths(server).count == 2)
+        #expect(Self.paths(server).count == 3)
     }
 
     @Test func concurrentRefusalsShareOnePageRead() async throws {
@@ -351,8 +351,10 @@ struct BackendRefreshRetryTests {
     /// `tokenNotFound`, which stops Bot Mode with the token steps. A proxy's bare 503 doesn't.
     @Test(arguments: [404, 503])
     func aWebappWithoutItsPageHasNoToken(status: Int) async throws {
-        let server = try await LoopbackServer.start(answeringHeads: { _, _, _ in
-            .page(status, "application/json", Data(#"{"detail":"The web UI isn't built."}"#.utf8))
+        let server = try await LoopbackServer.start(answeringHeads: { line, _, _ in
+            line.contains("/api/status")
+                ? .page(200, "application/json", Data(#"{"version":"1.0.0","auth_required":false}"#.utf8))
+                : .page(status, "application/json", Data(#"{"detail":"The web UI isn't built."}"#.utf8))
         })
         defer { server.stop() }
         let client = BackendClient(baseURL: server.baseURL, credential: nil, localTokenProvider: nil)
@@ -451,12 +453,12 @@ struct BackendRefreshRetryTests {
             _ = try await client.connectGatewaySocket()
         }
         #expect(await client.isRefused)
-        #expect(Self.paths(server) == ["/api/ws", "/"])
+        #expect(Self.paths(server) == ["/api/ws", "/", "/api/status"])
 
         await #expect(throws: BackendClient.Failure.tokenNotFound) {
             _ = try await client.connectGatewaySocket()
         }
-        #expect(Self.paths(server) == ["/api/ws", "/"], "No further requests once stopped")
+        #expect(Self.paths(server) == ["/api/ws", "/", "/api/status"], "No further requests once stopped")
     }
 
     /// When a re-read finds a token that the backend still rejects pre-accept, the REST probe
@@ -1001,7 +1003,7 @@ struct BackendRefreshRetryTests {
                 localTokenProvider: nil
             )
         }
-        #expect(Self.paths(server) == ["/api/status", "/", "/api/ws", "/"])
+        #expect(Self.paths(server) == ["/api/status", "/", "/api/ws", "/", "/api/status"])
     }
 
     /// Edit Gateway testing an Automatic link whose re-read token is still rejected pre-accept

@@ -277,15 +277,25 @@ extension ConnectionCheck.Environment {
 
     /// Bot Mode's backend: `/api/status` says whether it's Hermes's backend, and the latest chat
     /// read with its credential whether the sign-in works (`chk.identity`, `chk.botSignIn`).
-    public static func backend(_ client: BackendClient, signsIn: Bool) -> Self {
+    ///
+    /// A client with no password or token has nothing to ask with, which is no refusal: `saved` reads
+    /// the Keychain again then, throwing when it can't be read. One found there passes, since the
+    /// recovery connects with it.
+    public static func backend(
+        _ client: BackendClient, signsIn: Bool, saved: (@Sendable () async throws -> BackendCredential?)? = nil
+    ) -> Self {
         var signIn: (@Sendable (Problem.Context) async -> Problem?)?
         if signsIn {
             signIn = { context in
                 // One return, not one in the `do` and one in its `catch` (`Result.awaiting`).
                 let problem: Problem?
                 do {
-                    _ = try await client.recentSessions(limit: 1, profile: nil)
-                    problem = nil
+                    if await client.credential == nil, let method = context.signIn, method != .automatic {
+                        problem = try await saved?() == nil ? Problem.botSignInMissing(in: context) : nil
+                    } else {
+                        try await client.checkSignIn()
+                        problem = nil
+                    }
                 } catch {
                     problem = Problem.of(error, in: context)
                 }

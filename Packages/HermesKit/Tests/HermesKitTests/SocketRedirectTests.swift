@@ -139,6 +139,8 @@ final class LoopbackServer: @unchecked Sendable {
         case picture(Data)
         /// Any other answer: a status, its content type and body (an access gateway's refusal).
         case page(Int, String, Data)
+        /// A JSON answer with more header lines ("Set-Cookie: …"), one per element.
+        case json(Int, headers: [String], String)
         case close
         /// The same answer, held back for a while without holding up other requests.
         case later(TimeInterval, Answer)
@@ -263,6 +265,9 @@ final class LoopbackServer: @unchecked Sendable {
             var response = Data("HTTP/1.1 \(status) Answer\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
             response.append(body)
             sendAndClose(response, on: connection)
+        case .json(let status, let headers, let body):
+            let lines = ["HTTP/1.1 \(status) Answer", "Content-Type: application/json", "Content-Length: \(body.utf8.count)", "Connection: close"]
+            sendAndClose(Data(((lines + headers).joined(separator: "\r\n") + "\r\n\r\n" + body).utf8), on: connection)
         case .close:
             connection.cancel()
         case .later(let delay, let answer):
