@@ -28,12 +28,18 @@ struct BoardCardDetailView: View {
             if let card {
                 content(card)
             } else if model.phase == .loading || detail == nil {
-                SkeletonRows()
-                    .padding()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                VStack(spacing: 16) {
+                    wayBack
+                    SkeletonRows()
+                }
+                .padding()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else {
-                StateMessage(symbol: "rectangle.on.rectangle.slash", title: String(localized: "This card is gone"),
-                             message: String(localized: "It was archived or deleted on \(model.gatewayName)."))
+                VStack(spacing: 0) {
+                    wayBack.padding([.horizontal, .top])
+                    StateMessage(symbol: "rectangle.on.rectangle.slash", title: String(localized: "This card is gone"),
+                                 message: String(localized: "It was archived or deleted on \(model.gatewayName)."))
+                }
             }
         }
         .background((inInspector ? Theme.sheetBackground : Theme.groupedBackground).ignoresSafeArea())
@@ -43,10 +49,19 @@ struct BoardCardDetailView: View {
         .onDisappear { model.disappear() }
     }
 
+    /// Back to Turn N, on a card opened from a turn (`docs/checkpoints.md` §2.1).
+    @ViewBuilder
+    private var wayBack: some View {
+        if let workspace = model.workspace {
+            DeepReturnCardHeader(workspace: workspace, cardID: cardID)
+        }
+    }
+
     private func content(_ card: BoardCard) -> some View {
         let state = model.state(of: card)
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                wayBack
                 header(card, state: state)
                 switch state {
                 case .running, .stale:

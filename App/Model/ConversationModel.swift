@@ -1235,6 +1235,10 @@ final class ConversationModel: Identifiable {
         return store
     }
 
+    /// How far into a turn the chat on screen is scrolled, by the turn's id (`DeepReturnAnchor`).
+    /// Set by the transcript, which alone measures it.
+    @ObservationIgnored var deepReturnOffset: (@MainActor (String) -> Double?)?
+
     /// The socket checkpoint calls go over (`CheckpointsModel`).
     var gatewayRosterForCheckpoints: BotRoster? { gatewayRoster }
 

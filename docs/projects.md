@@ -250,17 +250,20 @@ chats (and goes back home from the Board). The "Card worktrees" lane lists the c
   system's swipe actions and the iPhone's push and back swipe. On Mac each project is a custom disclosure row
   (`MacProjectRows`), with its lanes loaded when it expands.
 - Project home: a `NavigationStack` destination on iPhone. On iPad and Mac it is the detail column
-  of the `NavigationSplitView`, with two columns where there is room. On iPhone a chat opened from
-  the home is a `navigationDestination` over it, keyed on the chat, the way the Board is: the
-  workspace remembers the project the chat came from (`CompactNavigation.parentProject`), the route
-  becomes `DetailRoute.projectChat`, and the system back selects the project again
-  (`DetailRoute.backSelection`). The home keeps `navigationTitle(name)` for the back button and
-  hides the title until the header scrolls away. Back from a chat or the Board leaves the home on
-  screen, but the collapsed split view reports that pop as going back to the list; showing the
-  detail again then popped the next chat or Board as soon as it came. So the workspace remembers
-  the home under the list (`CompactNavigation.homeUnderList`), and while it does the window leaves
-  the split view's column alone, until a screen is pushed anywhere but over that home. The Board's
-  edge swipe is taken by its paging lanes, so its back button is the way back.
+  of the `NavigationSplitView`, with two columns where there is room. The Board, the card an iPhone
+  opens there and, on iPhone, a chat opened from the home are pushed over it by one path
+  (`DetailStack`), worked out from what is selected: the workspace remembers the project the chat
+  came from (`CompactNavigation.parentProject`), the route becomes `DetailRoute.projectChat`, and
+  the system back selects the project again (`DetailRoute.backSelection`). A screen in that path
+  never pushes the next one with a destination of its own: with the card's inside the Board's, each
+  could keep updating the other, and the iPhone froze as the card opened. The home keeps
+  `navigationTitle(name)` for the back button and hides the title until the header scrolls away.
+  Back from a chat or the Board leaves the home on screen, but the collapsed split view reports that
+  pop as going back to the list; showing the detail again then popped the next chat or Board as soon
+  as it came. So the workspace remembers the home under the list
+  (`CompactNavigation.homeUnderList`), and while it does the window leaves the split view's column
+  alone, until a screen is pushed anywhere but over that home. The Board's edge swipe is taken by
+  its paging lanes, so its back button is the way back.
 - Tile (`ProjectTile`): a continuous rounded rectangle filled with the accent gradient and a white
   `Image(systemName:)`. The gradient starts part-way to the deep stop so the white glyph clears
   3.2:1 on every accent (the lighter design stops for gold, mint and dark-mode graphite didn't).

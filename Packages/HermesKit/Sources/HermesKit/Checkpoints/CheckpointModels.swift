@@ -67,6 +67,14 @@ public struct CheckpointList: Hashable, Sendable {
         enabled = json["enabled"]?.boolValue ?? false
         checkpoints = json["checkpoints"].items.compactMap(Checkpoint.init(json:))
     }
+
+    /// The same checkpoint in this list. Hermes gives checkpoints new hashes when it prunes, so one
+    /// whose hash is gone is known by when it was saved and what for.
+    public func current(_ checkpoint: Checkpoint) -> Checkpoint? {
+        if let same = checkpoints.first(where: { $0.hash == checkpoint.hash }) { return same }
+        guard let date = checkpoint.date else { return nil }
+        return checkpoints.first { $0.date == date && $0.message == checkpoint.message }
+    }
 }
 
 /// One file that differs between a checkpoint and the files now.
@@ -372,10 +380,13 @@ public enum CheckpointFailure: Error, Hashable, Sendable {
         }
     }
 
+    /// What a restore says when its checkpoint isn't in the folder's list any more.
+    public static var goneSentence: String { String(localized: "That checkpoint is gone. Hermes may have pruned it.") }
+
     /// The authority path's reasons are codes; the legacy path's are sentences.
     static func plain(_ message: String) -> String {
         switch message {
-        case "invalid_checkpoint": String(localized: "That checkpoint is gone. Hermes may have pruned it.")
+        case "invalid_checkpoint": goneSentence
         case "unsupported_terminal_backend": String(localized: "Checkpoints aren't taken for chats that run in a container.")
         case "permission_denied", "profile_mismatch": String(localized: "This chat's checkpoints belong to another profile.")
         case "invalid_params": String(localized: "Hermes didn't accept that request.")

@@ -223,6 +223,7 @@ final class BotWorkspace: Identifiable {
             if selection == nil { lastChatKey = nil }
             navigation.selectionChanged(to: selection, keepsPlace: keepsPlace, fromProject: openingFromProject)
             selected.select(selection)
+            deepReturn.selectionChanged(to: selection)
             openSelection()
         }
     }
@@ -488,6 +489,8 @@ final class BotWorkspace: Identifiable {
         pinStore = pins
         return pins
     }
+    /// What a turn links to and the way back to it (`docs/checkpoints.md` §2.1).
+    @ObservationIgnored private(set) lazy var deepReturn = DeepReturnModel(workspace: self)
     @ObservationIgnored private var boardModels: [String: BoardModel] = [:]
     /// A project's Board (`docs/board.md`), one per project for as long as the gateway is open.
     func board(for projectID: String) -> BoardModel {

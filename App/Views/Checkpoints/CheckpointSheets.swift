@@ -34,6 +34,8 @@ struct CheckpointSheets: ViewModifier {
                         }
                     case .confirm(let target):
                         CheckpointConfirmSheet(model: model, target: target) { model.sheet = nil }
+                    case .restoreFiles(let target):
+                        CheckpointRestoreFilesSheet(model: model, target: target) { model.sheet = nil }
                     case .timeline(let selected):
                         if usesTwoColumns {
                             MacCheckpointsSheet(model: model, initial: selected)
@@ -47,15 +49,18 @@ struct CheckpointSheets: ViewModifier {
                 }
                 .modifier(CheckpointAlert(model: model))
             }
+            // A turn's Restore… can fail before it has a sheet to say so in.
+            .modifier(CheckpointAlert(model: model, isShown: model.sheet == nil))
     }
 }
 
 /// What a checkpoint call said went wrong.
 struct CheckpointAlert: ViewModifier {
     @Bindable var model: CheckpointsModel
+    var isShown = true
 
     func body(content: Content) -> some View {
-        content.alert(model.alert ?? "", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.dismissAlert() } })) {
+        content.alert(model.alert ?? "", isPresented: Binding(get: { isShown && model.alert != nil }, set: { if !$0 { model.dismissAlert() } })) {
             if let retry = model.alertRetry {
                 Button("Try Again") { Task { await retry() } }
             }

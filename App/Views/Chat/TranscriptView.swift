@@ -350,6 +350,7 @@ struct TranscriptView: View {
                 #if os(macOS)
                 SourceReturnEscape(conversation: conversation, panelOverChat: panelOverChat)
                 #endif
+                deepReturnLander
             }
             .environment(\.motionPauseGate, glidePause)
             // No animation on the whole stack: each card above brings its own, so a reload or a
@@ -596,9 +597,13 @@ struct TranscriptView: View {
             LoadTrace.mark(conversation.stableKey, "transcript appeared (\(conversation.rows.count) rows)")
             // Something new since it was read: open at the New Messages line (`docs/inbox.md` §4).
             // Nothing new: back where it was left, if it was left scrolled up.
-            let opening: UnreadStore.Opening? = if let key = conversation.inboxKey { await workspace.unread.opening(for: key) } else { nil }
+            // Back from the turn's Board card: at that turn, whatever is new (`docs/checkpoints.md` §2.1).
+            let returned = await landOnDeepReturn(opening: true)
+            let opening: UnreadStore.Opening? = if returned { nil } else if let key = conversation.inboxKey { await workspace.unread.opening(for: key) } else { nil }
             LoadTrace.mark(conversation.stableKey, "opening: \(opening == nil ? "nothing new" : "since \(opening?.since?.timeIntervalSince1970 ?? 0), seen \(opening?.seenThrough ?? "-")")")
-            if let opening, await openAtNew(opening) {
+            if returned {
+                // At the turn; shown below.
+            } else if let opening, await openAtNew(opening) {
                 // Placed; shown below.
             } else if opening == nil, await openWhereLeft() {
                 // Back where it was left.
@@ -1366,10 +1371,12 @@ struct TranscriptView: View {
                     DeliveryReplyCaption(answering: answers, botName: { conversation.botTitle($0) })
                     row(for: item, extraTeams: extraTeams, spokenReplies: spokenReplies, latestReply: latestReply)
                         .modifier(SourceReturnFrame(returned: sourceReturn(on: item), settling: sourceSettling, focus: $sourceFocused))
+                        .modifier(DeepReturnLandedTurn(item: item, conversation: conversation) { edge.turnFrames[item.id] = $0 })
                 }
             } else {
                 row(for: item, extraTeams: extraTeams, spokenReplies: spokenReplies, latestReply: latestReply)
                     .modifier(SourceReturnFrame(returned: sourceReturn(on: item), settling: sourceSettling, focus: $sourceFocused))
+                    .modifier(DeepReturnLandedTurn(item: item, conversation: conversation) { edge.turnFrames[item.id] = $0 })
             }
         }
         .background {
@@ -1532,6 +1539,9 @@ struct TranscriptView: View {
         var dividerTop: CGFloat?
         /// Where the reply Jump to Source landed on is, in the content's coordinates.
         var sourceFrame: CGRect?
+        /// Where the replies that used tools start, in the content's coordinates, for the way back
+        /// from a turn's Board card (`docs/checkpoints.md` §2.1).
+        var turnFrames: [String: CGFloat] = [:]
         /// Where the rows in `measuredKeys` are, in the content's coordinates.
         var frames: [String: CGRect] = [:]
         /// Where the row in `dropCheckKey` starts, in the content's coordinates.
@@ -2754,6 +2764,70 @@ extension TranscriptView {
         try? await Task.sleep(for: .milliseconds(16))
         withTransaction(instant) { position.scrollTo(id: conversation.displayID(for: all[index]), anchor: .top) }
         try? await Task.sleep(for: .milliseconds(60))
+        return true
+    }
+
+    /// What brings the chat back to a turn. Beside the body, which type-checks too slowly with it.
+    fileprivate var deepReturnLander: some View {
+        // How far into the turn the view has scrolled. The conversation keeps this closure, so it
+        // holds the tracker alone: the view itself would hold the conversation back.
+        DeepReturnLander(conversation: conversation, settled: settled, offset: { [edge] turnID in
+            edge.turnFrames[turnID].map { DeepReturnAnchor.offset(viewTop: edge.top, turnTop: $0) }
+        }, land: { await landOnDeepReturn(opening: false) })
+    }
+
+    /// Back to Turn N: the view goes where it was on that turn when its Board card was opened, and
+    /// the focus to the row that opened it. A chat just opening is shown once it's there. One
+    /// that's on screen scrolls, or is there at once under Reduce Motion and Low Power Mode.
+    fileprivate func landOnDeepReturn(opening: Bool) async -> Bool {
+        guard let model = conversation.workspace?.deepReturn, let landing = model.pendingLanding(in: conversation) else { return false }
+        let all = conversation.rows
+        guard let index = all.firstIndex(where: { landing.isOn($0) }) else { return false }
+        let turnID = all[index].id
+        let key = conversation.displayID(for: all[index])
+        let behavior = model.behavior(for: landing, reduceMotion: reduceMotion)
+        let duration = opening ? 0 : behavior.durationMilliseconds
+        func move(_ scroll: () -> Void) {
+            if duration == 0 {
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant, scroll)
+            } else {
+                withAnimation(.smooth(duration: Double(duration) / 1000), scroll)
+            }
+        }
+        bringIntoWindow(index, of: all)
+        isFollowing = false
+        holdsTurn = false
+        if opening || edge.turnFrames[turnID] == nil {
+            // On screen first, where the turn says where it is. A place it already gave is kept: it
+            // speaks up again only when it moves.
+            try? await Task.sleep(for: .milliseconds(16))
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) { position.scrollTo(id: key, anchor: .top) }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        var waited = 0
+        while edge.turnFrames[turnID] == nil, waited < 2000, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(16))
+            waited += 16
+        }
+        // Again once it's there: rows measured on the way can still move the turn a little.
+        for _ in 0..<3 {
+            guard !Task.isCancelled else { return false }
+            guard let turnTop = edge.turnFrames[turnID], let top = landing.anchor?.viewTop(turnTop: turnTop) else {
+                move { position.scrollTo(id: key, anchor: .center) }
+                break
+            }
+            if abs(edge.top - top) < 1 { break }
+            move { position.scrollTo(y: top) }
+            try? await Task.sleep(for: .milliseconds(duration + 50))
+            if isScrolledByHand { break }
+        }
+        guard !Task.isCancelled else { return false }
+        model.landingArrived(landing)
+        AccessibilityNotification.Announcement(behavior.voiceOverAnnouncement).post()
         return true
     }
 

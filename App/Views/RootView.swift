@@ -144,6 +144,7 @@ struct RootView: View {
                             }
                             workspace.open(workspace.session(forKey: id) ?? .opened(id: id))
                             await openDebugCheckpoints(in: workspace)
+                            await openDebugDeepReturn(in: workspace)
                         case let page? where page.hasPrefix("project-chat:"):
                             workspace.sidebarMode = .chats
                             for _ in 0..<40 where !workspace.projects.isAvailable {
@@ -830,6 +831,50 @@ struct RootView: View {
         }
     }
 
+    /// `-HERMES_DEEP_RETURN changes|board|back|mismatch|restore`, with `-HERMES_OPEN chat:<session id>`:
+    /// the latest changed turn's links, its Board card, Back to Turn N from it, the same with a
+    /// Bot's chat shown in between, or the Restore Files sheet (`docs/checkpoints.md` §2.1).
+    private func openDebugDeepReturn(in workspace: BotWorkspace) async {
+        guard let state = LaunchFlags.take("HERMES_DEEP_RETURN") else { return }
+        let conversation = workspace.currentConversation
+        for _ in 0..<60 where conversation.latestChangesKey == nil || workspace.roster?.isConnected != true {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        guard let key = conversation.latestChangesKey else { return }
+        let deepReturn = workspace.deepReturn
+        await deepReturn.verify(key, in: conversation)
+        try? await Task.sleep(for: .milliseconds(800))
+        guard state != "changes" else { return conversation.inspector.showChanges(turn: key) }
+        guard case .verified(let chain)? = deepReturn.outcome(for: key, in: conversation) else {
+            Self.debugLogger.error("HERMES_DEEP_RETURN: the turn's links aren't verified")
+            return
+        }
+        if state == "restore" {
+            guard let checkpoint = chain.checkpoint else { return }
+            conversation.checkpoints.confirmRestoreFiles(checkpoint, turnNumber: chain.link.turnNumber, turnFiles: chain.turn.changedFiles)
+            return
+        }
+        deepReturn.openBoardCard(of: chain, from: conversation, focus: "deepReturn.board")
+        for _ in 0..<40 where !deepReturn.canReturn { try? await Task.sleep(for: .milliseconds(250)) }
+        try? await Task.sleep(for: .seconds(2))
+        if state == "mismatch", let board = workspace.selection, let card = chain.link.boardCardID,
+           let other = workspace.roster?.visibleBots.first(where: { $0.name != chain.link.profile }) {
+            // A screen at a time, as a person gets there: an iPhone pushes each one. A screen
+            // still sliding away takes the selection back with it, so each is chosen until it stays.
+            workspace.shownBoard?.openCardID = nil
+            try? await Task.sleep(for: .seconds(1))
+            for next in [.bot(other.name), board] {
+                for _ in 0..<5 where workspace.selection != next {
+                    workspace.selection = next
+                    try? await Task.sleep(for: .milliseconds(1500))
+                }
+            }
+            workspace.shownBoard?.openCardID = card
+            try? await Task.sleep(for: .seconds(1))
+        }
+        if state != "board" { deepReturn.returnToTurn(reduceMotion: false) }
+    }
+
     private func openDebugHelpers(in workspace: BotWorkspace) async {
         guard let action = LaunchFlags.take("HERMES_HELPERS") else { return }
         let delay = UserDefaults.standard.string(forKey: "HERMES_HELPERS_AFTER").flatMap(Double.init) ?? 6
@@ -1136,17 +1181,7 @@ struct MainView: View, Equatable {
                 }
                 #endif
         } detail: {
-            NavigationStack {
-                DetailView(workspace: workspace)
-                    #if os(macOS)
-                    // The column fills its room, and its minimum never comes from what it shows. A
-                    // chat's minimum counted its question card at its narrowest, picks as tall as
-                    // their text, far taller than the window; while the window wasn't on screen
-                    // (locked, another Space, behind other windows) AppKit re-solved the column's
-                    // constraints until it gave up and threw (`docs/development.md`).
-                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                    #endif
-            }
+            DetailStack(workspace: workspace)
             #if os(macOS)
             // The minimised call's pill on every page, and what keeps the call on screen
             // (`docs/voice.md` §4.5).
@@ -1506,6 +1541,89 @@ private struct BotSheetTarget: Identifiable {
     var id: String { name }
 }
 
+/// The main area and what's pushed over it: a project's Board, the card an iPhone opens there, and
+/// on compact widths a chat opened from the project's home. The back button and swipe are the
+/// system's and lead to the project (`docs/projects.md` §2).
+///
+/// One path, worked out from what's selected, holds them all. When the project pushed its Board and
+/// the Board pushed its card, each with a destination of its own, an iPhone could go on updating
+/// one because of the other without end, and froze as the card opened.
+private struct DetailStack: View {
+    let workspace: BotWorkspace
+
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private enum ProjectScreen: Hashable {
+        case board(String)
+        case card(String, project: String)
+        case chat(UUID)
+    }
+
+    private var isCompact: Bool {
+        #if os(iOS)
+        horizontalSizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
+    var body: some View {
+        NavigationStack(path: Binding { path } set: { goBack(to: $0) }) {
+            DetailView(workspace: workspace)
+                #if os(macOS)
+                // The column fills its room, and its minimum never comes from what it shows. A
+                // chat's minimum counted its question card at its narrowest, picks as tall as
+                // their text, far taller than the window; while the window wasn't on screen
+                // (locked, another Space, behind other windows) AppKit re-solved the column's
+                // constraints until it gave up and threw (`docs/development.md`).
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                #endif
+                .navigationDestination(for: ProjectScreen.self) { pushed($0) }
+        }
+    }
+
+    private var path: [ProjectScreen] {
+        switch workspace.detailRoute(compact: isCompact) {
+        case .board(let id):
+            // Wider windows show the card beside the Board or in a sheet (`BoardCardPresentation`).
+            guard isCompact, let card = workspace.board(for: id).openCardID else { return [.board(id)] }
+            return [.board(id), .card(card, project: id)]
+        case .projectChat:
+            return [.chat(workspace.currentConversation.id)]
+        default:
+            return []
+        }
+    }
+
+    @ViewBuilder
+    private func pushed(_ screen: ProjectScreen) -> some View {
+        switch screen {
+        case .board(let id):
+            BoardScreen(workspace: workspace, projectID: id)
+        case .card(let card, let id):
+            BoardCardDetailView(model: workspace.board(for: id), cardID: card)
+        case .chat(let conversationID):
+            // By the conversation it pushed with: going back selects the project before the chat
+            // has slid away, and it keeps its transcript meanwhile.
+            ChatScreen(conversation: workspace.loadedConversation(id: conversationID) ?? workspace.currentConversation,
+                       workspace: workspace)
+                .equatable()
+        }
+    }
+
+    /// The person went back. From a card that's its Board; from the Board or a chat, the project.
+    /// The chat stays as read as it was: the project is selected, so its replies count as unread
+    /// again (`docs/inbox.md` §4).
+    private func goBack(to shorter: [ProjectScreen]) {
+        guard shorter.count < path.count else { return }
+        let route = workspace.detailRoute(compact: isCompact)
+        if isCompact, case .board(let id) = route { workspace.board(for: id).openCardID = nil }
+        guard shorter.isEmpty, case .project(let id) = route.backSelection else { return }
+        // A compact window is already on the project's home.
+        if isCompact { workspace.returnToProject(id) } else { workspace.selection = .project(id) }
+    }
+}
+
 /// The main area for the current sidebar selection.
 struct DetailView: View {
     @Bindable var workspace: BotWorkspace
@@ -1598,20 +1716,8 @@ struct DetailView: View {
                 StateMessage(symbol: "person.3", title: String(localized: "Group chat not found"), message: String(localized: "It may have been deleted on the gateway."))
             }
         case .project(let id), .board(let id), .projectChat(let id):
-            // The Board, and on iPhone a chat opened here, push over their project, so the
-            // back button and swipe are the system's and lead to the project
-            // (`docs/projects.md` §2).
+            // Its Board, and on iPhone a chat opened here, are pushed over it by `DetailStack`.
             ProjectHomeView(workspace: workspace, projectID: id)
-                .navigationDestination(isPresented: boardShown(id)) {
-                    BoardScreen(workspace: workspace, projectID: id)
-                }
-                .navigationDestination(item: chatShown(id)) { conversationID in
-                    // By the conversation it pushed with: going back selects the project
-                    // before the chat has slid away, and it keeps its transcript meanwhile.
-                    ChatScreen(conversation: workspace.loadedConversation(id: conversationID) ?? workspace.currentConversation,
-                               workspace: workspace)
-                        .equatable()
-                }
                 .id(id)
         case .allProjects:
             AllProjectsView(workspace: workspace)
@@ -1625,32 +1731,6 @@ struct DetailView: View {
             ChatScreen(conversation: workspace.currentConversation, workspace: workspace)
                 .equatable()
             #endif
-        }
-    }
-
-    /// The project's Board is on show; going back from it shows the project.
-    private func boardShown(_ id: String) -> Binding<Bool> {
-        Binding {
-            workspace.selection == .board(id)
-        } set: { shown in
-            if shown {
-                if workspace.selection != .board(id) { workspace.selection = .board(id) }
-            } else if workspace.selection == .board(id), let back = route.backSelection {
-                // A compact window is already on the project's home, as from its chats.
-                if horizontalSizeClass == .compact { workspace.returnToProject(id) } else { workspace.selection = back }
-            }
-        }
-    }
-
-    /// A chat opened from the project's home is on show over it (compact widths); going back from
-    /// it shows the project. The chat stays as read as it was: the project is selected, so its
-    /// replies count as unread again (`docs/inbox.md` §4).
-    private func chatShown(_ id: String) -> Binding<UUID?> {
-        Binding {
-            route == .projectChat(id) ? workspace.currentConversation.id : nil
-        } set: { conversationID in
-            guard conversationID == nil, route == .projectChat(id) else { return }
-            workspace.returnToProject(id)
         }
     }
 }

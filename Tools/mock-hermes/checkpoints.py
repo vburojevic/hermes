@@ -9,6 +9,8 @@ Shaped like `hermes serve` (tui_gateway/methods_tools.py, tools/checkpoint_manag
   - A whole-folder restore overwrites the files (files created later stay), drops the chat's newest
     turn, and first saves a "pre-rollback snapshot". Refused while a turn runs (4009). One file can be
     restored any time and leaves the chat alone.
+  - Every restore, one file's too, saves that snapshot first and then keeps the newest 20 checkpoints
+    (checkpoints.max_snapshots). Dropping one rewrites the history, so the kept ones get new hashes.
   - rollback.diff caps the diff at 4000 characters.
 
 Demo data: Hermes App's folder (~/Code/hermes-app) and the chat "Reconnect and backoff" with three
@@ -29,6 +31,9 @@ import os
 import threading
 import time
 import uuid
+
+# Hermes's own default for checkpoints.max_snapshots.
+KEPT = 20
 
 B = None  # backend.py's module globals
 G = None  # server.py
@@ -429,7 +434,7 @@ def rollback_list(params):
         return {"enabled": False, "checkpoints": []}
     with LOCK:
         rows = [{"hash": c["hash"], "timestamp": iso(c["ts"]), "message": c["message"]} for c in STORE.get(cwd) or []]
-    return {"enabled": True, "checkpoints": rows[:20]}
+    return {"enabled": True, "checkpoints": rows[:KEPT]}
 
 
 def rollback_diff(params):
@@ -474,7 +479,9 @@ def rollback_restore(params):
         for path, content in checkpoint["files"].items():
             if file_path is None or path == file_path:
                 now[path] = list(content)
-    result = {"success": True, "restored_to": checkpoint["hash"][:8], "reason": checkpoint["message"], "directory": cwd}
+        restored_to = checkpoint["hash"][:8]
+        prune(cwd)
+    result = {"success": True, "restored_to": restored_to, "reason": checkpoint["message"], "directory": cwd}
     if file_path:
         result["file"] = file_path
         return result
@@ -482,6 +489,15 @@ def rollback_restore(params):
     result["skipped_oversize"] = ["Models/weights.bin"]
     result["history_removed"] = drop_last_turn(runtime["stored"])
     return result
+
+
+def prune(cwd):
+    """Keeps the newest checkpoints. Only a drop rewrites the history and with it every hash."""
+    if len(STORE[cwd]) <= KEPT:
+        return
+    del STORE[cwd][KEPT:]
+    for checkpoint in STORE[cwd]:
+        checkpoint["hash"] = hashlib.sha1(uuid.uuid4().bytes).hexdigest()
 
 
 def session_undo(params):

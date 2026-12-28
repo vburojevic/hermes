@@ -28,7 +28,7 @@ final class BoardModel {
     }
 
     let projectID: String
-    @ObservationIgnored private weak var workspace: BotWorkspace?
+    @ObservationIgnored private(set) weak var workspace: BotWorkspace?
     private static let log = Logger(subsystem: "co.caffeinatedcode.hermes", category: "board")
 
     private(set) var phase: Phase = .loading

@@ -229,6 +229,9 @@ The title wraps at the top. Then the state line (badge, then "Last heard 20 s ag
 - **… menu:** Edit, Copy Link, then for triage cards Let Hermes Write It Up and Split into Cards, for
   Ready cards Start Now, then the `cardMenu` items, Archive and Delete….
 - A card that was archived or deleted elsewhere says "This card is gone".
+- A card opened from a turn's changes has **Back to Turn N** at its top, also while it loads and
+  when it's gone. It returns to the exact place in that chat, or offers Open Chat when the turn is
+  no longer there ([checkpoints.md](checkpoints.md) §2.1).
 
 ### 3.1 Card links
 

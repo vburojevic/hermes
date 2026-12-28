@@ -704,10 +704,8 @@ private struct BoardCardPresentation: ViewModifier {
     func body(content: Content) -> some View {
         switch layout {
         case .phone:
+            // `DetailStack` pushes it, from the same path as this Board.
             content
-                .navigationDestination(item: $model.openCardID) { id in
-                    BoardCardDetailView(model: model, cardID: id)
-                }
         case .inspector:
             content
                 .inspector(isPresented: Binding(get: { model.openCardID != nil }, set: { if !$0 { model.openCardID = nil } })) {
