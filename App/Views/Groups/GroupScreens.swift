@@ -33,6 +33,8 @@ struct GroupChatScreen: View {
     /// Where the top bar ends: the members menu above the composer stops there.
     @State private var ceiling: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(PreferenceKey.groupBubbles) private var showsBubbles = false
     /// The sidebar is over the chat: the centered title steps aside so it never draws on the glass.
     @Environment(\.sidebarShowsOverChat) private var sidebarShowsOverChat
 
@@ -345,7 +347,10 @@ struct GroupChatScreen: View {
                     .foregroundStyle(Theme.primaryText)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 11)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous))
+                    // On the blue, words and mention pills take their Dark Mode colors: white on it.
+                    .environment(\.colorScheme, showsBubbles ? .dark : colorScheme)
+                    .background(showsBubbles ? Theme.personBubble : Theme.surface,
+                                in: RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous))
                 if let pending, !pending.isTaken {
                     PendingSendLine(isWaiting: pending.isWaiting, gateway: workspace.bot.name)
                 }

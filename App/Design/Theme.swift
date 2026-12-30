@@ -16,6 +16,12 @@ nonisolated enum Theme {
     static let sidebar = Palette.sidebar
     /// User bubbles, code blocks, chips, cards in the transcript.
     static let surface = Palette.surface
+    /// The person's messages in a group chat with bubbles on: a message blue that white text clears
+    /// 4.5:1 on, in both modes.
+    static let personBubble = Color(
+        light: Color(.sRGB, red: 0, green: 0.4, blue: 0.851), dark: Color(.sRGB, red: 0.039, green: 0.4, blue: 0.839),
+        increasedContrastLight: Color(.sRGB, red: 0, green: 0.278, blue: 0.62), increasedContrastDark: Color(.sRGB, red: 0, green: 0.318, blue: 0.702)
+    )
     /// Pressed rows and nested surfaces.
     static let surfaceRaised = Palette.surfaceRaised
     /// A selected sidebar row: a quiet wash that reads on the vibrant Mac and iPad sidebars (the

@@ -20,6 +20,9 @@ enum PreferenceKey {
     /// bottom and the reply fills in below it, instead of the page turning (`docs/chat.md` §4).
     /// Off until turned on (`SendScroll.keepsAtBottomByDefault`).
     static let keepChatAtBottom = "keepChatAtBottom"
+    /// Settings → Chat → Bubbles in group chats: each Bot's message on its own surface and
+    /// the person's in blue (`docs/bots-groups-skills.md` §2). Off until turned on.
+    static let groupBubbles = "groupBubbles"
     /// A turn's diffs wrap their lines instead of scrolling sideways (`docs/chat.md` §1).
     static let wrapsDiffLines = "wrapsDiffLines"
 }
