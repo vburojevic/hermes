@@ -487,6 +487,7 @@ private struct ChatPane: View {
     @AppStorage(PreferenceKey.openChatsAt) private var openChatsAt = OpenChatsAt.firstUnread
     @AppStorage(PreferenceKey.chatSounds) private var chatSounds = false
     @AppStorage(PreferenceKey.keepChatAtBottom) private var keepChatAtBottom = SendScroll.keepsAtBottomByDefault
+    @AppStorage(PreferenceKey.groupBubbles) private var groupBubbles = false
 
     var body: some View {
         Form {
@@ -502,6 +503,10 @@ private struct ChatPane: View {
                 Toggle(isOn: $keepChatAtBottom) {
                     Text("Keep chat at bottom when sending")
                     Text("The message you send stays at the bottom and the reply fills in below it, instead of moving to the top.")
+                }
+                Toggle(isOn: $groupBubbles) {
+                    Text("Bubbles in group chats")
+                    Text("Each Bot's message sits in its own bubble, and yours are blue.")
                 }
                 Toggle(isOn: $chatSounds) {
                     Text("Sounds")

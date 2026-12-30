@@ -154,6 +154,7 @@ struct MemberMessageRow: View {
     var tools: RoomTools?
 
     @Environment(\.widgetHost) private var widgetHost
+    @AppStorage(PreferenceKey.groupBubbles) private var showsBubble = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -165,7 +166,7 @@ struct MemberMessageRow: View {
                 }
             }
             .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: showsBubble ? 6 : 3) {
                 HStack(spacing: 6) {
                     Text(name)
                         .font(.subheadline.weight(.semibold))
@@ -182,12 +183,34 @@ struct MemberMessageRow: View {
                 // Members' widgets come as inline blocks the plugin wrote (`docs/widgets.md` §7).
                 ReplyBody(text: text, inlineWidgets: widgetHost != nil)
                     .equatable()
+                    .modifier(MemberBubble(isOn: showsBubble))
                 if let tools {
                     MemberToolsDisclosure(tools: tools, name: name)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A member's words on their own surface (Settings → Chat → Bubbles in group chats). The fill is a
+/// half-step off the canvas, not the person's `surface`, so tables and code inside still show.
+private struct MemberBubble: ViewModifier {
+    let isOn: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        if isOn {
+            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            content
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .background(Theme.sidebar, in: shape)
+                // On black the fill barely lifts, so the edge is stronger there.
+                .overlay(shape.strokeBorder(colorScheme == .dark ? Theme.separator : Theme.hairline))
+        } else {
+            content
+        }
     }
 }
 

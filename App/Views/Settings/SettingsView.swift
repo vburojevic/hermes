@@ -465,6 +465,7 @@ private struct ChatSettingsSection: View {
     @AppStorage(PreferenceKey.openChatsAt) private var openChatsAt = OpenChatsAt.firstUnread
     @AppStorage(PreferenceKey.chatSounds) private var chatSounds = false
     @AppStorage(PreferenceKey.keepChatAtBottom) private var keepChatAtBottom = SendScroll.keepsAtBottomByDefault
+    @AppStorage(PreferenceKey.groupBubbles) private var groupBubbles = false
 
     var body: some View {
         Section {
@@ -478,6 +479,7 @@ private struct ChatSettingsSection: View {
                 }
             }
             Toggle("Keep chat at bottom when sending", isOn: $keepChatAtBottom)
+            Toggle("Bubbles in group chats", isOn: $groupBubbles)
             #if os(iOS)
             Toggle("Haptics", isOn: $haptics)
             #endif

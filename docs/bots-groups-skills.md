@@ -520,6 +520,13 @@ scroll view's initial anchor; the scroll position holds only the pill's jumps. H
 edge, it was put back each time the iPad sidebar folded and left the column pressed to the left
 side.
 
+A member's message (`memberMessage`) is its face, name and time over its words on the canvas.
+Settings → Chat → Bubbles in group chats (off until turned on) puts the words on their own surface
+(`MemberBubble`), so a long reply shows where it ends. The fill is a half-step off the canvas with a
+thin edge, not the person's `surface`, so tables, code and cards inside still stand out. The
+person's messages turn blue with white words (`Theme.personBubble`). Passes and dividers don't
+change, and neither do chats with one Bot.
+
 | Action | Call | Notes |
 |---|---|---|
 | Feature check | `groups.capabilities` | Asked when Bot Mode connects, and on each roster poll until the gateway answers. `driver: true` means rooms run on the gateway. `driver: false` (or no `driver`) means they don't, and so does -32601 "unknown method" from a Hermes without group chats: no rooms show, and the app asks that gateway nothing more about rooms until Bot Mode reconnects. A check that fails any other way is no answer: the app keeps the last one, reads the rooms anyway, and Setup reads Can't check, "Hermes didn't answer about group chats.", until it does (`GroupRoomsAvailability`). |
