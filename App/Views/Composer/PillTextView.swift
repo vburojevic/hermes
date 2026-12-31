@@ -598,6 +598,8 @@ struct PillTextView {
         #endif
         /// Set while the field is changed from code, so the change isn't echoed back.
         private var isApplying = false
+        /// Whether a queued focus request may still take focus when it runs.
+        var focusGate = ComposerFocusGate()
         /// What the field and the model's draft last agreed on, and whether a draft from
         /// elsewhere waits for the word being composed (`ComposerFieldSync`).
         private var synced: Draft?
@@ -1521,9 +1523,19 @@ extension PillTextView: UIViewRepresentable {
         let covered = context.environment.deskCoversChat
         view.isAccessibilityElement = !covered
         view.accessibilityElementsHidden = covered
-        if isFocused, !view.isFirstResponder, view.window != nil {
-            DispatchQueue.main.async { view.becomeFirstResponder() }
+        let coordinator = context.coordinator
+        if coordinator.focusGate.render(isFocused: isFocused, isFirstResponder: view.isFirstResponder) {
+            DispatchQueue.main.async { [weak view] in
+                guard let view, view.window != nil else { return }
+                // UIKit doesn't expose the window's first responder; a resign here reports
+                // itself and the box's own binding, which cover a move to another box.
+                guard coordinator.focusGate.queuedRequestMayTakeFocus(
+                    stillWantsFocus: coordinator.parent.isFocused, focusMoved: false
+                ) else { return }
+                view.becomeFirstResponder()
+            }
         } else if !isFocused, view.isFirstResponder {
+            coordinator.focusGate.askedToResign()
             DispatchQueue.main.async { view.resignFirstResponder() }
         }
     }
@@ -1564,10 +1576,12 @@ extension PillTextView.Coordinator: UITextViewDelegate {
     }
 
     func textViewDidBeginEditing(_ textView: UITextView) {
+        focusGate.becameFirstResponder()
         if !parent.isFocused { parent.isFocused = true }
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
+        focusGate.resigned(wasFocused: parent.isFocused)
         if parent.isFocused { parent.isFocused = false }
     }
 
@@ -1630,7 +1644,13 @@ extension PillTextView: NSViewRepresentable {
         textView.onLayout = { [weak coordinator] in coordinator?.layoutPills() }
         textView.onCompositionEnd = { [weak coordinator] in coordinator?.textChanged(fromUser: true) }
         textView.onFocusChange = { [weak coordinator] focused in
-            guard let coordinator, coordinator.parent.isFocused != focused else { return }
+            guard let coordinator else { return }
+            if focused {
+                coordinator.focusGate.becameFirstResponder()
+            } else {
+                coordinator.focusGate.resigned(wasFocused: coordinator.parent.isFocused)
+            }
+            guard coordinator.parent.isFocused != focused else { return }
             DispatchQueue.main.async { coordinator.parent.isFocused = focused }
         }
 
@@ -1654,9 +1674,21 @@ extension PillTextView: NSViewRepresentable {
         context.coordinator.apply(text: text, references: references, command: command)
         context.coordinator.updatePlaceholder()
         context.coordinator.updateCapsule()
+        let coordinator = context.coordinator
         let isFirstResponder = textView.window?.firstResponder === textView
-        if isFocused, !isFirstResponder, let window = textView.window {
-            DispatchQueue.main.async { window.makeFirstResponder(textView) }
+        // A request only takes focus once it runs if the box still wants it then: the binding
+        // reaches this render a turn after a resign, and a click elsewhere may arrive first.
+        if coordinator.focusGate.render(isFocused: isFocused, isFirstResponder: isFirstResponder),
+           let window = textView.window {
+            let responder = window.firstResponder.map(ObjectIdentifier.init)
+            DispatchQueue.main.async { [weak textView] in
+                guard let textView, let window = textView.window else { return }
+                let moved = window.firstResponder.map(ObjectIdentifier.init) != responder
+                guard coordinator.focusGate.queuedRequestMayTakeFocus(
+                    stillWantsFocus: coordinator.parent.isFocused, focusMoved: moved
+                ) else { return }
+                window.makeFirstResponder(textView)
+            }
         }
     }
 
