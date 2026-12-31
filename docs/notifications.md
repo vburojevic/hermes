@@ -731,8 +731,10 @@ them, and an action tapped there runs on the iPhone, which answers in the backgr
 
 ### 4.1 Helpers
 
-- The state carries `helpers`, how many of the turn's helpers still run ([helpers.md](helpers.md)
-  §5); nil or 0 shows none. The plugin counts them from Hermes's `subagent_start` and
+- The state carries `helpers`, how many of the chat's top-level helpers still run or wait for a
+  free slot ([helpers.md](helpers.md) §5; nested helpers count inside their parent); nil or 0
+  shows none. The app's own line counts them from the helper bar (`HelperBarState.live`,
+  `LiveActivity.swift`). The plugin counts them from Hermes's `subagent_start` and
   `subagent_stop` (1.5.0) and updates the activity as the count changes.
 - Working, the count rides at the end of the step row as a chip (`helpersChip`: `person.2.fill`
   and "3 helpers", footnote medium, never truncated). Needs you, it moves to the subtitle beside

@@ -840,6 +840,10 @@ struct RootView: View {
         let parts = action.split(separator: ":")
         let index = parts.count > 1 ? Int(parts[1]) ?? 1 : 1
         let helper = team.topLevel.first { $0.taskIndex == index - 1 }
+        if parts[0] == "helper", let helper, TalkCenter.shared.session?.chat === conversation {
+            store.callHelper = helper.id
+            return
+        }
         store.shownTeam = team.id
         guard parts[0] != "team", let helper else { return }
         try? await Task.sleep(for: .milliseconds(700))
@@ -850,12 +854,10 @@ struct RootView: View {
         }
         if parts[0] == "steer" {
             try? await Task.sleep(for: .milliseconds(700))
-            conversation.helperSteerTarget = HelperSteerTarget(helperID: helper.id, number: team.number(of: helper))
-            // `-HERMES_HELPERS_NOTE <text>` sends it.
+            // `-HERMES_HELPERS_NOTE <text>` sends it, as the thread's own box does.
             if let note = UserDefaults.standard.string(forKey: "HERMES_HELPERS_NOTE"), !note.isEmpty {
                 try? await Task.sleep(for: .milliseconds(600))
-                conversation.draft = note
-                conversation.send()
+                store.steer(helper, text: note)
             }
         }
     }

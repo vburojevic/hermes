@@ -18,6 +18,8 @@ struct TalkScreen: View {
     @Environment(\.verticalSizeClass) private var heightClass
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showsTranscript = false
+    @State private var helperTrayOpen = false
+    @State private var hasHelperBar = false
     @State private var size = CGSize.zero
     @GestureState private var dragDown: CGFloat = 0
 
@@ -26,7 +28,7 @@ struct TalkScreen: View {
     /// A card, an ask or Voice Isolation needs the room, so the words and the controls both fit.
     private var needsRoom: Bool {
         session.phase == .approval || session.pendingRequest != nil && session.phase == .needsTyping || showsCard
-            || session.problem != nil || session.isLoudRoom
+            || session.problem != nil || session.isLoudRoom || helperTrayOpen
     }
     private var arrangement: WindowLayout.TalkArrangement {
         WindowLayout.talkArrangement(
@@ -36,7 +38,7 @@ struct TalkScreen: View {
     }
     private var style: WindowLayout.TalkScreenStyle {
         .init(arrangement: arrangement, needsRoom: needsRoom, showsCard: showsCard,
-              isAccessibilitySize: typeSize.isAccessibilitySize)
+              isAccessibilitySize: typeSize.isAccessibilitySize, hasHelperBar: hasHelperBar)
     }
 
     var body: some View {
@@ -90,6 +92,13 @@ struct TalkScreen: View {
         .coordinateSpace(name: "talkScreen")
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .background(Theme.canvas.ignoresSafeArea())
+        .background {
+            if let chat = session.chat {
+                HelperBarPresence(store: chat.helpers, isVisible: $hasHelperBar)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .contentShape(Rectangle())
         // A tap anywhere stops the Bot, like talking over it.
         .onTapGesture { if session.phase == .speaking { session.interrupt() } }
@@ -109,6 +118,7 @@ struct TalkScreen: View {
         .sheet(isPresented: $showsTranscript) {
             TalkTranscript(session: session)
         }
+        .modifier(TalkHelperSheet(session: session))
         .sensoryFeedback(.start, trigger: session.startedAt)
     }
 
@@ -125,7 +135,7 @@ struct TalkScreen: View {
             openTranscript: { showsTranscript = true }
         )
         .padding(.horizontal, beside ? 10 : 32)
-        .padding(.top, beside ? 0 : style.compactFace ? 14 : 26)
+        .padding(.top, beside ? 0 : style.callTopGap)
         if session.isLoudRoom {
             VoiceIsolationButton()
                 .padding(.top, 12)
@@ -136,7 +146,7 @@ struct TalkScreen: View {
                 .padding(.top, beside ? 16 : 36)
                 .transition(.opacity)
         }
-        Spacer(minLength: 12)
+        Spacer(minLength: style.callSpacingMin)
             .layoutPriority(-1)
         if showsCard, let card = session.card {
             CallCard(markdown: card, speaker: session.speakerName)
@@ -146,7 +156,21 @@ struct TalkScreen: View {
                 .layoutPriority(1)
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
-        TalkBottom(session: session, showsLabels: style.showsButtonLabels, isCovered: showsTranscript, containerSize: size)
+        if let chat = session.chat {
+            SubagentBar(store: chat.helpers, appearance: session.figureAppearance, callLayout: true,
+                        onTrayChange: { helperTrayOpen = $0 }) { helperID, _ in
+                guard HelperThreadVisibility(surface: .callSheet, approvalWaits: !chat.approvalQueue.isEmpty).opens else { return }
+                chat.helpers.callHelper = helperID
+            }
+            .padding(.horizontal, 20)
+            .layoutPriority(1)
+        }
+        TalkBottom(session: session, showsLabels: style.showsButtonLabels,
+                   isCovered: showsTranscript || session.chat?.helpers.callHelper != nil, containerSize: size)
+            .layoutPriority(hasHelperBar ? 2 : 0)
+            // The same space between the helper bar and the call buttons as between the bar and
+            // the message box in the main chat (`docs/voice.md` §4.5).
+            .padding(.top, hasHelperBar ? 10 : 0)
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
     }
@@ -877,6 +901,7 @@ struct TalkPanel: View {
         .sheet(isPresented: $showsTranscript) {
             TalkTranscript(session: session)
         }
+        .modifier(TalkHelperSheet(session: session))
     }
 
     private var showsLiveCaptions: Bool {
@@ -953,7 +978,15 @@ struct TalkPanel: View {
                     .foregroundStyle(Theme.tertiaryText)
                 VoiceIsolationButton()
             }
-            panelBottom
+            VStack(spacing: 10) {
+                if let chat = session.chat {
+                    SubagentBar(store: chat.helpers, appearance: session.figureAppearance, callLayout: true) { helperID, _ in
+                        guard HelperThreadVisibility(surface: .callSheet, approvalWaits: !chat.approvalQueue.isEmpty).opens else { return }
+                        chat.helpers.callHelper = helperID
+                    }
+                }
+                panelBottom
+            }
         }
     }
 
@@ -988,6 +1021,50 @@ struct TalkPanel: View {
             }
             CallControls(session: session, compact: true, showsLabels: !isAX)
         }
+    }
+}
+
+private struct TalkHelperSheet: ViewModifier {
+    let session: any TalkDisplay
+
+    private struct SheetState: Equatable {
+        let id: String?
+        let approvalWaits: Bool
+    }
+
+    private var helperSheet: SheetState {
+        guard let chat = session.chat else { return SheetState(id: nil, approvalWaits: false) }
+        return SheetState(id: chat.helpers.callHelper, approvalWaits: !chat.approvalQueue.isEmpty)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            // An approval in the call's chat is never hidden under the helper page: an approval
+            // that arrives closes the page, and a helper tapped while one waits does not open.
+            .onChange(of: helperSheet, initial: true) { _, state in
+                if HelperThreadVisibility(surface: .callSheet, approvalWaits: state.approvalWaits).closes, state.id != nil {
+                    session.chat?.helpers.callHelper = nil
+                }
+            }
+            .sheet(isPresented: Binding(
+                get: {
+                    session.chat?.helpers.callHelper != nil
+                        && HelperThreadVisibility(surface: .callSheet, approvalWaits: helperSheet.approvalWaits).opens
+                },
+                set: { if !$0 { session.chat?.helpers.callHelper = nil } }
+            )) {
+                if let chat = session.chat, let helperID = chat.helpers.callHelper, let workspace = chat.workspace {
+                    NavigationStack {
+                        HelperDetailView(store: chat.helpers, conversation: chat, workspace: workspace,
+                                         helperID: helperID, style: .page)
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button("Close") { chat.helpers.callHelper = nil }
+                                }
+                            }
+                    }
+                }
+            }
     }
 }
 

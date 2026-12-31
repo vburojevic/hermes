@@ -27,6 +27,11 @@ struct AssistantTurnView: View, Equatable {
     var memoryContext: MemoryNoteContext?
     /// The row's identity in the transcript, what a turn without calls keeps its fold by.
     var rowKey: String?
+    /// In a helper's thread: the helper's number for the caption of a note still waiting to be read.
+    var noteRecipient: String?
+    /// The note bubbles' colour: the surface, or the canvas in a helper's thread on the Inspector's
+    /// surface pane (`inspectorPaneFill`), so a note still stands out from the pane.
+    var noteFill = Theme.surface
     /// It answers a voice message: it opens with the Bot's voice (`docs/voice.md` §2). The
     /// latest such reply may play by itself.
     var answersVoice: SpokenReply = .none
@@ -46,13 +51,15 @@ struct AssistantTurnView: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.turn == rhs.turn && lhs.status == rhs.status && lhs.statusWaits == rhs.statusWaits && lhs.isStopping == rhs.isStopping
             && lhs.waitsForAnswer == rhs.waitsForAnswer
-            && lhs.rowKey == rhs.rowKey && lhs.pendingSteers == rhs.pendingSteers
+            && lhs.rowKey == rhs.rowKey && lhs.noteRecipient == rhs.noteRecipient && lhs.noteFill == rhs.noteFill
+            && lhs.pendingSteers == rhs.pendingSteers
             && lhs.extraTeamIDs == rhs.extraTeamIDs && lhs.onBranch == rhs.onBranch
             && lhs.memoryContext == rhs.memoryContext && lhs.answersVoice == rhs.answersVoice
             && lhs.asker == rhs.asker && lhs.failureBelow == rhs.failureBelow
     }
 
     @Environment(\.helperStore) private var helperStore
+    @Environment(\.botHelperStore) private var botHelperStore
     @Environment(\.quoteActions) private var quoteActions
     #if os(macOS)
     @Environment(\.selectedReplyWords) private var selectedReplyWords
@@ -171,11 +178,17 @@ struct AssistantTurnView: View, Equatable {
     var body: some View {
         let teams = delegates ? helperStore.map { TurnTeams.slots(for: turn, extra: extraTeamIDs, store: $0) } ?? [] : []
         let helperInfo = Self.helperDetails(from: teams)
+        // Single helper cards already show every helper and its failure; the outcome block does
+        // not repeat them.
+        let showsHelperCards = teams.contains { slot in
+            guard case .team(let team) = slot else { return false }
+            return !team.isFinished || HelperCards.canShow(team)
+        }
         // Resolve collapsed outcome summary once here ONLY for finished, collapsed turns so
         // streaming answer tokens never re-parse tool payloads or TurnChanges.of(turn) per token,
         // and pass it into WorkSummaryView to avoid resolving twice.
         let finishedOutcome: OutcomeWorkSummary? = (!turn.isWorking && !isExpanded)
-            ? OutcomeWorkSummary.resolve(turn: turn, helpers: helperInfo.helpers)
+            ? OutcomeWorkSummary.resolve(turn: turn, helpers: showsHelperCards ? [] : helperInfo.helpers)
             : nil
         let visibleFailures = finishedOutcome?.failures.filter { failure in
             if failureBelow, case .turn = failure.source { return false }
@@ -213,6 +226,7 @@ struct AssistantTurnView: View, Equatable {
                     isStopping: isStopping,
                     helpers: HelperHeadline(teams),
                     turnHelpers: helperInfo.helpers,
+                    hidesHelperOutcome: showsHelperCards,
                     preResolvedOutcome: finishedOutcome,
                     failureBelow: failureBelow,
                     teamIDForHelper: helperInfo.teamIDs,
@@ -228,10 +242,15 @@ struct AssistantTurnView: View, Equatable {
             if let models = turn.models {
                 ModelsCard(progress: models, isWorking: turn.isWorking)
             }
-            // Live helper fork cards (`helperForkCard`, `TeamCard`) stay visible while running or
-            // expanded; finished teams fold into the outcome-first block when collapsed.
-            if let helperStore, !teams.isEmpty, !suppressesCollapsedTeamSummary {
-                TurnTeams(slots: teams, turnIsWorking: turn.isWorking, store: helperStore)
+            // Helper cards (`HelperCardList`) stay in place while each helper runs and once it
+            // ends; a run with incomplete details keeps its summary row.
+            if let helperStore, !teams.isEmpty {
+                TurnTeams(slots: teams, turnIsWorking: turn.isWorking, store: helperStore,
+                          suppressSummary: suppressesCollapsedTeamSummary)
+            }
+            // A Bot chat gets its helper cards here, and nothing else from the helpers' store.
+            if helperStore == nil, let botHelperStore, delegates {
+                BotHelperCards(turn: turn, extraTeamIDs: extraTeamIDs, store: botHelperStore)
             }
             // Steers Hermes read come before what it went on to say. With the steps folded, the
             // risk notes from after each steer show after it, where the page was read.
@@ -298,6 +317,29 @@ struct AssistantTurnView: View, Equatable {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .motionContract(.release, value: steerBubbles)
+        // A finished team known only from the snapshot, or a past run, fills in from its saved
+        // tree, as in regular chats, so the cards come back after a restart.
+        .task(id: botTreeTaskID) {
+            guard helperStore == nil, delegates, let store = botHelperStore else { return }
+            let ids = botTreeIDs(store)
+            guard !ids.isEmpty else { return }
+            await store.listSavedTrees()
+            for id in ids { await store.loadTree(delegationID: id) }
+        }
+    }
+
+    private func botTreeIDs(_ store: HelperStore) -> [String] {
+        TurnTeams.slots(for: turn, extra: extraTeamIDs, store: store).compactMap { slot in
+            switch slot {
+            case .stored(let stored): stored.delegationID
+            case .team(let team): team.isPartial ? team.id : nil
+            }
+        }.sorted()
+    }
+
+    private var botTreeTaskID: String {
+        guard helperStore == nil, delegates, let store = botHelperStore else { return "" }
+        return "\(store.isConnected)-\(botTreeIDs(store).joined(separator: ","))"
     }
 
     private func steerBubble(_ bubble: SteerBubbleItem) -> some View {
@@ -305,7 +347,8 @@ struct AssistantTurnView: View, Equatable {
             text: bubble.text,
             caption: bubble.caption,
             isPending: bubble.isPending,
-            indicator: SteerIndicatorState(phase: bubble.isPending ? .unreadWaiting : .read)
+            indicator: SteerIndicatorState(phase: bubble.isPending ? .unreadWaiting : .read),
+            fill: noteFill
         )
             .matchedGeometryEffect(id: bubble.id, in: steerSpace)
             // One leaves only to show after the transcript (carried over, missed): no fade over the reply.
@@ -321,13 +364,18 @@ struct AssistantTurnView: View, Equatable {
 
     /// Steers Hermes read (with the step they came after), then those still waiting.
     private var steerBubbles: [SteerBubbleItem] {
-        let read = turn.steers.enumerated().map { index, note in
+        let read = turn.steers.filter { !$0.isWaiting }.enumerated().map { index, note in
             SteerBubbleItem(id: "steer-\(index)", text: note.text, caption: .steerRead(after: turn.stepTitle(before: note.afterStep)), isPending: false)
+        }
+        let unread = turn.steers.filter(\.isWaiting).enumerated().map { index, note in
+            let caption: FollowUpBubbleCaption = noteRecipient.map { .helperNote($0, waiting: true) }
+                ?? FollowUpBubbleCaption(symbol: FollowUpMode.steer.symbol, text: String(localized: "Steer · waiting to be read"))
+            return SteerBubbleItem(id: "unread-\(index)", text: note.text, caption: caption, isPending: true)
         }
         let waiting = pendingSteers.enumerated().compactMap { index, record in
             record.caption.map { SteerBubbleItem(id: "steer-\(read.count + index)", text: record.text, caption: $0, isPending: true) }
         }
-        return read + waiting
+        return read + unread + waiting
     }
 
     /// A finished reply without its artifacts' code: each shows as a card instead.
@@ -649,6 +697,8 @@ struct WorkSummaryView: View, Equatable {
     var helpers: HelperHeadline?
     /// Full helper records for `OutcomeWorkSummary` ranking and tap-to-inspect failure navigation.
     var turnHelpers: [Helper] = []
+    /// Single helper cards show the helpers and their failures; the outcome block leaves them out.
+    var hidesHelperOutcome = false
     /// Pre-resolved summary passed by `AssistantTurnView` for finished collapsed turns so
     /// `OutcomeWorkSummary.resolve` runs once instead of twice; `nil` while streaming.
     var preResolvedOutcome: OutcomeWorkSummary?
@@ -667,7 +717,8 @@ struct WorkSummaryView: View, Equatable {
         let rhsHasProse = !rhs.turn.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard lhs.status == rhs.status, lhs.statusWaits == rhs.statusWaits, lhs.waitsForAnswer == rhs.waitsForAnswer,
               lhs.isStopping == rhs.isStopping, lhs.helpers == rhs.helpers,
-              lhs.turnHelpers == rhs.turnHelpers, lhs.preResolvedOutcome == rhs.preResolvedOutcome,
+              lhs.turnHelpers == rhs.turnHelpers, lhs.hidesHelperOutcome == rhs.hidesHelperOutcome,
+              lhs.preResolvedOutcome == rhs.preResolvedOutcome,
               lhs.failureBelow == rhs.failureBelow,
               lhs.teamIDForHelper == rhs.teamIDForHelper, lhs.primaryTeamID == rhs.primaryTeamID,
               lhs.isExpanded == rhs.isExpanded, lhsHasProse == rhsHasProse else { return false }
@@ -757,7 +808,7 @@ struct WorkSummaryView: View, Equatable {
     }
 
     private var outcomeSummary: OutcomeWorkSummary {
-        preResolvedOutcome ?? OutcomeWorkSummary.resolve(turn: turn, helpers: turnHelpers)
+        preResolvedOutcome ?? OutcomeWorkSummary.resolve(turn: turn, helpers: hidesHelperOutcome ? [] : turnHelpers)
     }
 
     var body: some View {
@@ -771,7 +822,7 @@ struct WorkSummaryView: View, Equatable {
                         PlanCard(plan: turn.plan)
                     }
                     if !turn.steps.isEmpty {
-                        StepTimeline(steps: turn.steps, steers: turn.steers)
+                        StepTimeline(steps: turn.steps, steers: turn.steers.filter { !$0.isWaiting })
                     }
                 }
                 .transition(Disclosure.transition(reduceMotion: reduceMotion))

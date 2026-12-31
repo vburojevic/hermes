@@ -185,7 +185,7 @@ The iPad's Inspector beside the chat is a review desk (design: `ipadReviewDeskLa
 | **Changed Files** | A turn's Changes row in the chat, on the Mac and iPad landscape (iPhone and iPad portrait open the Changes sheet instead, [chat.md](chat.md) §2), + menu (the latest turn's) | None: the turn's own edits (`TurnChanges`), so it works without Bot Mode (§2.7) |
 | **Terminal** | A process step or the composer's process chip, + menu, `pane.reveal terminal`, ⌥⌘P | One tab for the chat's processes: running first with Stop, then Finished with Clear; a process's page with all its output ([background-processes.md](background-processes.md) §6). Live output from `agent.terminal.output {process_id, chunk}`; `process.list {session_id}` when the tab shows. Stop is `process.kill {session_id, process_id}` |
 | **Screen** (the Bot Screen) | + menu, Open Screen in a Bot's ··· menu, `pane.reveal screen` | `display.status`, `display.observe` → a single-use ticket → `WS /api/display/ws?display_ticket=`; `display.start` (§2.6) |
-| **Team** | `teamCard`, + menu | As in [helpers.md](helpers.md): the team, or one helper's transcript |
+| **Team** (`macTeamInspector`) | a helper's card or its summary row, Open Team, ⌥⌘T, + menu | As in [helpers.md](helpers.md): the team, or one helper's transcript |
 | **Plan** | + menu | The latest plan (`todo.updated`), the running turn's first |
 | **Sources** | + menu | The latest turn's search results (no gateway call) |
 | **Pins** | + menu ("2 in this chat"), Open Pins on iPhone's `pinStrip` | The widgets pinned to this chat, read from the gateway's widget store (no extra call; §2.10, [widgets.md](widgets.md) §4.1) |

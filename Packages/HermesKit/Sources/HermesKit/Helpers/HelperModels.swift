@@ -60,6 +60,20 @@ public struct Helper: Identifiable, Hashable, Sendable {
     public var taskCount: Int
     public var model: String?
     public var delegationID: String?
+    /// True when a reconnect supplied a delegation result but no subagent id.
+    public var isSynthetic = false
+    /// Stable across a real id and a reconnect's synthetic id. Nested helpers use their own id.
+    public var failureKey: String {
+        guard parentID == nil, depth == 0, let delegationID, !delegationID.isEmpty else { return id }
+        return "delegation:\(Self.delegationBase(delegationID)):\(taskIndex)"
+    }
+
+    static func delegationBase(_ id: String) -> String {
+        guard let dash = id.lastIndex(of: "-"), dash < id.index(before: id.endIndex),
+              id[id.index(after: dash)...].allSatisfy(\.isNumber) else { return id }
+        return String(id[..<dash])
+    }
+
     /// The helper's own stored session.
     public var childSessionID: String?
     public var status: HelperStatus
@@ -87,7 +101,8 @@ public struct Helper: Identifiable, Hashable, Sendable {
     public var acceptingSteer: Bool
     /// It wrote files while running (a write tool ran), so Stop asks first.
     public var hasWritten: Bool
-    /// It finished while the app wasn't watching: no result came in.
+    /// Its result is unknown. The completed status is a compatibility placeholder, not a result.
+    /// Keep the folded row rather than showing a result card until this becomes false.
     public var endedUnseen: Bool
 
     public init(
@@ -155,6 +170,44 @@ public struct Helper: Identifiable, Hashable, Sendable {
     }
 
     static let writeTools: Set<String> = ["write_file", "patch", "edit_file", "apply_patch", "str_replace", "create_file", "file_write"]
+}
+
+/// What a failed helper's page got from its saved thread when it opened (`docs/helpers.md` §2, §4).
+public enum HelperPageLoad: Sendable, Hashable {
+    /// There is no child session id, so there is no thread to load: the page's own details
+    /// (task, status, result) are its content.
+    case noSession
+    /// The saved thread loaded.
+    case loaded
+    /// The server answered that the child session does not exist: the page's own details count.
+    case notFound
+    /// The read failed (offline, timeout, any other error) or the connection is missing.
+    case failed
+
+    /// The outcome of a thread read that threw: a 404 saying the session does not exist (not a
+    /// missing route, which is an older gateway) is `notFound`; anything else is `failed`.
+    public init(_ error: any Error) {
+        if case .http(404, let detail)? = error as? BackendClient.Failure,
+           !(detail.map(HermesVersionGap.isMissingRoute) ?? false) {
+            self = .notFound
+        } else {
+            self = .failed
+        }
+    }
+}
+
+extension Helper {
+    /// A failed helper's mark clears once its page has loaded: its saved thread, or its own
+    /// details when there is no thread to load (no child session, or the server says the session
+    /// does not exist). A live helper, an unconfirmed result and a failed read never clear it.
+    public func failureClears(on load: HelperPageLoad) -> Bool {
+        guard status.isFailure, !endedUnseen else { return false }
+        switch load {
+        case .loaded, .notFound: return true
+        case .noSession: return (childSessionID ?? "").isEmpty
+        case .failed: return false
+        }
+    }
 }
 
 /// A delegation's helpers, with the ones they started under them.
@@ -227,9 +280,6 @@ public struct HelperTeam: Identifiable, Hashable, Sendable {
     }
 
     public var all: [Helper] { Array(helpers.values) }
-    public var runningCount: Int { helpers.values.filter { $0.status == .running }.count }
-    public var waitingCount: Int { helpers.values.filter { $0.status == .queued }.count }
-    public var doneCount: Int { helpers.values.filter(\.status.isFinished).count }
     public var failedCount: Int { helpers.values.filter(\.status.isFailure).count }
     public var isLive: Bool { helpers.values.contains { $0.status.isLive } }
     /// Every helper has finished (and at least one existed).
@@ -253,6 +303,18 @@ public struct HelperTeam: Identifiable, Hashable, Sendable {
     mutating func upsert(_ helper: Helper) {
         if helpers[helper.id] == nil { order.append(helper.id) }
         helpers[helper.id] = helper
+    }
+}
+
+/// Whether a chat that has not finished a load still has work a reconnect must pick up again
+/// (`botChatReconnected`). A new chat's first turn runs while `loadState` is still idle:
+/// `session.create` attaches it to the roster and only the turn's end loads it. So an idle load
+/// means "nothing happened here" only when no turn is working or finishing and no helper the
+/// chat started is still live; otherwise the reconnect re-attaches so `session.resume` reads the
+/// snapshot and `subagent.list` clears helpers the outage ended.
+public enum ChatReattach {
+    public static func isNeeded(working: Bool, finishing: Bool, hasLiveHelpers: Bool) -> Bool {
+        working || finishing || hasLiveHelpers
     }
 }
 
@@ -300,4 +362,44 @@ public struct SpawnTreeEntry: Identifiable, Hashable, Sendable {
     public var count: Int
 
     public var id: String { path }
+}
+
+/// A cheap, equatable projection for the chat and call helper bar.
+public struct HelperBarState: Equatable, Sendable {
+    public struct Entry: Equatable, Sendable, Identifiable {
+        public let teamID: String
+        public let helper: Helper
+        public var id: String { helper.id }
+    }
+
+    public let live: [Entry]
+    public let failures: [Entry]
+    public let tray: [Entry]
+    public var faces: [Entry] { Array(live.prefix(5)) }
+    public var isEmpty: Bool { tray.isEmpty }
+
+    public init(teams: [HelperTeam], seenFailureKeys: Set<String>) {
+        var entries: [Entry] = []
+        for team in teams {
+            for id in team.order {
+                guard let helper = team.helpers[id] else { continue }
+                // Nested failures remain individually visible; nested live work counts within its parent.
+                let nested = helper.parentID != nil || helper.depth > 0
+                if (!nested && helper.status.isLive) || (helper.status.isFailure && !helper.endedUnseen && !seenFailureKeys.contains(helper.failureKey)) {
+                    entries.append(Entry(teamID: team.id, helper: helper))
+                }
+            }
+        }
+        // Stable tie ordering follows team and helper arrival order, including waiting helpers.
+        tray = entries.enumerated().sorted { a, b in
+            switch (a.element.helper.startedAt, b.element.helper.startedAt) {
+            case let (x?, y?) where x != y: return x < y
+            case (nil, _?): return false
+            case (_?, nil): return true
+            default: return a.offset < b.offset
+            }
+        }.map(\.element)
+        live = tray.filter { $0.helper.status.isLive }
+        failures = tray.filter { $0.helper.status.isFailure }
+    }
 }

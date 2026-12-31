@@ -35,7 +35,7 @@ it behaves on iPhone, iPad and Mac, and how to check it. Code comments cite them
 | [bot-faces.md](bot-faces.md) | Bot faces as Hermes Agent's Bot Mode draws them: geometry, colours, moods and motion |
 | [tasks.md](tasks.md) | Tasks and Routines (scheduled jobs): schedules, delivery, run now and edit |
 | [projects.md](projects.md) | Projects: the sidebar and project home, lanes by branch and worktree, starting and moving chats |
-| [helpers.md](helpers.md) | Helpers (sub-agents): the team card, the Team page and inspector, steering and stopping, nested helpers, past runs |
+| [helpers.md](helpers.md) | Helpers (sub-agents): the helper cards, the Team page and inspector, steering and stopping, nested helpers, past runs |
 | [board.md](board.md) | The Board: cards Hermes and its Bots work through, columns from the gateway's workflow, needs-you and review |
 | [background-processes.md](background-processes.md) | Dev servers, builds, tests and Bot messages Hermes leaves running: the step in their turn, the composer's chip, the Terminal |
 | [inspector.md](inspector.md) | The Inspector: previews Hermes opens and drives, artifacts, files, git changes, terminal, the Bot Screen, team, plan and sources |

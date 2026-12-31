@@ -14,6 +14,9 @@ struct FollowUpBubble: View {
     var isPending = false
     /// Pure indicator state from HermesKit; unread steers always draw a dashed border with no spinner.
     var indicator: SteerIndicatorState?
+    /// The bubble's colour: the surface, or the canvas where it sits on a surface (the Inspector's
+    /// desk pane, where a helper's thread draws its notes).
+    var fill = Theme.surface
 
     @Environment(\.quoteActions) private var quoteActions
 
@@ -45,7 +48,7 @@ struct FollowUpBubble: View {
                     .accessibilityLabel(Text(verbatim: "\(caption.spoken): \(message)"))
             }
             .padding(quoted == nil ? EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16) : EdgeInsets(top: 8, leading: 8, bottom: 10, trailing: 14))
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous))
+            .background(fill, in: RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous)
                     .strokeBorder(
@@ -106,6 +109,13 @@ extension FollowUpBubbleCaption {
     static func steerRead(after step: String?) -> FollowUpBubbleCaption {
         let text = step.map { String(localized: "Steer · read after “\($0)”") } ?? String(localized: "Steer · read")
         return FollowUpBubbleCaption(symbol: FollowUpMode.steer.symbol, text: text)
+    }
+
+    /// A note in a helper's thread: waiting to be read, or read (`docs/helpers.md` §4).
+    static func helperNote(_ number: String, waiting: Bool) -> FollowUpBubbleCaption {
+        FollowUpBubbleCaption(symbol: FollowUpMode.steer.symbol,
+                              text: waiting ? String(localized: "To helper \(number) · waiting to be read")
+                                  : String(localized: "To helper \(number) · read"))
     }
 }
 

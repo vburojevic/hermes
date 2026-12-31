@@ -25,8 +25,8 @@ below). Top to bottom, each row appears only when it has content:
    row (§4b) and paused after Stop (§4c)
 2. A strip for what the field is doing: editing a queued message ("Editing message 2 in Up Next ·
    Send saves it", `composerQueueEditing`; ✕ or Escape cancels the edit),
-   steering a helper (`helperSteer`), Edit and Resend ("Editing · goes in a new chat; this one stays",
-   `composerEditing`), or a message given back by Undo ("Undone · your message is back to edit")
+   Edit and Resend ("Editing · goes in a new chat; this one stays", `composerEditing`), or a
+   message given back by Undo ("Undone · your message is back to edit")
 3. Image thumbnails
 4. Skill chips (up to five, `composerSkills`, reserving a non-overlapping 44 × 44 pt remove target on all platforms, scrolling horizontally at accessibility sizes with a 44 pt cap), any inline skill tray notice (`skillTrayNotice`, `skillTrayNoticeLimit`, `skillTrayNoticeFollowUp`), then file and PDF chips (`composerFiles`)
 5. The text field, with Bot and gateway-file pills inline and a brief 240 ms caret-to-chip arrival cue (`skillArrivalCue`, `"Added to message ↑"`) when a mid-sentence `/skill` moves to the tray (at accessibility sizes only the static AX banner appears, never the moving badge)
@@ -90,7 +90,7 @@ the keyboard. `ChatBarRoom` shares the height between them, and `ChatBarStack` l
   is a chip in the buttons' row, after the send mode, and so are the accessibility sizes' chips. Up
   Next is "Up next · 2" ([follow-ups.md](follow-ups.md) §4d). Pictures, files, skills and quotes are
   counted in one chip, a symbol and a number for each (`ComposerCargo`). A strip ("Editing message 1
-  in Up Next", "To helper 2", a command's hint, a skill notice) keeps its first words and truncates
+  in Up Next", a command's hint, a skill notice) keeps its first words and truncates
   where the row runs out of width. Only one strip shows, and one that says where Send goes comes
   first. VoiceOver reads the counts and the whole strip. Tapping a chip ends typing, which brings
   the rows and their ✕ back.

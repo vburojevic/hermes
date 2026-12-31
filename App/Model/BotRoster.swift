@@ -2139,8 +2139,8 @@ final class BotRoster {
         try await client.addGitWorktree(repo: repo)
     }
 
-    func transcript(storedSessionID: String, profile: String, limit: Int = SessionTranscript.firstPage, offset: Int = 0) async throws -> SessionTranscript {
-        try await client.transcript(storedSessionID: storedSessionID, profile: profile, limit: limit, offset: offset)
+    func transcript(storedSessionID: String, profile: String, limit: Int = SessionTranscript.firstPage, offset: Int = 0, toolPreviewChars: Int? = nil) async throws -> SessionTranscript {
+        try await client.transcript(storedSessionID: storedSessionID, profile: profile, limit: limit, offset: offset, toolPreviewChars: toolPreviewChars)
     }
 
     /// HTTP reads need the dashboard's session token, which connecting fetches: an app woken in the

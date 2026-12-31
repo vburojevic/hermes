@@ -37,14 +37,6 @@ enum HelperFormat {
         id.map(ModelNames.display)
     }
 
-    /// "Sonnet" for the metric tile.
-    static func shortModel(_ id: String?) -> String? {
-        guard let name = model(id) else { return nil }
-        let words = name.split(separator: " ")
-        if words.count >= 2, words[0].lowercased() == "claude" { return String(words[1]) }
-        return words.first.map(String.init) ?? name
-    }
-
     static func elapsed(_ helper: Helper, now: Date) -> TimeInterval? {
         if let seconds = helper.durationSeconds, helper.status.isFinished { return seconds }
         guard let start = helper.startedAt else { return nil }
@@ -153,60 +145,6 @@ struct HelperStateLabel: View {
     }
 }
 
-/// One helper in the team card (`helperRow*`): badge, goal, live line, state.
-struct HelperRow: View {
-    let helper: Helper
-    let team: HelperTeam
-    var showsChevron = true
-
-    /// What it's doing, what it found, or why it stopped.
-    private var line: (text: String, mono: Bool, danger: Bool)? {
-        switch helper.status {
-        case .queued:
-            return (String(localized: "Waiting for a free slot"), false, false)
-        case .running:
-            if let tool = helper.currentTool {
-                let preview = helper.currentToolPreview.map { $0.isEmpty ? "" : "  \($0)" } ?? ""
-                return ("\(tool)\(preview)", true, false)
-            }
-            return helper.thinking.map { ($0, false, false) }
-        case .completed:
-            return helper.cleanSummary.map { ($0, false, false) }
-        default:
-            return (HelperFormat.failureLine(helper), false, helper.status != .interrupted)
-        }
-    }
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            HelperBadge(number: team.number(of: helper), isRunning: helper.status == .running)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(helper.goal)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(helper.status == .queued ? Theme.secondaryText : Theme.primaryText)
-                    .lineLimit(2)
-                if let line {
-                    Text(line.text)
-                        .font(line.mono ? .caption.monospaced() : .caption)
-                        .foregroundStyle(line.danger ? Theme.danger : Theme.tertiaryText)
-                        .lineLimit(2)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HelperStateLabel(helper: helper)
-            if showsChevron {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Theme.tertiaryText)
-                    .accessibilityHidden(true)
-            }
-        }
-        .padding(.vertical, 8)
-        .contentShape(Rectangle())
-        .modifier(ThrottledAccessibility(isLive: helper.status == .running, text: { HelperFormat.accessibility(helper, team: team, now: $0) }))
-    }
-}
-
 /// VoiceOver hears a live line at most every 2 s (`docs/helpers.md` §6).
 struct ThrottledAccessibility: ViewModifier {
     /// Only a running helper's line changes on its own; a finished one holds still.
@@ -220,104 +158,6 @@ struct ThrottledAccessibility: ViewModifier {
                 .accessibilityLabel(text(context.date))
                 .accessibilityAddTraits([.isButton, .updatesFrequently])
         }
-    }
-}
-
-/// The live team in the turn (`teamCard`): "4 helpers · 1 running", "1 of 4 done", a row per
-/// helper, then Open Team.
-struct TeamCard: View {
-    let team: HelperTeam
-    let openTeam: () -> Void
-    let openHelper: (Helper) -> Void
-
-    private static let maxRows = 5
-
-    /// Running first when there are more than five; otherwise in `task_index` order.
-    private var rows: (shown: [Helper], more: Int) {
-        let all = team.topLevel
-        guard all.count > Self.maxRows else { return (all, 0) }
-        let running = all.filter { $0.status == .running }
-        let rest = all.filter { $0.status != .running }
-        let shown = Array((running + rest).prefix(Self.maxRows))
-        return (shown, all.count - shown.count)
-    }
-
-    private var headline: String {
-        let running = team.runningCount
-        let helpers = team.everyone == 1 ? String(localized: "1 helper") : String(localized: "\(team.everyone) helpers")
-        return running > 0 ? String(localized: "\(helpers) · \(running) running") : helpers
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "person.2")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.secondaryText)
-                Text(headline)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.primaryText)
-                Spacer(minLength: 8)
-                Text("\(team.doneCount) of \(team.everyone) done")
-                    .font(.footnote.monospacedDigit())
-                    .foregroundStyle(Theme.secondaryText)
-            }
-            .padding(.bottom, 4)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-            let shown = rows
-            ForEach(Array(shown.shown.enumerated()), id: \.element.id) { index, helper in
-                if index > 0 { Divider().overlay(Theme.hairline) }
-                Button { openHelper(helper) } label: {
-                    HelperRow(helper: helper, team: team)
-                }
-                .buttonStyle(.plain)
-            }
-            if shown.more > 0 {
-                Divider().overlay(Theme.hairline)
-                Button(action: openTeam) {
-                    Text("+\(shown.more) more")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(Theme.secondaryText)
-                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-            Divider().overlay(Theme.hairline)
-            Button(action: openTeam) {
-                HStack {
-                    Text("Open Team")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Theme.primaryText)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.tertiaryText)
-                }
-                .frame(minHeight: 40)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcutForTeam()
-        }
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 2)
-        .frame(maxWidth: 520, alignment: .leading)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
-        .animation(Theme.snappy, value: team)
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func keyboardShortcutForTeam() -> some View {
-        #if os(macOS)
-        self.help("Open Team (⌥⌘T)")
-        #else
-        self
-        #endif
     }
 }
 
@@ -660,10 +500,10 @@ struct HelperMissedNoteCard: View {
             SteerMissedCard(
                 text: note.text,
                 title: String(localized: "Helper \(number) finished before reading your note"),
-                sendTitle: String(localized: "Send to Hermes"),
+                sendTitle: String(localized: "Follow up in main chat"),
                 alignment: .leading,
                 onDiscard: { store.discardNote(note, of: helperID) },
-                onSend: { store.sendNoteToHermes(note, of: helperID) }
+                onSend: { store.followUpWithNote(note, of: helperID) }
             )
         }
     }

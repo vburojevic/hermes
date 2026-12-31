@@ -7,14 +7,14 @@ import Testing
 /// Up Next with Send greyed out, because a turn the app never heard end kept the chat "open".
 @Suite("What Send does")
 struct ComposerSendTests {
-    /// Every combination of the turn flags, with or without a helper being written to.
+    /// Every combination of the turn flags.
     private static var everyState: [ComposerSend.State] {
         var states: [ComposerSend.State] = []
         for bits in 0..<(1 << 6) {
             func flag(_ n: Int) -> Bool { bits & (1 << n) != 0 }
             states.append(ComposerSend.State(
                 hasContent: true, hasQueued: flag(0), isWorking: flag(1), isStopping: flag(2),
-                isFinishing: flag(3), isTurnOpen: flag(4), steersHelper: false, isReachable: flag(5)
+                isFinishing: flag(3), isTurnOpen: flag(4), isReachable: flag(5)
             ))
         }
         return states
@@ -23,9 +23,6 @@ struct ComposerSendTests {
     @Test func somethingInTheFieldAlwaysHasSomewhereToGo() {
         for state in Self.everyState {
             #expect(ComposerSend.decide(state) != nil, "no action for \(state)")
-            var helper = state
-            helper.steersHelper = true
-            #expect(ComposerSend.decide(helper) == .steerHelper)
         }
     }
 
@@ -47,9 +44,8 @@ struct ComposerSendTests {
             #expect(ComposerSend.decide(archiving) == nil)
         }
         #expect(ComposerSend.decide(.init(hasContent: false, hasQueued: true, isStartingFresh: true)) == nil)
-        // An answer to a waiting question, and a note to a helper, are sends to the old chat too.
+        // An answer to a waiting question is a send to the old chat too.
         #expect(ComposerSend.decide(.init(hasContent: true, answersRequest: true, isStartingFresh: true)) == nil)
-        #expect(ComposerSend.decide(.init(hasContent: true, isWorking: true, steersHelper: true, isStartingFresh: true)) == nil)
     }
 
     @Test func aLiveTurnIsSteered() {
@@ -76,11 +72,7 @@ struct ComposerSendTests {
             var answering = state
             answering.answersRequest = true
             #expect(ComposerSend.decide(answering) == .answer, "\(answering)")
-            // A note to a helper still goes to the helper.
-            answering.steersHelper = true
-            #expect(ComposerSend.decide(answering) == .steerHelper)
             // Nothing typed answers nothing.
-            answering.steersHelper = false
             answering.hasContent = false
             #expect(ComposerSend.decide(answering) != .answer)
         }
@@ -93,8 +85,6 @@ struct ComposerSendTests {
         #expect(ComposerSend.decide(.init(hasContent: false, hasQueued: true, isWorking: true)) == nil)
         #expect(ComposerSend.decide(.init(hasContent: false, hasQueued: true, isReachable: false)) == nil)
         #expect(ComposerSend.decide(.init(hasContent: false)) == nil)
-        // A helper target with nothing typed sends nothing to it, and doesn't hold up the queue.
-        #expect(ComposerSend.decide(.init(hasContent: false, hasQueued: true, steersHelper: true)) == .sendQueued)
     }
 }
 

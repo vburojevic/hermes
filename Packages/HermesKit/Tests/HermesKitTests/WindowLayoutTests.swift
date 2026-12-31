@@ -266,6 +266,37 @@ struct WindowLayoutTests {
         #expect(WindowLayout.TalkScreenStyle(arrangement: .stacked, needsRoom: true, isAccessibilitySize: false).compactFace)
     }
 
+    @Test func theHelperBarShrinksTheFace() {
+        // With the subagent bar alone the call uses the compact face, so the top bar and the
+        // controls stay inside the safe area on the iPhone 17 Pro (`docs/voice.md` §4.5).
+        #expect(WindowLayout.TalkScreenStyle(arrangement: .stacked, needsRoom: false, isAccessibilitySize: false,
+                                             hasHelperBar: true).compactFace)
+        // Without the bar the call keeps the large face as before.
+        #expect(!WindowLayout.TalkScreenStyle(arrangement: .stacked, needsRoom: false, isAccessibilitySize: false)
+            .compactFace)
+        #expect(!WindowLayout.TalkScreenStyle(arrangement: .stacked, needsRoom: false, isAccessibilitySize: false,
+                                              hasHelperBar: false).compactFace)
+        // While the bar shows the call also trims 24 pt of its own gaps (14 above the words,
+        // 10 before the bar), so the bar's 10 pt gap above the call buttons, the top bar and the
+        // control labels stay inside the safe area with the Live Voice notice too; without the
+        // bar both are as before.
+        let plain = WindowLayout.TalkScreenStyle(arrangement: .stacked, needsRoom: false, isAccessibilitySize: false)
+        #expect(plain.callTopGap == 26)
+        #expect(plain.callSpacingMin == 12)
+        let bar = WindowLayout.TalkScreenStyle(arrangement: .stacked, needsRoom: false, isAccessibilitySize: false,
+                                               hasHelperBar: true)
+        #expect(bar.callTopGap == 0)
+        #expect(bar.callSpacingMin == 2)
+        let compact = WindowLayout.TalkScreenStyle(arrangement: .stacked, needsRoom: true, isAccessibilitySize: false)
+        #expect(compact.callTopGap == 14)
+        #expect(compact.callSpacingMin == 12)
+        let barCompact = WindowLayout.TalkScreenStyle(arrangement: .stacked, needsRoom: true, isAccessibilitySize: false,
+                                                      hasHelperBar: true)
+        #expect(barCompact.callTopGap == 0)
+        #expect(barCompact.callSpacingMin == 2)
+        #expect((compact.callTopGap + compact.callSpacingMin) - (barCompact.callTopGap + barCompact.callSpacingMin) == 24)
+    }
+
     @Test func aCardBesideTheFaceTakesTheHintsAndThePillsRoom() {
         func style(_ arrangement: WindowLayout.TalkArrangement, card: Bool) -> WindowLayout.TalkScreenStyle {
             .init(arrangement: arrangement, needsRoom: card, showsCard: card, isAccessibilitySize: false)

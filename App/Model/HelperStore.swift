@@ -12,6 +12,7 @@ final class HelperStore {
     /// What the views read; published from `staged` at most every 0.25 s, so ten busy helpers don't
     /// redraw the transcript on every tool.
     private(set) var tracker = HelperTracker()
+    private(set) var seenFailureKeys: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "seenHelperFailures") ?? [])
     @ObservationIgnored private var staged = HelperTracker()
     @ObservationIgnored private var publishTask: Task<Void, Never>?
 
@@ -21,6 +22,8 @@ final class HelperStore {
     private(set) var tails: [String: HelperTail] = [:]
     /// Notes sent to helpers, by helper id, oldest first.
     private(set) var notes: [String: [HelperNote]] = [:]
+    /// Each helper thread's own draft (`docs/helpers.md` §4); the main chat's draft is never used.
+    private(set) var threadDrafts = HelperDrafts()
     /// Saved runs of this chat, by label (the delegation id).
     private(set) var savedTrees: [String: SpawnTreeEntry] = [:]
     private(set) var loadingTree: String?
@@ -43,7 +46,42 @@ final class HelperStore {
     /// The helper open on the Team page or in the inspector.
     var shownHelper: String?
     /// iPhone: a helper opened straight from the chat, without the Team page under it.
-    var pushedHelper: String?
+    var pushedHelper: String? {
+        didSet {
+            // A close request belongs to the page that was on show: once that page is gone or
+            // another opens, nothing stays behind to close the next page.
+            if pageClose != nil, pushedHelper == nil || pushedHelper != oldValue { pageClose = nil }
+        }
+    }
+    /// The helper presented over this chat's call, separate from the chat inspector.
+    var callHelper: String?
+    /// A pushed helper page asked to close itself by the same route as its Back button (SwiftUI
+    /// `dismiss` inside the page): the navigation stack pops that one page, and the binding then
+    /// clears `pushedHelper`. Closing it by setting `pushedHelper` to nil made SwiftUI pop the
+    /// whole detail column to the chats list when the split view's column was left on the list.
+    struct PageClose: Equatable {
+        let id = UUID()
+        let helperID: String
+    }
+    private(set) var pageClose: PageClose?
+
+    /// Ask the pushed helper page, if any, to close itself (see `PageClose`).
+    func closePushedHelper() {
+        guard let pushedHelper, callHelper != pushedHelper else { return }
+        pageClose = PageClose(helperID: pushedHelper)
+    }
+
+    /// The page for `helperID` took a close request; nothing stays behind for the next page.
+    func pageDidTakeClose(_ request: PageClose) {
+        if pageClose == request { pageClose = nil }
+    }
+    /// How many helper pages (a pushed page, or a sheet over a call) are on screen. A page stays on
+    /// while it slides away after `pushedHelper` clears, so the chat behind it takes the box's
+    /// focus only once it has gone (`ComposerFocusRequest`).
+    private(set) var shownPages = 0
+
+    func pageAppeared() { shownPages += 1 }
+    func pageDisappeared() { shownPages = max(0, shownPages - 1) }
 
     @ObservationIgnored private weak var conversation: ConversationModel?
     @ObservationIgnored private var tailTasks: [String: Task<Void, Never>] = [:]
@@ -97,6 +135,30 @@ final class HelperStore {
 
     var teams: [HelperTeam] { tracker.orderedTeams }
     var hasLiveHelpers: Bool { tracker.hasLiveHelpers }
+    var barState: HelperBarState { HelperBarState(teams: teams, seenFailureKeys: seenFailureKeys) }
+    var hasVisibleHelpers: Bool {
+        !barState.isEmpty || !HelperBarState(teams: staged.orderedTeams, seenFailureKeys: seenFailureKeys).isEmpty
+    }
+
+    func markFailureSeen(_ helper: Helper) {
+        guard helper.status.isFailure else { return }
+        let key = helper.failureKey
+        guard !seenFailureKeys.contains(key) else { return }
+        var keys = UserDefaults.standard.stringArray(forKey: "seenHelperFailures") ?? []
+        keys.removeAll { $0 == key }
+        keys.append(key)
+        // Only the newest 4096 seen failures are kept; an older one may show again after that.
+        keys = Array(keys.suffix(4096))
+        UserDefaults.standard.set(keys, forKey: "seenHelperFailures")
+        seenFailureKeys = Set(keys)
+    }
+
+    /// A failed helper's page opened with what it had to show (`docs/helpers.md` §2): mark it
+    /// seen only when the helper's rule says the page has loaded.
+    func pageOpened(_ helper: Helper, load: HelperPageLoad) {
+        guard helper.failureClears(on: load) else { return }
+        markFailureSeen(helper)
+    }
 
     func team(forCall callID: String) -> HelperTeam? { tracker.team(forCall: callID) }
     func team(id: String) -> HelperTeam? { tracker.team(id: id) }
@@ -132,7 +194,7 @@ final class HelperStore {
         if let team = staged.team(containing: helperID ?? ""), team.isFinished { save(team) }
     }
 
-    /// The parent turn's `delegate_task` call: where the team card goes.
+    /// The parent turn's `delegate_task` call: where the team's helper cards go.
     func delegationEvent(_ event: GatewayEvent) {
         guard let callID = event.payload["tool_id"]?.stringValue else { return }
         if event.type == "tool.start" {
@@ -287,10 +349,49 @@ final class HelperStore {
         notes[helperID]?.removeAll { $0.id == note.id }
     }
 
-    /// "Send to Hermes": the note goes to the parent instead.
-    func sendNoteToHermes(_ note: HelperNote, of helperID: String) {
+    func threadDraft(for helperID: String) -> String { threadDrafts.draft(for: helperID) }
+    func setThreadDraft(_ text: String, for helperID: String) { threadDrafts.setDraft(text, for: helperID) }
+
+    /// "Follow up in main chat": nothing is sent. The started message names the helper, keeps the
+    /// chat's own draft as it is and adds the text typed in the thread (if any) on a new line.
+    func followUpInMainChat(_ helper: Helper) {
+        guard let team = team(containing: helper.id) else { return }
+        let typed = threadDrafts.takeDraft(for: helper.id)
+        offerFollowUp(helper, in: team, typed: typed)
+    }
+
+    /// A note the helper never read is offered the same way, never sent twice: the main chat's
+    /// draft gains the started message with the note's words once.
+    func followUpWithNote(_ note: HelperNote, of helperID: String) {
+        guard let helper = helper(helperID), let team = team(containing: helperID) else { return }
         discardNote(note, of: helperID)
-        conversation?.sendMessage(note.text)
+        offerFollowUp(helper, in: team, typed: note.text)
+    }
+
+    private func offerFollowUp(_ helper: Helper, in team: HelperTeam, typed: String) {
+        guard let conversation else { return }
+        let name = HelperFollowUp.name(of: helper, number: team.number(of: helper))
+        let started = HelperFollowUp.startedText(helperName: name, typed: typed)
+        conversation.draft = HelperFollowUp.merged(into: conversation.draft, started: started)
+        openMainChat(conversation)
+    }
+
+    /// Bring the person to the main chat's box without ending a call: a sheet closes, a pushed
+    /// page pops, the inspector goes back, and an expanded call is minimised (it keeps going).
+    private func openMainChat(_ conversation: ConversationModel) {
+        if callHelper != nil {
+            callHelper = nil
+            if TalkCenter.shared.session?.chat === conversation { TalkCenter.shared.isExpanded = false }
+        }
+        if pushedHelper != nil { closePushedHelper() }
+        if shownHelper != nil {
+            shownHelper = nil
+            // The Inspector sheet on iPhone closes so the chat's box shows; the side panel stays.
+            if let inspector = conversation.inspectorIfLoaded, !inspector.showsAsPanel {
+                inspector.isPresented = false
+            }
+        }
+        conversation.workspace?.composerFocusRequest = conversation.id
     }
 
     /// "Ask Hermes to Retry": Hermes has no retry call, so the parent is asked.
@@ -424,13 +525,9 @@ struct StoredDelegation: Equatable {
 }
 
 extension EnvironmentValues {
-    /// The chat's helpers, for the transcript's team cards.
+    /// The chat's helpers, for the transcript's helper cards.
     @Entry var helperStore: HelperStore?
-}
-
-/// Who the composer is writing to while steering a helper ("To helper 1 · it reads this after its
-/// current step").
-struct HelperSteerTarget: Equatable {
-    var helperID: String
-    var number: String
+    /// A Bot chat's helpers, for its helper cards only (live and ended): headers, summaries and
+    /// tool rows stay as they are without `helperStore`.
+    @Entry var botHelperStore: HelperStore?
 }

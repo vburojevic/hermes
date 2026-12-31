@@ -705,7 +705,7 @@ final class ConversationModel: Identifiable {
         return ComposerSend.decide(ComposerSend.State(
             hasContent: hasContent, hasQueued: !queue.isEmpty && editingQueued == nil, isWorking: isWorking,
             isStopping: isStopping, isFinishing: isFinishing, isTurnOpen: isBotTurnOpen,
-            steersHelper: canSteerHelper, isReachable: isReachable, answersRequest: composerRoute.answers && hasDraftText,
+            isReachable: isReachable, answersRequest: composerRoute.answers && hasDraftText,
             isStartingFresh: holdsForFreshStart
         ))
     }
@@ -1314,23 +1314,6 @@ final class ConversationModel: Identifiable {
     /// The send-mode menu is open (the chip, or ⌥Return on an iPad's keyboard).
     var showsFollowUpMenu = false
 
-    /// The composer is writing to one helper (Steer): Send goes to it with `subagent.steer`. Only
-    /// while that helper can still read a note: once it finishes or stops taking notes, the
-    /// composer writes to Hermes again, so a helper long gone never holds up Send or Up Next
-    /// (`docs/chat.md` §4b). The strip above the field names it and clears it with one tap.
-    var helperSteerTarget: HelperSteerTarget? {
-        get {
-            guard let pickedHelperTarget, let helper = helpers.helper(pickedHelperTarget.helperID),
-                  helper.status.isLive, helper.acceptingSteer else { return nil }
-            return pickedHelperTarget
-        }
-        set { pickedHelperTarget = newValue }
-    }
-    private var pickedHelperTarget: HelperSteerTarget?
-
-    /// A note for the helper being steered is ready to go.
-    var canSteerHelper: Bool { helperSteerTarget != nil && hasDraftText }
-
     /// A message from elsewhere in the app (Ask Hermes to Retry, a helper's missed note): a steer
     /// into the running turn, held for after it, or a new message.
     func sendMessage(_ text: String) {
@@ -1349,6 +1332,7 @@ final class ConversationModel: Identifiable {
 
     /// The profile gateway calls are scoped to: the Bot, or the gateway's own profile.
     private var gatewayProfile: String? { botName ?? workspace?.bot.profileName }
+    var helperProfile: String { gatewayProfile ?? "default" }
     /// The profile whose config Turn On Checkpoints writes.
     var gatewayProfileForCheckpoints: String? { gatewayProfile }
     /// The backend this chat's audio goes to (the Bot's voice, Realtime), with its profile.
@@ -2630,23 +2614,6 @@ final class ConversationModel: Identifiable {
         // Before anything leaves the field: what's typed, an answer and an edited message too, stays
         // there and moves to the new chat.
         guard !holdsForFreshStart else { return }
-        if let target = helperSteerTarget, hasDraftText {
-            let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-            draft = ""
-            helperSteerTarget = nil
-            if let helper = helpers.helper(target.helperID) { helpers.steer(helper, text: text) }
-            return
-        }
-        // The helper stopped taking notes before this Send: the note stays in the field rather
-        // than going to Hermes as a steer it wasn't written as, and the composer writes to Hermes
-        // from now on.
-        if let lapsed = pickedHelperTarget, helperSteerTarget == nil {
-            pickedHelperTarget = nil
-            if hasDraftText {
-                addReceipt(String(localized: "Not sent · helper \(lapsed.number) finished. Send again to send it to Hermes."), symbol: "info.circle")
-                return
-            }
-        }
         // A picture, a file, a quote or a command that goes without answering: once it has gone,
         // the dock keeps saying why the question still waits (`needsYouDockWords`).
         let passing = passingRequest
@@ -3255,7 +3222,8 @@ final class ConversationModel: Identifiable {
             hasRunningProcess: processTracker.processes.contains(where: \.isRunning),
             hasDetachedInspector: inspectorStore?.detachedTabs.isEmpty == false,
             hasUnsavedInspectorEdits: inspectorStore?.hasUnsavedEdits == true,
-            hasPendingAttachment: pendingAttachment.isPending
+            hasPendingAttachment: pendingAttachment.isPending,
+            hasVisibleHelpers: helperStore?.hasVisibleHelpers ?? false
         )
     }
 
@@ -6609,8 +6577,8 @@ extension ConversationModel {
         // Attached on this socket now: the app's browser registers on it too (`docs/web.md` §6.2).
         inspectorIfLoaded?.browserIfLoaded?.chatReattached(runtime: runtime)
         if let info = LiveWorkspace(info: raw["info"]) { liveWorkspace = info }
-        // Helpers that ran on while nobody watched (`subagent.list`).
-        if !isBotChat { Task { await self.helpers.reconcile() } }
+        // Helpers that ran on while nobody watched (`subagent.list`), Bot chats too.
+        Task { await self.helpers.reconcile() }
         let running = snapshot.isRunning
         // Only the time Hermes reports: without one, a lost send counts as taken (`LostPrompt`).
         attachedTurnStartedAt = running ? HermesDate.fromEpoch(raw["turn_started_at"]?.doubleValue) : nil
@@ -7869,7 +7837,7 @@ extension ConversationModel {
     func receive(_ event: GatewayEvent) {
         heardAt = .now
         // Helpers report on this session, during the turn and after it (background delegation):
-        // their team card keeps its own state and never reopens the turn.
+        // their helper cards keep their own state and never reopen the turn.
         if event.type.hasPrefix("subagent.") {
             helpers.receive(event)
             return
@@ -9200,7 +9168,7 @@ extension ConversationModel {
         let baseline = turnBaseline?.newest
         let reconnects = reconnectGeneration
         // Hermes ends more than the turn: the chat's helpers and the approval it waited on.
-        let helpersRunning = helpers.teams.reduce(0) { $0 + $1.runningCount + $1.waitingCount }
+        let helpersRunning = helpers.barState.live.count
         let approvalWaiting = live?.approval != nil
         Task {
             let outcome: BotStopOutcome
@@ -9573,7 +9541,11 @@ extension ConversationModel {
         guard !confirmingSend, delivery == nil else { return }
         switch loadState {
         case .idle:
-            return // not opened yet
+            // Not opened yet, or a new chat's first turn, which runs before its first load
+            // (`session.create` attaches it and leaves `loadState` idle until the turn ends):
+            // work in flight here still re-attaches, or an outage's missed helper endings stay on
+            // the bar as running.
+            guard ChatReattach.isNeeded(working: isWorking, finishing: isFinishing, hasLiveHelpers: helpers.hasLiveHelpers) else { return }
         case .loading, .failed:
             if !isWorking {
                 // A load already under way carries on; starting it again would fetch twice. One

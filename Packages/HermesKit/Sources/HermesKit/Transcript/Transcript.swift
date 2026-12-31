@@ -39,6 +39,8 @@ public struct UserEntry: Identifiable, Hashable, Sendable {
     public var parts: MessageParts?
     /// Sent with Steer Now while a reply was running (Hermes' `steer` rows).
     public var isSteer = false
+    /// A steer still waiting to be read (a helper's note before the saved thread carries it).
+    public var isWaiting = false
     /// A voice message: the recording's path on the gateway (`voice-<uuid>.m4a`); the text is its
     /// transcript.
     public var voicePath: String?
@@ -322,12 +324,15 @@ public struct SteerNote: Identifiable, Hashable, Sendable {
     /// How many of the turn's steps came before it was read.
     public var afterStep: Int
     public var timestamp: Date?
+    /// Sent, not yet read by Hermes (a helper's note before the saved thread carries it).
+    public var isWaiting = false
 
-    public init(id: String, text: String, afterStep: Int, timestamp: Date? = nil) {
+    public init(id: String, text: String, afterStep: Int, timestamp: Date? = nil, isWaiting: Bool = false) {
         self.id = id
         self.text = text
         self.afterStep = afterStep
         self.timestamp = timestamp
+        self.isWaiting = isWaiting
     }
 }
 

@@ -893,7 +893,11 @@ window.
   left, the words and the controls on the right); full screen otherwise.
 - **The compact face** (84 pt) also shows whenever something shares the screen with the words: a
   card, an ask, a problem or Voice Isolation in a loud room, so the captions and the controls
-  still fit.
+  still fit. The subagent bar above the call controls takes the room too: while it shows, the
+  call always uses the compact face and gives up its own gaps (`WindowLayout.TalkScreenStyle`,
+  `hasHelperBar`) so the bar keeps the same 10 pt gap above the call buttons as above the chat's
+  message box, and every button and label stays inside the safe area with the Live Voice notice.
+  The iPad/Mac call panel keeps the same 10 pt gap between the bar and its controls.
 - **Accessibility sizes** (`WindowLayout.TalkScreenStyle`): full-screen Talk shows the compact
   face, two whole lines of the latest words and no hint; the controls keep their size and drop
   their labels, which the Large Content Viewer shows on a long press.

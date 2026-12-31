@@ -95,6 +95,7 @@ struct ConversationCacheEvictionTests {
             ("detachedInspector", { $0.hasDetachedInspector = true }),
             ("unsavedInspectorEdits", { $0.hasUnsavedInspectorEdits = true }),
             ("pendingAttachment", { $0.hasPendingAttachment = true }),
+            ("visibleHelpers", { $0.hasVisibleHelpers = true }),
         ]
         for (name, mutate) in protectedStates {
             var state = idle

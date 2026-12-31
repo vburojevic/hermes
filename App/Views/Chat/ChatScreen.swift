@@ -26,6 +26,7 @@ struct ChatScreen: View, Equatable {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
     @State private var composerFocused = false
+    @State private var hasHelperBar = false
     /// The iPad's review desk covers the chat (full screen), which then shows the call pill itself.
     @State private var deskCoversChat = false
     /// Scoped Model & Effort popover above the bottom composer anchor (`docs/polish-wave1.md` §1A).
@@ -142,15 +143,24 @@ struct ChatScreen: View, Equatable {
             chat: ObjectIdentifier(conversation),
             opensInInspector: helpersInInspector,
             openTeam: { id in
-                conversation.helpers.pushedHelper = nil
+                conversation.helpers.closePushedHelper()
                 conversation.helpers.shownHelper = nil
                 conversation.inspector.openTeam(id)
             },
             openHelper: { helperID, teamID in
+                // An approval that waits is never covered by a helper's thread.
+                let surface: HelperThreadSurface = usesInspectorPanel ? .sidePanel
+                    : (helpersInInspector ? .inspectorSheet : .pushedPage)
+                guard HelperThreadVisibility(surface: surface, approvalWaits: !conversation.approvalQueue.isEmpty).opens else { return }
                 if helpersInInspector {
                     conversation.helpers.shownHelper = helperID
                     conversation.inspector.openTeam(teamID)
                 } else {
+                    // A box that held focus is still UIKit's first responder, and UIKit gives it
+                    // focus back as the page pops, under the sliding page, which leaves the box
+                    // behind the keyboard; let it go before the push, so Follow up (or a plain
+                    // Back) brings focus back only once the page has gone (ComposerFocusRequest).
+                    Keyboard.dismiss()
                     conversation.helpers.pushedHelper = helperID
                 }
             }
@@ -299,7 +309,8 @@ struct ChatScreen: View, Equatable {
         #endif
         .environment(\.helperNavigator, helperNavigator)
         .environment(\.chatInspector, ChatInspector(conversation: conversation))
-        .modifier(HelperPresentation(conversation: conversation, workspace: workspace, navigator: helperNavigator))
+        .modifier(HelperPresentation(conversation: conversation, workspace: workspace, navigator: helperNavigator,
+                                     usesPanel: usesInspectorPanel))
         #if os(macOS)
         // The Inspector makes the chat a split view column, sized by AppKit from the chat's
         // minimum. A question card counts at its narrowest, picks as tall as their text, so with
@@ -347,10 +358,6 @@ struct ChatScreen: View, Equatable {
         }
         .onChange(of: windowWidth) { showSize(measured.size) }
         #endif
-        // Steer from the inspector: the chat's composer takes the note.
-        .onChange(of: conversation.helperSteerTarget) { _, target in
-            if target != nil, isWide { composerFocused = true }
-        }
         #if os(macOS)
         // Behind another route the chat sets no title at all, so the window shows that route's:
         // an empty title from here still won over it. The title rides on a view that exists
@@ -577,6 +584,7 @@ struct ChatScreen: View, Equatable {
             || cardCovered
             || panelIntersectsCommand
             || inspectorSheetOrChanges
+            || conversation.helpers.callHelper != nil
             || router?.sheet != nil
             || conversation.modelConfirmation != nil
             || conversation.pendingRestart != nil
@@ -784,6 +792,11 @@ struct ChatScreen: View, Equatable {
         .frame(maxWidth: Self.bottomBarMaxWidth)
         .padding(.horizontal, isWide ? 20 : 10)
         .modifier(ComposerLift(metrics: metrics, base: isWide ? 14 : 6))
+        .overlay {
+            HelperBarPresence(store: conversation.helpers, isVisible: $hasHelperBar)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 
     /// The Inspector whose pill stands above the composer on iPhone and iPad portrait.
@@ -795,7 +808,7 @@ struct ChatScreen: View, Equatable {
 
     private var hasBarParts: Bool {
         conversation.refusedNotice != nil || conversation.banner != nil || conversation.goal != nil
-            || ListenPlayer.shared.isActive || pilledInspector != nil
+            || ListenPlayer.shared.isActive || pilledInspector != nil || hasHelperBar
     }
 
     /// What stands above the composer, scrolling where there is too little height for all of it.
@@ -829,7 +842,22 @@ struct ChatScreen: View, Equatable {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .transition(ComposerView.rowAppears)
             }
+            SubagentBar(store: conversation.helpers, appearance: helperBarAppearance) { helperID, teamID in
+                helperNavigator.openHelper(helperID, teamID)
+            }
         }
+    }
+
+    private var helperBarAppearance: BotAppearance {
+        if let roster = workspace.roster {
+            if let name = conversation.botName, let bot = roster.bot(named: name) {
+                return roster.appearance(for: bot)
+            }
+            if let main = roster.visibleBots.first(where: \.isDefault) {
+                return roster.appearance(for: main)
+            }
+        }
+        return BotAppearance(profile: "hermes")
     }
 
     #if os(macOS)
@@ -1168,9 +1196,22 @@ private struct ComposerFocusRequest: ViewModifier {
     private let appearsActive = true
     #endif
 
+    /// A helper page over the chat is still sliding away: the request waits until it has gone, so
+    /// the keyboard comes up with the chat on screen and the box lifts (`docs/helpers.md` §4).
+    private var ready: Bool {
+        isActive && appearsActive && conversation.helpers.shownPages == 0
+    }
+
+    private struct Key: Equatable {
+        let ready: Bool
+        let request: UUID?
+        let chat: UUID
+    }
+
     func body(content: Content) -> some View {
-        content.task(id: isActive && appearsActive && workspace.composerFocusRequest == conversation.id) {
-            guard isActive, appearsActive, workspace.composerFocusRequest == conversation.id else { return }
+        let key = Key(ready: ready, request: workspace.composerFocusRequest, chat: conversation.id)
+        return content.task(id: key) {
+            guard ready, workspace.composerFocusRequest == conversation.id else { return }
             workspace.composerFocusRequest = nil
             focused = true
         }
@@ -1443,10 +1484,26 @@ private struct HelperPresentation: ViewModifier {
     let conversation: ConversationModel
     let workspace: BotWorkspace
     let navigator: HelperNavigator
+    /// The Inspector sits beside the chat; otherwise a helper or team can cover the chat in a sheet.
+    let usesPanel: Bool
 
     func body(content: Content) -> some View {
         let store = conversation.helpers
+        let approvalWaits = !conversation.approvalQueue.isEmpty
         content
+            // An approval that waits is never hidden under a helper's thread: a pushed page pops
+            // and an Inspector sheet closes so the approval card shows.
+            .onChange(of: approvalWaits, initial: true) { _, waiting in
+                if HelperThreadVisibility(surface: .pushedPage, approvalWaits: waiting).closes,
+                   store.pushedHelper != nil {
+                    store.closePushedHelper()
+                }
+                let inspectorSurface: HelperThreadSurface = usesPanel ? .sidePanel : .inspectorSheet
+                if HelperThreadVisibility(surface: inspectorSurface, approvalWaits: waiting).closes,
+                   store.shownHelper != nil {
+                    conversation.inspectorIfLoaded?.isPresented = false
+                }
+            }
             .navigationDestination(item: Binding(
                 get: { store.pushedHelper },
                 set: { store.pushedHelper = $0 }
