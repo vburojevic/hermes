@@ -77,14 +77,26 @@ public struct WindowLayout: Equatable, Sendable {
         public var showsButtonLabels: Bool
         /// The Transcript pill under the captions; the top bar's button opens the same sheet.
         public var showsTranscriptPill: Bool
+        /// The subagent bar above the call controls shows.
+        public var hasHelperBar: Bool
+
+        /// The room above the call's words, under the face in a full-screen call. While the
+        /// subagent bar shows it gives up its room so the top bar and the controls stay inside
+        /// the safe area with the Live Voice notice too (`docs/voice.md` §4.5).
+        public var callTopGap: Double { compactFace ? (hasHelperBar ? 0 : 14) : 26 }
+        /// The least room between the words and what follows them (a card, the bar, the
+        /// controls). The subagent bar gives up 10 pt more of it for its gap above the call
+        /// buttons (`docs/voice.md` §4.5).
+        public var callSpacingMin: Double { hasHelperBar ? 2 : 12 }
 
         public init(compactFace: Bool, showsHint: Bool, captionLines: Int?, showsButtonLabels: Bool,
-                    showsTranscriptPill: Bool = true) {
+                    showsTranscriptPill: Bool = true, hasHelperBar: Bool = false) {
             self.compactFace = compactFace
             self.showsHint = showsHint
             self.captionLines = captionLines
             self.showsButtonLabels = showsButtonLabels
             self.showsTranscriptPill = showsTranscriptPill
+            self.hasHelperBar = hasHelperBar
         }
 
         /// - Parameters:
@@ -93,16 +105,19 @@ public struct WindowLayout: Equatable, Sendable {
         ///   - showsCard: a card shares it with the captions; beside the face, in a short window,
         ///     the hint and the Transcript pill leave it their room.
         ///   - isAccessibilitySize: the text is at one of the accessibility sizes.
+        ///   - hasHelperBar: the subagent bar above the call controls shows, which always gives
+        ///     the call the compact face so the top bar and the controls stay on screen.
         public init(arrangement: TalkArrangement, needsRoom: Bool, showsCard: Bool = false,
-                    isAccessibilitySize: Bool) {
+                    isAccessibilitySize: Bool, hasHelperBar: Bool = false) {
             let condensed = isAccessibilitySize && arrangement != .panel
             let cardIsTight = showsCard && arrangement == .sideBySide
             self.init(
-                compactFace: needsRoom || condensed || arrangement == .sideBySide,
+                compactFace: needsRoom || condensed || arrangement == .sideBySide || hasHelperBar,
                 showsHint: !condensed && !cardIsTight,
                 captionLines: condensed ? 2 : nil,
                 showsButtonLabels: !condensed,
-                showsTranscriptPill: !cardIsTight
+                showsTranscriptPill: !cardIsTight,
+                hasHelperBar: hasHelperBar
             )
         }
     }
