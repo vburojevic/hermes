@@ -80,11 +80,133 @@ struct HelpersTests {
         #expect(team.helpers["sa-2-cccc"]?.failureText == "Timed out after 600s")
         // Listed by the call but never started: waiting for a slot.
         #expect(team.helpers["sa-3-dddd"]?.status == .queued)
-        #expect(team.runningCount == 1)
-        #expect(team.waitingCount == 1)
-        #expect(team.doneCount == 2)
+        #expect(team.helpers.values.filter { $0.status == .running }.count == 1)
+        #expect(team.helpers.values.filter { $0.status == .queued }.count == 1)
+        #expect(team.helpers.values.filter { $0.status.isFinished && !$0.endedUnseen }.count == 2)
         #expect(team.failedCount == 1)
         #expect(team.isLive)
+    }
+
+    /// Real Hermes stamps `delegation_id` on each child after building it, so the queued
+    /// `subagent.spawn_requested` (and anything a nested helper sends before the call returns)
+    /// carries none; `delegate_task`'s result names the delegation afterwards. One helper id
+    /// lives in one team: the card keeps its goal, session id and progress already seen, and the
+    /// closed bar counts three helpers, not six.
+    @Test(arguments: [(true, true), (true, false), (false, true), (false, false)])
+    func twoOpenCallsKeepTheirOwnHelpers(bFirst: Bool, startB: Bool) throws {
+        var tracker = HelperTracker()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        tracker.delegationStarted(callID: "call_a")
+        tracker.delegationStarted(callID: "call_b")
+        for id in ["a0", "a1", "b0"] {
+            tracker.apply(type: "subagent.spawn_requested", payload: payload("""
+            {"subagent_id": "\(id)", "goal": "Task \(id)", "task_index": 0, "task_count": 1, "depth": 0, "status": "queued"}
+            """), sessionID: "rt1", now: t0)
+        }
+        for (id, deleg) in [("a0", "deleg_a"), ("a1", "deleg_a")] + (startB ? [("b0", "deleg_b")] : []) {
+            tracker.apply(type: "subagent.start", payload: payload("""
+            {"subagent_id": "\(id)", "goal": "Task \(id)", "task_index": 0, "task_count": 1, "depth": 0, "delegation_id": "\(deleg)"}
+            """), sessionID: "rt1", now: t0.addingTimeInterval(1))
+        }
+        func result(_ call: String, _ deleg: String, _ ids: String) {
+            tracker.delegationReturned(callID: call, result: payload("""
+            {"status": "dispatched", "delegation_id": "\(deleg)", "subagent_ids": \(ids), "goals": [\(ids.contains("a0") ? "\"x\", \"y\"" : "\"z\"")], "count": 1}
+            """), sessionID: "rt1", now: t0.addingTimeInterval(2))
+        }
+        if bFirst { result("call_b", "deleg_b", "[\"b0\"]") }
+        result("call_a", "deleg_a", "[\"a0\", \"a1\"]")
+        if !bFirst { result("call_b", "deleg_b", "[\"b0\"]") }
+        #expect(Set(tracker.orderedTeams.compactMap { $0.helpers.keys.sorted().joined(separator: ",") }) == ["a0,a1", "b0"])
+        #expect(tracker.team(forCall: "call_a")?.helpers.keys.sorted() == ["a0", "a1"])
+        #expect(tracker.team(forCall: "call_b")?.helpers.keys.sorted() == ["b0"])
+        #expect(tracker.orderedTeams.count == 2)
+        #expect(HelperBarState(teams: tracker.orderedTeams, seenFailureKeys: []).tray.count == 3)
+    }
+
+    @Test func helpersSeenBeforeTheCallReturnsJoinItsTeam() throws {
+        var tracker = HelperTracker()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        tracker.delegationStarted(callID: "call_2")
+        for index in 0..<3 {
+            tracker.apply(type: "subagent.spawn_requested", payload: payload("""
+            {"subagent_id": "sa-\(index)-h\(index)", "goal": "Check sample \(index + 1)", "task_index": \(index), "task_count": 3, "depth": 0,
+             "model": "anthropic/claude-haiku-4.5", "tool_count": 0, "child_session_id": "child_sa-\(index)-h\(index)", "status": "queued"}
+            """), sessionID: "rt1", now: t0)
+        }
+        tracker.apply(type: "subagent.start", payload: payload("""
+        {"subagent_id": "sa-0-h0", "goal": "Check sample 1", "task_index": 0, "task_count": 3, "depth": 0, "delegation_id": "deleg_2",
+         "model": "anthropic/claude-haiku-4.5", "tool_count": 0, "child_session_id": "child_sa-0-h0", "text": "Check sample 1"}
+        """), sessionID: "rt1", now: t0.addingTimeInterval(1))
+        tracker.apply(type: "subagent.tool", payload: payload("""
+        {"subagent_id": "sa-0-h0", "task_index": 0, "task_count": 3, "depth": 0, "delegation_id": "deleg_2",
+         "tool_name": "read_file", "tool_preview": "sample-1.txt", "tool_count": 1}
+        """), sessionID: "rt1", now: t0.addingTimeInterval(2))
+        // A helper the first helper started, before the parent call returned: its own delegation
+        // id, its parent's id, and a placeholder team until the result names the real one.
+        tracker.apply(type: "subagent.spawn_requested", payload: payload("""
+        {"subagent_id": "sa-0-kid", "goal": "Folder 1", "task_index": 0, "task_count": 1, "depth": 1, "parent_id": "sa-0-h0", "tool_count": 0}
+        """), sessionID: "rt1", now: t0.addingTimeInterval(2))
+        tracker.apply(type: "subagent.start", payload: payload("""
+        {"subagent_id": "sa-0-kid", "goal": "Folder 1", "task_index": 0, "task_count": 1, "depth": 1, "parent_id": "sa-0-h0",
+         "delegation_id": "deleg_kid", "child_session_id": "child_sa-0-kid", "tool_count": 0}
+        """), sessionID: "rt1", now: t0.addingTimeInterval(3))
+        tracker.delegationReturned(callID: "call_2", result: .string("""
+        {"status": "dispatched", "mode": "background", "count": 3, "delegation_id": "deleg_2",
+         "goals": ["Check sample 1", "Check sample 2", "Check sample 3"],
+         "subagent_ids": ["sa-0-h0", "sa-1-h1", "sa-2-h2"]}
+        """), sessionID: "rt1", now: t0.addingTimeInterval(0.6))
+        // The events after the result carry the delegation id.
+        tracker.apply(type: "subagent.start", payload: payload("""
+        {"subagent_id": "sa-1-h1", "goal": "Check sample 2", "task_index": 1, "task_count": 3, "delegation_id": "deleg_2", "tool_count": 0}
+        """), sessionID: "rt1", now: t0.addingTimeInterval(4))
+        tracker.apply(type: "subagent.complete", payload: payload("""
+        {"subagent_id": "sa-0-h0", "delegation_id": "deleg_2", "task_index": 0, "task_count": 3, "status": "failed",
+         "text": "Sample check failed.", "duration_seconds": 6}
+        """), sessionID: "rt1", now: t0.addingTimeInterval(7))
+
+        #expect(tracker.orderedTeams.count == 1)
+        let team = try #require(tracker.team(forCall: "call_2"))
+        #expect(team.id == "deleg_2")
+        #expect(tracker.team(id: "call-call_2") == nil)
+        #expect(team.total == 3)
+        #expect(team.topLevel.map(\.id) == ["sa-0-h0", "sa-1-h1", "sa-2-h2"])
+        #expect(team.everyone == 4)
+        let lead = try #require(team.helpers["sa-0-h0"])
+        #expect(lead.status == .failed)
+        #expect(lead.delegationID == "deleg_2")
+        #expect(lead.childSessionID == "child_sa-0-h0")
+        #expect(lead.toolCount == 1)
+        #expect(lead.recentTools.last?.tool == "read_file")
+        #expect(lead.startedAt == t0.addingTimeInterval(1))
+        let kid = try #require(team.helpers["sa-0-kid"])
+        #expect(kid.parentID == "sa-0-h0")
+        #expect(kid.status == .running)
+        #expect(kid.delegationID == "deleg_kid")
+        #expect(team.children(of: "sa-0-h0").map(\.id) == ["sa-0-kid"])
+        let bar = HelperBarState(teams: tracker.orderedTeams, seenFailureKeys: [])
+        #expect(bar.live.map(\.id) == ["sa-1-h1", "sa-2-h2"])
+        #expect(bar.failures.map(\.id) == ["sa-0-h0"])
+        #expect(bar.tray.count == 3)
+    }
+
+    /// A new chat's first turn runs while nothing is loaded yet: a reconnect must re-attach when
+    /// a turn is working or finishing, or a helper the chat started is still live, and leave a
+    /// chat with nothing in flight alone.
+    @Test func newChatWithWorkInFlightReattaches() throws {
+        var idle = HelperTracker()
+        #expect(!ChatReattach.isNeeded(working: false, finishing: false, hasLiveHelpers: idle.hasLiveHelpers))
+        #expect(ChatReattach.isNeeded(working: true, finishing: false, hasLiveHelpers: idle.hasLiveHelpers))
+        #expect(ChatReattach.isNeeded(working: false, finishing: true, hasLiveHelpers: idle.hasLiveHelpers))
+        // The parent turn ended during the outage; its helper still runs on the gateway.
+        idle.apply(type: "subagent.start", payload: payload("""
+        {"subagent_id": "sa-0-x", "goal": "Check sample 1", "task_index": 0, "task_count": 1, "delegation_id": "deleg_3"}
+        """))
+        #expect(ChatReattach.isNeeded(working: false, finishing: false, hasLiveHelpers: idle.hasLiveHelpers))
+        // Once the helper has ended there is nothing to re-attach for.
+        idle.apply(type: "subagent.complete", payload: payload("""
+        {"subagent_id": "sa-0-x", "status": "failed", "text": "Sample check failed.", "duration_seconds": 5}
+        """))
+        #expect(!ChatReattach.isNeeded(working: false, finishing: false, hasLiveHelpers: idle.hasLiveHelpers))
     }
 
     @Test func mapsEveryStatus() {
@@ -161,6 +283,225 @@ struct HelpersTests {
         #expect(tracker.team(id: "deleg_z")?.isFinished == true)
     }
 
+    @Test func confirmedCompletionUpdatesTeamFinishTime() {
+        var tracker = HelperTracker()
+        let t = Date(timeIntervalSince1970: 1000)
+        tracker.apply(type: "subagent.start", payload: payload(#"{"subagent_id":"sa-0-x","delegation_id":"deleg_r"}"#), sessionID: "rt", now: t)
+        tracker.reconcile(list: payload(#"{"subagents":[],"outcomes":[]}"#), sessionID: "rt", now: t.addingTimeInterval(1))
+        tracker.apply(type: "subagent.complete", payload: payload(#"{"subagent_id":"sa-0-x","status":"completed"}"#), sessionID: "rt", now: t.addingTimeInterval(2))
+        #expect(tracker.helper("sa-0-x")?.finishedAt == t.addingTimeInterval(2))
+        #expect(tracker.team(id: "deleg_r")?.finishedAt == t.addingTimeInterval(2))
+        tracker.apply(type: "subagent.complete", payload: payload(#"{"subagent_id":"sa-0-x","status":"completed"}"#), sessionID: "rt", now: t.addingTimeInterval(3))
+        #expect(tracker.team(id: "deleg_r")?.finishedAt == t.addingTimeInterval(2))
+    }
+
+    @Test func teamFinishTimeFollowsHelpers() {
+        let t = Date(timeIntervalSince1970: 1000)
+        let a = payload(#"{"subagent_id":"sa-0-x","delegation_id":"deleg_r"}"#)
+        let b = payload(#"{"subagent_id":"sa-1-y","delegation_id":"deleg_r"}"#)
+        var tracker = HelperTracker()
+        tracker.apply(type: "subagent.start", payload: a, now: t)
+        tracker.apply(type: "subagent.start", payload: b, now: t)
+        tracker.apply(type: "subagent.complete", payload: a, now: t.addingTimeInterval(1))
+        #expect(tracker.team(id: "deleg_r")?.finishedAt == nil)
+        tracker.apply(type: "subagent.complete", payload: b, now: t.addingTimeInterval(2))
+        #expect(tracker.team(id: "deleg_r")?.finishedAt == t.addingTimeInterval(2))
+
+        var revived = HelperTracker()
+        revived.apply(type: "subagent.start", payload: a, now: t)
+        revived.reconcile(list: payload(#"{"subagents":[]}"#), sessionID: nil, now: t.addingTimeInterval(1))
+        revived.apply(type: "subagent.start", payload: a, now: t.addingTimeInterval(2))
+        #expect(revived.team(id: "deleg_r")?.finishedAt == nil)
+        revived.apply(type: "subagent.complete", payload: a, now: t.addingTimeInterval(3))
+        #expect(revived.team(id: "deleg_r")?.finishedAt == t.addingTimeInterval(3))
+
+        var snapshot = HelperTracker()
+        snapshot.reconcile(list: payload(#"{"subagents":[],"outcomes":[{"delegation_id":"deleg_r","task_index":0,"status":"completed","completed_at":1001}]}"#), sessionID: nil, now: t.addingTimeInterval(5))
+        #expect(snapshot.team(id: "deleg_r")?.finishedAt == t.addingTimeInterval(1))
+
+        var saved = HelperTeam(id: "saved")
+        var savedHelper = Helper(id: "h", goal: "", status: .completed)
+        savedHelper.finishedAt = t
+        saved.upsert(savedHelper)
+        saved.finishedAt = t.addingTimeInterval(7)
+        var loaded = HelperTracker()
+        loaded.load(tree: saved)
+        #expect(loaded.team(id: "saved")?.finishedAt == t.addingTimeInterval(7))
+    }
+
+    @Test func snapshotOutcomeFindsMissedFailure() throws {
+        var tracker = HelperTracker()
+        tracker.apply(type: "subagent.start", payload: payload(#"{"subagent_id":"sa-0-x","goal":"A","task_index":0,"delegation_id":"deleg_r"}"#), sessionID: "rt")
+        let missed = payload(#"{"subagents":[],"delegations":[],"outcomes":[{"delegation_id":"deleg_r","task_index":0,"status":"failed"}]}"#)
+        tracker.reconcile(list: missed, sessionID: "rt")
+        let helper = try #require(tracker.helper("sa-0-x"))
+        #expect(helper.status == .failed)
+        #expect(helper.endedUnseen == false)
+        #expect(helper.childSessionID == nil)
+        #expect(HelperBarState(teams: tracker.orderedTeams, seenFailureKeys: []).failures.map(\.id) == ["sa-0-x"])
+        // No saved thread to load: opening its page shows its own details, which clears the mark.
+        #expect(helper.failureClears(on: .noSession))
+        let seen: Set<String> = helper.failureClears(on: .noSession) ? [helper.failureKey] : []
+        #expect(HelperBarState(teams: tracker.orderedTeams, seenFailureKeys: seen).failures.isEmpty)
+        // Reconciling again does not bring the seen failure back.
+        tracker.reconcile(list: missed, sessionID: "rt")
+        #expect(HelperBarState(teams: tracker.orderedTeams, seenFailureKeys: seen).failures.isEmpty)
+
+        // A failure with a child session waits for its thread: no load never clears it by itself.
+        var threaded = HelperTracker()
+        threaded.apply(type: "subagent.start", payload: payload(#"{"subagent_id":"sa-0-y","goal":"B","task_index":0,"delegation_id":"deleg_c","child_session_id":"child_y"}"#), sessionID: "rt")
+        threaded.reconcile(list: payload(#"{"subagents":[],"delegations":[],"outcomes":[{"delegation_id":"deleg_c","task_index":0,"status":"failed"}]}"#), sessionID: "rt")
+        let child = try #require(threaded.helper("sa-0-y"))
+        #expect(child.status == .failed)
+        #expect(!child.failureClears(on: .noSession))
+        // A failed read (network, timeout, server error, missing connection) does not clear it.
+        #expect(!child.failureClears(on: .failed))
+        #expect(!child.failureClears(on: HelperPageLoad(BackendClient.Failure.http(502, "Bad Gateway"))))
+        #expect(!child.failureClears(on: HelperPageLoad(BackendClient.Failure.http(404, "No such API endpoint: /api/sessions/child_y/messages"))))
+        // The thread loaded, or the server says the session does not exist.
+        #expect(child.failureClears(on: .loaded))
+        #expect(child.failureClears(on: HelperPageLoad(BackendClient.Failure.http(404, "Session not found"))))
+        #expect(HelperPageLoad(BackendClient.Failure.http(404, "Session not found")) == .notFound)
+        // A live helper never clears a failure mark.
+        let live = Helper(id: "sa-0-live", goal: "C", status: .running)
+        #expect(!live.failureClears(on: .loaded))
+        var unknownResult = Helper(id: "sa-0-u", goal: "D", status: .completed)
+        unknownResult.endedUnseen = true
+        #expect(!unknownResult.failureClears(on: .loaded))
+    }
+
+    @Test func unknownOutcomesStayUnknownUntilARealResult() throws {
+        for field in ["outcomes", "delegations"] {
+            for status in ["unknown", "future_status"] {
+                var tracker = HelperTracker()
+                tracker.apply(type: "subagent.start", payload: payload(#"{"subagent_id":"sa-0-x","delegation_id":"deleg_r"}"#), sessionID: "rt")
+                tracker.reconcile(list: payload("""
+                {"subagents":[],"\(field)":[{"delegation_id":"deleg_r","task_index":0,"status":"\(status)"}]}
+                """), sessionID: "rt")
+                let team = try #require(tracker.team(id: "deleg_r"))
+                let helper = try #require(tracker.helper("sa-0-x"))
+                #expect(helper.endedUnseen)
+                #expect(!helper.status.isLive && !helper.status.isFailure)
+                #expect(team.helpers.values.filter { $0.status.isFinished && !$0.endedUnseen }.count == 0)
+                #expect(HelperBarState(teams: [team], seenFailureKeys: []).isEmpty)
+                tracker.reconcile(list: payload(#"{"subagents":[],"outcomes":[{"delegation_id":"deleg_r","task_index":0,"status":"failed"}]}"#), sessionID: "rt")
+                #expect(tracker.helper("sa-0-x")?.status == .failed)
+                #expect(tracker.helper("sa-0-x")?.endedUnseen == false)
+            }
+        }
+    }
+
+    @Test func liveEvidenceRevivesOnlyUnconfirmedResults() throws {
+        let start = payload(#"{"subagent_id":"sa-0-x","delegation_id":"deleg_r"}"#)
+        let empty = payload(#"{"subagents":[],"outcomes":[]}"#)
+        let live = payload(#"{"subagents":[{"subagent_id":"sa-0-x","delegation_id":"deleg_r","status":"running"}],"outcomes":[]}"#)
+        let t = Date(timeIntervalSince1970: 1000)
+        for event in [true, false] {
+            var tracker = HelperTracker()
+            tracker.apply(type: "subagent.start", payload: start, sessionID: "rt", now: t)
+            tracker.reconcile(list: empty, sessionID: "rt", now: t.addingTimeInterval(1))
+            if event {
+                tracker.apply(type: "subagent.start", payload: start, sessionID: "rt", now: t.addingTimeInterval(2))
+            } else {
+                tracker.reconcile(list: live, sessionID: "rt", now: t.addingTimeInterval(2))
+            }
+            let helper = try #require(tracker.helper("sa-0-x"))
+            #expect(helper.status == .running && !helper.endedUnseen && helper.finishedAt == nil)
+            #expect(tracker.team(id: "deleg_r")?.finishedAt == nil)
+            tracker.apply(type: "subagent.complete", payload: payload(#"{"subagent_id":"sa-0-x","status":"failed"}"#), sessionID: "rt")
+            if event {
+                tracker.apply(type: "subagent.start", payload: start, sessionID: "rt")
+            } else {
+                tracker.reconcile(list: live, sessionID: "rt")
+            }
+            #expect(tracker.helper("sa-0-x")?.status == .failed)
+            #expect(tracker.helper("sa-0-x")?.endedUnseen == false)
+        }
+    }
+
+    @Test func delegationResultAddsMetadataToAdoptedOutcomes() throws {
+        var tracker = HelperTracker()
+        let t = Date(timeIntervalSince1970: 1000)
+        tracker.reconcile(list: payload(#"{"subagents":[],"outcomes":[{"delegation_id":"deleg_r","task_index":0,"status":"failed"},{"delegation_id":"deleg_r","task_index":1,"status":"completed"}]}"#), sessionID: "rt", now: t)
+        let before = try #require(tracker.team(id: "deleg_r"))
+        tracker.delegationReturned(callID: "call", result: payload(#"{"delegation_id":"deleg_r","goals":["A","B"],"subagent_ids":["sa-0-x","sa-1-y"]}"#), sessionID: "rt", now: t.addingTimeInterval(1))
+        let after = try #require(tracker.team(id: "deleg_r"))
+        #expect(after.order == ["sa-0-x", "sa-1-y"])
+        for (index, id) in after.order.enumerated() {
+            let old = try #require(before.helpers[before.order[index]])
+            let helper = try #require(after.helpers[id])
+            #expect(helper.goal == ["A", "B"][index] && helper.taskCount == 2)
+            #expect(helper.status == old.status && helper.startedAt == old.startedAt && helper.finishedAt == old.finishedAt)
+        }
+    }
+
+    @Test func barProjectsLiveAndUnseenFailures() {
+        var team = HelperTeam(id: "team")
+        for index in 0..<7 {
+            team.upsert(Helper(id: "h\(index)", goal: "Goal", taskIndex: index,
+                               status: index == 6 ? .queued : .running,
+                               startedAt: Date(timeIntervalSince1970: Double(index))))
+        }
+        team.upsert(Helper(id: "kid", parentID: "h0", depth: 1, goal: "Nested", status: .timeout))
+        team.upsert(Helper(id: "stopped", goal: "Stopped", status: .interrupted))
+        let state = HelperBarState(teams: [team], seenFailureKeys: [])
+        #expect(state.live.count == 7)
+        #expect(state.faces.count == 5)
+        #expect(state.failures.map(\.id) == ["kid"])
+        #expect(state.tray.map(\.id) == (0..<7).map { "h\($0)" } + ["kid"])
+        #expect(HelperBarState(teams: [team], seenFailureKeys: ["kid"]).failures.isEmpty)
+        #expect(HelperBarState(teams: [], seenFailureKeys: []).isEmpty)
+    }
+
+    @Test func snapshotAndEventOrdersKeepKnownResult() {
+        let start = payload(#"{"subagent_id":"sa-0-x","goal":"A","task_index":0,"delegation_id":"deleg_r"}"#)
+        let complete = payload(#"{"subagent_id":"sa-0-x","status":"failed"}"#)
+        let unknown = payload(#"{"subagents":[],"delegations":[],"outcomes":[]}"#)
+        let known = payload(#"{"subagents":[],"delegations":[],"outcomes":[{"delegation_id":"deleg_r","task_index":0,"status":"failed"}]}"#)
+        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            var tracker = HelperTracker()
+            tracker.apply(type: "subagent.start", payload: start, sessionID: "rt")
+            for step in order {
+                switch step {
+                case 0: tracker.reconcile(list: unknown, sessionID: "rt")
+                case 1: tracker.reconcile(list: known, sessionID: "rt")
+                default: tracker.apply(type: "subagent.complete", payload: complete, sessionID: "rt")
+                }
+            }
+            tracker.apply(type: "subagent.start", payload: start, sessionID: "rt")
+            tracker.apply(type: "subagent.complete", payload: complete, sessionID: "rt")
+            #expect(tracker.helper("sa-0-x")?.status == .failed)
+            #expect(tracker.helper("sa-0-x")?.endedUnseen == false)
+            #expect(HelperBarState(teams: tracker.orderedTeams, seenFailureKeys: ["delegation:deleg_r:0"]).isEmpty)
+        }
+    }
+
+    @Test func failureIdentitySurvivesSyntheticAndRealIDs() throws {
+        let snapshot = payload(#"{"subagents":[],"delegations":[{"delegation_id":"deleg_r-1","task_index":0,"status":"failed","goal":"A","error":"bad"},{"delegation_id":"deleg_r-2","task_index":1,"status":"failed","goal":"B"}]}"#)
+        let start = payload(#"{"subagent_id":"sa-0-real","goal":"A","task_index":0,"delegation_id":"deleg_r"}"#)
+        var first = HelperTracker()
+        first.apply(type: "subagent.start", payload: start, sessionID: "rt")
+        first.apply(type: "subagent.complete", payload: payload(#"{"subagent_id":"sa-0-real","status":"failed"}"#), sessionID: "rt")
+        let realKey = try #require(first.helper("sa-0-real")?.failureKey)
+        var reopened = HelperTracker()
+        reopened.reconcile(list: snapshot, sessionID: "rt")
+        let synthetic = try #require(reopened.orderedTeams.first?.helpers.values.first(where: { $0.taskIndex == 0 }))
+        #expect(synthetic.isSynthetic && synthetic.childSessionID == nil)
+        #expect(synthetic.failureKey == realKey)
+        #expect(HelperBarState(teams: reopened.orderedTeams, seenFailureKeys: [realKey]).failures.count == 1)
+        let other = try #require(reopened.orderedTeams.first?.helpers.values.first(where: { $0.taskIndex == 1 }))
+        #expect(other.failureKey != realKey)
+        let before = reopened.orderedTeams[0].order
+        reopened.apply(type: "subagent.start", payload: start, sessionID: "rt")
+        let real = try #require(reopened.helper("sa-0-real"))
+        #expect(real.status == .failed && !real.isSynthetic && real.failureKey == synthetic.failureKey)
+        #expect(reopened.orderedTeams[0].helpers.count == 2)
+        #expect(reopened.orderedTeams[0].order == before.map { $0 == synthetic.id ? real.id : $0 })
+        #expect(HelperBarState(teams: reopened.orderedTeams, seenFailureKeys: [synthetic.failureKey]).failures.count == 1)
+        let nested = Helper(id: "kid", parentID: "sa-0-real", depth: 1, goal: "Nested", delegationID: "deleg_r")
+        #expect(nested.failureKey == "kid")
+    }
+
     @Test func readsAMissedSteerFromTheSummary() {
         var helper = Helper(id: "sa-0-q", goal: "Q")
         helper.summary = "Done the audit.\n\n[steer did not land — the subagent finished before it could be delivered: Skip the Widgets target]"
@@ -202,6 +543,30 @@ struct HelpersTests {
         } else {
             Issue.record("row isn't an object")
         }
+    }
+
+    @Test func savedTreePreservesUnknownSyntheticAndChildSession() throws {
+        var helper = Helper(id: "synthetic", goal: "Investigate", status: .completed)
+        helper.endedUnseen = true
+        helper.isSynthetic = true
+        helper.childSessionID = "child-session"
+        let file = JSONValue.object(["subagents": .array([SpawnTree.row(for: helper)])])
+        let restored = try #require(SpawnTree.team(from: file, id: "team").helpers["synthetic"])
+        #expect(restored.endedUnseen)
+        #expect(restored.isSynthetic)
+        #expect(restored.childSessionID == "child-session")
+    }
+
+    @Test func oldSavedRowsKeepTheirDefaults() throws {
+        let file = JSONValue.object(["subagents": .array([
+            .object(["id": .string("old"), "status": .string("running")]),
+            .object(["id": .string("done"), "status": .string("completed")]),
+        ])])
+        let team = SpawnTree.team(from: file, id: "team")
+        let live = try #require(team.helpers["old"])
+        let done = try #require(team.helpers["done"])
+        #expect(live.status == .interrupted && !live.endedUnseen && !live.isSynthetic)
+        #expect(done.status == .completed && !done.endedUnseen && !done.isSynthetic)
     }
 
     @Test func clientSendsTheSessionAndNoProfile() async throws {

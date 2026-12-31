@@ -365,6 +365,7 @@ struct TranscriptView: View {
         .environment(\.references, references)
         .environment(\.widgetHost, conversation.widgetHost)
         .environment(\.helperStore, conversation.isBotChat ? nil : conversation.helpers)
+        .environment(\.botHelperStore, conversation.isBotChat ? conversation.helpers : nil)
         .environment(\.checkpoints, conversation.usesGateway ? conversation.checkpoints : nil)
         // Opened from search: land on the message that matched (`docs/search.md`).
         .task(id: conversation.searchFocus?.id) { await landOnSearchMatch() }

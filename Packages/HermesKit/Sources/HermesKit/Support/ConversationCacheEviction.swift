@@ -62,6 +62,7 @@ public enum ConversationCacheEviction {
         public var hasDetachedInspector: Bool = false
         public var hasUnsavedInspectorEdits: Bool = false
         public var hasPendingAttachment: Bool = false
+        public var hasVisibleHelpers: Bool = false
 
         public init(
             isOnScreen: Bool = false,
@@ -88,7 +89,8 @@ public enum ConversationCacheEviction {
             hasRunningProcess: Bool = false,
             hasDetachedInspector: Bool = false,
             hasUnsavedInspectorEdits: Bool = false,
-            hasPendingAttachment: Bool = false
+            hasPendingAttachment: Bool = false,
+            hasVisibleHelpers: Bool = false
         ) {
             self.isOnScreen = isOnScreen
             self.isInTalkCall = isInTalkCall
@@ -115,6 +117,7 @@ public enum ConversationCacheEviction {
             self.hasDetachedInspector = hasDetachedInspector
             self.hasUnsavedInspectorEdits = hasUnsavedInspectorEdits
             self.hasPendingAttachment = hasPendingAttachment
+            self.hasVisibleHelpers = hasVisibleHelpers
         }
 
         public var canEvict: Bool {
@@ -126,7 +129,7 @@ public enum ConversationCacheEviction {
                 && !isDictating && !isEditingMessage
                 && !hasAttachments && !hasFiles && !hasSkills
                 && !hasRunningProcess && !hasDetachedInspector && !hasUnsavedInspectorEdits
-                && !hasPendingAttachment
+                && !hasPendingAttachment && !hasVisibleHelpers
         }
     }
 

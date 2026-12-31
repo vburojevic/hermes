@@ -380,7 +380,7 @@ final class LiveActivity {
             let descriptor = ToolDescriptor.describe(tool.name)
             return .tool(symbol: descriptor.symbol, title: toolTitle(descriptor, preview: tool.preview), progress: progress)
         }
-        let helpers = conversation.helpers.tracker.orderedTeams.reduce(0) { $0 + $1.runningCount }
+        let helpers = conversation.helpers.barState.live.count
         if helpers > 0 { return .helpers(helpers) }
         let words = live.pendingText.isEmpty ? live.turn.answer : live.pendingText
         if !words.isEmpty { return .writing(ActivityLine.writingTail(words)) }

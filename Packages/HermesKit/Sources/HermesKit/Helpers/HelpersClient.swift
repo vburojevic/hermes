@@ -120,10 +120,13 @@ public enum SpawnTree {
             "tools": .array(helper.recentTools.map { .string("\($0.tool) \($0.preview)".trimmingCharacters(in: .whitespaces)) }),
             "notes": .array([]),
             "thinking": .array(helper.thinking.map { [.string($0)] } ?? []),
+            "endedUnseen": .bool(helper.endedUnseen),
+            "isSynthetic": .bool(helper.isSynthetic),
         ]
         func set(_ key: String, _ value: JSONValue?) { if let value { row[key] = value } }
         set("model", helper.model.map(JSONValue.string))
         set("delegationId", helper.delegationID.map(JSONValue.string))
+        set("childSessionId", helper.childSessionID.map(JSONValue.string))
         set("durationSeconds", helper.durationSeconds.map(JSONValue.number))
         set("summary", (helper.summary ?? helper.failureText).map(JSONValue.string))
         set("startedAt", helper.startedAt.map { .number($0.timeIntervalSince1970) })
@@ -160,6 +163,9 @@ public enum SpawnTree {
             )
             // A saved run is over: anything still marked live was cut off.
             if helper.status.isLive { helper.status = .interrupted }
+            helper.endedUnseen = row["endedUnseen"]?.boolValue ?? false
+            helper.isSynthetic = row["isSynthetic"]?.boolValue ?? false
+            helper.childSessionID = row["childSessionId"]?.stringValue
             helper.toolCount = row["toolCount"]?.truncatedIntValue ?? 0
             helper.durationSeconds = row["durationSeconds"]?.doubleValue
             helper.startedAt = row["startedAt"]?.doubleValue.map(Date.init(timeIntervalSince1970:))

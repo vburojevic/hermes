@@ -16,8 +16,6 @@ public enum ComposerSend: Equatable, Sendable {
     case queue
     /// The field is empty and nothing runs: Send sends the first message waiting in Up Next.
     case sendQueued
-    /// A note to the helper the composer is writing to (`subagent.steer`), not to Hermes.
-    case steerHelper
     /// The answer to the question on show, by its id (`ComposerRoute`, `docs/quick-actions.md` §1).
     case answer
 
@@ -35,8 +33,6 @@ public enum ComposerSend: Equatable, Sendable {
         public var isFinishing: Bool
         /// A turn is open on the gateway (ours, or one started elsewhere) and hasn't settled.
         public var isTurnOpen: Bool
-        /// The composer writes to a helper that can still read notes.
-        public var steersHelper: Bool
         /// The gateway or API server is there to send to now.
         public var isReachable: Bool
         /// The words answer the question on show (`ComposerRoute.answers`).
@@ -45,7 +41,7 @@ public enum ComposerSend: Equatable, Sendable {
         public var isStartingFresh: Bool
 
         public init(hasContent: Bool, hasQueued: Bool = false, isWorking: Bool = false, isStopping: Bool = false,
-                    isFinishing: Bool = false, isTurnOpen: Bool = false, steersHelper: Bool = false, isReachable: Bool = true,
+                    isFinishing: Bool = false, isTurnOpen: Bool = false, isReachable: Bool = true,
                     answersRequest: Bool = false, isStartingFresh: Bool = false) {
             self.hasContent = hasContent
             self.hasQueued = hasQueued
@@ -53,7 +49,6 @@ public enum ComposerSend: Equatable, Sendable {
             self.isStopping = isStopping
             self.isFinishing = isFinishing
             self.isTurnOpen = isTurnOpen
-            self.steersHelper = steersHelper
             self.isReachable = isReachable
             self.answersRequest = answersRequest
             self.isStartingFresh = isStartingFresh
@@ -74,7 +69,6 @@ public enum ComposerSend: Equatable, Sendable {
             // drains by itself when the turn ends; the stuck-turn check makes sure it does.
             return state.hasQueued && !state.isBusy && state.isReachable ? .sendQueued : nil
         }
-        if state.steersHelper { return .steerHelper }
         // A question holds the turn until it's answered: the words answer it, whatever the turn
         // flags say, rather than going as a steer it never reads.
         if state.answersRequest { return .answer }

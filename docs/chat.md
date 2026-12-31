@@ -63,9 +63,11 @@ The assistant side has no bubble and takes the full reading width. Top to bottom
    risk notes stay in view, those from before the first steer here, and those from after a steer
    just after that steer's bubble (7) (`foldedAttachmentGroups`).
 4. A models card when several models answer at once (`modelsCard`).
-5. The helpers' team card (`Subagents.teamCard`, `helperForkCard`, [helpers.md](helpers.md)): live
-   running helpers stay visible with fixed-width tabular elapsed digits; finished teams fold into
-   `outcomeFirstCollapsed` when collapsed alongside outcome items.
+5. The helpers' cards (`HelperCardList`, `helperForkCard`, [helpers.md](helpers.md)): one card per
+   helper at the delegation's place, live while it runs with fixed-width tabular elapsed digits
+   and the same card once it ends (Done, Failed, Stopped); five cards, then Show more, with Open
+   Team. A finished run whose details are incomplete keeps a summary row (`teamSummary`). While
+   the cards show the helpers, the folded summary does not repeat them (`hidesHelperOutcome`).
 6. Nothing: the checkpoint bar that stood here is the Changes row's Undo now (2).
 7. Steers Hermes read, as captioned bubbles ([follow-ups.md](follow-ups.md) §2).
 8. The reply as Markdown (§3). While Hermes works with the steps folded, the last thing it said
@@ -420,7 +422,7 @@ instead (§4d). The mock's holds are in `docs/development.md`.
 | `memory` tool | One line after the reply: remembered, updated, forgot, or waiting for review; tap for the entry | `memoryNote`, `Memory.memoryNoteUpdated` / `Forgot` / `Waiting` ([memory.md](memory.md)) |
 | An approval titled "Save to memory?" (Ask Before Saving on) | Docked card with Don't Save, Save, Save All in This Chat | `Memory.memorySaveAsk` ([memory.md](memory.md)) |
 | A `clarify` call and its result | The question with the person's answer, in the reply where it was asked: "Hermes asked", each question, the answer under "You answered", or why there is none. It is rebuilt from the stored call and result, so it stays after a reload, a relaunch and on other devices. The step stays in the reply's steps too. A call with no result yet is asked on the card; once its turn is over, it reads "Not answered" ([quick-actions.md](quick-actions.md) §1) | `settledQuestion`, `SettledQuestionView` |
-| `subagent.*` events, `delegate_task` | The team card: one live row per helper; it folds to a summary after the turn and keeps working after it (background delegation) | `Subagents.teamCard`, `teamSummary` ([helpers.md](helpers.md)) |
+| `subagent.*` events, `delegate_task` | One live card per helper at the delegation's place: face, name, activity, time and chevron while it runs, then Done, Failed or Stopped in place, in regular and Bot chats; a finished run with incomplete details keeps a summary row; helpers keep working after the turn (background delegation) | `HelperCardList`, `helperForkCard`, `teamSummary` ([helpers.md](helpers.md)) |
 | A `terminal` call with `background: true`, `message_agent`; `agent.terminal.output`, `status.update {kind: "process"}`, `terminal.close` | The process as a step in place of its call: its name, live state, command and latest line; the composer's chip and the Inspector's Terminal ([background-processes.md](background-processes.md)) | `processStep`, `ProcessStepLine`; `processChip` |
 
 What the risk note says. Hermes scans the results of the tools that read other people's content
@@ -1452,15 +1454,8 @@ out with a message waiting in Up Next, and the queue never sent either.
 | A turn streams here and takes notes | **Steer** (or the mode picked on the chip, `docs/follow-ups.md` §1) | the mode chip; "Send, Steer" |
 | A turn holds the chat and can't take a note: open on the gateway with nothing streaming (started elsewhere, or its end missed), finishing, or stopping | **Queue**: the message goes to Up Next and sends when the turn ends (after Stop too: a Send pressed since Stop lets the queue go on) | the chip, locked on Send Next; "Send, Send Next" |
 | The field is empty, nothing runs, Up Next has messages | sends the first one | Send |
-| Writing to a helper (`helperSteer`) | the note goes to that helper (`subagent.steer`) | the strip "To helper 2 · …" with its close button |
 | Hermes asks a question, or an approval or a secret waits | answers the question on show by its id, or sends a message with the reason it doesn't answer (`ComposerRoute`, [quick-actions.md](quick-actions.md) §1) | "Answer <name>" or "Answer question 2 of 3"; otherwise a strip such as "Sends as a message · answer on the card" or "Sends next · the approval comes first", from the first character |
 
-- **A helper target clears itself.** The composer writes to a helper only while that helper can
-  read a note (running, and taking notes). Once it finishes, the strip goes and the composer
-  writes to Hermes again, so a helper long gone never holds up Send or Up Next. A note still in the
-  field when that happens isn't sent anywhere: it stays there, and a receipt says "Not sent · helper
-  2 finished. Send again to send it to Hermes". The strip's close button clears it at any time, in
-  one tap.
 - **A stuck turn clears by itself** (`StuckTurn`). A chat can say a turn is open on the gateway,
   or that one is finishing, while nothing streams: the app missed the turn's end. That happens to a
   turn started elsewhere (a routine, another device, a turn Hermes starts when a background

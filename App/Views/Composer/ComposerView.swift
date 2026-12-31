@@ -126,7 +126,6 @@ struct ComposerView: View {
             return String(localized: "Type into the call")
         }
         if isWaitingOnBusyMac { return String(localized: "\(workspace.bot.name) is busy") }
-        if let target = conversation.helperSteerTarget { return String(localized: "Note for helper \(target.number)") }
         // Sending answers the question on show (`docs/quick-actions.md` §1).
         switch conversation.composerRoute {
         case .answer: return String(localized: "Answer \(conversation.askerName)")
@@ -515,18 +514,6 @@ struct ComposerView: View {
                 .padding(.top, 10)
                 .transition(Self.rowAppears)
             }
-            if !rowsAreChips, let target = conversation.helperSteerTarget {
-                // Steering one helper (`helperSteer`): Send goes to it, not to Hermes.
-                ComposerStrip(
-                    symbol: "arrow.turn.up.right",
-                    text: String(localized: "To helper \(target.number) · it reads this after its current step"),
-                    closeLabel: "Stop steering",
-                    onClose: { conversation.helperSteerTarget = nil }
-                )
-                .padding(.horizontal, 12)
-                .padding(.top, 10)
-                .transition(Self.rowAppears)
-            }
             if !rowsAreChips, !conversation.replyingTo.isEmpty {
                 // Reply with quotes (`replyBar`, `replyQuotes`, `docs/inbox.md` §4).
                 ReplyBar(
@@ -780,9 +767,6 @@ struct ComposerView: View {
                 "pencil", String(localized: "Editing message \(number) in Up Next · Send saves it"),
                 spoken: String(localized: "Editing message \(number) in Up Next. Send saves it")
             )
-        }
-        if let target = conversation.helperSteerTarget {
-            return chip("arrow.turn.up.right", String(localized: "To helper \(target.number) · it reads this after its current step"))
         }
         if conversation.editing != nil {
             return chip("pencil", String(localized: "Editing · goes in a new chat; this one stays"))
@@ -1794,7 +1778,7 @@ struct ComposerView: View {
                 return true
             }
             guard sendWithReturn else { return false }
-            if conversation.canSteerHelper || conversation.canSend || conversation.canAnswer || conversation.canSendFollowUp || conversation.canQueue || conversation.editingQueued != nil {
+            if conversation.canSend || conversation.canAnswer || conversation.canSendFollowUp || conversation.canQueue || conversation.editingQueued != nil {
                 #if DEBUG
                 SendFrameTiming.performTextSend(in: conversation) { conversation.send() }
                 #else
@@ -1805,7 +1789,7 @@ struct ComposerView: View {
         case .commandSend:
             if let choice = selectedSlashChoice {
                 choose(choice)
-            } else if conversation.canSteerHelper || conversation.canSend || conversation.canAnswer || conversation.canSendFollowUp || conversation.canQueue || conversation.editingQueued != nil {
+            } else if conversation.canSend || conversation.canAnswer || conversation.canSendFollowUp || conversation.canQueue || conversation.editingQueued != nil {
                 #if DEBUG
                 SendFrameTiming.performTextSend(in: conversation) { conversation.send() }
                 #else
@@ -1829,7 +1813,7 @@ struct ComposerView: View {
             // ⌘Return: Redirect while a turn runs (where the gateway can); otherwise Send.
             if conversation.canSendFollowUp, sendWithReturn, conversation.availableFollowUpModes.contains(.redirect) {
                 conversation.sendFollowUp(.redirect)
-            } else if conversation.canSteerHelper || conversation.canSend || conversation.canAnswer || conversation.canSendFollowUp || conversation.canQueue || conversation.editingQueued != nil {
+            } else if conversation.canSend || conversation.canAnswer || conversation.canSendFollowUp || conversation.canQueue || conversation.editingQueued != nil {
                 #if DEBUG
                 SendFrameTiming.performTextSend(in: conversation) { conversation.send() }
                 #else
@@ -2068,8 +2052,6 @@ private struct TrailingButton: View {
     private enum Mode { case voice, send, stop }
 
     private var mode: Mode {
-        // A note for a helper; with nothing typed, the button is what it'd be without one.
-        if conversation.canSteerHelper { return .send }
         if conversation.isWorking {
             let hasContent = conversation.hasDraftText || !conversation.attachments.isEmpty || !conversation.files.isEmpty
             return hasContent || conversation.draftCommand != nil || conversation.editingQueued != nil ? .send : .stop
@@ -2102,7 +2084,6 @@ private struct TrailingButton: View {
         switch mode {
         case .stop: return !conversation.isStopping
         case .send:
-            if conversation.canSteerHelper { return true }
             // A command waits for its argument before Send turns on (`composerCommand`).
             if conversation.draftCommand != nil { return conversation.canSendCommand }
             if conversation.editingQueued != nil { return true }
@@ -2163,7 +2144,7 @@ private struct TrailingButton: View {
         .disabled(!isEnabled)
         // While a turn runs ⌘Return redirects; the field handles it.
         .keyboardShortcut(mode == .send && !conversation.isWorking ? KeyboardShortcut(.return, modifiers: .command) : nil)
-        .accessibilityLabel(mode == .stop ? "Stop" : mode == .send ? (conversation.canSteerHelper ? "Send to helper" : conversation.composerRoute.answers || conversation.isWorking || conversation.canQueue ? sendLabel : "Send") : "Talk")
+        .accessibilityLabel(mode == .stop ? "Stop" : mode == .send ? (conversation.composerRoute.answers || conversation.isWorking || conversation.canQueue ? sendLabel : "Send") : "Talk")
         .help(mode == .stop ? "Stop (⌘.)" : mode == .send ? "Send (⌘↩)" : "Talk (⌥⌘V)")
     }
 }
@@ -2925,8 +2906,7 @@ enum SendFrameTiming {
     }
 
     private static func canStartTextTurnNow(_ conversation: ConversationModel) -> Bool {
-        guard !conversation.canSteerHelper,
-              conversation.draftCommand == nil,
+        guard conversation.draftCommand == nil,
               conversation.editingQueued == nil,
               !conversation.canAnswer,
               !conversation.canSendFollowUp,
