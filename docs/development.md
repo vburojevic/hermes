@@ -1297,7 +1297,18 @@ Release notes draft were compacted with nothing after, and `session.compress` st
 It also has helpers (`Tools/mock-hermes/helpers.py`), shaped like Hermes' background delegation. A
 message with "helpers" (or "swift 6") runs a team of four: one auditing for over a minute, one done
 in seconds, one timing out, one waiting for a free slot; "nested helpers" runs a lead with three
-sub-helpers; add "slowly" for screenshots. A steer containing "late" lands after the helper's last
+sub-helpers; add "slowly" for screenshots. "one helper", "three helpers", and "many helpers" start
+one, three, and six sample checks. "fail helper" fails alone; "fail helpers" fails one of three.
+A helper message that also has "approve" (for example "helpers slowly approve") raises one ordinary
+chat approval 35 s after the turn starts, while the helpers still run; answer it like any chat
+approval. Send "approve" after the helper turn ends to show an approval while the helpers run.
+"forty helpers" starts 40 sample helpers, finishing in about 20 seconds. "refuse helper slowly"
+keeps one running but answers Stop with found: false and Steer with rejected, including after
+reconnect, to exercise stale-authority refusal; it refuses before reconnect too. "Helper results
+unknown" is a completed seeded run today whose snapshot has no outcome.
+`POST /api/mock/history-down {"seconds":30}` refuses all stored transcript reads, including helper
+threads, for 30 seconds; they recover afterward.
+A steer containing "late" lands after the helper's last
 step (missed), one containing "reject" is rejected and one containing "drop" fails with an internal
 error (not sent). "Swift 6 readiness check" has a saved past run. Debug flags, after `-HERMES_SEND`:
 `-HERMES_HELPERS team|helper:<n>|steer:<n>|stop:<n>`, `-HERMES_HELPERS_AFTER <seconds>`

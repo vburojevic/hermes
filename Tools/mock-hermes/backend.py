@@ -3127,7 +3127,7 @@ def method_session_title(params):
 def method_session_list(params):
     profile = (params.get("profile") or "default").strip() or "default"
     with LOCK:
-        mine = [s for s in STORED.values() if s["profile"] == profile and s["source"] != "kanban"]
+        mine = [s for s in STORED.values() if s["profile"] == profile and s["source"] not in ("kanban", "subagent")]
         if params.get("title"):
             match = next((s for s in mine if s["title"] == params["title"]), None)
             rows = [match] if match else []

@@ -20,6 +20,9 @@ Mock-only, to make every state easy to reach:
 
 Chat triggers: a message containing "helpers" (or "swift 6") runs the four-helper team; "nested"
 runs a lead with three sub-helpers; add "slowly" to stretch the timings for screenshots.
+A helper message that also contains "approve" (say "helpers slowly approve") raises one ordinary
+approval in the same chat 35 s after the turn starts, while the helpers still run, in the parent's
+turn.
 A saved run of the team is seeded in "Swift 6 readiness check" (`api_helpers_past`).
 """
 
@@ -54,6 +57,8 @@ def install(backend_globals, gateway_module, chats_module):
 
     def run_chat_turn(sid, text):
         lower = text.lower()
+        if any(word in lower for word in ("one helper", "three helpers", "many helpers", "fail helper", "forty helpers", "refuse helper")):
+            return run_team_turn(sid, text, nested=False)
         if "nested" in lower and "helper" in lower:
             return run_team_turn(sid, text, nested=True)
         if "helpers" in lower or "swift 6" in lower:
@@ -61,7 +66,24 @@ def install(backend_globals, gateway_module, chats_module):
         return original(sid, text)
 
     C.run_chat_turn = run_chat_turn
+    original_bot = B["run_turn"]
+
+    def run_bot_turn(sid, text):
+        lower = text.lower()
+        if any(word in lower for word in ("one helper", "three helpers", "many helpers", "fail helper", "forty helpers", "refuse helper")):
+            B["ensure_row"](sid)
+            return run_team_turn(sid, text, nested=False)
+        if "nested" in lower and "helper" in lower:
+            B["ensure_row"](sid)
+            return run_team_turn(sid, text, nested=True)
+        if "helpers" in lower or "swift 6" in lower:
+            B["ensure_row"](sid)
+            return run_team_turn(sid, text, nested=False)
+        return original_bot(sid, text)
+
+    B["run_turn"] = run_bot_turn
     seed_past_run()
+    seed_unknown_run()
 
 
 def rpc_error(code, message):
@@ -126,38 +148,55 @@ NESTED_KIDS = ["Check Sources/Sync for @MainActor gaps", "Check Sources/UI for m
 
 
 def run_team_turn(sid, text, nested):
+    started = time.time()
     stored = B["RUNTIME"][sid]["stored"]
-    scale = 3.0 if "slowly" in text.lower() else 1.0
-    G.add_message(stored, "user", text)
-    C.title_later(sid, stored, text)
+    lower = text.lower()
+    scale = 3.0 if "slowly" in lower else 1.0
+    scenario = any(word in lower for word in ("one helper", "three helpers", "many helpers", "fail helper", "forty helpers", "refuse helper"))
+    count = 1 if "one helper" in lower or "refuse helper" in lower or "fail helper" in lower and "fail helpers" not in lower else \
+        40 if "forty helpers" in lower else \
+        6 if "many helpers" in lower else 3
+    plans = []
+    if scenario:
+        for i in range(count):
+            status = "failed" if "fail helper" in lower and i == 0 else "completed"
+            plans.append((f"Check sample {i + 1}", "mock", [
+                (2, "think", "Checking the sample."),
+                (3, "tool", "read_file", f"sample-{i + 1}.txt"),
+                (5 if status == "failed" else 15 if count == 40 else 15 + 8 * i, "done", status,
+                 "Sample check failed." if status == "failed" else "Sample check complete.")]))
+    B["store_row"](sid, stored, "user", text)
+    if B["RUNTIME"][sid].get("kind") == "chat":
+        C.title_later(sid, stored, text)
     C.emit(sid, "session.info", {"running": True})
     C.emit(sid, "message.start", {})
     time.sleep(0.3)
-    narration = "I'll split this into four parts and run them in parallel." if not nested else \
+    narration = f"I'll start {count} sample checks." if scenario else "I'll split this into four parts and run them in parallel." if not nested else \
         "I'll have one helper audit the folders, with its own helpers for each, while another reads the release notes."
     C.stream(sid, narration)
     C.emit(sid, "message.interim", {"text": narration, "already_streamed": True})
 
     call = f"call_{uuid.uuid4().hex[:8]}"
-    goals = [goal for goal, _, _ in TEAM] if not nested else ["Audit every source folder for main-actor isolation", TEAM[1][0]]
+    goals = [goal for goal, _, _ in plans] if scenario else [goal for goal, _, _ in TEAM] if not nested else ["Audit every source folder for main-actor isolation", TEAM[1][0]]
     args = {"tasks": [{"goal": goal} for goal in goals]}
-    G.add_message(stored, "assistant", narration, finish_reason="tool_calls",
+    B["store_row"](sid, stored, "assistant", narration, finish_reason="tool_calls",
                   tool_calls=[{"id": call, "type": "function", "function": {"name": "delegate_task", "arguments": json.dumps(args)}}])
     C.emit(sid, "tool.start", {"tool_id": call, "name": "delegate_task", "context": f"{len(goals)} tasks", "args": args})
     if STATE["paused"]:
         result = json.dumps({"error": "Delegation is paused: new helpers can't start until it's turned back on."})
-        G.add_message(stored, "tool", result, tool_call_id=call, tool_name="delegate_task")
+        B["store_row"](sid, stored, "tool", result, tool_call_id=call, tool_name="delegate_task")
         C.emit(sid, "tool.complete", {"tool_id": call, "name": "delegate_task", "args": args, "duration_s": 0.1, "result": result,
                                       "summary": "Delegation is paused"})
         answer = "Hermes can't start helpers right now: delegation is paused. Turn it back on in the Team page and ask again."
         C.stream(sid, answer)
-        return C.finish(sid, stored, answer)
+        return B["finish_any"](sid, stored, answer)
 
     delegation = f"deleg_{uuid.uuid4().hex[:8]}"
     helpers = []
     for index, goal in enumerate(goals):
         hid = f"sa-{index}-{uuid.uuid4().hex[:8]}"
         helpers.append(make_helper(sid, stored, hid, goal, index, len(goals), delegation, None, 0))
+        helpers[-1]["refuse_control"] = "refuse helper" in lower
     if nested:
         helpers[0]["model"] = "anthropic/claude-opus-4.6"
     result = json.dumps({
@@ -166,17 +205,31 @@ def run_team_turn(sid, text, nested):
         "note": "Running in the background; results arrive as a new turn.",
     })
     # Workers start right away, sometimes before the call returns.
-    threading.Thread(target=run_team, args=(sid, stored, helpers, scale, nested, delegation), daemon=True).start()
+    threading.Thread(target=run_team, args=(sid, stored, helpers, scale, nested, delegation, plans if scenario else TEAM), daemon=True).start()
     time.sleep(0.6)
-    G.add_message(stored, "tool", result, tool_call_id=call, tool_name="delegate_task")
+    B["store_row"](sid, stored, "tool", result, tool_call_id=call, tool_name="delegate_task")
     C.emit(sid, "tool.complete", {"tool_id": call, "name": "delegate_task", "args": args, "duration_s": 0.6, "result": result,
                                   "summary": f"{len(goals)} helpers started"})
     answer = "They're working on it; I'll report back when they finish."
     C.stream(sid, answer)
-    return C.finish(sid, stored, answer)
+    if "approve" in lower:
+        # One ordinary approval, raised in this turn 35 s after it started, while the helpers still
+        # run: the same server request (or session event) any chat approval uses, answered by its id.
+        while time.time() < started + 35 and not B["RUNTIME"][sid].get("interrupt"):
+            time.sleep(0.2)
+        if not B["RUNTIME"][sid].get("interrupt"):
+            B["server_request"](sid, "approval", {
+                "request_id": f"ap_{uuid.uuid4().hex[:6]}", "command": "rm -rf ~/Library/Caches/com.example.build",
+                "description": "Delete the build cache (1.2 GB)", "choices": ["once", "session", "always", "deny"]})
+    return B["finish_any"](sid, stored, answer)
 
 
 def make_helper(sid, stored, hid, goal, index, count, delegation, parent, depth, model=None):
+    child = f"child_{hid}"
+    with B["LOCK"]:
+        profile = B["STORED"].get(stored, {}).get("profile", "default")
+        B["add_session"](profile, goal, hidden=True, source="subagent", sid=child)
+        B["add_message"](child, "user", goal)
     helper = {
         "id": hid, "sid": sid, "stored": stored, "goal": goal, "index": index, "count": count, "delegation": delegation,
         "parent": parent, "depth": depth, "model": model or (TEAM[index][1] if index < len(TEAM) else "anthropic/claude-sonnet-4.6"),
@@ -204,11 +257,19 @@ def base(helper):
 
 def log(helper, role, text):
     helper["log"].append(f"{time.strftime('%H:%M:%S')} {role:<9}| {text}")
+    if role == "assistant":
+        B["add_message"](f"child_{helper['id']}", "assistant", text)
 
 
 def log_tool(helper, name, data):
     """`tool | -> name(args)`, then `result | name ok 0.4s: …` (the part after "→", if any)."""
     args, _, found = data.partition(" → ")
+    child = f"child_{helper['id']}"
+    call = f"call_{uuid.uuid4().hex[:8]}"
+    B["add_message"](child, "assistant", "", tool_calls=[{
+        "id": call, "type": "function", "function": {"name": name, "arguments": json.dumps({"input": args})}
+    }])
+    B["add_message"](child, "tool", found or "done", tool_call_id=call, tool_name=name)
     log(helper, "tool", f"-> {name}({args})")
     log(helper, "result", f"{name} ok 0.4s: {found or 'done'}")
 
@@ -225,7 +286,7 @@ def emit(helper, kind, extra=None):
         B["MOCK_PUSH_HELPER"](helper["stored"], helper["id"], kind == "subagent.start")
 
 
-def run_team(sid, stored, helpers, scale, nested, delegation):
+def run_team(sid, stored, helpers, scale, nested, delegation, plans):
     started = time.time()
     threads = []
     if nested:
@@ -233,7 +294,7 @@ def run_team(sid, stored, helpers, scale, nested, delegation):
         threads.append(threading.Thread(target=run_lead, args=(lead, scale), daemon=True))
         threads.append(threading.Thread(target=run_helper, args=(notes, TEAM[1][2], scale), daemon=True))
     else:
-        for helper, (_, _, steps) in zip(helpers, TEAM):
+        for helper, (_, _, steps) in zip(helpers, plans):
             threads.append(threading.Thread(target=run_helper, args=(helper, steps, scale), daemon=True))
     for thread in threads:
         thread.start()
@@ -252,9 +313,16 @@ def wait(helper, seconds):
 
 
 def deliver_steers(helper):
-    """Notes are read when a tool result comes back, before the next step."""
-    while helper["steers"]:
-        helper["steers"].pop(0)
+    """Notes that wait before one tool result are read together and saved in the child thread as
+    one `steer` row joined with newlines, like Hermes (`apply_pending_steer_to_tool_results`
+    joins the pending steers with "\\n")."""
+    notes, helper["steers"] = helper["steers"], []
+    if not notes:
+        return
+    joined = "\n".join(notes)
+    B["add_message"](f"child_{helper['id']}", "user", joined, display_kind="steer", display_content=joined)
+    for note in notes:
+        print(f"[mock-hermes] helper {helper['id']} read note: {note[:80]}", flush=True)
 
 
 def run_helper(helper, steps, scale):
@@ -314,6 +382,7 @@ def finish(helper, status, text, extra=None):
         log(helper, "assistant", text)
     log(helper, "final", f"status={status} duration={duration}s summary: {text[:160]}")
     helper["status"] = status
+    helper["completed_at"] = time.time()
     helper["result"] = payload
     emit(helper, "subagent.complete", payload)
 
@@ -380,7 +449,7 @@ def async_completion(sid, stored, helpers, seconds, delegation):
 
     def runner(rsid, _text):
         notice = f"[Background delegation finished] {done} of {len(helpers)} helpers completed"
-        G.add_message(stored, "user", notice, display_kind="async_delegation_complete")
+        B["store_row"](rsid, stored, "user", notice, display_kind="async_delegation_complete")
         C.emit(rsid, "session.info", {"running": True})
         C.emit(rsid, "message.start", {})
         time.sleep(0.4)
@@ -390,7 +459,7 @@ def async_completion(sid, stored, helpers, seconds, delegation):
         else:
             answer = "All done. The audit and the release notes agree: two gaps to fix, both small. Details are in the notes."
         C.stream(rsid, answer)
-        C.finish(rsid, stored, answer)
+        B["finish_any"](rsid, stored, answer)
 
     B["start_turn"](sid, "", runner)
 
@@ -406,19 +475,25 @@ def live_rows(sid):
         if h["status"] != "running":
             continue
         rows.append({"subagent_id": h["id"], "parent_id": h["parent"], "depth": h["depth"], "goal": h["goal"],
-                     "delegation_id": h["delegation"], "model": h["model"], "started_at": h["started_at"], "status": "running",
-                     "tool_count": h["tool_count"], "last_tool": h["last_tool"], "accepting_steer": h["accepting_steer"]})
+                     "delegation_id": h["delegation"], "task_index": h["index"], "model": h["model"], "started_at": h["started_at"], "status": "running",
+                     "tool_count": h["tool_count"], "last_tool": h["last_tool"], "accepting_steer": h["accepting_steer"],
+                     "child_session_id": f"child_{h['id']}"})
     return rows
 
 
 def subagent_list(params):
     sid = runtime_owned(params)
     with LOCK:
-        failed = [h for h in HELPERS.values() if h["sid"] == sid and h["depth"] == 0 and h["status"] in ("failed", "error", "timeout")]
-    delegations = [{"delegation_id": h["delegation"], "task_index": h["index"], "status": h["status"], "goal": h["goal"],
-                    "error": (h.get("result") or {}).get("text"), "dispatched_at": h["started_at"], "completed_at": time.time()}
-                   for h in failed]
-    return {"subagents": live_rows(sid), "delegations": delegations}
+        ended = [h for h in HELPERS.values() if h["stored"] == B["RUNTIME"][sid]["stored"] and h["depth"] == 0
+                 and h["status"] not in ("running", "queued")]
+    def outcome(h):
+        return "failed" if h["status"] in ("failed", "error", "timeout") else h["status"]
+    delegations = [{"delegation_id": h["delegation"], "task_index": h["index"], "status": outcome(h), "goal": h["goal"],
+                    "error": (h.get("result") or {}).get("text") if outcome(h) == "failed" else None,
+                    "dispatched_at": h["started_at"], "completed_at": h["completed_at"]}
+                   for h in ended if outcome(h) in ("failed", "interrupted")]
+    outcomes = [{"delegation_id": h["delegation"], "task_index": h["index"], "status": outcome(h)} for h in ended]
+    return {"subagents": live_rows(sid), "delegations": delegations, "outcomes": outcomes}
 
 
 def find(params):
@@ -442,7 +517,7 @@ def subagent_tail(params):
 
 def subagent_interrupt(params):
     helper = find(params)
-    found = bool(helper and helper["status"] in ("running", "queued"))
+    found = bool(helper and not helper.get("refuse_control") and helper["status"] in ("running", "queued"))
     if found:
         helper["interrupt"] = True
         if helper["status"] == "queued":
@@ -457,12 +532,15 @@ def subagent_steer(params):
     if "drop" in text.lower():
         raise rpc_error(-32603, "Internal error")
     helper = find(params)
-    if not helper or helper["status"] != "running" or not helper["accepting_steer"] or "reject" in text.lower():
+    if not helper or helper.get("refuse_control") or helper["status"] != "running" or not helper["accepting_steer"] or "reject" in text.lower():
+        print(f"[mock-hermes] helper {params.get('subagent_id')} note rejected: {text[:80]}", flush=True)
         return {"status": "rejected", "subagent_id": params.get("subagent_id"), "text": text}
     if "late" in text.lower() or helper["last_step"]:
         helper["missed"].append(text)
+        print(f"[mock-hermes] helper {helper['id']} note received late: {text[:80]}", flush=True)
     else:
         helper["steers"].append(text)
+        print(f"[mock-hermes] helper {helper['id']} note received: {text[:80]}", flush=True)
     return {"status": "queued", "subagent_id": helper["id"], "text": text}
 
 
@@ -527,6 +605,25 @@ def spawn_tree_load(params):
 # ---------------------------------------------------------------- a saved past run
 
 
+def seed_unknown_run():
+    """A finished run today whose durable outcome has been pruned."""
+    stored = "api_helpers_unknown"
+    now = time.time()
+    goal = "Check the sample"
+    G.session_row(stored, "Helper results unknown", "hermes_app", now - 120, now - 60, goal)
+    G.add_message(stored, "user", goal, timestamp=now - 120)
+    G.add_message(stored, "assistant", "I'll ask a helper.", timestamp=now - 119, finish_reason="tool_calls",
+                  tool_calls=[{"id": "call_unknown", "type": "function", "function": {
+                      "name": "delegate_task", "arguments": json.dumps({"tasks": [{"goal": goal}]})}}])
+    G.add_message(stored, "tool", json.dumps({"status": "dispatched", "mode": "background", "count": 1,
+                  "delegation_id": "deleg_unknown", "goals": [goal], "subagent_ids": ["sa_unknown"]}),
+                  timestamp=now - 118, tool_call_id="call_unknown", tool_name="delegate_task")
+    G.add_message(stored, "assistant", "The helper is working.", timestamp=now - 117, finish_reason="stop")
+    G.add_message(stored, "user", "[Background delegation finished]", timestamp=now - 61,
+                  display_kind="async_delegation_complete")
+    G.add_message(stored, "assistant", "The work is finished.", timestamp=now - 60, finish_reason="stop")
+
+
 def seed_past_run():
     """'Swift 6 readiness check': a finished team turn, its results turn, and its saved tree."""
     stored = "api_helpers_past"
@@ -556,10 +653,14 @@ def seed_past_run():
     summaries = [TEAM[0][2][-1][3], TEAM[1][2][-1][3], "Timed out after 600s", TEAM[3][2][-1][3]]
     rows = []
     for index, (hid, goal) in enumerate(zip(ids, goals)):
+        child = f"child_{hid}"
+        B["add_session"]("default", goal, hidden=True, source="subagent", sid=child)
+        B["add_message"](child, "user", goal)
+        B["add_message"](child, "assistant", summaries[index])
         row = {"id": hid, "goal": goal, "status": statuses[index], "depth": 0, "parentId": None, "index": index, "taskCount": 4,
                "toolCount": [12, 4, 31, 6][index], "tools": [], "notes": [], "thinking": [], "model": TEAM[index][1],
                "delegationId": delegation, "durationSeconds": durations[index], "summary": summaries[index],
-               "startedAt": start + 6 + index, "inputTokens": [41000, 9000, 88000, 15000][index], "outputTokens": [2400, 800, 3100, 1200][index]}
+               "startedAt": start + 6 + index, "childSessionId": child, "inputTokens": [41000, 9000, 88000, 15000][index], "outputTokens": [2400, 800, 3100, 1200][index]}
         if index == 1:
             row["filesWritten"] = ["notes/swift-6.4.md"]
             row["filesRead"] = ["swift.org/blog/swift-6.4-released", "forums.swift.org"]
